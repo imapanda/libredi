@@ -242,10 +242,11 @@ export class TokenService {
   }
 
   /**
-   * Replaces a token by a new one with the same name, role and environments, an assistant's as well, and retires the old
-   * one `graceHours` later: both work until then, so that a program takes the new secret without a
-   * gap. Undefined when there is no such token for `by`. Refused (TokenNotRotatable) for the
-   * bootstrap token of .env, and for a token revoked, expired or already retiring.
+   * Replaces a token by a new one with the same name, role and environments, an assistant's as
+   * well, and retires the old one `graceHours` later: both work until then, so that a program takes
+   * the new secret without a gap. Undefined when there is no such token for `by`. Refused
+   * (TokenNotRotatable) for the bootstrap token of .env, and for a token revoked, expired or
+   * already retiring.
    */
   async rotate(
     id: string,

@@ -65,8 +65,11 @@ describe("a token made for an assistant", () => {
       const writes = method !== ("GET" as string);
       const may = !writes || operation["x-libredi-assistant"] === true;
       const route = `${method} ${path.replace(/\{(\w+)\}/g, ":$1")}`;
-      if (writes && allowed.get(route) !== may) wrong.push(`${id}: the route and the contract differ`);
-      const inQuery = operation.parameters?.some((p) => p.name === "environment" && p.in === "query");
+      if (writes && allowed.get(route) !== may)
+        wrong.push(`${id}: the route and the contract differ`);
+      const inQuery = operation.parameters?.some(
+        (p) => p.name === "environment" && p.in === "query",
+      );
       const url = `${path.replace("{environment}", "test").replace(/\{\w+\}/g, "x")}${inQuery === true ? "?environment=test" : ""}`;
       // No body: a call that is let in stops at its validation or at what is not there.
       const answer = await call(assistant, method, url);

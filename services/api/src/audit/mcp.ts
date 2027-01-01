@@ -55,18 +55,26 @@ const readsOnly = (request: FastifyRequest) =>
   READS.has(request.method) || request.routeOptions.config.changesNothing === true;
 
 /**
- * The api records every call the MCP server makes for an assistant (`Libredi-Client: mcp`), under
- * the assistant's token: the route, its short parameters, the tool (`Libredi-Mcp-Tool`) and the
- * status. Nobody writes to the audit log directly. The header is informative: a token that sends
- * it only adds entries of its own, at most MCP_CALLS_PER_MINUTE a minute (429 beyond), kept apart
- * from changes so that they never push one out.
+ * What an assistant does (ADR 8): the calls of the MCP server, which says so in a header
+ * (`Libredi-Client: mcp`), and every call of a token made for an assistant, whatever program makes it.
+ * With another token the header is informative: a caller that leaves it out has the token's rights.
  *
- * An assistant changes nothing in production (ADR 8): a call of the MCP server that is not a read
- * and acts on a production environment is refused (403) whatever the role of its token, and
- * recorded like the others: one that its path, its query or its body names, or that its route
- * changes besides (a promotion from test). Here rather than in each tool: no tool can forget it.
+ * Each call is recorded, under the token: the route, its short parameters, the tool
+ * (`Libredi-Mcp-Tool`) and the status. Nobody writes to the audit log directly. A token adds entries
+ * of its own only, at most MCP_CALLS_PER_MINUTE a minute (429 beyond), kept apart from changes so that
+ * they never push one out.
  *
- * Registered after the authentication hook: the token is known when these run.
+ * An assistant is refused (403), whatever the role of its token, and the refusal is recorded like
+ * the others:
+ *
+ * - what is a person's: a call that is not a read, of a route that does not say an assistant may
+ *   call it (`config.assistant`), so that a new route is closed to it until somebody decides;
+ * - what would change production: a call that is not a read and acts on a production environment,
+ *   one that its path, its query or its body names, or that its route changes besides (a promotion
+ *   from test).
+ *
+ * Here rather than in each tool: no tool can forget it. Registered after the authentication hook: the
+ * token is known when these run.
  */
 export function registerMcpAudit(
   scope: FastifyInstance,

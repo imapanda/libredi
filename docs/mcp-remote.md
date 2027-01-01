@@ -9,10 +9,9 @@ counterpart of the [local MCP server](mcp-local.md), which works on files on you
 api refuses an assistant's change of production whatever the role of its token, and the promotion of
 a flow is a person's decision, in the console. Secrets and API tokens are a person's too.
 
-These rules hold for what goes through this server, which tells the api that an assistant calls. They
-are not rights of the token: an assistant that also has the token and a shell can call the api itself,
-with all the token may do. So give the token to this server's connection only, with the least role,
-and **without production** unless the assistant must read it or run `check_promotion`.
+The api keeps these rules for every call of a **token made for an assistant**, whatever program makes
+it, and for every call of this server with any other token. Give the assistant a token made for one:
+with another, an assistant that also has a shell could call the api itself, and do all the token may.
 
 ## Connect
 
@@ -23,9 +22,10 @@ The service speaks MCP over Streamable HTTP at `/mcp/` behind the reverse proxy,
 Authorization: Bearer libredi_<id>_<secret>
 ```
 
-Create a token for the assistant with the least role it needs, for test only unless it must read
-production, and with an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it
-when the assistant no longer needs it.
+Create a token **for an AI assistant** (the box of the console's API tokens page, or
+`"assistant": true` in `POST /api/tokens`) with the least role it needs, for test only unless it must
+read production or run `check_promotion`, and with an expiry. Revoke it when the assistant no longer
+needs it. It stays an assistant's for its whole life, and the token a rotation gives is one too.
 
 | Role | What the assistant can do with it |
 | --- | --- |

@@ -57,61 +57,61 @@ Under `/api` behind the proxy. *Public* operations need no token.
 
 <!-- api-matrix: written by services/api/src/permissions.test.ts -->
 
-| Operation | Method and path | Role | Environments of the token |
-| --- | --- | --- | --- |
-| `getHealth` | `GET /healthz` | None | None: no token |
-| `getReadiness` | `GET /readyz` | None | None: no token |
-| `getOpenApi` | `GET /openapi.json` | None | None: no token |
-| `getCurrentToken` | `GET /auth/me` | viewer | None: the token reads itself, environments included |
-| `listTokens` | `GET /tokens` | admin | The tokens whose every environment the caller's token has |
-| `createToken` | `POST /tokens` | admin | Only environments the caller's token has (403 otherwise); test only by default |
-| `revokeToken` | `DELETE /tokens/{id}` | admin | A token whose every environment the caller's token has (404 otherwise) |
-| `rotateToken` | `POST /tokens/{id}/rotation` | admin | A token whose every environment the caller's token has (404 otherwise) |
-| `listEnvironments` | `GET /environments` | viewer | None: the names of the environments |
-| `listPartners` | `GET /environments/{environment}/partners` | viewer | The one of the path |
-| `createPartner` | `POST /environments/{environment}/partners` | admin | The one of the path |
-| `updatePartner` | `PATCH /environments/{environment}/partners/{id}` | admin | The one of the path |
-| `listEndpoints` | `GET /environments/{environment}/endpoints` | viewer | The one of the path |
-| `createEndpoint` | `POST /environments/{environment}/endpoints` | admin | The one of the path |
-| `updateEndpoint` | `PATCH /environments/{environment}/endpoints/{id}` | admin | The one of the path |
-| `listEndpointSecrets` | `GET /environments/{environment}/endpoints/{id}/secrets` | viewer | The one of the path |
-| `setEndpointSecret` | `PUT /environments/{environment}/endpoints/{id}/secrets/{field}` | admin | The one of the path |
-| `deleteEndpointSecret` | `DELETE /environments/{environment}/endpoints/{id}/secrets/{field}` | admin | The one of the path |
-| `testEndpoint` | `POST /environments/{environment}/endpoints/{id}/test` | operator | The one of the path |
-| `getSampleLibrary` | `GET /environments/{environment}/samples/library` | operator | The one of the path |
-| `validateSample` | `POST /environments/{environment}/samples/validate` | operator | The one of the path |
-| `listSpecifications` | `GET /environments/{environment}/specifications` | operator | The one of the path |
-| `ingestSpecification` | `POST /environments/{environment}/specifications` | operator | The one of the path |
-| `getSpecification` | `GET /environments/{environment}/specifications/{id}` | operator | The one of the path |
-| `deleteSpecification` | `DELETE /environments/{environment}/specifications/{id}` | operator | The one of the path |
-| `runMappingVersion` | `POST /environments/{environment}/mappings/{id}/versions/{version}/run` | operator | The one of the path |
-| `listMappings` | `GET /mappings` | viewer | None: mappings are shared by the environments, and reach production by promotion |
-| `createMapping` | `POST /mappings` | admin | None: mappings are shared by the environments, and reach production by promotion |
-| `listMappingVersions` | `GET /mappings/{id}/versions` | viewer | None: mappings are shared by the environments, and reach production by promotion |
-| `createMappingVersion` | `POST /mappings/{id}/versions` | admin | None: a new version is a draft; it reaches production by promotion |
-| `getMappingVersion` | `GET /mappings/{id}/versions/{version}` | viewer | None: mappings are shared by the environments, and reach production by promotion |
-| `listFlows` | `GET /environments/{environment}/flows` | viewer | The one of the path |
-| `createFlow` | `POST /environments/{environment}/flows` | admin | The one of the path |
-| `updateFlow` | `PATCH /environments/{environment}/flows/{id}` | admin | The one of the path |
-| `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too |
-| `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too |
-| `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path |
-| `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path |
-| `listMessages` | `GET /messages` | viewer | The one of the query |
-| `receiveMessage` | `POST /messages` | operator; admin in production as a partner | The one of the query |
-| `receiveArchivedMessage` | `POST /messages/archived` | operator; admin in production as a partner | The one of the body (403 when the token does not have it) |
-| `getMessage` | `GET /messages/{id}` | viewer | The message's: 404 when the token does not have it |
-| `getMessageContent` | `GET /messages/{id}/content` | viewer | The message's: 404 when the token does not have it |
-| `getMessageCounts` | `GET /messages/counts` | viewer | The one of the query |
-| `getMessageHistory` | `GET /messages/{id}/history` | viewer | The message's: 404 when the token does not have it |
-| `getMessageFile` | `GET /messages/{id}/files/{sha256}` | viewer | The message's: 404 when the token does not have it |
-| `listAuditEntries` | `GET /audit` | admin | A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment |
-| `getAlertSettings` | `GET /environments/{environment}/alert-settings` | viewer | The one of the path |
-| `saveAlertSettings` | `PUT /environments/{environment}/alert-settings` | admin | The one of the path |
-| `sendTestAlert` | `POST /environments/{environment}/alert-settings/test` | admin | The one of the path |
-| `listAlertIncidents` | `GET /environments/{environment}/alerts` | viewer | The one of the path |
-| `acknowledgeAlertIncident` | `POST /environments/{environment}/alerts/{incident}/acknowledge` | operator; admin in production | The one of the path |
-| `getUsage` | `GET /usage` | admin | The rows of the token's environments only |
+| Operation | Method and path | Role | Environments of the token | An assistant |
+| --- | --- | --- | --- | --- |
+| `getHealth` | `GET /healthz` | None | None: no token | Yes |
+| `getReadiness` | `GET /readyz` | None | None: no token | Yes |
+| `getOpenApi` | `GET /openapi.json` | None | None: no token | Yes |
+| `getCurrentToken` | `GET /auth/me` | viewer | None: the token reads itself, environments included | Yes |
+| `listTokens` | `GET /tokens` | admin | The tokens whose every environment the caller's token has | Yes |
+| `createToken` | `POST /tokens` | admin | Only environments the caller's token has (403 otherwise); test only by default | No |
+| `revokeToken` | `DELETE /tokens/{id}` | admin | A token whose every environment the caller's token has (404 otherwise) | No |
+| `rotateToken` | `POST /tokens/{id}/rotation` | admin | A token whose every environment the caller's token has (404 otherwise) | No |
+| `listEnvironments` | `GET /environments` | viewer | None: the names of the environments | Yes |
+| `listPartners` | `GET /environments/{environment}/partners` | viewer | The one of the path | Yes |
+| `createPartner` | `POST /environments/{environment}/partners` | admin | The one of the path | In test |
+| `updatePartner` | `PATCH /environments/{environment}/partners/{id}` | admin | The one of the path | In test |
+| `listEndpoints` | `GET /environments/{environment}/endpoints` | viewer | The one of the path | Yes |
+| `createEndpoint` | `POST /environments/{environment}/endpoints` | admin | The one of the path | In test |
+| `updateEndpoint` | `PATCH /environments/{environment}/endpoints/{id}` | admin | The one of the path | In test |
+| `listEndpointSecrets` | `GET /environments/{environment}/endpoints/{id}/secrets` | viewer | The one of the path | Yes |
+| `setEndpointSecret` | `PUT /environments/{environment}/endpoints/{id}/secrets/{field}` | admin | The one of the path | No |
+| `deleteEndpointSecret` | `DELETE /environments/{environment}/endpoints/{id}/secrets/{field}` | admin | The one of the path | No |
+| `testEndpoint` | `POST /environments/{environment}/endpoints/{id}/test` | operator | The one of the path | In test |
+| `getSampleLibrary` | `GET /environments/{environment}/samples/library` | operator | The one of the path | Yes |
+| `validateSample` | `POST /environments/{environment}/samples/validate` | operator | The one of the path | In test |
+| `listSpecifications` | `GET /environments/{environment}/specifications` | operator | The one of the path | Yes |
+| `ingestSpecification` | `POST /environments/{environment}/specifications` | operator | The one of the path | In test |
+| `getSpecification` | `GET /environments/{environment}/specifications/{id}` | operator | The one of the path | Yes |
+| `deleteSpecification` | `DELETE /environments/{environment}/specifications/{id}` | operator | The one of the path | In test |
+| `runMappingVersion` | `POST /environments/{environment}/mappings/{id}/versions/{version}/run` | operator | The one of the path | In test |
+| `listMappings` | `GET /mappings` | viewer | None: mappings are shared by the environments, and reach production by promotion | Yes |
+| `createMapping` | `POST /mappings` | admin | None: mappings are shared by the environments, and reach production by promotion | In test |
+| `listMappingVersions` | `GET /mappings/{id}/versions` | viewer | None: mappings are shared by the environments, and reach production by promotion | Yes |
+| `createMappingVersion` | `POST /mappings/{id}/versions` | admin | None: a new version is a draft; it reaches production by promotion | In test |
+| `getMappingVersion` | `GET /mappings/{id}/versions/{version}` | viewer | None: mappings are shared by the environments, and reach production by promotion | Yes |
+| `listFlows` | `GET /environments/{environment}/flows` | viewer | The one of the path | Yes |
+| `createFlow` | `POST /environments/{environment}/flows` | admin | The one of the path | In test |
+| `updateFlow` | `PATCH /environments/{environment}/flows/{id}` | admin | The one of the path | In test |
+| `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too | In test |
+| `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too | No |
+| `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path | In test |
+| `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path | In test |
+| `listMessages` | `GET /messages` | viewer | The one of the query | Yes |
+| `receiveMessage` | `POST /messages` | operator; admin in production as a partner | The one of the query | In test |
+| `receiveArchivedMessage` | `POST /messages/archived` | operator; admin in production as a partner | The one of the body (403 when the token does not have it) | No |
+| `getMessage` | `GET /messages/{id}` | viewer | The message's: 404 when the token does not have it | Yes |
+| `getMessageContent` | `GET /messages/{id}/content` | viewer | The message's: 404 when the token does not have it | Yes |
+| `getMessageCounts` | `GET /messages/counts` | viewer | The one of the query | Yes |
+| `getMessageHistory` | `GET /messages/{id}/history` | viewer | The message's: 404 when the token does not have it | Yes |
+| `getMessageFile` | `GET /messages/{id}/files/{sha256}` | viewer | The message's: 404 when the token does not have it | Yes |
+| `listAuditEntries` | `GET /audit` | admin | A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment | Yes |
+| `getAlertSettings` | `GET /environments/{environment}/alert-settings` | viewer | The one of the path | Yes |
+| `saveAlertSettings` | `PUT /environments/{environment}/alert-settings` | admin | The one of the path | In test |
+| `sendTestAlert` | `POST /environments/{environment}/alert-settings/test` | admin | The one of the path | In test |
+| `listAlertIncidents` | `GET /environments/{environment}/alerts` | viewer | The one of the path | Yes |
+| `acknowledgeAlertIncident` | `POST /environments/{environment}/alerts/{incident}/acknowledge` | operator; admin in production | The one of the path | In test |
+| `getUsage` | `GET /usage` | admin | The rows of the token's environments only | Yes |
 
 <!-- api-matrix end -->
 
@@ -124,9 +124,13 @@ calls, and the api records each call in its audit log under that token.
 - **An assistant changes nothing in production** ([ADR 8](adr/0008-mcp-scope.md)): the api refuses
   (403) every call of the MCP server that is not a read and acts on a production environment, named
   by the call or changed by a promotion, whatever the role of its token, and records the refusal.
-  The api knows an assistant's call by the header this server sends (`Libredi-Client: mcp`), not by
-  the token: a caller that has the token and leaves the header out has the rights of the token. Give
-  an assistant a token without production, unless it must read it or run `check_promotion`.
+  The api knows an assistant by its token, when it was made for one (`assistant`), or by the header
+  this server sends (`Libredi-Client: mcp`). With a token made for an assistant, the rule holds
+  whatever program calls; with another, it holds for the calls of this server only.
+- **What is a person's is refused to an assistant in test too**: to promote a flow, to create, rotate
+  or revoke a token, to store or remove a secret. An operation that changes something is open to an
+  assistant only when the contract says so (`x-libredi-assistant`, the last column of the table
+  above); a new one is closed until it does.
 - **A tool calls the operations it declares**: it gets an API client that has the operations of
   `services/mcp/src/permissions.ts` and nothing else, however its code reaches them.
   `services/mcp/src/access.test.ts` calls every tool against the api with every role and set of

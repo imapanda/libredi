@@ -301,7 +301,7 @@ describe("the audit log", () => {
     // The check of a promotion changes nothing: refused for the flow that is not there.
     const check = "/environments/test/flows/1/promotion/check";
     expect((await call("POST", check, undefined, undefined, mcp)).statusCode).toBe(404);
-    // An environment named in the body counts as one of the path.
+    // An environment named in the body counts as one of the path; this route is a service's.
     const archived = {
       environment: "production",
       archiveSha256: "a".repeat(64),
@@ -312,7 +312,7 @@ describe("the audit log", () => {
     };
     const body = await call("POST", "/messages/archived", archived, undefined, mcp);
     expect(body.statusCode).toBe(403);
-    expect(body.json().detail).toMatch(/An assistant changes nothing in production/);
+    expect(body.json().detail).toMatch(/This is a person's to do/);
     const person = await call("POST", "/environments/production/partners", partner);
     expect(person.statusCode).toBe(201);
   });

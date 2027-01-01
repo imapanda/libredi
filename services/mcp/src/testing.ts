@@ -21,6 +21,8 @@ export interface Operation {
   readonly "x-libredi-role-in-production"?: string;
   readonly "x-libredi-production-role"?: string;
   readonly "x-libredi-environments"?: readonly string[];
+  /** Whether it changes something an assistant may change. */
+  readonly "x-libredi-assistant"?: boolean;
   /** The `environment` only filters what the operation reads (the audit log). */
   readonly "x-libredi-environment-filter"?: boolean;
 }

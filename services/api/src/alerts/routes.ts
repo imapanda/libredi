@@ -124,7 +124,10 @@ export function registerAlertRoutes(
 
   api.post(
     "/environments/:environment/alert-settings/test",
-    { config: { access: "admin", assistant: true }, schema: { params: Params, response: { 202: AlertTestResult } } },
+    {
+      config: { access: "admin", assistant: true },
+      schema: { params: Params, response: { 202: AlertTestResult } },
+    },
     async (request, reply) => {
       const sent = await alerts.sendTest(request.params.environment);
       request.log.info(

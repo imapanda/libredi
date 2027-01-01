@@ -639,7 +639,7 @@ export function fakeApi() {
       // also refuses the last admin of one environment, and counts retiring tokens apart: not
       // modelled here.
       const activeAdmins = [...tokens.values()].filter(
-        (token) => token.role === "admin" && token.revokedAt == null,
+        (token) => token.role === "admin" && !token.assistant && token.revokedAt == null,
       );
       if (activeAdmins.length === 1 && activeAdmins[0]?.id === revoke[1]) {
         return json(409, {

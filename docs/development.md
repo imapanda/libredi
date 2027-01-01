@@ -114,7 +114,9 @@ active admin token cannot be revoked. A token also has environments, `test` only
 or body) answers 403, a message of another environment is not found, and a promotion needs an
 admin token with production. A token cannot give an environment it does not have, the bootstrap
 token has both, and it is revoked only once an admin token with both exists. The last admin token
-of an environment cannot be revoked. An admin sees and revokes only the tokens whose every
+of an environment cannot be revoked. A token with `"assistant": true` is made for an AI assistant: it
+does what the tools of the [remote MCP server](mcp-remote.md) do and nothing that is left to a person
+(`x-libredi-assistant` in the contract), whatever its role, and it is not counted as an admin's here. An admin sees and revokes only the tokens whose every
 environment it has, and the audit log shows a token the entries of its environments (and those
 without one). An environment a token does not list, known or not, is refused: the rule fails
 closed. To bootstrap again (the token expired, or every admin token
