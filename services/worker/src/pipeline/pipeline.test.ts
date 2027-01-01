@@ -876,3 +876,25 @@ describe("the flow's expected parties, inbound", () => {
     expect(await deliveries()).toEqual([]);
   });
 });
+
+describe("a sender that two partners could own", () => {
+  const PO = "examples/flows/orders-to-csv/fixtures/po-0100.edi";
+
+  it("is refused, and neither partner is named", async () => {
+    // Another partner with the distributor's GLN and no qualifier, which takes any.
+    store.identifiers.set("2", [{ qualifier: "", value: "9520000000011" }]);
+    const id = await receive(PO);
+    await work(undefined, undefined, true);
+    const [failure] = store.transitions.get(id) ?? [];
+    expect([failure?.to, failure?.error?.code]).toEqual(["failed", "SENDER_AMBIGUOUS"]);
+    expect(failure?.error?.message).not.toMatch(/9520000000011/);
+    expect(await deliveries()).toEqual([]);
+  });
+
+  it("is taken when one partner only could own it, with a qualifier or without", async () => {
+    store.identifiers.set(DISTRIBUTOR, [{ qualifier: "", value: "9520000000011" }]);
+    const id = await receive(PO);
+    await work(undefined, undefined, true);
+    expect(store.transitions.get(id)?.map((t) => t.to)).toEqual(["parsed", "validated", "mapped"]);
+  });
+});

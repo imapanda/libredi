@@ -7,23 +7,72 @@ stack (the clone, or the folder of `scripts/install.sh`). Who holds each key, wh
 and what to do when a token, a credential or a key leaks:
 [security operations](security-operations.md).
 
-> **Where the stack stands (v1.0.0-rc.1, 12 December 2026).** Files are received, archived and
-> recorded as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), then taken by
-> the worker through parsing, validation, mapping and delivery (#316, #319), on the database
-> schema of the release (#237, #318), with its queues, dead letters, replay and CONTRL.
+> **Where the stack stands on `main` (12 December 2026).** Files are received, archived, processed
+> by the worker and delivered by the connectors, with their CONTRL; the console, the API, the MCP
+> server and the command line work. The worker tells people of a failed, stuck or unacknowledged
+> message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
+> restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
+> `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
+> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
+> drill (#449).
 
 ## Every day
 
-`scripts/check-stack.sh` answers most of the list below at once ([below](#is-my-install-healthy)).
+Five minutes, in this order. Each step links to what to do when it is not clean.
+`scripts/check-stack.sh --backups /backups` answers most of it at once, and says what needs a
+person ([is my install healthy](#is-my-install-healthy)); from cron every 15 minutes, it mails
+only the problems.
 
-1. **The services are up**: `docker compose ps` shows every service `healthy` (below).
-2. **No message waits for a person**: in the console, *Messages*, filter on the state `failed`.
-3. **No alert is open**: the emails and webhooks of the worker ([below](#alerts)), and the
-   dashboards if you run Prometheus.
-4. **During the pilot, the comparison of the day** is clean ([below](#comparing-with-the-provider-during-the-pilot)).
-5. **The backup of the night** is there, and the one of the week was checked by
-   `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
-   ([storage](#storage)).
+1. **No alert is open.** The emails and webhooks of the worker: failed, stuck, unacknowledged
+   messages ([alerts](#alerts)). With Prometheus, its alerts too: services, queues, dead letters,
+   storage, backups, PostgreSQL ([dashboards and alerts](#dashboards-and-alerts)). No alert at all
+   for days is suspicious too: check that the worker says `alert settings loaded` at start.
+2. **The services are up**: `docker compose ps`, every service `healthy`
+   ([health](#health-of-the-services-and-their-logs)).
+3. **No message waits for a person**: in the console, *Messages*, the state `failed`
+   ([a failed message](#a-failed-message-and-replay)).
+4. **Nothing is stuck in the queues**, dead letters included:
+
+   ```bash
+   scripts/check-postgres.sh --verbose
+   ```
+
+   It says, and exits 1, when a queue does not drain or a dead-letter queue is not empty
+   ([a queue that does not drain](#a-queue-that-does-not-drain),
+   [the dead-letter queue](#the-dead-letter-queue)).
+5. **The backup of the night is there**, and copied off the machine with the kept settings; no
+   disk is filling up (`scripts/check-storage.sh --verbose`; [backups](#backups-and-restore),
+   [storage](#storage)).
+6. **During the pilot, the comparison of the day** is clean
+   ([comparing](#comparing-with-the-provider-during-the-pilot)).
+
+**Every week**: check the latest backup with `verify-backup.sh`, where the private key is
+(`LibrediBackupNotVerified` reminds you after 8 days); read what retention reports
+(`docker compose logs worker | grep retention`); look at the audit log of the
+week in the console for changes nobody announced.
+
+**Every quarter**, or before the pilot moves to production: restore the latest backup on another
+machine, as in a disaster ([disaster recovery](disaster-recovery.md#the-drill)), and time it; check
+the expiry of the certificates ([a certificate](#a-certificate-or-a-host-key)) and of the API
+tokens ([tokens](#api-tokens)); read the release notes, and [upgrade](#upgrades).
+
+## When something goes wrong
+
+| What you see | First command | Where |
+| --- | --- | --- |
+| An alert email or webhook: a message failed | The console, the message's problem panel | [A failed message](#a-failed-message-and-replay) |
+| An alert: a message is stuck | `scripts/check-postgres.sh --verbose`, then `docker compose ps worker` | [A queue that does not drain](#a-queue-that-does-not-drain) |
+| An alert: no acknowledgement from a partner | The message in the console: what was sent, and when | [Alerts](#alerts): ask the partner whether it received the file |
+| A service is not `healthy` | `docker compose logs --tail 50 <service>` | [Health](#health-of-the-services-and-their-logs), [troubleshooting](troubleshooting.md#the-compose-stack) |
+| Jobs in a dead-letter queue | `scripts/check-postgres.sh --verbose` | [The dead-letter queue](#the-dead-letter-queue) |
+| A partner says it receives nothing, or the ERP does | `docker compose logs connectors \| grep '"level":"error"'` | [The dead-letter queue](#the-dead-letter-queue), [connectors](connectors.md) |
+| A partner refuses the SFTP host key, or a certificate | `ssh-keyscan -p 2022 <host>` | [A certificate or a host key](#a-certificate-or-a-host-key) |
+| PostgreSQL does not answer | `docker compose ps postgres`, `docker compose logs --tail 50 postgres` | [PostgreSQL](#postgresql), [storage](#storage) |
+| A disk is filling up | `scripts/check-storage.sh --verbose`, `docker system df` | [Storage](#storage) |
+| No backup last night | The cron mail, `ls /backups` | [Backups](backup.md#schedule) |
+| The database or the archive is lost or damaged | Stop the services that take files | [Backups and restore](#backups-and-restore) |
+| The machine is lost | Get a new one | [Disaster recovery](disaster-recovery.md) |
+| A secret, a token or a key leaked | Rotate it at once | [API tokens](#api-tokens), [the sealing keys](#the-sealing-keys-of-the-secrets), [backup keys](backup.md#the-keys) |
 
 ## Is my install healthy?
 
@@ -130,6 +179,35 @@ rotated at 5 files of 10 MB), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.
+
+## How the containers run
+
+Every container of `compose.yaml` runs the same way, and `packages/contracts/src/compose.test.ts`
+fails in CI for one that does not:
+
+| | What | Why |
+| --- | --- | --- |
+| User | Not root: your `LIBREDI_UID` for the services that share the archive, `node`, `postgres`, `sftpgo`, 65532 for the proxy | A flaw of a service does not hold root in its container |
+| File system | Read-only, with `/tmp` (and PostgreSQL's socket folder, the proxy's state) in memory, mounted `noexec,nosuid,nodev`; data only in named volumes and the archive | The files of the image cannot be changed. The data volumes (`postgres-data`, `caddy-data`, `sftpgo-keys`, `sftpgo-data`) and the archive are writable and not `noexec`, so a flaw can leave a file there |
+| Capabilities | None (`cap_drop: [ALL]`), and `no-new-privileges` | The proxies open ports 80 and 443 through `net.ipv4.ip_unprivileged_port_start`, a setting of their own network namespace only |
+| System calls | Docker's default seccomp profile (unless the daemon sets another), AppArmor where the host has it (SELinux hosts use their own policy); no host namespace | |
+| Limits | Memory (and as much swap), CPU, processes | One service cannot take the machine |
+| Health | A health check, in `compose.yaml` or in the image | `docker compose up --wait` and `ps` say what is wrong |
+
+Docker 20.10 and later already set `ip_unprivileged_port_start=0` in the network namespace of a
+container; `compose.yaml` sets it on the proxies anyway, so that it holds on any engine.
+
+The test also refuses a bind mount of anything but a file of the repository, the configuration
+folder, the extra file of the `tls` proxy and the archive (so no system path of the host and no
+Docker socket), a host folder a service may write to other than the archive, devices, and settings
+of the kernel outside the container's network namespace. It checks what `compose.yaml` says: a
+variable of `.env` that points the configuration folder elsewhere is yours to keep out of system
+paths.
+
+Exceptions, each with its reason in the test: the one-shot `migrate` has no health check, and the
+`tls` proxy runs as root, without any capability. Its volume of certificates was written by root
+by the releases before: running it as a user means giving the volume to that user first, an upgrade
+step of its own.
 
 ## What a partner may send
 
@@ -358,10 +436,13 @@ these emails yet.
 
 ## A queue that does not drain
 
-The queues are `messages`, `connectors_deliver` and `worker_events` (#319); the
-[architecture](architecture.md) says who reads each.
+On `main`: the queues `messages`, `worker_events` and `worker_schedules` of the worker, and
+`connectors_deliver` of the connectors ([architecture](architecture.md) says who reads each).
+`scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes, and
+`LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
 
 ```bash
+scripts/check-postgres.sh --verbose
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
 ```
 
@@ -370,11 +451,12 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
 | `connectors_deliver` grows | No connector runs, or a destination does not answer (retries) | `docker compose logs connectors`: an endpoint that refuses or times out |
 | `worker_events` grows | The worker does not read results | As for `messages` |
+| `worker_schedules` grows | The worker's sweeps (alerts, retention) fail or no worker runs | `docker compose logs worker \| grep -E 'sweep\|retention'`; one job a minute per environment is normal while it waits |
 | One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt, and a poison job at once (#312, in `@libredi/queue`) |
 
 The same query lists the dead-letter queues (`messages_dlq`, `worker_events_dlq`,
-`connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is the one to look at**
-([below](#the-dead-letter-queue)).
+`worker_schedules_dlq`, `connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is
+the one to look at** ([below](#the-dead-letter-queue)).
 
 A replica can be killed at any time: an abandoned job comes back once its lease expires, and its
 step is idempotent.
@@ -546,8 +628,9 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
 
 ## Backups and restore
 
-On `main` (#270, encrypted and checked since #402). Full reference, with the cron lines:
-[backup and restore](backup.md).
+On `main` (#270, encrypted and checked since #402, the SFTP gateway since #436). Full reference,
+with the cron lines: [backup and restore](backup.md). A machine lost: [disaster
+recovery](disaster-recovery.md), which also says what to keep apart from the backups.
 
 ```bash
 scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
@@ -560,8 +643,10 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 - Every night, from cron, with the stack running. The backup is encrypted with age to the public
   keys of the recipients file (**the private key is not on the server**), and signed with the
   server's SSH key, which a restore checks. Copy the folder off the
-  machine and keep several generations. `.env` is not in it: keep a copy apart (it holds the
-  database password and the private sealing keys of the secrets).
+  machine and keep several generations. `.env` and the `secrets/` (and `alertmanager/`) of the
+  configuration folder are not in it by default: keep a copy apart, encrypted to the same keys
+  (they hold the database password and the private sealing keys of the secrets;
+  [what to keep](disaster-recovery.md#what-to-keep-off-the-machine)).
 - **Every week, check the latest backup** with `verify-backup.sh`, where the private key is: it
   restores the backup into a throwaway database and checks every archive object against it.
   `LibrediBackupNotVerified` reminds you after 8 days.
@@ -964,4 +1049,6 @@ echo $?   # 0 identical, 1 differences, 2 to 4: the comparison itself did not ru
 
 ## Not covered yet
 
-Several machines, replication of PostgreSQL, and the hosted offer.
+Several machines, replication of PostgreSQL, point-in-time recovery, and the hosted offer. A
+machine lost is recovered on another one from the backups
+([disaster recovery](disaster-recovery.md)).

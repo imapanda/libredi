@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -97,6 +98,8 @@ type Delivery struct {
 	FileName    string `json:"fileName"`
 	Ref         string `json:"archiveSha256"`
 	ContentType string `json:"contentType,omitempty"`
+	// Subject is the subject of a mail whose endpoint has none (#472): an alert's.
+	Subject string `json:"subject,omitempty"`
 }
 
 // Options lets tests replace the parts that need the outside world.
@@ -412,7 +415,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
 		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
-			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
+			obs.LogWarn(ctx, log, intakeFailure(err), err)
 			return err
 		}
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
@@ -506,7 +509,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
-		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
+		p.Deliver = func(ctx context.Context, r email.Received) error {
+			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
+		}
 		p.TooLarge = tooLarge
 		p.Rejected = func(from, id string) {
 			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
@@ -601,6 +606,9 @@ func (c corruptedIsPermanent) Read(p []byte) (int, error) {
 // name); a file that is not text is refused, without a retry.
 func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
 	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: deliveryKey(d) + "@connectors.libredi"}
+	if m.Subject == "" {
+		m.Subject = d.Subject // an alert's, which its file name can only approach (#472)
+	}
 	if e.Body != BodyInlineText {
 		if m.Subject == "" {
 			m.Subject = d.FileName
@@ -735,10 +743,29 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
 	}
 	d.MessageID = *env.MessageID
-	if dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
+	if dropfolder.CheckDeliveryName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() || !validContentType(d.ContentType) {
 		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
 	}
 	return env, d, nil
+}
+
+// validContentType accepts an absent media type, or one of at most 255 bytes that parses as
+// type/subtype with parameters (#472): it goes into a webhook's Content-Type and a mail.
+func validContentType(v string) bool {
+	if v == "" {
+		return true
+	}
+	if len(v) > 255 {
+		return false
+	}
+	for i := 0; i < len(v); i++ { // printable ASCII only: it goes into headers
+		if v[i] < 0x20 || v[i] > 0x7e {
+			return false
+		}
+	}
+	mediaType, _, err := mime.ParseMediaType(v)
+	kind, subtype, ok := strings.Cut(mediaType, "/")
+	return err == nil && ok && kind != "" && subtype != "" && !strings.Contains(subtype, "/")
 }
 
 // handle runs one transport.deliver job.
