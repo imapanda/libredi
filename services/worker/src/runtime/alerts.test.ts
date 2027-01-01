@@ -14,13 +14,19 @@ import { MemoryArchive } from "../pipeline/memory.ts";
 import type { Archive } from "../pipeline/ports.ts";
 import {
   ALERT_ATTEMPTS,
+  ALERT_RETRY_MS,
+  type AlertRecord,
   AlertSettingsError,
+  ASKED_FAILURES,
+  ASKED_MS,
   ASKED_READS,
   alertMessages,
   alertResult,
   askedForAcknowledgement,
+  claimableNow,
   createAlertSweep,
   loadAlertSettings,
+  PgAlertStore,
   parseAlertSettings,
   waitedForAcknowledgement,
 } from "./alerts.ts";
@@ -163,11 +169,13 @@ describe("the acknowledgement an interchange asks for (#572)", () => {
 
   // The archive of the worker says NOT_FOUND for an object it does not have; a failing one throws.
   const gone = "f".repeat(64);
+  const damaged = "d".repeat(64);
   const broken = "e".repeat(64);
   const store = {
     put: (bytes: Uint8Array) => archive.put(bytes),
     get: async (sha256: string) => {
       if (sha256 === gone) throw new ArchiveError("NOT_FOUND", "no such object", sha256);
+      if (sha256 === damaged) throw new ArchiveError("CORRUPTED", "hash mismatch", sha256);
       if (sha256 === broken) throw new Error("EIO: i/o error");
       return archive.get(sha256);
     },
@@ -180,13 +188,22 @@ describe("the acknowledgement an interchange asks for (#572)", () => {
     const cut = interchange("IC000103", true).subarray(0, 90);
     files.set("cut", [await archive.put(cut)]);
     files.set("gone", [gone]);
+    files.set("damaged", [damaged]);
     files.set("broken", [broken]);
+    // Two interchanges in one file: the second asks.
+    const second = new Uint8Array([
+      ...interchange("IC000104", false),
+      ...interchange("IC000105", true).subarray(10),
+    ]);
+    files.set("second", [await archive.put(second)]);
     expect(await askedForAcknowledgement(client, store, "asks")).toBe(true);
     expect(await askedForAcknowledgement(client, store, "silent")).toBe(false);
     expect(await askedForAcknowledgement(client, store, "csv")).toBe(false);
     // Cut after its UNB: what the partner received still asked.
     expect(await askedForAcknowledgement(client, store, "cut")).toBe(true);
     expect(await askedForAcknowledgement(client, store, "gone")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "damaged")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "second")).toBe(true);
     expect(await askedForAcknowledgement(client, store, "no output")).toBe(true);
     await expect(askedForAcknowledgement(client, store, "broken")).rejects.toThrow("EIO");
   });
@@ -207,14 +224,49 @@ describe("the acknowledgement an interchange asks for (#572)", () => {
     expect(queries).toBe(4);
   });
 
-  it("stops reading when the archive fails, and leaves the messages for the next sweeps", async () => {
+  it("keeps the alert of a file it cannot read, and reads the others (#575 review)", async () => {
     const asked = new Map<string, boolean>();
     const messages = ["broken", "asks", "silent"].map(delivered);
     const result = await waitedForAcknowledgement(client, store, messages, asked);
-    expect(result.messages).toEqual([]);
-    expect(result.unchecked).toBe(3);
+    expect(result.messages.map((message) => message.id)).toEqual(["broken", "asks"]);
+    expect(result.unchecked).toBe(0);
     expect(String(result.error)).toContain("EIO");
-    expect(asked.size).toBe(0);
+    // Not kept: it is read again at the next sweep.
+    expect([...asked.keys()]).toEqual(["asks", "silent"]);
+  });
+
+  it("stops reading once the archive fails again and again, or the sweep has read long enough", async () => {
+    const down = Array.from({ length: ASKED_FAILURES }, (_, i) => delivered(`down${i}`));
+    for (const message of down) files.set(message.id, [broken]);
+    const stopped = await waitedForAcknowledgement(
+      client,
+      store,
+      [...down, delivered("asks")],
+      new Map(),
+    );
+    expect(stopped.messages).toHaveLength(ASKED_FAILURES);
+    expect(stopped.unchecked).toBe(1);
+    // A slow archive: the reading stops once ASKED_MS have passed in the sweep.
+    let now = 0;
+    const slow = await waitedForAcknowledgement(
+      client,
+      store,
+      ["asks", "silent"].map(delivered),
+      new Map(),
+      () => (now += ASKED_MS / 2 + 1),
+    );
+    expect(slow).toEqual({ messages: [delivered("asks")], unchecked: 1 });
+  });
+
+  it("lets a failure of the database through: the job is tried again", async () => {
+    const failing = {
+      query: async () => {
+        throw new Error("current transaction is aborted");
+      },
+    } as unknown as Parameters<typeof askedForAcknowledgement>[0];
+    await expect(
+      waitedForAcknowledgement(failing, store, [delivered("asks")], new Map()),
+    ).rejects.toThrow("current transaction is aborted");
   });
 
   it("reads a bounded number of files per sweep, and leaves the others for the next", async () => {
@@ -632,6 +684,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       [id],
     );
     expect(rows.map((row) => row.status)).toEqual(["sent", "sent"]);
+  });
+
+  it("leaves out of the batch exactly what the store would not claim (#605 review)", async () => {
+    const now = new Date("2030-10-20T10:00:00Z");
+    const ago = (ms: number) => new Date(now.getTime() - ms);
+    const states: [string, AlertRecord | undefined][] = [
+      ["never tried", undefined],
+      ["sent", { status: "sent", attempts: 1, at: ago(3_600_000) }],
+      ["due", { status: "failed", attempts: 1, at: ago(ALERT_RETRY_MS + 1_000) }],
+      ["due at the second", { status: "failed", attempts: 2, at: ago(ALERT_RETRY_MS) }],
+      ["not yet due", { status: "failed", attempts: 1, at: ago(ALERT_RETRY_MS - 1_000) }],
+      ["given up", { status: "failed", attempts: ALERT_ATTEMPTS, at: ago(3_600_000) }],
+    ];
+    const client = await worker.connect();
+    try {
+      for (const [name, record] of states) {
+        const key = `${"c".repeat(64)}:${name}`;
+        await client.query("BEGIN");
+        if (record !== undefined) {
+          await client.query(
+            "INSERT INTO worker.alert_sends (key, status, attempts, at) VALUES ($1, $2, $3, $4)",
+            [key, record.status, record.attempts, record.at],
+          );
+        }
+        const claimed = await new PgAlertStore(client).claim(key, now, ALERT_RETRY_MS);
+        await client.query("ROLLBACK");
+        expect([name, claimableNow(record, now)]).toEqual([name, claimed]);
+      }
+    } finally {
+      client.release();
+    }
   });
 
   it("gives every alert the delivery id that the connectors' result names", () => {

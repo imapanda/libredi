@@ -321,8 +321,9 @@ export async function askedForAcknowledgement(
     try {
       bytes = await archive.get(row.sha256);
     } catch (error) {
-      if (error instanceof ArchiveError && error.code === "NOT_FOUND") return true;
-      throw error;
+      // An object that is not there, damaged or misnamed stays so: the alert is kept.
+      if (error instanceof ArchiveError && PERMANENT.has(error.code)) return true;
+      throw new ArchiveUnreadable(error);
     }
     if (!looksLikeEdifact(bytes)) continue;
     try {
@@ -336,10 +337,28 @@ export async function askedForAcknowledgement(
   return false;
 }
 
-/** The answers of askedForAcknowledgement a sweep keeps: a built interchange never changes. */
+/** The failures of the archive that say the same at every read. */
+const PERMANENT: ReadonlySet<string> = new Set(["NOT_FOUND", "CORRUPTED", "INVALID_ADDRESS"]);
+
+/** The archive could not be read this time (a disk, a mount, a network): the answer is not known. */
+export class ArchiveUnreadable extends Error {
+  override readonly name = "ArchiveUnreadable";
+  constructor(cause: unknown) {
+    super(`the archive could not be read: ${String(cause)}`, { cause });
+  }
+}
+
+/**
+ * The answers of askedForAcknowledgement a sweep keeps: a built interchange never changes. A `true`
+ * kept in doubt (a file gone or damaged) stays for the replica's lifetime too.
+ */
 export const ASKED_KEPT = 200_000;
 /** The files a sweep reads at most to find out; the other messages wait for the next sweeps. */
 export const ASKED_READS = 2_000;
+/** How long a sweep reads at most, in its transaction: a slow archive leaves the rest for later. */
+export const ASKED_MS = 5_000;
+/** Failures of the archive in a row after which a sweep stops reading: the archive is down. */
+export const ASKED_FAILURES = 5;
 
 export interface WaitedFor {
   /** The messages that still alert. */
@@ -353,18 +372,23 @@ export interface WaitedFor {
 /**
  * The messages that still alert once the delivered ones whose interchange asked for no CONTRL are
  * left out. The answers are kept in `asked` (oldest out first past ASKED_KEPT). A message not
- * checked yet, past ASKED_READS reads in this sweep or once the archive failed, is left for the
- * next sweeps rather than alerted on a guess.
+ * checked yet, past ASKED_READS reads or ASKED_MS in this sweep, is left for the next sweeps. A
+ * file the archive cannot give this time keeps its message's alert, unknown, and the reading goes
+ * on: one bad file never hides the others. After ASKED_FAILURES in a row the archive is taken as
+ * down, and the rest waits. A failure of the database is thrown: the job is tried again.
  */
 export async function waitedForAcknowledgement(
   client: SqlClient,
   archive: Archive,
   messages: readonly MessageSnapshot[],
   asked: Map<string, boolean>,
+  clock: () => number = Date.now,
 ): Promise<WaitedFor> {
   const kept: MessageSnapshot[] = [];
+  const started = clock();
   let reads = 0;
   let unchecked = 0;
+  let failures = 0;
   let failure: { error: unknown } | undefined;
   for (const message of messages) {
     if (message.state !== "delivered") {
@@ -373,24 +397,51 @@ export async function waitedForAcknowledgement(
     }
     let answer = asked.get(message.id);
     if (answer === undefined) {
-      if (failure !== undefined || reads >= ASKED_READS) {
+      if (failures >= ASKED_FAILURES || reads >= ASKED_READS || clock() - started >= ASKED_MS) {
         unchecked++;
         continue;
       }
       reads++;
       try {
         answer = await askedForAcknowledgement(client, archive, message.id);
+        failures = 0;
       } catch (error) {
-        failure = { error };
-        unchecked++;
+        if (!(error instanceof ArchiveUnreadable)) throw error;
+        failures++;
+        failure = { error: error.cause };
+        kept.push(message);
         continue;
       }
-      if (asked.size >= ASKED_KEPT) asked.delete(asked.keys().next().value as string);
+      if (asked.size >= ASKED_KEPT) {
+        const oldest = asked.keys().next();
+        if (!oldest.done) asked.delete(oldest.value);
+      }
       asked.set(message.id, answer);
     }
     if (answer) kept.push(message);
   }
   return { messages: kept, unchecked, ...(failure === undefined ? {} : { error: failure.error }) };
+}
+
+/** What the store keeps of an alert sent to a channel (worker.alert_sends). */
+export interface AlertRecord {
+  readonly status: "sending" | "sent" | "failed";
+  readonly attempts: number;
+  readonly at: Date;
+}
+
+/**
+ * Whether the store claims an alert now, as PgAlertStore.claim decides: never tried, or failed with
+ * attempts left and past the retry delay. The sweep leaves out the incidents none of whose alerts
+ * can be claimed before it cuts its batch (#605); a test holds the two to the same answers.
+ */
+export function claimableNow(record: AlertRecord | undefined, now: Date): boolean {
+  return (
+    record === undefined ||
+    (record.status === "failed" &&
+      record.attempts < ALERT_ATTEMPTS &&
+      now.getTime() - record.at.getTime() >= ALERT_RETRY_MS)
+  );
 }
 
 export interface AlertSweepOptions {
@@ -472,7 +523,7 @@ export function createAlertSweep(options: AlertSweepOptions) {
     if (error !== undefined) {
       options.log({
         level: "warn",
-        msg: "cannot read the archive to know which delivered messages wait for a CONTRL: their alerts wait",
+        msg: "cannot read the archive to know whether delivered messages wait for a CONTRL: their alerts are kept, and after failures in a row the others wait for the next sweep",
         environment,
         unchecked,
         ...errorFields(error),
@@ -492,22 +543,14 @@ export function createAlertSweep(options: AlertSweepOptions) {
     // failed, has attempts left and is due for a retry (PgAlertStore.claim); nothing else.
     const { rows: records } = await client.query<{
       key: string;
-      status: string;
+      status: AlertRecord["status"];
       attempts: number;
       at: Date;
     }>("SELECT key, status, attempts, at FROM worker.alert_sends WHERE key = ANY($1)", [
       found.flatMap(keys),
     ]);
     const recorded = new Map(records.map((row) => [row.key, row]));
-    const claimable = (key: string) => {
-      const row = recorded.get(key);
-      return (
-        row === undefined ||
-        (row.status === "failed" &&
-          row.attempts < ALERT_ATTEMPTS &&
-          now.getTime() - new Date(row.at).getTime() >= ALERT_RETRY_MS)
-      );
-    };
+    const claimable = (key: string) => claimableNow(recorded.get(key), now);
     const pending = found.filter((incident) => keys(incident).some(claimable));
     const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
       store: new PgAlertStore(client),
