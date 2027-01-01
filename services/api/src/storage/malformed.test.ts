@@ -51,12 +51,40 @@ const MAPPING = {
   name: "Order to ERP",
   version: 1,
   flow: {
-    direction: "inbound",
-    message: { syntax: "edifact", type: "ORDERS", version: "D.96A" },
+    direction: "outbound",
+    message: { syntax: "csv", type: "orders", version: "1" },
     canonical: { documentType: "order", schemaVersion: 1 },
   },
   fields: { number: { expression: "documentNumber", confidence: "high" } },
-  fixtures: [{ name: "one", input: { documentNumber: "PO-1" }, expected: { number: "PO-1" } }],
+  // A valid canonical order (contracts/canonical/v1), fictitious: the promotion passes its gate.
+  fixtures: [
+    {
+      name: "one",
+      input: {
+        documentType: "order",
+        schemaVersion: 1,
+        documentNumber: "PO-1",
+        issueDate: "2030-10-15",
+        parties: { buyer: { gln: "9520000000011" }, supplier: { gln: "9520000000035" } },
+        lines: [
+          {
+            lineNumber: 1,
+            product: { gtin: "9520000010010" },
+            quantity: { value: "2", unit: "PCE" },
+          },
+        ],
+      },
+      expected: { number: "PO-1" },
+    },
+  ],
+};
+
+/** Operations that the test cannot have succeed, and how each answers a request that is right. */
+const CANNOT_SUCCEED: Readonly<Record<string, number>> = {
+  // No connectors run here.
+  testEndpoint: 503,
+  // No worker ran: the message has no document, and its own file is not one of them.
+  getMessageFile: 404,
 };
 
 const deep = (levels: number) => `${"[".repeat(levels)}${"]".repeat(levels)}`;
@@ -169,8 +197,11 @@ function spoiled(value: unknown, path: readonly (string | number)[], text?: stri
 
 describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", () => {
   let api: TestApi;
-  let samples: Record<string, () => Sample>;
+  let samples: Record<string, () => Sample | Promise<Sample>>;
   let made = 0;
+  let sent = 0;
+  /** Administrators, each used in turn: no limit per token hides what follows it. */
+  const callers: string[] = [];
   const unique = (name: string) => `${name} ${made++}`;
 
   beforeAll(async () => {
@@ -181,6 +212,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       return answer.body.id ?? answer.body.token?.id;
     };
     const t = "/environments/test";
+    for (let i = 0; i < 50; i++) {
+      const caller = await api.call("POST", "/tokens", {
+        name: `caller ${i}`,
+        role: "admin",
+        environments: ["test", "production"],
+      });
+      callers.push(caller.body.secret);
+    }
     const partner = await create(`${t}/partners`, { name: "Sample Retail" });
     const endpoint = await create(`${t}/endpoints`, {
       name: "drop",
@@ -190,6 +229,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
     });
     const mapping = await create("/mappings", { name: "orders" });
     await api.call("POST", `/mappings/${mapping}/versions`, { document: MAPPING });
+    // Production has what the promotion of the flow finds there by name.
+    await create("/environments/production/endpoints", { name: "drop", kind: "sftp-remote" });
     const flow = await create(`${t}/flows`, {
       partnerId: partner,
       name: "Orders",
@@ -199,16 +240,40 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       sourceEndpointId: endpoint,
       mappings: [{ mappingId: mapping, version: 1 }],
     });
-    const token = await create("/tokens", { name: "victim", role: "viewer" });
+    // What the updates change is apart from what the promotion and the replays need.
+    const changed = {
+      partner: await create(`${t}/partners`, { name: "Changed" }),
+      endpoint: await create(`${t}/endpoints`, { name: "changed", kind: "sftp-remote" }),
+      flow: await create(`${t}/flows`, {
+        partnerId: partner,
+        name: "Changed",
+        direction: "outbound",
+        messageType: "INVOIC",
+        messageVersion: "D96A",
+        mappings: [],
+      }),
+    };
+    /** A token of its own for each request that ends one. */
+    const aToken = () => create("/tokens", { name: "victim", role: "viewer" });
     const content = bytes("UNA:+.? 'UNB+UNOC:3+A+B+261211:2300+1'");
     const message = (
       await api.call("POST", `/messages?environment=test&partnerId=${partner}`, content)
     ).body.id as string;
-    const specification = await create(`${t}/specifications`, {
-      name: "guide",
-      kind: "specification",
-      content: "ORDERS D.96A",
-    });
+    // It failed in the worker: it can be replayed, and it is an incident to acknowledge.
+    await api.owner.query(
+      "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, $2)",
+      [message, { code: "INVALID", message: "The file is not valid." }],
+    );
+    const [failed] = (await api.call("GET", `${t}/alerts`)).body.items;
+    const aSpecification = () =>
+      create(`${t}/specifications`, {
+        name: unique("guide"),
+        kind: "specification",
+        content: "ORDERS D.96A",
+      });
+    const specification = await aSpecification();
+    const aSecret = () =>
+      api.call("PUT", `${t}/endpoints/${endpoint}/secrets/password`, { value: "Fict1tious" });
 
     const environment = "test";
     const alerts = {
@@ -230,9 +295,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       createToken: () => ({
         body: { name: "erp", role: "viewer", expiresInDays: 30, environments: ["test"] },
       }),
-      revokeToken: () => ({ parameters: { id: token } }),
-      rotateToken: () => ({
-        parameters: { id: token },
+      revokeToken: async () => ({ parameters: { id: await aToken() } }),
+      rotateToken: async () => ({
+        parameters: { id: await aToken() },
         body: { graceHours: 1, expiresInDays: 30 },
       }),
       listEnvironments: () => ({}),
@@ -245,9 +310,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         },
       }),
       updatePartner: () => ({
-        parameters: { environment, id: partner },
+        parameters: { environment, id: changed.partner },
         body: {
-          name: "Sample Retail",
+          name: "Changed",
           active: true,
           identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000011" }],
         },
@@ -264,9 +329,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         },
       }),
       updateEndpoint: () => ({
-        parameters: { environment, id: endpoint },
+        parameters: { environment, id: changed.endpoint },
         body: {
-          name: "drop",
+          name: "changed",
           settings: { host: "sftp.example.com", folders: [{ in: "/in" }] },
           enabled: true,
         },
@@ -276,9 +341,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         parameters: { environment, id: endpoint, field: "password" },
         body: { value: "Fict1tious-p4ssword" },
       }),
-      deleteEndpointSecret: () => ({
-        parameters: { environment, id: endpoint, field: "password" },
-      }),
+      deleteEndpointSecret: async () => {
+        await aSecret();
+        return { parameters: { environment, id: endpoint, field: "password" } };
+      },
       testEndpoint: () => ({ parameters: { environment, id: endpoint, write: "false" } }),
       getSampleLibrary: () => ({ parameters: { environment } }),
       validateSample: () => ({
@@ -297,7 +363,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         },
       }),
       getSpecification: () => ({ parameters: { environment, id: specification } }),
-      deleteSpecification: () => ({ parameters: { environment, id: specification } }),
+      deleteSpecification: async () => ({
+        parameters: { environment, id: await aSpecification() },
+      }),
       runMappingVersion: () => ({
         parameters: {
           environment,
@@ -327,15 +395,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           destinationEndpointId: endpoint,
           validation: "strict",
           acknowledgement: "none",
-          settings: { format: { format: "csv" }, parties: { test: [] } },
+          settings: {
+            format: { format: "csv" },
+            parties: { test: [{ function: "BY", identifiers: ["9520000000011"] }] },
+          },
           enabled: true,
           mappings: [{ mappingId: mapping, version: 1 }],
         },
       }),
       updateFlow: () => ({
-        parameters: { environment, id: flow },
+        parameters: { environment, id: changed.flow },
         body: {
-          name: "Orders",
+          name: "Changed",
           sourceEndpointId: endpoint,
           destinationEndpointId: null,
           validation: "lenient",
@@ -404,7 +475,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       listAuditEntries: () => ({
         parameters: {
           action: "partner.create",
-          tokenId: token,
+          tokenId: "0123456789abcdef",
           environment,
           via: "api",
           limit: "10",
@@ -413,10 +484,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       }),
       getAlertSettings: () => ({ parameters: { environment } }),
       saveAlertSettings: () => ({ parameters: { environment }, body: alerts }),
-      sendTestAlert: () => ({ parameters: { environment } }),
+      sendTestAlert: async () => {
+        await api.call("PUT", `${t}/alert-settings`, alerts);
+        await api.owner.query("DELETE FROM api.alert_tests");
+        return { parameters: { environment } };
+      },
       listAlertIncidents: () => ({ parameters: { environment, limit: "10" } }),
       acknowledgeAlertIncident: () => ({
-        parameters: { environment, incident: "a".repeat(64) },
+        parameters: { environment, incident: failed.incident },
         body: { note: "seen" },
       }),
       getUsage: () => ({ parameters: { from: "2026-12-01", to: "2026-12-31" } }),
@@ -444,15 +519,20 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         )
         .map(({ name }) => [name, parameters[name] as string]),
     );
-    return api.call(method, query.length === 0 ? url : `${url}?${query.join("&")}`, body, headers);
+    return api.call(method, query.length === 0 ? url : `${url}?${query.join("&")}`, body, {
+      authorization: `Bearer ${callers[sent++ % callers.length]}`,
+      ...headers,
+    });
   };
 
   /** What is wrong with an answer to a request a client sent, or undefined. */
-  const fault = (answer: Answer): string | undefined => {
+  const fault = (id: string, answer: Answer): string | undefined => {
     if (answer.status < 400) return undefined;
     const said = `${answer.status} ${JSON.stringify(answer.body).slice(0, 300)}`;
-    // 503: something the test does not run (the connectors) or that is busy, and the answer says it.
-    if (answer.status >= 500 && answer.status !== 503) return said;
+    // Nothing is busy or down here, but what the test does not run: no other 5xx, and no limit that
+    // would answer before the request is looked at.
+    if (answer.status >= 500 && answer.status !== CANNOT_SUCCEED[id]) return said;
+    if (answer.status === 429) return said;
     if (/^The server could not process/.test(answer.body.detail ?? "")) return said;
     if (answer.headers.get("content-type") !== "application/problem+json; charset=utf-8") {
       return `${said}: not a problem document`;
@@ -463,12 +543,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       : `${said}: not a problem of the contract`;
   };
 
-  it("has a request for every operation of the contract", () => {
+  it("has a request for every operation of the contract", async () => {
     expect(Object.keys(samples).sort()).toEqual(
       OPERATIONS.map(({ operation }) => operation.operationId).sort(),
     );
     for (const { operation } of OPERATIONS) {
-      const sample = samples[operation.operationId]?.();
+      const sample = await samples[operation.operationId]?.();
       expect(Object.keys(sample?.parameters ?? {}).sort(), operation.operationId).toEqual(
         (operation.parameters ?? []).map((parameter) => parameter.name).sort(),
       );
@@ -482,42 +562,44 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
   it.each(OPERATIONS.map((operation) => [operation.operation.operationId, operation] as const))(
     "%s answers it with a problem, never a 500",
     async (id, operation) => {
-      const sample = samples[id] as () => Sample;
+      const sample = samples[id] as () => Sample | Promise<Sample>;
       const faults: string[] = [];
       const tried = async (what: string, request: () => Promise<Answer>) => {
         api.logged.length = 0;
-        const wrong = fault(await request());
+        const wrong = fault(id, await request());
         if (wrong !== undefined) faults.push(`${what}: ${wrong}`);
         else if (api.logged.length > 0) faults.push(`${what}: logged ${api.logged[0]}`);
       };
-      const whole = sample();
-      // Taken as it is, or refused for what the test does not have: the places that follow are then
-      // spoiled one at a time.
-      await tried("as it is", () =>
-        send(operation, whole.parameters ?? {}, whole.body ?? whole.file),
-      );
+      const whole = await sample();
+      // Taken as it is: what follows spoils one place at a time of a request that reaches its end.
+      const right = await send(operation, whole.parameters ?? {}, whole.body ?? whole.file);
+      const expected = CANNOT_SUCCEED[id];
+      expect(
+        expected === undefined ? right.status < 300 : right.status === expected,
+        `as it is: ${right.status} ${JSON.stringify(right.body).slice(0, 500)}`,
+      ).toBe(true);
 
       for (const { name, in: where } of operation.operation.parameters ?? []) {
         for (const bad of where === "header" ? BAD_HEADERS : BAD_TEXT) {
-          const { parameters, body, file } = sample();
+          const { parameters, body, file } = await sample();
           await tried(`${where} ${name}=${bad.slice(0, 60)}`, () =>
             send(operation, { ...parameters, [name]: bad }, body ?? file),
           );
         }
         if (where === "path") continue;
-        const { parameters, body, file } = sample();
+        const { parameters, body, file } = await sample();
         const { [name]: _left, ...others } = parameters ?? {};
         await tried(`without ${name}`, () => send(operation, others, body ?? file));
       }
       if (whole.body !== undefined) {
         for (const path of places(whole.body)) {
           for (const bad of BAD_JSON) {
-            const { parameters, body } = sample();
+            const { parameters, body } = await sample();
             await tried(`body /${path.join("/")} = ${bad.slice(0, 60)}`, () =>
               send(operation, parameters ?? {}, spoiled(body, path, bad)),
             );
           }
-          const { parameters, body } = sample();
+          const { parameters, body } = await sample();
           await tried(`body without /${path.join("/")}`, () =>
             send(operation, parameters ?? {}, spoiled(body, path)),
           );
@@ -529,8 +611,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           '{"__proto__":{"a":1}}',
           "{}".repeat(9),
         ]) {
-          await tried(`body ${JSON.stringify(text)}`, () =>
-            send(operation, sample().parameters ?? {}, text),
+          await tried(`body ${JSON.stringify(text)}`, async () =>
+            send(operation, (await sample()).parameters ?? {}, text),
           );
         }
       }

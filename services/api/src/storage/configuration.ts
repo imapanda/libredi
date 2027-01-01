@@ -11,6 +11,7 @@ import type {
   PartnerIdentifier,
 } from "../configuration/model.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
+import { inTransaction } from "./transaction.ts";
 
 /*
  * The configuration of #288 (partners, endpoints, mappings and their versions, flows) on the tables
@@ -73,12 +74,21 @@ export class PartnersBusy extends Error {
   }
 }
 
-/** A change that others made at the same moment kept in the way of, each time it was tried. */
+/**
+ * A change refused by the database each time it was tried: by others made at the same moment, or by
+ * a constraint that the service does not check first, which the log tells by its name.
+ */
 export class ConcurrentChange extends Error {
   override readonly name = "ConcurrentChange";
-  readonly statusCode = 409;
-  constructor() {
-    super("The configuration is being changed by others at the same moment: try again.");
+  readonly statusCode = 503;
+  readonly expose = true;
+  readonly retryAfterSeconds = 1;
+  /** What PostgreSQL said: its code, and the constraint. */
+  readonly code: string;
+  constructor(cause: unknown) {
+    super("The configuration is being changed by others at the same moment: try again.", { cause });
+    const { code, constraint } = cause as { code?: unknown; constraint?: unknown };
+    this.code = [code, constraint].filter((part) => typeof part === "string").join(" ");
   }
 }
 
@@ -129,34 +139,21 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   /**
    * Two changes at the same moment may each find that nothing stands in the way, such as two
-   * mappings of one name or two versions of one number: the database takes the first and refuses
-   * the second. The second is then done again, and finds what the first one wrote: it answers as
-   * it would have a moment later.
+   * mappings of one name: the database takes the first and refuses the second. The second is then
+   * done again, and finds what the first one wrote: it answers as it would have a moment later.
+   * `work` may so run several times: it reads and writes through this repository only.
    */
   async transaction<T>(work: () => Promise<T>): Promise<T> {
     if (this.#current.getStore() !== undefined) return work();
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.#once(work);
+        return await inTransaction(this.#pool, (client) => this.#current.run(client, work));
       } catch (error) {
         if (!CONCURRENT.has(String((error as { code?: unknown }).code))) throw error;
-        if (attempt === TRANSACTION_ATTEMPTS) throw new ConcurrentChange();
+        if (attempt === TRANSACTION_ATTEMPTS) throw new ConcurrentChange(error);
       }
-    }
-  }
-
-  async #once<T>(work: () => Promise<T>): Promise<T> {
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await this.#current.run(client, work);
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
+      // A little apart, so that those refused together do not meet again.
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
     }
   }
 
@@ -367,6 +364,15 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     return (await this.#mappings("WHERE m.id = $1::bigint", [id]))[0];
   }
 
+  /**
+   * Inside a transaction: takes the mapping until it ends, so that the versions added at the same
+   * moment are numbered one after the other.
+   */
+  async lockMapping(id: string): Promise<void> {
+    if (!isRowId(id)) return;
+    await this.#db().query("SELECT FROM api.mappings WHERE id = $1::bigint FOR UPDATE", [id]);
+  }
+
   async saveMapping(mapping: Mapping) {
     await this.#db().query(
       `INSERT INTO api.mappings (id, name, created_at) OVERRIDING SYSTEM VALUE VALUES ($1::bigint, $2, $3)
@@ -413,8 +419,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async addVersion(version: MappingVersion) {
-    // An insertion alone: of two versions numbered the same at the same moment, the second is
-    // refused and numbered again (transaction), never written over the first. The document as
+    // An insertion alone: a version never takes the place of another one. The document as
     // written goes in as text, cast to json, which keeps it (migration 0033): a parameter takes
     // the type of its first use, and a jsonb one would come in jsonb's order.
     await this.#db().query(

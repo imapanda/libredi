@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConfigurationService } from "../configuration/service.ts";
 import { PgConfigurationRepository } from "./configuration.ts";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
+import { inTransaction } from "./transaction.ts";
 import { PgUsageReader } from "./usage.ts";
 
 /*
@@ -258,13 +259,71 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
         expect(answers.map((answer) => answer.status).sort(), path).toEqual([
           201, 409, 409, 409, 409, 409,
         ]);
+        for (const { status, body: problem } of answers) {
+          if (status === 409) expect(problem.detail).toMatch(/already (named|handles)/);
+        }
       }
     }
-    // Versions are numbered one after the other, none is lost.
+    // Versions are numbered one after the other, however many at once: none is lost, none refused.
     const mapping = await created("/mappings", { name: "race of versions" });
-    const versions = await twice("POST", `/mappings/${mapping}/versions`, { document: MAPPING }, 4);
-    expect(versions.map((answer) => answer.body.version).sort()).toEqual([1, 2, 3, 4]);
+    const versions = await twice(
+      "POST",
+      `/mappings/${mapping}/versions`,
+      { document: MAPPING },
+      20,
+    );
+    expect(versions.map((answer) => answer.body.version).sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 20 }, (_, index) => index + 1),
+    );
     expect(api.logged).toEqual([]);
+  });
+
+  it("says to try again when production's partners are taken for too long (#655)", async () => {
+    const holder = await api.owner.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query(
+        "SELECT pg_advisory_xact_lock(hashtext('api.partners'), id) FROM api.environments WHERE key = 'production'",
+      );
+      // As many as the connections of the api: none is kept once its wait is over.
+      const answers = await Promise.all(
+        Array.from({ length: 4 }, (_, index) =>
+          call("POST", "/environments/production/partners", { name: `waits ${index}` }),
+        ),
+      );
+      for (const answer of answers) {
+        refused(answer, "a partner that waits", 503);
+        expect(answer.headers.get("retry-after")).toBe("5");
+        expect(answer.body.detail).toMatch(/partners of production are being changed/);
+      }
+      await holder.query("ROLLBACK");
+    } finally {
+      holder.release();
+    }
+    await created("/environments/production/partners", { name: "waits no more" });
+  }, 20_000);
+
+  it("keeps the error of a lost connection, and drops the connection", async () => {
+    const pool = new pg.Pool({ connectionString: api.database.url, max: 1 });
+    pool.on("error", () => {});
+    pool.on("connect", (client) => void client.on("error", () => {}));
+    try {
+      const failed = await inTransaction(pool, async (client) => {
+        const [row] = (await client.query("SELECT pg_backend_pid() AS pid")).rows;
+        await Promise.all([
+          client.query("SELECT pg_sleep(5)"),
+          api.owner.query("SELECT pg_terminate_backend($1)", [row.pid]),
+        ]);
+      }).catch((error: unknown) => error);
+      // What ended the work (admin_shutdown), not the ROLLBACK that could not run after it.
+      expect(failed).toMatchObject({ code: "57P01" });
+      // The only connection of the pool is a new one.
+      expect(
+        await inTransaction(pool, async (client) => (await client.query("SELECT 1 AS n")).rows),
+      ).toEqual([{ n: 1 }]);
+    } finally {
+      await pool.end();
+    }
   });
 
   it("takes a time with its offset, and finds the same messages as in UTC (#582)", async () => {
@@ -401,11 +460,21 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       usage.report("2026-12-01", "2026-12-31", ["production", "test"]),
     ]);
     expect(queries).toBe(1);
+    // Past a few at once, the connections are the intake's.
+    const first = usage.report("2026-11-01", "2026-11-30", ["test"]);
+    const second = usage.report("2026-10-01", "2026-10-31", ["test"]);
+    await expect(usage.report("2026-09-01", "2026-09-30", ["test"])).rejects.toMatchObject({
+      statusCode: 503,
+      expose: true,
+      retryAfterSeconds: 5,
+    });
+    await Promise.all([first, second]);
+    expect(queries).toBe(3);
     // Another period, other environments, or the same once answered: read.
     await usage.report("2026-12-01", "2026-12-30", ["test", "production"]);
     await usage.report("2026-12-01", "2026-12-31", ["test"]);
     await usage.report("2026-12-01", "2026-12-31", ["test", "production"]);
-    expect(queries).toBe(4);
+    expect(queries).toBe(6);
   });
 
   it("answers a period of usage at the ends of the calendar, and refuses a day it has not (#582)", async () => {

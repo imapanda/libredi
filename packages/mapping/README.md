@@ -6,8 +6,8 @@ drafted by an AI assistant and run in a hosted service for many customers, so th
 sandbox ([ADR 6](../../docs/adr/0006-declarative-mappings-with-jsonata.md)): no function that runs
 text as code or reads the clock, and limits on time, recursion depth, sequence length and memory.
 
-It has two layers, and the digest of a document, so that the browser preview runs exactly what the translator runs
-([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)):
+It has two layers, and the digest of a document, so that the browser preview runs exactly what the
+translator runs ([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)):
 
 | Import | Runs in | What it does |
 | --- | --- | --- |

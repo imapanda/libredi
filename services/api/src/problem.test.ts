@@ -90,13 +90,16 @@ describe("a request that met retention removing a file it records (packages/db 0
 });
 
 describe("a request whose query the database stopped at the statement timeout", () => {
-  it("is answered 503, saying to ask for less or later, and is no failure of the api", async () => {
+  it("is answered 503, saying to ask for less or later, and told to the operator", async () => {
     const { get, parsed } = await setup("info");
     const answer = await get("/test/too-long");
     expect(answer.statusCode).toBe(503);
     expect(answer.headers["retry-after"]).toBe("30");
     expect(answer.json().detail).toMatch(/took too long.*shorter period/s);
-    expect(parsed().filter((line) => (line["level"] as number) > 40)).toEqual([]);
+    // An operator has to see it: the query needs an index, or the machine is too small.
+    expect(parsed().filter((line) => (line["level"] as number) > 40)).toMatchObject([
+      { errorCode: "57014", msg: "request stopped: the database took too long" },
+    ]);
   });
 });
 
@@ -122,5 +125,27 @@ describe("a path that no route can read", () => {
     });
     // What the caller sent is not quoted back.
     expect(answer.body).not.toContain(url.slice(-10));
+  });
+});
+
+describe("an answer to a request with much wrong in it", () => {
+  it("says what, within bounds, and not all the caller sent", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const { secret } = await tokens.create({ name: "admin", role: "admin" });
+    const app = buildApp({ tokens });
+    const send = (payload: object) =>
+      app.inject({
+        method: "POST",
+        url: "/environments/test/partners",
+        headers: { authorization: `Bearer ${secret}` },
+        payload,
+      });
+    const unknown = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`junk${i}`, 0]));
+    const many = await send({ name: "x", ...unknown });
+    expect(many.statusCode).toBe(400);
+    expect(many.json().errors[0].message).toMatch(/junk0/);
+    expect(many.body.length).toBeLessThan(1_000);
+    const wrong = await send({ name: "x", identifiers: Array.from({ length: 50 }, () => 0) });
+    expect(wrong.json().errors).toHaveLength(20);
   });
 });

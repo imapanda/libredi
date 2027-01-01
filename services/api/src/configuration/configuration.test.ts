@@ -878,6 +878,18 @@ describe("configuration over HTTP", () => {
       expect(refused.statusCode, defect).toBe(400);
       expect(refused.json().detail, defect).toMatch(reason);
     }
+    // A hundred copies of a large list, in a body of 100 KB: refused before anything walks them.
+    const large = `anchor: &a [${"0,".repeat(50_000)}0]\nlots: [${Array.from({ length: 99 }, () => "*a").join(", ")}]\n`;
+    const began = performance.now();
+    const refusedLarge = await send(`${valid}${large}`);
+    expect(refusedLarge.statusCode).toBe(400);
+    expect(refusedLarge.json().detail).toMatch(/aliases make it too large/);
+    expect(performance.now() - began).toBeLessThan(5_000);
+    // Nested deeper than a request may: said as such, by the reader or by the check of every body.
+    for (const levels of [200, 5_000]) {
+      const deep = await send(`${valid}deep: ${"[".repeat(levels)}${"]".repeat(levels)}\n`);
+      expect(deep.statusCode, `${levels} levels`).toBe(400);
+    }
     // As many aliases as allowed are read (here refused for the key the contract does not know).
     const allowed = await send(
       `${valid}anchor: &a [x]\nlots: [${Array.from({ length: 99 }, () => "*a").join(", ")}]\n`,

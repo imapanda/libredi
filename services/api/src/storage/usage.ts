@@ -42,6 +42,20 @@ export const USAGE_SQL = `SELECT to_char(u.day, 'YYYY-MM-DD') AS day, e.key AS e
   ) u JOIN api.environments e ON e.id = u.environment_id
   ORDER BY u.day, e.key, u.direction`;
 
+/** Reports one replica reads at once, each on a connection of the pool. */
+const REPORTS_AT_ONCE = 2;
+
+/** As many reports are being read as a replica reads at once. */
+export class UsageBusy extends Error {
+  override readonly name = "UsageBusy";
+  readonly statusCode = 503;
+  readonly expose = true;
+  readonly retryAfterSeconds = 5;
+  constructor() {
+    super("Other reports of usage are being read: try again in a few seconds.");
+  }
+}
+
 export class PgUsageReader implements UsageReader {
   readonly #pool: pg.Pool;
   /** The reports being read, by what they ask. */
@@ -51,13 +65,18 @@ export class PgUsageReader implements UsageReader {
     this.#pool = pool;
   }
 
-  /** The same report asked again while it is read (a page reloaded) waits for the same query. */
-  report(from: string, to: string, environments: readonly string[]): Promise<UsageRow[]> {
+  /**
+   * The same report asked again while it is read (a page reloaded) waits for the same query, and a
+   * replica reads a few at once: a long period takes seconds on a connection that the intake needs.
+   */
+  async report(from: string, to: string, environments: readonly string[]): Promise<UsageRow[]> {
     const key = JSON.stringify([from, to, [...environments].sort()]);
-    const reading =
-      this.#reading.get(key) ??
-      this.#read(from, to, environments).finally(() => this.#reading.delete(key));
-    this.#reading.set(key, reading);
+    let reading = this.#reading.get(key);
+    if (reading === undefined) {
+      if (this.#reading.size >= REPORTS_AT_ONCE) throw new UsageBusy();
+      reading = this.#read(from, to, environments).finally(() => this.#reading.delete(key));
+      this.#reading.set(key, reading);
+    }
     return reading;
   }
 

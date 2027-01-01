@@ -29,6 +29,18 @@ describe("what every request may hold (#580)", () => {
     expect(inputProblem(nested(200_000))?.path.length).toBeLessThan(10);
   });
 
+  it("reads once what the aliases of a YAML body hold a hundred times", () => {
+    let reads = 0;
+    const shared = new Proxy([1, 2, 3], {
+      get(target, key) {
+        if (key === "0") reads += 1;
+        return Reflect.get(target, key);
+      },
+    });
+    expect(inputProblem(Array.from({ length: 100 }, () => shared))).toBeUndefined();
+    expect(reads).toBe(1);
+  });
+
   it("leaves the text of a field marked free as it is, never its depth, nor the other fields", () => {
     const schema = z.strictObject({ free: freeText(z.unknown()), kept: z.string().optional() });
     const free = freeTextFields(schema);

@@ -2079,7 +2079,7 @@ type UsageReport struct {
 
 // UsageRow defines model for UsageRow.
 type UsageRow struct {
-	// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+	// ArchivedBytes Bytes of the files received, which the archive keeps; a duplicate adds none.
 	ArchivedBytes int `json:"archivedBytes"`
 
 	// Day The day, UTC, `YYYY-MM-DD`.

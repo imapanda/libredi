@@ -46,6 +46,12 @@ export interface MappingCheck {
   readonly lowConfidence: readonly string[];
 }
 
+/** A version whose fixtures ran, with the SHA-256 of the document they ran on. */
+interface CheckedVersion {
+  readonly check: MappingCheck;
+  readonly sha256: string;
+}
+
 export interface PromotionReport {
   readonly passed: boolean;
   readonly mappings: readonly MappingCheck[];
@@ -562,6 +568,7 @@ export class ConfigurationService {
   async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
     checkMappingDocument(document);
     return this.#repository.transaction(async () => {
+      await this.#repository.lockMapping(mappingId);
       const mapping = await this.#repository.getMapping(mappingId);
       if (mapping === undefined) throw notFound("mapping");
       const version: MappingVersion = {
@@ -713,8 +720,8 @@ export class ConfigurationService {
    * must hold up nobody else. What it says of a version holds for good, since the document of a
    * version never changes. A version that is not there has no check: {@link #gate} says so.
    */
-  async #runFixtures(flow: Flow): Promise<MappingCheck[]> {
-    const checks: MappingCheck[] = [];
+  async #runFixtures(flow: Flow): Promise<CheckedVersion[]> {
+    const checks: CheckedVersion[] = [];
     for (const step of flow.mappings) {
       const version = await this.#repository.getVersion(step.mappingId, step.version);
       const mapping = await this.#repository.getMapping(step.mappingId);
@@ -723,11 +730,14 @@ export class ConfigurationService {
         typeof lowConfidenceFields
       >[0];
       checks.push({
-        mappingId: mapping.id,
-        name: mapping.name,
-        version: version.version,
-        fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
-        lowConfidence: lowConfidenceFields(fields),
+        sha256: version.sha256,
+        check: {
+          mappingId: mapping.id,
+          name: mapping.name,
+          version: version.version,
+          fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
+          lowConfidence: lowConfidenceFields(fields),
+        },
       });
     }
     return checks;
@@ -739,14 +749,19 @@ export class ConfigurationService {
    * does not have yet is carried over by the promotion, with its identifiers, unless one of them
    * already names another partner of production.
    */
-  async #gate(source: string, target: string, flow: Flow, checks: readonly MappingCheck[]) {
+  async #gate(source: string, target: string, flow: Flow, checked: readonly CheckedVersion[]) {
+    const checks = checked.map(({ check }) => check);
     const problems: string[] = [];
     const versions: MappingVersionInfo[] = [];
     for (const step of flow.mappings) {
       const version = await this.#repository.getVersionInfo(step.mappingId, step.version);
-      const check = checks.find(
-        (done) => done.mappingId === step.mappingId && done.version === step.version,
-      );
+      // The fixtures ran on this very document.
+      const check = checked.find(
+        ({ check: done, sha256 }) =>
+          done.mappingId === step.mappingId &&
+          done.version === step.version &&
+          sha256 === version?.sha256,
+      )?.check;
       if (version === undefined || check === undefined) {
         problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
         continue;
