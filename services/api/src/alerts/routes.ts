@@ -207,22 +207,26 @@ export function registerAlertRoutes(
         });
       }
       const note = request.body.note ?? null;
-      const done = await incidents.acknowledge(environment, incident, {
-        tokenId: request.token?.id ?? "",
-        note,
-      });
+      const done = await audited(
+        log,
+        request,
+        () =>
+          incidents.acknowledge(environment, incident, { tokenId: request.token?.id ?? "", note }),
+        // Once: acknowledged before, nothing is changed.
+        (done) =>
+          done?.created
+            ? {
+                action: "alert.acknowledge",
+                environment,
+                targetType: "message",
+                targetId: done.item.messageId,
+                details: { incident, kind: done.item.kind, note },
+              }
+            : undefined,
+      );
       if (done === undefined) {
         return sendProblem(request, reply, 404, {
           detail: "There is no such incident in this environment now.",
-        });
-      }
-      if (done.created) {
-        await audit(log, request, {
-          action: "alert.acknowledge",
-          environment,
-          targetType: "message",
-          targetId: done.item.messageId,
-          details: { incident, kind: done.item.kind, note },
         });
       }
       reply.code(done.created ? 201 : 200);

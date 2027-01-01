@@ -4,7 +4,7 @@ import type { ApiToken, Role } from "./session.tsx";
 type Message = Components["schemas"]["Message"];
 type Schemas = Components["schemas"];
 
-/** What names the one promotion there is to review. */
+/** What names the promotion there is to review, until `config.reviewed` names another. */
 export const DIGEST = "d".repeat(64);
 
 /**
@@ -24,6 +24,8 @@ export function fakeApi() {
   const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
+    /** The digest of the promotion there is to review. */
+    reviewed: DIGEST,
     partners: [] as Schemas["Partner"][],
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
@@ -518,7 +520,7 @@ export function fakeApi() {
         200,
         flow?.name.includes("broken")
           ? refusedReport
-          : { passed: true, digest: DIGEST, mappings: [], problems: [] },
+          : { passed: true, digest: config.reviewed, mappings: [], problems: [] },
       );
     }
     if (path === "/mappings" && method === "POST") {
@@ -605,7 +607,7 @@ export function fakeApi() {
       return json(200, flow);
     }
     if (path.endsWith("/promotion") && method === "POST") {
-      if (body()["reviewed"] !== DIGEST) return problem(409, "Conflict");
+      if (body()["reviewed"] !== config.reviewed) return problem(409, "Conflict");
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
       if (flow?.name.includes("broken")) {
         return json(422, {

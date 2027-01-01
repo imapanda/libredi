@@ -54,11 +54,33 @@ export function PromotionPage() {
     [...(testPartners.data?.items ?? []), ...(productionPartners.data?.items ?? [])].find(
       (partner) => partner.id === flow.partnerId,
     )?.name ?? flow.partnerId;
-  // The gate of the promotion, run by the api without promoting: admins see it at once.
+  const all = [
+    testFlows,
+    productionFlows,
+    testEndpoints,
+    productionEndpoints,
+    mappings,
+    testPartners,
+    productionPartners,
+  ];
+  // The gate of the promotion, run by the api without promoting: admins see it at once. What the
+  // page compares is read again once the api answered: it is never older than the report, and the
+  // api refuses the promotion (409) when anything changed after the report.
   const check = useQuery({
     queryKey: ["promotion-check", id],
-    queryFn: () => api.checkFlowPromotion({ params: { environment: "test", id } }, SLOW_CALL),
-    enabled: admin,
+    queryFn: async () => {
+      const report = await api.checkFlowPromotion(
+        { params: { environment: "test", id } },
+        SLOW_CALL,
+      );
+      await Promise.all(
+        [["flows"], ["endpoints"], ["partners"]].map((queryKey) =>
+          queryClient.refetchQueries({ queryKey, type: "active" }, { throwOnError: true }),
+        ),
+      );
+      return report;
+    },
+    enabled: admin && all.every((result) => result.data !== undefined),
     retry: false,
   });
   const flowInTest = testFlows.data?.items.find((candidate) => candidate.id === id);
@@ -91,24 +113,10 @@ export function PromotionPage() {
     // The promotion of the report on the page, and of nothing else: 409 when it changed since.
     mutationFn: (reviewed: string) =>
       api.promoteFlow({ params: { environment: "test", id }, body: { reviewed } }, SLOW_CALL),
-    // What production has now, and what there is to review.
-    onSettled: () =>
-      Promise.all(
-        [["flows"], ["partners"], ["promotion-check", id]].map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }),
-        ),
-      ),
+    // What there is to review now: the check reads again what production has.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["promotion-check", id] }),
   });
 
-  const all = [
-    testFlows,
-    productionFlows,
-    testEndpoints,
-    productionEndpoints,
-    mappings,
-    testPartners,
-    productionPartners,
-  ];
   const failed = all.find((result) => result.isError);
   // Without production, nothing can be compared or promoted: say why rather than fail.
   if (!hasProduction) {
@@ -291,7 +299,7 @@ export function PromotionPage() {
       {admin && (
         <button
           type="button"
-          disabled={promote.isPending || check.data?.passed !== true}
+          disabled={promote.isPending || check.isFetching || check.data?.passed !== true}
           onClick={() => {
             const reviewed = check.data?.digest;
             if (

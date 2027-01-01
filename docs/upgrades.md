@@ -53,7 +53,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade (and files set aside while the api
+Since 1.0.0-rc.1, some changes ask something of an upgrade (and files set aside while the api
 refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
@@ -91,6 +91,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
     ORDER BY 1, 2, 4;"
   ```
 
+- **Promotions through the api** (#687): a program that promotes flows sends the report it read,
+  `{"reviewed": "<digest of the check>"}` ([contract](../contracts/openapi/api.yaml), `promoteFlow`);
+  without it the answer is 400. The console of the same version does it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 

@@ -1894,8 +1894,9 @@ type ProblemErrorsLocation string
 // PromotionReport defines model for PromotionReport.
 type PromotionReport struct {
 	// Digest Names all that the promotion would put in production (the flow with its settings, the
-	// versions of its mappings, the endpoints found there, the partner) and the flow it would
-	// replace there. The promotion is asked for with it.
+	// versions of its mappings, a partner production does not have) and what it meets there, as
+	// it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+	// with it.
 	Digest   string         `json:"digest"`
 	Mappings []MappingCheck `json:"mappings"`
 	Passed   bool           `json:"passed"`

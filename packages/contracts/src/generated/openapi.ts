@@ -3808,7 +3808,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "digest": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "Names all that the promotion would put in production (the flow with its settings, the\nversions of its mappings, the endpoints found there, the partner) and the flow it would\nreplace there. The promotion is asked for with it.\n"
+            "description": "Names all that the promotion would put in production (the flow with its settings, the\nversions of its mappings, a partner production does not have) and what it meets there, as\nit is (the endpoints, the partner, the flow it replaces). The promotion is asked for\nwith it.\n"
           },
           "mappings": {
             "type": "array",

@@ -840,7 +840,7 @@ export class ConfigurationService {
     if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
 
     const production = await this.#repository.listEndpoints(target);
-    const endpointIn = async (endpointId: string | null): Promise<string | null> => {
+    const endpointIn = async (endpointId: string | null): Promise<Endpoint | null> => {
       if (endpointId === null) return null;
       const endpoint = await this.#repository.getEndpoint(source, endpointId);
       const match = production.find((candidate) => candidate.name === endpoint?.name);
@@ -850,10 +850,10 @@ export class ConfigurationService {
         );
         return null;
       }
-      return match.id;
+      return match;
     };
-    const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
-    const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+    const sourceEndpoint = await endpointIn(flow.sourceEndpointId);
+    const destinationEndpoint = await endpointIn(flow.destinationEndpointId);
     // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
     // there, #452): production must have one of that name, or every CONTRL it sends would fail.
     if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
@@ -874,14 +874,14 @@ export class ConfigurationService {
     }
 
     const testPartner = await this.#repository.getPartner(source, flow.partnerId);
-    let partner: { id: string } | { carry: Partner } | undefined;
+    let partner: { found: Partner } | { carry: Partner } | undefined;
     if (testPartner === undefined) {
       problems.push(`There is no partner ${flow.partnerId} in ${source}.`);
     } else {
       const partners = await this.#repository.listPartners(target);
       const existing = partners.find((candidate) => candidate.name === testPartner.name);
       if (existing !== undefined) {
-        partner = { id: existing.id };
+        partner = { found: existing };
       } else {
         const clash = clashingIdentifier(testPartner, partners);
         if (clash === undefined) partner = { carry: testPartner };
@@ -890,7 +890,7 @@ export class ConfigurationService {
     }
 
     // The same message in production: same fields, with production's partner.
-    const partnerId = partner !== undefined && "id" in partner ? partner.id : undefined;
+    const partnerId = partner !== undefined && "found" in partner ? partner.found.id : undefined;
     const replaced =
       partnerId === undefined
         ? undefined
@@ -898,25 +898,28 @@ export class ConfigurationService {
             (other) => flowKey(other) === flowKey({ ...flow, partnerId }),
           );
     const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...copied } = flow;
+    // What production has already, as it is: not when it was changed, two changes may share an instant.
+    const asItIs = (row: Endpoint | Partner | Flow | null | undefined) => {
+      if (row == null) return null;
+      const { createdAt: _created, updatedAt: _updated, ...kept } = row;
+      return kept;
+    };
     const digest = documentSha256({
       flow: copied,
       versions: versions.map(({ mappingId, version, sha256 }) => [mappingId, version, sha256]),
-      sourceEndpointId,
-      destinationEndpointId,
+      sourceEndpoint: asItIs(sourceEndpoint),
+      destinationEndpoint: asItIs(destinationEndpoint),
       partner:
         partner === undefined
           ? null
-          : "id" in partner
-            ? partner
+          : "found" in partner
+            ? asItIs(partner.found)
             : {
                 name: partner.carry.name,
                 active: partner.carry.active,
                 identifiers: partner.carry.identifiers,
               },
-      replaces:
-        replaced === undefined
-          ? null
-          : { id: replaced.id, updatedAt: replaced.updatedAt.toISOString() },
+      replaces: asItIs(replaced),
     });
 
     const passed =
@@ -926,7 +929,7 @@ export class ConfigurationService {
           check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
       );
     const report: PromotionReport = { passed, digest, mappings: checks, problems };
-    return { report, versions, sourceEndpointId, destinationEndpointId, partner, replaced };
+    return { report, versions, sourceEndpoint, destinationEndpoint, partner, replaced };
   }
 
   /**
@@ -956,15 +959,15 @@ export class ConfigurationService {
     environment: string,
     id: string,
     options: {
-      readonly reviewed?: string | undefined;
+      readonly reviewed: string;
       readonly record?: (promotion: Promotion) => Promise<void>;
-    } = {},
+    },
   ): Promise<Promotion> {
     const source = this.#editable(environment);
     const target = this.#production().key;
     const { reviewed } = options;
     const asReviewed = (digest: string) => {
-      if (reviewed === undefined || reviewed === digest) return;
+      if (reviewed === digest) return;
       throw new ConfigurationError(
         409,
         "What the promotion would change in production is not what you reviewed: the flow, its partner or production changed since. Check the promotion again, then promote it.",
@@ -974,17 +977,24 @@ export class ConfigurationService {
     const asked = await this.#repository.getFlow(source, id);
     if (asked === undefined) throw notFound("flow");
     // At once when it changed already: the fixtures take their time.
-    asReviewed((await this.#gate(source, target, asked, [])).report.digest);
+    const found = await this.#gate(source, target, asked, []);
+    asReviewed(found.report.digest);
     const checks = await this.#runFixtures(asked);
     return this.#repository.transaction(async () => {
       // The promotion may carry the partner into production, checked against its partners there.
       await this.#repository.lockPartners(target);
+      // Nor does the flow or an endpoint it uses change before it is there.
+      await this.#repository.lockFlow(id);
+      for (const endpoint of [found.sourceEndpoint, found.destinationEndpoint]) {
+        if (endpoint !== null) await this.#repository.lockEndpoint(endpoint.id);
+      }
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");
       if (JSON.stringify(flow.mappings) !== JSON.stringify(asked.mappings)) {
         throw new ConfigurationError(
           409,
           "The mappings of the flow changed while its fixtures ran: check it, then promote it again.",
+          "PROMOTION_CHANGED",
         );
       }
       const gate = await this.#gate(source, target, flow, checks);
@@ -1014,9 +1024,9 @@ export class ConfigurationService {
         ...flow,
         id: gate.replaced?.id ?? (await this.#repository.nextId()),
         environment: target,
-        partnerId: partner?.id ?? (gate.partner as { id: string }).id,
-        sourceEndpointId: gate.sourceEndpointId,
-        destinationEndpointId: gate.destinationEndpointId,
+        partnerId: partner?.id ?? (gate.partner as { found: Partner }).found.id,
+        sourceEndpointId: gate.sourceEndpoint?.id ?? null,
+        destinationEndpointId: gate.destinationEndpoint?.id ?? null,
         createdAt: gate.replaced?.createdAt ?? now,
         updatedAt: now,
       };

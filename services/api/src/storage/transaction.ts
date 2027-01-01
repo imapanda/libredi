@@ -7,16 +7,22 @@ import type pg from "pg";
  * each from an adapter of its own, are kept together or not at all (#696).
  */
 
-const open = new AsyncLocalStorage<{ readonly pool: pg.Pool; readonly client: pg.PoolClient }>();
+interface Open {
+  readonly pool: pg.Pool;
+  readonly client: pg.PoolClient;
+  ended: boolean;
+}
+const open = new AsyncLocalStorage<Open>();
 const shared = new WeakMap<pg.Pool, pg.Pool>();
 /** The pools behind those of sharedPool. */
 const behind = new WeakMap<pg.Pool, pg.Pool>();
 
 const clientOf = (pool: pg.Pool): pg.PoolClient | undefined => {
   const store = open.getStore();
-  return store !== undefined && store.pool === (behind.get(pool) ?? pool)
-    ? store.client
-    : undefined;
+  if (store === undefined || store.pool !== (behind.get(pool) ?? pool)) return undefined;
+  // Work left running: its connection may serve another request by now.
+  if (store.ended) throw new Error("a query after the end of its transaction");
+  return store.client;
 };
 
 /** Whether the caller runs in a transaction of the pool. */
@@ -62,10 +68,15 @@ export async function inTransaction<T>(
     }
   }
   const client = await pool.connect();
+  const store: Open = { pool: behind.get(pool) ?? pool, client, ended: false };
   let broken: Error | undefined;
   try {
     await client.query("BEGIN");
-    const result = await open.run({ pool: behind.get(pool) ?? pool, client }, () => work(client));
+    const result = await open
+      .run(store, () => work(client))
+      .finally(() => {
+        store.ended = true;
+      });
     await client.query("COMMIT");
     return result;
   } catch (error) {

@@ -50,7 +50,8 @@ export type SettingsInput = Omit<AlertSettings, "environment" | "channels"> & {
 
 /** Settings as saved, and when. */
 export interface SavedAlertSettings {
-  readonly settings: AlertSettings;
+  /** Undefined when what is saved cannot be used: a row edited by hand. */
+  readonly settings: AlertSettings | undefined;
   readonly savedAt: Date;
 }
 
@@ -140,10 +141,16 @@ export class AlertSettingsService {
     return (await this.#repository.get(environment))?.settings ?? defaultSettings(environment);
   }
 
-  /** The settings and when they were saved: null when never, and the defaults are answered. */
+  /**
+   * The settings and when they were saved, null when never. The defaults are answered then, and for
+   * settings that cannot be used: saving over these names when they were saved.
+   */
   async view(environment: Environment): Promise<{ settings: AlertSettings; savedAt: Date | null }> {
     const saved = await this.#repository.get(environment);
-    return saved ?? { settings: defaultSettings(environment), savedAt: null };
+    return {
+      settings: saved?.settings ?? defaultSettings(environment),
+      savedAt: saved?.savedAt ?? null,
+    };
   }
 
   /**
@@ -185,7 +192,7 @@ export class AlertSettingsService {
    */
   async sendTest(environment: Environment): Promise<{ id: string; channels: number }> {
     const saved = await this.#repository.get(environment);
-    const channels = saved?.settings.channels.length ?? 0;
+    const channels = saved?.settings?.channels.length ?? 0;
     if (channels === 0) {
       throw new NoAlertChannel(
         "There is no saved channel to send a test alert to: save settings with a channel first.",
