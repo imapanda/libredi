@@ -20,6 +20,7 @@ interface Service {
   networks?: string[] | Record<string, unknown>;
   network_mode?: string;
   ports?: unknown[];
+  dns?: string | string[];
 }
 interface Compose {
   networks: Record<string, Network | null>;
@@ -31,7 +32,8 @@ interface Compose {
  * - `internal`: talk to each other, and nothing else. No route out, and the machine has no address
  *   on it, so that neither reaches the other.
  * - `published`: also answer on a published port. They cannot open a connection to the Internet:
- *   their addresses are not masqueraded, so no answer comes back.
+ *   their addresses are not masqueraded, so no answer comes back. Docker still resolves outside
+ *   names there, unless the service asks no resolver for them (`dns: 127.0.0.1`).
  * - `outbound`: also open connections to any host.
  */
 type Kind = "internal" | "published" | "outbound";
@@ -162,6 +164,21 @@ const portsWithoutNetwork = (compose: Compose): string[] =>
     )
     .map(([name]) => name);
 
+/** The services that reach no outside host, and yet have a resolver for outside names. */
+const resolvingOutside = (compose: Compose): string[] => {
+  const found = topology(compose);
+  const open = outbound(found);
+  return Object.values(found)
+    .filter(({ kind }) => kind === "published")
+    .flatMap(({ services: names }) => names)
+    .filter((name) => !open.includes(name))
+    .filter((name) => {
+      const servers = [compose.services[name]?.dns ?? []].flat();
+      return servers.length === 0 || servers.some((server) => server !== "127.0.0.1");
+    })
+    .sort();
+};
+
 const compose = read("compose.yaml");
 
 describe("the networks of compose.yaml", () => {
@@ -203,6 +220,10 @@ describe("the networks of compose.yaml", () => {
 
   it("carry every published port", () => {
     expect(portsWithoutNetwork(compose)).toEqual([]);
+  });
+
+  it("let no service that reaches no outside host resolve outside names", () => {
+    expect(resolvingOutside(merge(compose, read("compose.monitoring.yaml")))).toEqual([]);
   });
 });
 
@@ -296,6 +317,18 @@ describe("the check of the networks", () => {
     });
     expect(() => topology(mode)).toThrow("web has the network mode bridge");
   });
+
+  it.each([undefined, "1.1.1.1", ["127.0.0.1", "1.1.1.1"]])(
+    "sees that the SFTP gateway resolves outside names with the resolvers %j",
+    (dns) => {
+      const copy = changed((c) => {
+        const service = serviceOf(c, "sftp-gateway");
+        if (dns === undefined) delete service.dns;
+        else service.dns = dns;
+      });
+      expect(resolvingOutside(copy)).toEqual(["sftp-gateway"]);
+    },
+  );
 
   it("sees a port published on internal networks only", () => {
     const copy = changed((c) => {

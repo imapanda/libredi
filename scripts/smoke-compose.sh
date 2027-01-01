@@ -174,24 +174,27 @@ code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 
 # the api's image shares it, since some images have neither a shell nor Node.js.
 container_of() { docker compose ps --quiet "$1" | head -n 1; }
 node_image=$(docker inspect --format '{{.Image}}' "$(container_of api)")
-can_connect() {
-  # 0: connected; 3: refused, no route or no answer. Anything else: the probe itself did not run.
+# probe <service> <JavaScript>: the script exits with 0 for yes, 3 for no; anything else means that
+# it did not run.
+probe() {
   probe_status=0
   docker run --rm --network "container:$(container_of "$1")" --read-only --cap-drop ALL \
-    --entrypoint node "$node_image" -e "
-    const socket = require('node:net').connect($3, '$2');
-    socket.on('connect', () => process.exit(0));
-    socket.on('error', () => process.exit(3));
-    setTimeout(() => process.exit(3), 3000);
-  " >/dev/null 2>&1 || probe_status=$?
+    --entrypoint node "$node_image" -e "$2; setTimeout(() => process.exit(3), 3000);" \
+    >/dev/null 2>&1 </dev/null || probe_status=$?
   case "$probe_status" in
     0) return 0 ;;
     3) return 1 ;;
-    *) fail "the probe from $1 to $2:$3 did not run (exit $probe_status)" ;;
+    *) fail "a probe from $1 did not run (exit $probe_status)" ;;
   esac
 }
+can_connect() {
+  probe "$1" "require('node:net').connect($3, '$2').on('connect', () => process.exit(0)).on('error', () => process.exit(3))"
+}
+can_resolve() {
+  probe "$1" "require('node:dns').resolve4('$2', (error) => process.exit(error ? 3 : 0))"
+}
 while read -r from to port; do
-  can_connect "$from" "$to" "$port" </dev/null || fail "$from cannot reach $to:$port"
+  can_connect "$from" "$to" "$port" || fail "$from cannot reach $to:$port"
 done <<'ROUTES'
 worker postgres 5432
 worker translator 8080
@@ -207,7 +210,7 @@ while read -r from to port; do
   # By address: a name the service cannot resolve would pass for a closed path.
   for address in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
     "$(container_of "$to")"); do
-    ! can_connect "$from" "$address" "$port" </dev/null || fail "$from can reach $to:$port: it must not"
+    ! can_connect "$from" "$address" "$port" || fail "$from can reach $to:$port: it must not"
   done
 done <<'CLOSED'
 translator postgres 5432
@@ -221,15 +224,20 @@ sftp-gateway proxy 80
 CLOSED
 
 # Only the connectors open connections to the Internet (and the proxy of the profile tls, for its
-# certificates). The address is looked up here: internal networks resolve no outside name.
+# certificates, which this run does not start), and only they resolve outside names, which could
+# carry data out too. The address is looked up here, so that a name that does not resolve cannot
+# pass for a connection refused.
 outside="${SMOKE_OUTSIDE:-github.com}"
 outside_address=$(getent ahostsv4 "$outside" | awk 'NR == 1 { print $1 }')
 [ -n "$outside_address" ] || fail "cannot resolve $outside (SMOKE_OUTSIDE names another host)"
 can_connect connectors "$outside_address" 443 ||
   fail "connectors cannot reach $outside ($outside_address:443): the checks below would prove nothing (SMOKE_OUTSIDE names another host)"
+can_resolve connectors "$outside" ||
+  fail "connectors cannot resolve $outside: the checks below would prove nothing (SMOKE_OUTSIDE names another host)"
 for service in $(docker compose ps --services | grep -vx connectors); do
   ! can_connect "$service" "$outside_address" 443 ||
     fail "$service can open a connection to the Internet: it must not"
+  ! can_resolve "$service" "$outside" || fail "$service can resolve outside names: it must not"
 done
 
 # The machine has no address on the internal networks: a process of it reaches PostgreSQL and the
