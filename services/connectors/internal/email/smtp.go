@@ -19,6 +19,7 @@ import (
 	"github.com/emersion/go-smtp"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -86,6 +87,9 @@ type Mail struct {
 	// Ending, when set, is called before the end of the mail is sent, which is when the server may
 	// take it: with an error, the mail is given up, not sent, and not tried again by Send.
 	Ending func(context.Context) error
+	// Sending, when set, is told how long the tries may take in all, from now, once the size of the
+	// mail is known.
+	Sending func(context.Context, time.Duration)
 }
 
 // Sender submits mail to one SMTP server.
@@ -102,8 +106,10 @@ const (
 	// hand it on, before it answers. RFC 5321, section 4.5.3.2.6, asks a client to wait 10 minutes,
 	// as giving up earlier is how mails are sent twice.
 	finalAnswer = 10 * time.Minute
-	// sending bounds all the tries of a mail, but for that last wait.
+	// sending bounds all the tries of a mail, but for that last wait, with one second more for each
+	// slowest bytes of it: a large file to a slow server would be cut at the same place at every try.
 	sending = 5 * time.Minute
+	slowest = 100 << 10
 )
 
 // NewSender validates the configuration and reads the password once.
@@ -150,7 +156,11 @@ func (s *Sender) Send(ctx context.Context, m Mail) (string, error) {
 	if policy == (retry.Policy{}) {
 		policy = retry.Default
 	}
-	tries, cancel := context.WithTimeout(ctx, sending)
+	total := sending + time.Duration(size/slowest)*time.Second
+	if m.Sending != nil {
+		m.Sending(ctx, total+30*time.Second) // for this to end first, and say why
+	}
+	tries, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
 	var ended error // by Ending, which is not a failure of the mail
 	_, err = retry.Do(tries, policy, func(tries context.Context, _ int) error {
@@ -291,7 +301,9 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	untilTheEnd := context.AfterFunc(tries, func() { _ = conn.Close() })
 	defer untilTheEnd()
-	client, err := s.connect(conn)
+	// What the server says is held whole, and one mail takes a few replies. The limit is around conn,
+	// whose waits and failed writes are looked at below.
+	client, err := s.connect(replies.Limit(conn, replies.Reply))
 	if err != nil {
 		_ = conn.Close()
 		return err

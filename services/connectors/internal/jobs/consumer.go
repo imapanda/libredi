@@ -96,26 +96,51 @@ type run struct {
 	abandoned bool // given back or lost: nothing more is done to the job
 	succeeded bool // the handler returned nil: the job is never given back, only completed
 	committed bool // the handler called NoReturn: the job ends by its answer, and is not given back
+	allow     chan time.Duration
 }
 
-type noReturnKey struct{}
+type runKey struct{}
+
+// handle is what a handler finds of its run in its context.
+type handle struct {
+	commit func(context.Context) error
+	allow  chan time.Duration
+}
 
 // NoReturn is for a handler to call right before a step that may be seen outside even if it seems
 // to fail, such as the end of a mail: with the context the handler was given, or one made from it.
 //
-// It renews the lease, and an error means the job is no longer this consumer's (or that nobody can
-// tell): the step must not be taken. From then on the job is not offered again while its handler
-// runs: its timeout no longer applies, so the handler bounds what is left itself, and Stop cancels
-// the handler and lets its answer end the job, instead of giving the job back.
+// It renews the lease and marks the job, and an error means the job is no longer this consumer's (or
+// that nobody can tell): the step must not be taken. From then on the step is not taken twice, unless
+// the handler returns an error that is not permanent, which says it was not done:
+//   - the timeout of the job no longer applies, so the handler bounds what is left itself;
+//   - Stop cancels the handler and lets its answer end the job, instead of giving the job back;
+//   - after a crash, or a lease lost meanwhile, the next claim finds the mark, and ends the job with
+//     ErrInterrupted without running it.
 func NoReturn(ctx context.Context) error {
-	if commit, ok := ctx.Value(noReturnKey{}).(func(context.Context) error); ok {
-		return commit(ctx)
+	if h, ok := ctx.Value(runKey{}).(handle); ok {
+		return h.commit(ctx)
 	}
 	return nil // not run by a consumer
 }
 
+// Allow is for a handler that knows how long its work may take from now, such as by the size of what
+// it sends: this replaces the timeout of the job.
+func Allow(ctx context.Context, d time.Duration) {
+	if h, ok := ctx.Value(runKey{}).(handle); ok {
+		select {
+		case h.allow <- d:
+		default: // asked for already
+		}
+	}
+}
+
+// ErrInterrupted is the error given to Options.Result for a job whose last run was past NoReturn and
+// did not end it.
+var ErrInterrupted = errors.New("jobs: the last run of the job stopped past the point of no return")
+
 func (c *Consumer) commit(ctx, runCtx context.Context, r *run) error {
-	kept, err := c.o.Queue.Extend(ctx, r.job.Claim, c.o.Lease)
+	kept, err := c.o.Queue.Commit(ctx, r.job.Claim, c.o.Lease)
 	if err != nil {
 		return fmt.Errorf("the lease of the job could not be renewed: %w", err)
 	}
@@ -266,8 +291,9 @@ func (c *Consumer) takeJobs() {
 
 func (c *Consumer) launch(job ClaimedJob) {
 	runCtx, cancel := context.WithCancelCause(context.Background())
-	r := &run{job: job, cancel: cancel, done: make(chan struct{})}
-	ctx := context.WithValue(runCtx, noReturnKey{}, func(ctx context.Context) error { return c.commit(ctx, runCtx, r) })
+	r := &run{job: job, cancel: cancel, done: make(chan struct{}), allow: make(chan time.Duration, 1)}
+	ctx := context.WithValue(runCtx, runKey{}, handle{allow: r.allow,
+		commit: func(ctx context.Context) error { return c.commit(ctx, runCtx, r) }})
 	c.mu.Lock()
 	c.running[r] = struct{}{}
 	c.mu.Unlock()
@@ -336,6 +362,16 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		}
 		return
 	}
+	if job.Committed {
+		// The step may have been taken: a person looks, rather than it being taken again.
+		if ok, err := o.Queue.DeadLetter(bg, job.Claim, ErrInterrupted.Error(), c.result(job, ErrInterrupted)...); ok {
+			c.count(job, kind, "dead_lettered")
+			log.Error("job given up on: its last run stopped past the point of no return", "attempt", job.Attempt)
+		} else if err != nil {
+			obs.LogError(ctx, log, "could not give up on the job", err)
+		}
+		return
+	}
 	// The heartbeat stops before the job is given back or deferred, and the stop waits for a
 	// renewal under way (a lease at most): no renewal of this claim may come after it, since a
 	// deferred job's next claim has the same attempt. It keeps the lease while a completion is
@@ -363,29 +399,7 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	go func() {
 		result <- o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
 	}()
-	var timeout <-chan time.Time
-	if o.Timeout > 0 {
-		timer := time.NewTimer(o.Timeout)
-		defer timer.Stop()
-		timeout = timer.C
-	}
-	var err error
-	select {
-	case err = <-result:
-	case <-timeout:
-		c.mu.Lock()
-		committed := r.committed
-		if !committed {
-			// A handler that hangs would renew its lease forever: abort it and count a failure.
-			// The handler may still be running; once the job is claimed again it is fenced out.
-			r.cancel(errTimeout)
-			err = errTimeout
-		}
-		c.mu.Unlock()
-		if committed {
-			err = <-result // tried again, it could do twice what it is doing (NoReturn)
-		}
-	}
+	err := c.await(r, result)
 	if c.m != nil {
 		c.m.duration.Observe(time.Since(started).Seconds(), job.Queue, kind)
 	}
@@ -405,6 +419,36 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	}
 	stopHeartbeat()
 	c.fail(bg, job, kind, log, err)
+}
+
+// await waits for the answer of a handler, or its timeout.
+func (c *Consumer) await(r *run, result <-chan error) error {
+	if c.o.Timeout <= 0 {
+		return <-result
+	}
+	timer := time.NewTimer(c.o.Timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case err := <-result:
+			return err
+		case d := <-r.allow:
+			timer.Reset(d)
+		case <-timer.C:
+			c.mu.Lock()
+			committed := r.committed
+			if !committed {
+				// A handler that hangs would renew its lease forever: abort it and count a failure.
+				// The handler may still be running; once the job is claimed again it is fenced out.
+				r.cancel(errTimeout)
+			}
+			c.mu.Unlock()
+			if committed {
+				return <-result // tried again, it could do twice what it is doing (NoReturn)
+			}
+			return errTimeout
+		}
+	}
 }
 
 // completeRetryCeiling caps the wait between two completions of one job.
@@ -573,16 +617,17 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 	}
 }
 
-// maxReason is the longest reason kept with a dead letter, in bytes.
-const maxReason = 4 << 10
+// maxReason is the longest reason kept with a dead letter, in characters (ADR 14).
+const maxReason = 2000
 
 // storable is a reason as PostgreSQL can keep it: an error may quote what a server answered, of
 // any length and with any bytes, and a job whose reason is refused would never end.
 func storable(reason string) string {
-	if len(reason) > maxReason {
-		reason = reason[:maxReason] + "…"
+	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
+	if kept := []rune(reason); len(kept) > maxReason {
+		reason = string(kept[:maxReason-1]) + "…"
 	}
-	return strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
+	return reason
 }
 
 // endingGrace is how long Stop waits for the jobs past NoReturn that it cancelled.

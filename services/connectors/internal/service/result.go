@@ -69,7 +69,7 @@ func classify(err error) *resultError {
 		return &resultError{"DESTINATION_FORBIDDEN", "The destination is not allowed for outbound connections."}
 	case errors.Is(err, email.ErrNotText):
 		return &resultError{"NOT_TEXT", "The endpoint sends the file as the text of a mail, and the file is not UTF-8 text of at most 256 KiB."}
-	case errors.Is(err, email.ErrUnconfirmed):
+	case errors.Is(err, email.ErrUnconfirmed), errors.Is(err, jobs.ErrInterrupted):
 		return &resultError{"UNCONFIRMED", "The mail server did not say whether it took the mail: it may have been sent. Ask the recipient before you send it again."}
 	case errors.Is(err, email.ErrMailTooLarge):
 		return &resultError{"TOO_LARGE", "The mail is larger than the mail server takes."}

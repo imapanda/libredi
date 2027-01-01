@@ -135,9 +135,78 @@ func TestTheReasonOfADeadLetterCanBeStored(t *testing.T) {
 	defer c.Stop(time.Second)
 	eventually(t, "the dead letter", func() bool { return len(q.Dead("deliver")) == 1 })
 	reason := q.Dead("deliver")[0].Reason
-	if !utf8.ValidString(reason) || strings.Contains(reason, "\x00") || len(reason) > maxReason+10 || !strings.HasPrefix(reason, "550 no") {
+	if !utf8.ValidString(reason) || strings.Contains(reason, "\x00") || utf8.RuneCountInString(reason) != maxReason || !strings.HasPrefix(reason, "550 no") {
 		t.Fatalf("a reason of %d bytes: %.40q", len(reason), reason)
 	}
+}
+
+// A run that stops past NoReturn without an answer (a crash, a lease lost, a statement that fails)
+// leaves a mark: the next claim ends the job without running it. An error that may pass takes the
+// mark away, since the handler says the step was not done.
+func TestAJobInterruptedPastNoReturnIsNotRunAgain(t *testing.T) {
+	q := &unreliable{Memory: &Memory{}}
+	send(t, q, `{}`)
+	claimed, err := q.Claim(t.Context(), "deliver", 1, 0) // a replica that crashed: its lease is over
+	if err != nil || len(claimed) != 1 || claimed[0].Committed {
+		t.Fatalf("%+v, %v", claimed, err)
+	}
+	if ok, err := q.Commit(t.Context(), claimed[0].Claim, 0); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	send(t, q, `{"n":2}`)
+	var got outcomes
+	var runs atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, job ClaimedJob, _ JobContext) error {
+		runs.Add(1)
+		if err := NoReturn(ctx); err != nil {
+			return err
+		}
+		if job.Attempt == 1 {
+			return errors.New("451 try again")
+		}
+		return nil
+	}, got.option)
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "both jobs ended", func() bool { return len(got.all()) == 2 })
+	interrupted, done := 0, 0
+	for _, err := range got.all() {
+		if errors.Is(err, ErrInterrupted) {
+			interrupted++
+		} else if err == nil {
+			done++
+		}
+	}
+	if interrupted != 1 || done != 1 || runs.Load() != 2 || len(q.Dead("deliver")) != 1 {
+		t.Fatalf("results %v after %d runs, %d dead letters; want one job interrupted and not run, the other done at its second run",
+			got.all(), runs.Load(), len(q.Dead("deliver")))
+	}
+}
+
+// A handler may ask for more time than the timeout of its jobs, or for less.
+func TestAllowReplacesTheTimeoutOfAJob(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{}`)
+	var got outcomes
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		Allow(ctx, time.Minute)
+		select {
+		case <-ctx.Done():
+			return errors.New("cut short")
+		case <-time.After(1500 * time.Millisecond):
+			return nil
+		}
+	}, func(o *Options) {
+		got.option(o)
+		o.Timeout = time.Second
+	})
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the job ended", func() bool { return len(got.all()) > 0 })
+	if errs := got.all(); len(errs) != 1 || errs[0] != nil {
+		t.Fatalf("results %v, want one success", errs)
+	}
+	Allow(t.Context(), time.Minute) // outside a consumer: nothing
 }
 
 // NoReturn refuses once the job is no longer this consumer's: the step is not taken.

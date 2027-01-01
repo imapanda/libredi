@@ -101,6 +101,17 @@ poll (at most 8 such cuts a poll). A message within the limit is held while it i
 an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
 reported once.
 
+What a server answers is limited too, apart from the content of files, because it is held in
+memory:
+
+- 1 MiB for the reply to a command or a greeting;
+- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. A
+  longer one fails the poll, or the connection test, and the folder needs sorting out at its
+  source: move the files already processed elsewhere (`poll.moveTo`).
+
+The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
+deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
+
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
 drop folder that finds a file under its name compares the sizes, then the SHA-256: the same
@@ -464,20 +475,21 @@ mail, and no answer came. The connectors:
 - wait 10 minutes for that answer, as
   [RFC 5321](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.2.6) asks, since a server may scan
   a mail or hand it on before it answers. Before that, a server that says nothing for the endpoint's
-  `timeout` (30 s) is given up, and so is a mail whose tries take more than 5 minutes in all;
+  `timeout` (30 s) is given up, and so is a mail whose tries take more than 5 minutes in all, and a
+  second for each 100 KiB of it;
 - check, just before the end of the mail, that the delivery is still theirs, and give it up if not:
   a mail without its end is no mail;
 - try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
   and after a 4xx answer to the end itself: the server said it did not take the mail;
 - do **not** try again when no answer came, or when the connectors were stopped during that wait: the
-  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came, then replay
-  the message if it did not.
+  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+  [send the delivery again](operations.md#the-dead-letter-queue).
 
 Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
-What is left is the time between the end of the mail and the record of its delivery. A crash then (a
-power cut, a process killed), or a database that cannot be reached for longer than the lease of the
-job (30 s), lets another replica, or the same one once it is back, send the mail again, with the same
-Message-ID, which is made of the delivery's key.
+The job is marked in the queue just before the end of the mail. So after a crash (a power cut, a
+process killed), or a database out of reach for longer than the lease of the job (30 s), the next
+claim of the job does not send the mail again either: the message fails as `UNCONFIRMED`, even if the
+mail server had just taken it.
 
 A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
 `REJECTED` for the rest.
@@ -617,7 +629,8 @@ service restarted; this check then reads the key the server presents and alerts 
   without the file's time) is answered by a listing of the folder, as without MLST.
 - **A slow or silent partner server for deliveries:**
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
-    never all of them;
+    never all of them (two endpoints on one server that no longer answers can: give a mail server
+    one endpoint, or `deliver.concurrency` more workers);
   - a job beyond is given back without its attempts running out (`deferred` in
     `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
     at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
@@ -629,7 +642,8 @@ service restarted; this check then reads the key the server presents and alerts 
 
   One poll runs at a time per endpoint, under its lease.
 - **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
-  `timeout` while idle.
+  `timeout` while idle. A mail may take longer: a second more for each 100 KiB, and 10 minutes for
+  the last answer of its server ([files out](#files-out)).
 
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
