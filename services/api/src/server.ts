@@ -15,6 +15,7 @@ import { directoryArchive, TranslatorFixtureRunner } from "./configuration/trans
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { databaseConnectionsFromEnv, idleInTransactionTimeoutMs, limitsFromEnv } from "./limits.ts";
 import { IntakeService } from "./messages/intake.ts";
+import { partnerLimitsFromEnv } from "./messages/partner-limits.ts";
 import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
@@ -77,6 +78,7 @@ export async function createApiServer(
 ): Promise<ApiServer> {
   // First: a wrong limit stops the api before it connects to anything.
   const limits = limitsFromEnv(env);
+  const partnerLimits = partnerLimitsFromEnv(env);
   const databaseConnections = databaseConnectionsFromEnv(env);
   // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
   // otherwise: tokens and messages then last until the process stops.
@@ -131,6 +133,8 @@ export async function createApiServer(
           // The direction and the partner of a file, from the endpoint it came through (#326), in
           // the configuration, the same source as the console's.
           endpoints: configuration,
+          // What one partner may send (#398).
+          partnerLimits,
         });
   const adminToken = env["LIBREDI_ADMIN_TOKEN"];
   if (adminToken !== undefined && adminToken !== "") {
