@@ -546,8 +546,11 @@ groups:
   # See docs/operations.md#postgresql.
   - name: libredi-postgresql-and-host
     rules:
+      # As long as the check runs: once it stops, its last word says nothing (LibrediPostgresNotChecked).
       - alert: LibrediPostgresDown
-        expr: max(libredi_postgres_up) == 0
+        expr: >-
+          max(libredi_postgres_up) == 0
+          and on () time() - max(libredi_postgres_check_timestamp_seconds) < 300
         for: 2m
         labels:
           severity: critical

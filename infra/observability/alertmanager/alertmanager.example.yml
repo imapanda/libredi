@@ -76,10 +76,13 @@ receivers:
 # is not told still shows in `amtool alert query --inhibited`, and is told if it outlasts its cause.
 # scripts/check-observability.sh runs Alertmanager on the incidents of incidents.test.
 inhibit_rules:
-  # The database: every service needs it.
+  # The database: these services stop without it, and everything that goes through them waits. Not the
+  # translator nor the MCP server, which do not use it: theirs is another incident.
+  - source_matchers: [alertname="LibrediPostgresDown"]
+    target_matchers: [alertname=~"LibrediServiceDown|LibrediReplicaNotAnswering|LibrediServiceRestarting|LibrediServerErrors", service=~"api|worker|connectors"]
   - source_matchers: [alertname="LibrediPostgresDown"]
     target_matchers:
-      - alertname=~"LibrediServiceDown|LibrediReplicaNotAnswering|LibrediServiceRestarting|LibrediServerErrors|LibrediQueueStuck|LibrediJobsFailing|LibrediMessagesStuck|LibrediMessageFiguresStale|LibrediAlertSweepStopped|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft|LibrediDeliveriesFailing"
+      - alertname=~"LibrediQueueStuck|LibrediJobsFailing|LibrediMessagesStuck|LibrediMessageFiguresStale|LibrediAlertSweepStopped|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft|LibrediDeliveriesFailing"
   # A full disk stops the database, then everything.
   - source_matchers: [alertname="LibrediStorageAlmostFull", volume="database"]
     target_matchers: [alertname="LibrediPostgresDown"]
@@ -99,8 +102,8 @@ inhibit_rules:
     target_matchers: [alertname=~"LibrediMessagesStuck|LibrediAlertsNotDelivered|LibrediProbeFailing"]
   - source_matchers: [alertname="LibrediServiceDown", service="connectors"]
     target_matchers: [alertname="LibrediQueueStuck", queue="connectors_deliver"]
-  # A queue that nobody drains holds its messages, and the probe's.
-  - source_matchers: [alertname="LibrediQueueStuck"]
+  # A queue on the way of a message that nobody drains holds its messages, and the probe's.
+  - source_matchers: [alertname="LibrediQueueStuck", queue=~"messages|worker_events|connectors_deliver"]
     target_matchers: [alertname=~"LibrediMessagesStuck|LibrediProbeFailing"]
   # One endpoint: refused for its identity, then off, then out of reach.
   - source_matchers: [alertname="LibrediEndpointUntrusted"]
@@ -113,6 +116,7 @@ inhibit_rules:
   - source_matchers: [alertname="LibrediDeliveriesFailing"]
     target_matchers: [alertname="LibrediMessagesStuck", state="mapped"]
     equal: [environment]
+  # Whichever partner it is: the jobs that fail are its deliveries, which the first alert names.
   - source_matchers: [alertname="LibrediDeliveriesFailing"]
     target_matchers: [alertname="LibrediJobsFailing", queue="connectors_deliver"]
   # The token of the connectors: nothing they receive is recorded.
@@ -120,7 +124,7 @@ inhibit_rules:
     target_matchers: [alertname=~"LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediFilesSetAside"]
     equal: [environment]
   - source_matchers: [alertname="LibrediIntakeTokenRefused"]
-    target_matchers: [alertname=~"LibrediSftpGatewayFilesLeft|LibrediApiTokenExpiring"]
+    target_matchers: [alertname="LibrediSftpGatewayFilesLeft"]
   # A job given up on is a dead letter: one of the two, which lasts until someone deals with it.
   - source_matchers: [alertname="LibrediDeadLetters"]
     target_matchers: [alertname="LibrediJobsDeadLettered"]

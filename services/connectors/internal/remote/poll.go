@@ -239,6 +239,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// Delivered, then not removed (the intake knows it: downloaded again, it gives the
 			// same message), or the poll's problem: not a failure of the file.
 			errs = append(errs, err)
+			stopped = stopped || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
 			continue
 		}
 		// Whose failure? A file gone meanwhile failed nothing; a server that no longer answers

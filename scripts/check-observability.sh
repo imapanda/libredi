@@ -167,29 +167,35 @@ sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" |
   done
 echo "Routes of $alertmanager: the watchdog to the heartbeat, a critical alert to urgent, the others to the operator"
 
-# The inhibitions: Alertmanager itself, on this machine's loopback, with the routes and inhibitions of
-# the example and no way to send anything (its receivers are emptied), is given the alerts of each
-# incident of incidents.test, and must tell of those it names only. amtool cannot say which are held.
+# The inhibitions: Alertmanager itself, on this machine's loopback, with the inhibitions of the example
+# and no way to send anything (its receivers are emptied), is given the alerts of each incident of
+# incidents.test, and must tell of those it says, and of no other. amtool alone cannot say which are held.
 port=${LIBREDI_ALERTMANAGER_TEST_PORT:-19093}
 url=http://127.0.0.1:$port
 sandbox=$(mktemp -d)
 server=""
 stop() {
-  [ -z "$server" ] || { kill "$server" 2>/dev/null; wait "$server" 2>/dev/null || true; }
+  [ -z "$server" ] || { kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; }
   server=""
 }
 trap 'stop; rm -rf "$sandbox" "$dashboards"' EXIT
+answers() { curl --silent --fail --max-time 2 "$url/-/ready" >/dev/null 2>&1; }
 awk '/^receivers:/ { print; skip = 1; next }
   /^[a-z]/ { skip = 0 }
   skip { if ($0 ~ /^  - name:/) print; next }
   { print }' "$alertmanager" >"$sandbox/alertmanager.yml"
 start() {
+  # Another program on the port would be given the alerts, and would answer for this one.
+  if answers; then
+    echo "check-observability: something answers on $url already: set LIBREDI_ALERTMANAGER_TEST_PORT" >&2
+    exit 1
+  fi
   rm -rf "$sandbox/data"
   "$alertmanager_bin" --config.file="$sandbox/alertmanager.yml" --storage.path="$sandbox/data" \
     --web.listen-address="127.0.0.1:$port" --cluster.listen-address= >"$sandbox/log" 2>&1 &
   server=$!
   tries=0
-  until curl --silent --fail --max-time 2 "$url/-/ready" >/dev/null 2>&1; do
+  until answers && kill -0 "$server" 2>/dev/null; do
     tries=$((tries + 1))
     if [ "$tries" -ge 50 ] || ! kill -0 "$server" 2>/dev/null; then
       echo "check-observability: Alertmanager did not start on $url" >&2
@@ -199,43 +205,73 @@ start() {
     sleep 0.2
   done
 }
-query() { "$amtool" alert query --alertmanager.url="$url" --output=extended "$@" | sed 1d | grep -c . || true; }
-# Gives the alerts of the incident, then compares those that are told with what it says.
+# The alerts Alertmanager has, held ones with --inhibited: a line each, its name and its labels in
+# order, without the severity.
+alerts() {
+  "$amtool" alert query --alertmanager.url="$url" --output=extended "$@" | sed 1d |
+    grep -o '^\([a-z_]*="[^"]*" *\)*' | tr -d '"' | while read -r labels; do
+      # shellcheck disable=SC2086 # the labels, one word each
+      name=$(printf '%s\n' $labels | sed -n 's/^alertname=//p')
+      # shellcheck disable=SC2086
+      echo "$name $(printf '%s\n' $labels | grep -v '^alertname=\|^severity=' | sort | tr '\n' ' ')"
+    done | sed 's/ *$//' | sort
+}
+# The same, of a line of incidents.test.
+ordered() {
+  while read -r name labels; do
+    # shellcheck disable=SC2086 # the labels, one word each
+    echo "$name $(printf '%s\n' $labels | sort | tr '\n' ' ')"
+  done | sed 's/ *$//' | sort
+}
+checked=0
+# Gives the alerts of the incident, then compares what is told and what is held with what it says.
 check_incident() {
   [ -n "$incident" ] || return 0
-  [ -n "$told" ] || { echo "check-observability: the incident '$incident' says nothing of what is told" >&2; exit 1; }
+  [ -s "$sandbox/tells" ] || { echo "check-observability: the incident '$incident' tells of nothing" >&2; exit 1; }
   start
-  given=0
+  cat "$sandbox/tells" "$sandbox/holds" >"$sandbox/given"
   while read -r alert labels; do
     severity=$(severity_of "$alert")
     [ -n "$severity" ] || { echo "check-observability: $alert, of the incident '$incident', is not in $rules" >&2; exit 1; }
     # shellcheck disable=SC2086 # the labels, one word each
     "$amtool" alert add "$alert" severity="$severity" $labels --alertmanager.url="$url" </dev/null
-    given=$((given + 1))
-  done <"$sandbox/firing"
-  # Each is looked at before it says whether it is held.
+  done <"$sandbox/given"
+  ordered <"$sandbox/tells" >"$sandbox/want-told"
+  ordered <"$sandbox/holds" >"$sandbox/want-held"
+  # Alertmanager takes a moment to look at each: the same right answer, twice in a row.
+  right=0
   tries=0
-  until [ "$(($(query --active) + $(query --inhibited)))" -ge "$given" ]; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 50 ] || { echo "check-observability: Alertmanager did not take the alerts of '$incident'" >&2; exit 1; }
-    sleep 0.2
+  while [ "$right" -lt 2 ]; do
+    alerts --active >"$sandbox/told"
+    alerts --inhibited >"$sandbox/held"
+    if cmp -s "$sandbox/told" "$sandbox/want-told" && cmp -s "$sandbox/held" "$sandbox/want-held"; then
+      right=$((right + 1))
+    else
+      right=0
+      tries=$((tries + 1))
+    fi
+    if [ "$tries" -ge 20 ]; then
+      echo "check-observability: '$incident' is not told as $incidents says (<), but so (>):" >&2
+      diff "$sandbox/want-told" "$sandbox/told" >&2 || true
+      echo "and held:" >&2
+      diff "$sandbox/want-held" "$sandbox/held" >&2 || true
+      exit 1
+    fi
+    sleep 0.3
   done
-  got=$("$amtool" alert query --alertmanager.url="$url" --output=simple --active | sed 1d | cut -d ' ' -f 1 | sort -u | tr '\n' ' ')
-  # shellcheck disable=SC2086 # the names, one word each
-  want=$(printf '%s\n' $told | sort -u | tr '\n' ' ')
   stop
-  [ "$got" = "$want" ] || { echo "check-observability: '$incident' tells of: $got; expected: $want" >&2; exit 1; }
-  echo "  $incident: $want"
+  checked=$((checked + 1))
+  echo "  $incident: tells $(grep -c . "$sandbox/want-told"), holds $(grep -c . "$sandbox/want-held" || true)"
 }
 echo "Incidents of $incidents:"
-incident="" told=""
-while read -r word rest <&3; do
+incident=""
+while read -r word rest <&3 || [ -n "$word" ]; do
   case "$word" in
-    incident) check_incident; incident=$rest; told=""; : >"$sandbox/firing" ;;
-    fires) echo "$rest" >>"$sandbox/firing" ;;
-    tells) told=$rest ;;
+    incident) check_incident; incident=$rest; : >"$sandbox/tells"; : >"$sandbox/holds" ;;
+    tells | holds) echo "$rest" >>"$sandbox/$word" ;;
     '' | '#'*) ;;
     *) echo "check-observability: $incidents: what is '$word'?" >&2; exit 1 ;;
   esac
 done 3<"$incidents"
 check_incident
+[ "$checked" -ge 10 ] || { echo "check-observability: only $checked incidents in $incidents" >&2; exit 1; }

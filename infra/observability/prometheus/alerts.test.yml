@@ -1102,7 +1102,7 @@ tests:
       - series: 'libredi_postgres_up{job="libredi-host", instance="node-exporter:9100"}'
         values: '1x4 0x24'
       - series: 'libredi_postgres_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
-        values: '0+60x9 600x19'
+        values: '0+60x10 600x18'
     alert_rule_test:
       - eval_time: 6m
         alertname: LibrediPostgresDown
@@ -1115,6 +1115,10 @@ tests:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresdown"
               summary: "PostgreSQL does not answer"
               description: "scripts/check-postgres.sh cannot query it: every service stops working. docker compose ps postgres, then its logs."
+      # The check stops after 10 minutes: its last word no longer counts, and it is told instead.
+      - eval_time: 20m
+        alertname: LibrediPostgresDown
+        exp_alerts: []
       - eval_time: 10m
         alertname: LibrediPostgresNotChecked
         exp_alerts: []

@@ -394,6 +394,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// Delivered, then not moved to done (the intake knows it: taken again, it gives the
 			// same message), or the scan's problem: not a failure of the file.
 			errs = append(errs, err)
+			stopped = stopped || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
 			continue
 		}
 		if _, statErr := root.Lstat(name); errors.Is(statErr, fs.ErrNotExist) {
