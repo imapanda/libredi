@@ -68,6 +68,29 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
+  and a partner with `active: false` still let files in. From this version on, the api takes none
+  ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
+  until they are turned on again. Before you upgrade, list those that received a message in the last
+  90 days, and turn on again those you still use:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, 'endpoint' AS what, n.id, n.name, max(m.received_at) AS last_file
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      JOIN api.messages m ON m.endpoint_id = n.id AND m.environment_id = n.environment_id
+      WHERE NOT n.enabled AND m.received_at > now() - interval '90 days' AND m.replay_of IS NULL
+      GROUP BY e.key, n.id, n.name
+    UNION ALL
+    SELECT e.key, 'partner', p.id, p.name, max(m.received_at)
+      FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+      JOIN api.messages m ON m.partner_id = p.id AND m.environment_id = p.environment_id
+      WHERE NOT p.active AND m.direction = 'inbound' AND m.received_at > now() - interval '90 days'
+        AND m.replay_of IS NULL
+      GROUP BY e.key, p.id, p.name
+    ORDER BY 1, 2, 4;"
+  ```
+
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 
