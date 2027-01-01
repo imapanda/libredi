@@ -206,8 +206,8 @@ fi
 {
   {
     open_file database.dump | contained --entrypoint sh "$image" -c \
-      'pg_restore --data-only --schema=api --table=archive_objects --file=-
-       status=$?; cat >/dev/null; exit "$status"' ||
+      'pg_restore --data-only --schema=api --table=archive_objects --file=-; status=$?
+      cat >/dev/null; exit "$status"' ||
       echo "reading the dump of the database" >>"$work/failed"
   } | awk -F '\t' '
     /^COPY api\.archive_objects \(/ {
