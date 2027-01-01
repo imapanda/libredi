@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,6 +137,16 @@ func TestHoldOnPostgresStopsTheWorkWhenTheSessionDies(t *testing.T) {
 	}
 }
 
+// countStatements counts what a connection sends.
+type countStatements struct{ atomic.Int64 }
+
+func (c *countStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.Add(1)
+	return ctx
+}
+
+func (c *countStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // A replica with hundreds of endpoints holds their leases on one connection, each on its own: one
 // renewed, released or refused changes nothing for the others. Two holders in one replica exclude
 // each other, which PostgreSQL alone would not say of one session.
@@ -143,6 +154,8 @@ func TestPostgresHoldsEveryLeaseOnOneConnection(t *testing.T) {
 	const endpoints = 300
 	cfg := testConfig(t)
 	cfg.RuntimeParams["application_name"] = "lease-test-" + t.Name()
+	var statements countStatements
+	cfg.Tracer = &statements
 	a, b := &Postgres{Config: cfg}, &Postgres{Config: testConfig(t)}
 	defer a.Close()
 	defer b.Close()
@@ -200,14 +213,40 @@ func TestPostgresHoldsEveryLeaseOnOneConnection(t *testing.T) {
 			t.Fatalf("lease %d: renewed %v, %v", i, ok, err)
 		}
 	}
+	// A database that takes its time: the renewals of every endpoint at once share its answers,
+	// instead of a statement each, one after the other.
+	var slow sync.WaitGroup
+	slow.Go(func() {
+		_ = a.use(ctx, false, func(ctx context.Context, s *pgSession) error {
+			_, err := s.conn.Exec(ctx, "select pg_sleep(1)")
+			return err
+		})
+	})
+	time.Sleep(200 * time.Millisecond)
+	before := statements.Load()
+	for i := range endpoints {
+		if i == 7 {
+			continue
+		}
+		slow.Go(func() {
+			if ok, err := a.Renew(ctx, key(i), token(i), time.Minute); err != nil || !ok {
+				t.Errorf("lease %d behind a slow statement: %v, %v", i, ok, err)
+			}
+		})
+	}
+	slow.Wait()
+	if n := statements.Load() - before; n > 5 {
+		t.Errorf("%d statements for the renewals of %d leases at once, want them shared", n, endpoints)
+	}
 	// A lease released by a caller that has no time left is released all the same.
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := a.Release(gone, key(8), token(8)); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := b.Acquire(ctx, key(8), "b/2", time.Minute); err != nil || !ok {
-		t.Errorf("another replica, after a release without time: %v, %v", ok, err)
+	_ = a.Release(gone, key(8), token(8))
+	deadline := time.Now().Add(10 * time.Second)
+	for ok := false; !ok; {
+		if ok, err = b.Acquire(ctx, key(8), "b/2", time.Minute); err != nil || time.Now().After(deadline) {
+			t.Fatalf("another replica, after a release without time: %v, %v", ok, err)
+		}
 	}
 	// The session ends: every lease of it is lost, and the next ones are on a new connection.
 	if _, err := admin.Exec(ctx, "select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1", cfg.RuntimeParams["application_name"]); err != nil {
@@ -218,7 +257,7 @@ func TestPostgresHoldsEveryLeaseOnOneConnection(t *testing.T) {
 			t.Errorf("lease %d outlived its session", i)
 		}
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for ok := false; !ok; {
 		if ok, err = a.Acquire(ctx, key(1), "a/after", time.Minute); err != nil || time.Now().After(deadline) {
 			t.Fatalf("after the session ended: %v, %v", ok, err)
@@ -227,4 +266,22 @@ func TestPostgresHoldsEveryLeaseOnOneConnection(t *testing.T) {
 	if n := count(); n != 1 {
 		t.Errorf("%d connections after the session ended, want one", n)
 	}
+}
+
+// Once closed, the leases end and none is taken: nobody would end a new session.
+func TestPostgresTakesNoLeaseOnceClosed(t *testing.T) {
+	a := &Postgres{Config: testConfig(t)}
+	ctx := t.Context()
+	key := "test:" + t.Name()
+	if ok, err := a.Acquire(ctx, key, "a/1", time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	a.Close()
+	if ok, _ := a.Renew(ctx, key, "a/1", time.Minute); ok {
+		t.Error("a lease outlived Close")
+	}
+	if ok, err := a.Acquire(ctx, key, "a/2", time.Minute); ok || err == nil {
+		t.Errorf("acquired once closed: %v, %v", ok, err)
+	}
+	(&Postgres{Config: testConfig(t)}).Close() // one that never connected
 }

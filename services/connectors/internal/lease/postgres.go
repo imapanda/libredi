@@ -46,10 +46,16 @@ type Postgres struct {
 	// turn is held by the one call that uses the session: a pgx.Conn is not safe for concurrent use.
 	turn    chan struct{}
 	session *pgSession
+	closed  bool // no new session after Close
 }
 
 // pgSession is a connection of the leases. Its locks go with it.
-type pgSession struct{ conn *pgx.Conn }
+type pgSession struct {
+	conn *pgx.Conn
+	// alive is when the last statement that PostgreSQL answered was sent: the session held its
+	// locks then.
+	alive time.Time
+}
 
 type pgLease struct {
 	session *pgSession
@@ -88,23 +94,31 @@ func (p *Postgres) use(ctx context.Context, open bool, do func(ctx context.Conte
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	doCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statementTimeout)
+	defer cancel()
 	if p.session == nil {
 		if !open {
 			return nil
 		}
-		s, err := p.connect(ctx)
+		if p.closed {
+			return errClosed
+		}
+		s, err := p.connect(doCtx) // bounded too: every other lease waits for it
 		if err != nil {
 			return err
 		}
 		p.session = s
 	}
-	doCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statementTimeout)
-	defer cancel()
+	sent := time.Now()
 	err := do(doCtx, p.session)
 	if err != nil {
 		p.end(doCtx)
+		return err
 	}
-	return err
+	if p.session.alive.Before(sent) {
+		p.session.alive = sent
+	}
+	return nil
 }
 
 // end closes the session and forgets its leases. The caller has the turn.
@@ -140,7 +154,7 @@ func (p *Postgres) connect(ctx context.Context) (*pgSession, error) {
 		_ = conn.Close(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("lease: set keepalives: %w", err)
 	}
-	return &pgSession{conn}, nil
+	return &pgSession{conn: conn}, nil
 }
 
 // Acquire implements Leaser: it tries the lock without waiting for its holder. A connection that
@@ -198,26 +212,40 @@ func (p *Postgres) lease(token string) *pgLease {
 	return p.leases[token]
 }
 
-// Renew implements Leaser: it checks that the session that took the lock is alive and
-// still holds it. A broken connection means every lease of the session is lost.
+// Renew implements Leaser: it checks that the session that took the lock is alive, and with it every
+// lock it took. A broken connection means every lease of the session is lost.
+//
+// Renewals that wait for one another share one statement: one that PostgreSQL answered, and that was
+// sent after this one was asked for, says as much as its own. So hundreds of leases cost a slow
+// database one statement at a time, and not a queue of them longer than their time to live.
 func (p *Postgres) Renew(ctx context.Context, key, owner string, _ time.Duration) (bool, error) {
 	if l := p.lease(owner); l == nil || l.key != key {
 		return false, nil
 	}
+	asked := time.Now()
 	held := false
 	err := p.use(ctx, false, func(ctx context.Context, s *pgSession) error {
 		l := p.lease(owner) // looked at again in our turn: the session may have ended meanwhile
 		if l == nil || l.session != s {
 			return nil
 		}
-		return s.conn.QueryRow(ctx, `select exists (
-			select 1 from pg_locks
-			where locktype = 'advisory' and pid = pg_backend_pid() and granted
-				and classid = $1::bigint::oid and objid = $2::bigint::oid and objsubid = 1)`,
-			int64(uint64(l.lock)>>32), int64(uint32(l.lock))).Scan(&held)
+		if s.alive.Before(asked) {
+			var pid uint32
+			if err := s.conn.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+				return err
+			}
+			if pid != s.conn.PgConn().PID() {
+				return errPooled
+			}
+		}
+		held = true
+		return nil
 	})
 	if err != nil && ctx.Err() != nil {
 		return false, err // our deadline, not the connection: let Hold decide
+	}
+	if errors.Is(err, errPooled) {
+		return false, err
 	}
 	if err != nil || !held {
 		p.mu.Lock()
@@ -230,50 +258,62 @@ func (p *Postgres) Renew(ctx context.Context, key, owner string, _ time.Duration
 	return true, nil
 }
 
-// releaseTimeout is how long Release waits for its turn, each turn being statementTimeout at most
-// and the first one that passes it ending the session.
-const releaseTimeout = 3 * statementTimeout
+// errPooled is a pooler in transaction mode between the connectors and PostgreSQL.
+var errPooled = errors.New("lease: another session answers: the leases need PostgreSQL itself, or a pooler in session mode")
 
-// Release implements Leaser. The connection stays, for the next lease. It does not end with ctx: a
-// lock left behind would stay with the session, and no replica would poll its endpoint. A lock that
-// cannot be freed ends the session, which frees it.
+// Release implements Leaser. The connection stays, for the next lease. The lock is freed in its turn
+// even when ctx ends first: left behind, it would stay with the session, and no replica would poll its
+// endpoint. Each turn before it is bounded (statementTimeout). A lock that cannot be freed ends the
+// session, which frees it.
 func (p *Postgres) Release(ctx context.Context, key, owner string) error {
 	l := p.lease(owner)
 	if l == nil || l.key != key {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
-	defer cancel()
-	err := p.use(ctx, false, func(ctx context.Context, s *pgSession) error {
-		if l.session != s {
-			return nil // gone with its session
+	freed := make(chan error, 1)
+	go func() {
+		err := p.use(context.WithoutCancel(ctx), false, func(ctx context.Context, s *pgSession) error {
+			if l.session != s {
+				return nil // gone with its session
+			}
+			var freed bool
+			if err := s.conn.QueryRow(ctx, "select pg_advisory_unlock($1)", l.lock).Scan(&freed); err != nil {
+				return err
+			}
+			if !freed {
+				return errors.New("lease: the session did not hold the lock")
+			}
+			return nil
+		})
+		p.mu.Lock()
+		if now := p.leases[owner]; now == l {
+			p.forget(owner, l)
 		}
-		var freed bool
-		if err := s.conn.QueryRow(ctx, "select pg_advisory_unlock($1)", l.lock).Scan(&freed); err != nil {
-			return err
-		}
-		if !freed {
-			return errors.New("lease: the session did not hold the lock")
-		}
-		return nil
-	})
-	if err != nil && p.lease(owner) != nil {
-		// It never had its turn: the connection is cut under whoever has it.
-		_ = l.session.conn.PgConn().Conn().Close()
+		p.mu.Unlock()
+		freed <- err
+	}()
+	select {
+	case err := <-freed:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("lease: %s is released later: %w", key, ctx.Err())
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if l := p.leases[owner]; l != nil {
-		p.forget(owner, l)
-	}
-	return err
 }
 
-// Close ends the session, and with it the leases still held.
+// Close ends the session, and with it the leases still held. Nothing is acquired after.
 func (p *Postgres) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = p.use(ctx, false, func(context.Context, *pgSession) error { return errClosed })
+	p.mu.Lock()
+	turn := p.turn
+	p.mu.Unlock()
+	select {
+	case turn <- struct{}{}:
+		p.closed = true
+		<-turn
+	case <-ctx.Done():
+	}
 }
 
 var errClosed = errors.New("lease: closed")
