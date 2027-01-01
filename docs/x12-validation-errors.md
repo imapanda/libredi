@@ -44,7 +44,8 @@ put in front of it. A file in UTF-16 is not read: have it written in UTF-8.
 
 ISA is the one segment with fixed widths, 106 characters with its terminator, and declares the
 delimiters by using them. An element is shorter or longer than its width, a line break stands
-inside the segment, or a delimiter is a letter, a digit, a space or a character used twice.
+inside the segment, a delimiter is a letter, a digit, a space or a character used twice, or a
+value holds one of the delimiters.
 
 Message: The ISA segment cannot be read: ISA06 (the sender) has 9 characters, and always takes 15:
 fill it with spaces.

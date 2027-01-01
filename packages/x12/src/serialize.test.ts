@@ -155,6 +155,28 @@ describe("serializeData", () => {
     expect(refused(withIsa(6, "A\nB"), { checkCharacters: false }).code).toBe("INVALID_CHARACTER");
   });
 
+  it.each([
+    ["a number", 5],
+    ["a number in a composite", [5, "x"]],
+    ["nothing", null],
+    ["an object", { value: "x" }],
+    ["repetitions that are not lists", { repetitions: ["AB"] }],
+    ["a list in a composite", [["A"]]],
+    ["other numbers than bytes", new Float64Array([42.9])],
+    ["wide characters", [new Uint16Array([0x012a])]],
+  ])("refuses %s in the place of a value, and does not write it as nothing", (_what, value) => {
+    const error = refused(data([{ tag: "QTX", elements: ["A", value as never] }]), {
+      checkCharacters: false,
+    });
+    expect(error).toMatchObject({ code: "INVALID_VALUE", position: { segment: 2, element: 2 } });
+    expect(refused(withIsa(6, value as never)).code).toBe("INVALID_VALUE");
+  });
+
+  it("refuses a tag that only looks like a text", () => {
+    const tag = { toString: () => "QTX" } as unknown as string;
+    expect(refused(data([{ tag }])).code).toBe("INVALID_TAG");
+  });
+
   it("stops at maxBytes, before it writes past it", () => {
     const input = data([{ tag: "QTX", elements: ["A".repeat(94)] }]);
     expect(write(input, { maxBytes: 205 })).toHaveLength(205);

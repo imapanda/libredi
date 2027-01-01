@@ -79,6 +79,8 @@ export const X12WriteErrorCode = {
   InvalidLineBreak: "INVALID_LINE_BREAK",
   /** A value holds one of the delimiters: X12 has no escape character, so it cannot be written. */
   DelimiterInValue: "DELIMITER_IN_VALUE",
+  /** Something in the data is not text, bytes, or a list of them. */
+  InvalidValue: "INVALID_VALUE",
   /** A value of ISA does not fit the fixed width of its element. */
   ValueTooLong: "VALUE_TOO_LONG",
   /** An element is repeated and the delimiters have no repetition separator. */

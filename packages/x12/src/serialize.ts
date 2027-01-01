@@ -78,7 +78,7 @@ export interface InterchangeData {
 export interface SerializeOptions {
   /** Refuse a value that has a control character or is not in the encoding. Default true. */
   readonly checkCharacters?: boolean;
-  /** Most bytes to write. Default 512 MiB. */
+  /** Most bytes to write. Default 512 MiB. The memory used is up to three times what is written. */
   readonly maxBytes?: number;
 }
 
@@ -221,16 +221,33 @@ function dataOf(element: Element, read: (component: Component) => ValueData): El
 
 // --- Data to file -----------------------------------------------------------------------------
 
-/** Not `instanceof Uint8Array`, which a typed array from another realm is not. */
-const isValue = (element: ElementData): element is ValueData =>
-  typeof element === "string" || ArrayBuffer.isView(element);
+/** By tag and not by `instanceof`, which a Uint8Array from another realm is not. */
+const isValue = (value: unknown): value is ValueData =>
+  typeof value === "string" ||
+  (ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === "[object Uint8Array]");
 
-const repetitionsOf = (element: ElementData): readonly (readonly ValueData[])[] => {
+/**
+ * The repetitions of an element. What comes from JSON can be anything, whatever its type says: a number in
+ * the place of a text would be written as nothing.
+ */
+function repetitionsOf(element: ElementData, writer: Writer): readonly (readonly ValueData[])[] {
   if (isValue(element)) {
     return [[element]];
   }
-  return "repetitions" in element ? element.repetitions : [element];
-};
+  const repetitions: unknown = Array.isArray(element)
+    ? [element]
+    : (element as { readonly repetitions?: unknown } | null)?.repetitions;
+  if (
+    !Array.isArray(repetitions) ||
+    !repetitions.every((components) => Array.isArray(components) && components.every(isValue))
+  ) {
+    throw writer.error(
+      X12WriteErrorCode.InvalidValue,
+      "An element must be a text, bytes, a list of them, or `repetitions` with a list of such lists",
+    );
+  }
+  return repetitions as readonly (readonly ValueData[])[];
+}
 
 class Writer {
   #bytes = new Uint8Array(1024);
@@ -420,7 +437,11 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
   }
   data.segments.forEach((segment, index) => {
     writer.segment(index + 1, segment.tag);
-    if (!TAG.test(segment.tag) || (segment.tag === "ISA" && index > 0)) {
+    if (
+      typeof segment.tag !== "string" ||
+      !TAG.test(segment.tag) ||
+      (segment.tag === "ISA" && index > 0)
+    ) {
       throw writer.error(
         X12WriteErrorCode.InvalidTag,
         segment.tag === "ISA"
@@ -448,7 +469,7 @@ function writeElements(segment: SegmentData, delimiters: Delimiters, writer: Wri
       writer.value(element);
       return;
     }
-    repetitionsOf(element).forEach((components, r) => {
+    repetitionsOf(element, writer).forEach((components, r) => {
       if (r > 0) {
         writer.at(e + 1, null);
         if (delimiters.repetition === null) {
@@ -491,7 +512,7 @@ function writeIsa(segment: SegmentData, delimiters: Delimiters, writer: Writer):
       );
       return;
     }
-    const components = repetitionsOf(elements[i] as ElementData)[0] ?? [];
+    const components = repetitionsOf(elements[i] as ElementData, writer)[0] ?? [];
     if (components.length > 1) {
       throw writer.error(
         X12WriteErrorCode.InvalidIsa,

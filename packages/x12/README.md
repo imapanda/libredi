@@ -3,7 +3,8 @@
 The ANSI X12 engine of Libredi. It reads, checks and writes the **envelope** of an X12 file:
 interchanges (ISA to IEA), groups (GS to GE) and transaction sets (ST to SE), with any delimiters.
 The file is in memory, up to 2 GiB; reading and checking it takes the memory of one segment more,
-whatever its size.
+whatever its size. Every function runs to its end without a pause: in a service, read a large file
+in a worker thread (2 GiB take several seconds).
 
 **It knows no transaction set.** The X12 standard is copyrighted, and its transaction sets, its
 dictionaries of segments and elements and its code lists may not be redistributed. None of them is
@@ -48,7 +49,9 @@ for (const segment of readSegments(bytes)) {
 - **X12 has no escape character.** A delimiter in the file is always a delimiter, which is why a
   segment is found by looking for the next terminator, and its elements only when they are asked
   for.
-- **The elements of ISA are never cut**, as two of them hold a separator.
+- **The elements of ISA are never cut**, as two of them hold a separator. A delimiter in any other
+  of its values is refused: a reader that goes by the delimiters and not by the widths would find
+  other segments in the same file.
 - **Skipped**: CR and LF between segments, a UTF-8 byte order mark at the start and, after the last
   segment, spaces, tabs, NUL bytes and 0x1A up to the end of the file.
 - **The encoding** is not in the file, so it is an option: `utf-8` (default) or `iso-8859-1`. UTF-8

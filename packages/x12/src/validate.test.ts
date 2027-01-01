@@ -192,7 +192,7 @@ describe("the data of the envelope", () => {
   });
 
   it("has dates, times and numbers where it must", () => {
-    const wrong = isa({ control: "A00000001" }).replace("*0830*", "*8:30*");
+    const wrong = isa({ control: "A00000001" }).replace("*0830*", "*8.30*");
     expect(where(check(`${wrong}~TA1~IEA*0*A00000001~`))).toEqual([
       ["INVALID_DATA_TYPE", 1, "ISA", 10, "a time of 4 digits"],
       ["INVALID_DATA_TYPE", 1, "ISA", 13, "a number of 9 digits"],

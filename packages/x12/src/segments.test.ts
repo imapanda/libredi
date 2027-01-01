@@ -78,6 +78,21 @@ describe("the ISA segment", () => {
     expect(long.detail).toContain('" " follows them instead of the element separator "*"');
   });
 
+  it.each([
+    ["~", "segment terminator"],
+    [":", "component separator"],
+    ["^", "repetition separator"],
+  ])("is refused when a value holds %s, where another reader would cut it", (byte, name) => {
+    const error = failure(
+      `${isa().replace("SAMPLEBUYER    ", `QA${byte}IEA${byte}GE${byte}XX   `)}~`,
+    );
+    expect(error).toMatchObject({ code: "INVALID_ISA", element: 6, offset: 37 });
+    expect(error.detail).toContain(`ISA06 (the sender) holds "${byte}", which is the ${name}`);
+    // The same characters are only text when they are not the delimiters.
+    const other = isa({ element: "|", repetition: "Q", component: ">" });
+    expect(read(`${other.replace("SAMPLEBUYER    ", `QA${byte}IEA         `)}'`)).toHaveLength(1);
+  });
+
   it("is refused when a tool has wrapped the file at 80 columns", () => {
     const text = interchange([GS, "GE*0*1"]);
     const error = failure(`${text.slice(0, 80)}\r\n${text.slice(80)}`);
