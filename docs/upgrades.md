@@ -75,7 +75,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, four changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -87,11 +87,19 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Stored secrets** (migration 0022, #790): a password or key that an admin stored with 1.0.0-rc.1
+  does not open with the new version, and the connectors stop at their start when their
+  configuration names it. The `secrets` check
+  ([`scripts/upgrade-checks/secrets.sql`](../scripts/upgrade-checks/secrets.sql)) lists them, used or
+  not. Before the upgrade, give the connectors the value of each one they use with `file` or `env`
+  in their configuration, in place of `stored`, and restart them; then remove the stored value (the
+  console's *Endpoints* page). Libredi never shows a stored value: if nobody kept it, ask the
+  partner for it again, or for a new one. After the upgrade, you may store them again.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 
-The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
-mailbox and does not run the recheck of the mappings.
+The [upgrade drill](#the-upgrade-drill) runs the checks and fixes the sender they list; it has no
+mailbox and no stored secret, and does not run the recheck of the mappings.
 
 ### An installation made by install.sh
 
@@ -271,6 +279,7 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `secrets` | Migration 0022 | Each secret of an endpoint stored in the format of 1.0.0-rc.1, which no service of the new version opens: its environment, its endpoint and its field, never its value. | If the connectors use it, give them its value with `file` or `env` in their configuration ([connectors](connectors.md#stored-secrets)). Then remove the stored value, used or not. Store it again after the upgrade if you wish. |
 
 ## Rules for changes
 
