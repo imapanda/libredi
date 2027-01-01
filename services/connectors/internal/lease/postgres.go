@@ -330,11 +330,12 @@ func (p *Postgres) Hasten(ctx context.Context, key string, most time.Duration) e
 	})
 }
 
-// dueIn reads, by the clock of the database, how long the work under key still rests for replica.
+// dueIn reads, by the clock of the database, how long the work under key still rests for replica:
+// not at all when that clock was set back since the last turn, or every source would wait for it.
 func (p *Postgres) dueIn(ctx context.Context, conn *pgx.Conn, key, replica string) (time.Duration, error) {
 	var seconds float64
-	err := conn.QueryRow(ctx, `select extract(epoch from
-			case when replica = $2 then next_at else open_at end - clock_timestamp())::float8
+	err := conn.QueryRow(ctx, `select case when clock_timestamp() < ran_at then 0 else extract(epoch from
+			case when replica = $2 then next_at else open_at end - clock_timestamp()) end::float8
 		from `+p.table()+" where key = $1", rowKey(key), replica).Scan(&seconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil

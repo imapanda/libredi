@@ -336,6 +336,17 @@ func TestWorkOnPostgresRestsForEveryReplica(t *testing.T) {
 		turn(key, -2, -1)
 		take("b", b, key, true)
 
+		// The clock of the database was set back by an hour: the source does not wait for it.
+		turn(key, 3600, 3630)
+		if _, err := admin.Exec(ctx, "update "+a.table()+" set ran_at = now() + interval '1 hour' where key = $1", rowKey(key)); err != nil {
+			t.Fatal(err)
+		}
+		take("b", b, key, true)
+		if _, err := admin.Exec(ctx, "update "+a.table()+" set ran_at = now() where key = $1", rowKey(key)); err != nil {
+			t.Fatal(err)
+		}
+		take("b", b, key, false)
+
 		// A shorter interval counts from the start of a replica; a longer one changes nothing.
 		turn(key, 3600, 3630)
 		if err := b.Hasten(ctx, key, 2*time.Hour); err != nil {

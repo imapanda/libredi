@@ -54,7 +54,11 @@ type Leaser interface {
 
 // headStart is how long the replica that did the work last has it for itself once it is due,
 // before any other may take it: what a takeover adds to the wait when a replica is gone.
-func headStart(wait time.Duration) time.Duration { return min(wait/2, 30*time.Second) }
+// Five seconds at least, as a short wait is that of a source with more files than a poll takes: a
+// replica that never saw them would only look at them.
+func headStart(wait time.Duration) time.Duration {
+	return min(max(wait/2, 5*time.Second), 30*time.Second)
+}
 
 // replicaOf is the replica of a token of Hold: the owner, without the nonce of the call.
 func replicaOf(token string) string {
@@ -235,15 +239,19 @@ type entry struct {
 
 // rest is when the work under a key is due again: for the replica that did it last, and for all.
 type rest struct {
-	replica    string
-	next, open time.Time
+	replica         string
+	ran, next, open time.Time
 }
 
-func (r rest) due(replica string) time.Time {
-	if r.replica == replica {
-		return r.next
+// dueIn is how long it still is at now; nothing when the clock was set back since the last turn.
+func (r rest) dueIn(now time.Time, replica string) time.Duration {
+	switch {
+	case now.Before(r.ran):
+		return 0
+	case r.replica == replica:
+		return r.next.Sub(now)
 	}
-	return r.open
+	return r.open.Sub(now)
 }
 
 func (m *Memory) now() time.Time {
@@ -263,7 +271,7 @@ func (m *Memory) Acquire(_ context.Context, key, owner string, ttl time.Duration
 	if held && e.owner != owner {
 		return false, nil
 	}
-	if r, ok := m.rests[key]; ok && !held && now.Before(r.due(replicaOf(owner))) {
+	if r, ok := m.rests[key]; ok && !held && r.dueIn(now, replicaOf(owner)) > 0 {
 		return false, nil
 	}
 	if m.leases == nil {
@@ -306,8 +314,8 @@ func (m *Memory) Rest(_ context.Context, key, owner string, wait time.Duration) 
 	if m.rests == nil {
 		m.rests = make(map[string]rest)
 	}
-	next := m.now().Add(wait)
-	m.rests[key] = rest{replica: replicaOf(owner), next: next, open: next.Add(headStart(wait))}
+	now := m.now()
+	m.rests[key] = rest{replica: replicaOf(owner), ran: now, next: now.Add(wait), open: now.Add(wait + headStart(wait))}
 	return nil
 }
 
@@ -319,7 +327,7 @@ func (m *Memory) DueIn(_ context.Context, key, replica string) (time.Duration, e
 	if !ok {
 		return 0, nil
 	}
-	return r.due(replica).Sub(m.now()), nil
+	return r.dueIn(m.now(), replica), nil
 }
 
 // Hasten implements Leaser.

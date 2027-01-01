@@ -15,7 +15,8 @@
 SET LOCAL ROLE libredi_owner;
 
 CREATE TABLE connectors.turns (
-  -- The lease: its kind, the environment and the name (or the folder), or a hash when it is long.
+  -- The lease: its kind, the environment, and the name (or the folder, or the address of the
+  -- gateway), or a hash when it is long.
   key text PRIMARY KEY CHECK (length(key) BETWEEN 1 AND 500),
   replica text NOT NULL,
   ran_at timestamptz NOT NULL,

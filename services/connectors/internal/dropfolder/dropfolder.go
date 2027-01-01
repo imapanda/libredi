@@ -268,6 +268,9 @@ type Watcher struct {
 	// Leases, when set, lets replicas that share the folder scan it one at a time.
 	Leases lease.Leaser
 	Owner  string
+	// Environment is the endpoint's: two deployments of the connectors, one per environment, may
+	// share a database and name their folders alike, each on its own machine.
+	Environment string
 	// Interval is how long every replica leaves the folder alone after a scan, or longer when the
 	// intake asked to wait; zero: they only scan it one at a time.
 	Interval time.Duration
@@ -287,7 +290,7 @@ type observation struct {
 }
 
 // LeaseKey names the lease a scan runs under.
-func (w *Watcher) LeaseKey() string { return "folder:" + w.Config.Dir }
+func (w *Watcher) LeaseKey() string { return "folder:" + w.Environment + ":" + w.Config.Dir }
 
 // Scan picks up complete files once. Delivered files move to the done folder; files the
 // archive refuses for good (too large) move to the error folder; a transient archive

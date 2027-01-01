@@ -267,3 +267,33 @@ func TestEveryStopsOnAPermanentError(t *testing.T) {
 		}
 	})
 }
+
+// A source with more files than a poll takes is due again after a second: the replica that saw
+// them has time to come back before another, which would only look at them.
+func TestHeadStart(t *testing.T) {
+	for wait, want := range map[time.Duration]time.Duration{
+		time.Second: 5 * time.Second, 20 * time.Second: 10 * time.Second,
+		time.Minute: 30 * time.Second, 12 * time.Hour: 30 * time.Second,
+	} {
+		if got := headStart(wait); got != want {
+			t.Errorf("headStart(%v) = %v, want %v", wait, got, want)
+		}
+	}
+}
+
+// A clock set back does not leave every source waiting for it.
+func TestAClockSetBackMakesTheWorkDue(t *testing.T) {
+	c := &clock{now: time.Unix(10_000, 0)}
+	m := &Memory{Now: c.Now}
+	rest := func(_ context.Context, h *Held) error { h.Rest(time.Minute); return nil }
+	if err := Hold(t.Context(), m, "k", "a", time.Minute, rest); err != nil {
+		t.Fatal(err)
+	}
+	if err := Hold(t.Context(), m, "k", "b", time.Minute, rest); !errors.Is(err, ErrHeld) {
+		t.Fatalf("got %v, want ErrHeld", err)
+	}
+	c.Add(-time.Hour)
+	if err := Hold(t.Context(), m, "k", "b", time.Minute, rest); err != nil {
+		t.Fatalf("an hour back: %v", err)
+	}
+}

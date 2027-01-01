@@ -310,7 +310,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			},
 		}
 		if sw := g.Sweep; sw != nil {
-			if err := s.addSweeper(g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
+			if err := s.addSweeper(cfg.Intake.Environment, g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
 				return nil, err
 			}
 		}
@@ -499,7 +499,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside,
+				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
 				}}
@@ -999,11 +999,14 @@ func (s *Service) Close() {
 	s.closers = nil
 }
 
-// sweepLease is the lease the sweeper of the SFTP gateway runs under: one replica sweeps.
-const sweepLease = "sftp-gateway-sweep"
+// sweepLease is the lease the sweeper of an SFTP gateway runs under: one replica sweeps it. Two
+// deployments that share a database, one per environment, each have a gateway.
+func sweepLease(environment string, sw *SweepConfig) string {
+	return "sftp-gateway-sweep:" + environment + ":" + sw.URL
+}
 
 // addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
-func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
+func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
 	key, err := sw.APIKey.Resolve(getenv)
 	if err != nil {
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
@@ -1028,8 +1031,9 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 		interval = 5 * time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
+	leaseKey := sweepLease(environment, sw)
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
-		return nil, lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, h *lease.Held) error {
+		return nil, lease.Hold(ctx, leaser, leaseKey, owner, ttl, func(ctx context.Context, h *lease.Held) error {
 			report, err := sweeper.Sweep(ctx)
 			h.Rest(interval)
 			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
@@ -1041,7 +1045,7 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 		})
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, sweepLease, owner, interval, "sftp-gateway", sweep)
+		s.every(ctx, leaser, leaseKey, owner, interval, "sftp-gateway", sweep)
 	})
 	return nil
 }

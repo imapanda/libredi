@@ -62,7 +62,7 @@ replicas. The replica that polled it last comes first for the next poll, since i
 files it saw; another takes the endpoint over when it does not come:
 
 - **The replica stopped or died between two polls:** another polls half an interval after the time
-  due, 30 seconds at most. It sees the files for the first time, and takes them at its second poll:
+  due, 5 seconds at least and 30 at most. It sees the files for the first time, and takes them at its second poll:
   a file waits at most two intervals and 30 seconds more than usual.
 - **It died during a poll:** PostgreSQL frees its leases with its connection, and the next replica
   that looks takes the endpoint, within 30 seconds. A host that vanishes from the network is
@@ -74,6 +74,11 @@ files it saw; another takes the endpoint over when it does not come:
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT key, replica, ran_at, next_at FROM connectors.turns ORDER BY next_at;"
 ```
+
+An endpoint is known by its environment and its name, a folder by its environment and its path, an
+SFTP gateway by its environment and its address: two deployments of the connectors that share a
+database, one per environment ([environments](connectors.md#environments)), do not take each other's
+turns. Two machines of one environment whose folders have the same path would.
 
 All the leases of a replica are on **one** PostgreSQL connection, whatever the number of endpoints
 it polls at once. They need a direct connection, or a pooler in session mode: PgBouncer in
