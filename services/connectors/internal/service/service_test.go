@@ -76,6 +76,7 @@ func TestLoadReportsMistakes(t *testing.T) {
 		"sweep without url":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"apiKey":{"env":"K"}}}}`,
 		"sweep without key":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080"}}}`,
 		"sweep too early":        `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"after":"1s"}}}`,
+		"gateway endpoint name":  `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"endpoints":{"acme":"Acme SFTP"}}}`,
 		"sweep user with a dot":  `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"acme.fr":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"}}}}`,
 	}
 	for name, body := range cases {
@@ -644,13 +645,17 @@ func TestNewSecretStore(t *testing.T) {
 	}
 }
 
-// The configuration of the E2E (e2e/connectors.json), with the sweeper of #421, is valid.
+// The configuration of the E2E (e2e/connectors.json), with the sweeper of #421, is valid, and
+// its SFTPGo users each go through an endpoint of their own (#546).
 func TestTheE2EConfigurationIsValid(t *testing.T) {
 	cfg, err := Load(filepath.Join("..", "..", "..", "..", "e2e", "connectors.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"retail"}) {
-		t.Fatalf("sftpGateway %+v: want a sweep of the user retail", cfg.SFTPGateway)
+	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"erp", "globex", "retail"}) {
+		t.Fatalf("sftpGateway %+v: want a sweep of the users erp, globex and retail", cfg.SFTPGateway)
+	}
+	if e := cfg.SFTPGateway.Endpoints; e["retail"] == e["globex"] || e["globex"] == e["erp"] || e["retail"] == e["erp"] {
+		t.Fatalf("endpoints %v: two users share one", e)
 	}
 }

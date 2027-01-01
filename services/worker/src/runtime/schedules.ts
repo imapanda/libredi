@@ -11,8 +11,11 @@ import type pg from "pg";
 export type Log = (entry: Record<string, unknown>) => void;
 
 export interface SchedulerOptions {
-  /** Opens a connection as the worker's login role. */
-  readonly connect: () => Promise<pg.Client>;
+  /**
+   * Where to run worker.run_due_schedules: the replica's shared pool, whose connection is borrowed
+   * for that statement only (docs/operations.md#connections).
+   */
+  readonly database: Pick<pg.Pool, "query">;
   readonly log: Log;
   readonly signal: AbortSignal;
   /** How often to look, before a jitter of up to a fifth, so that replicas do not all ask at once. */
@@ -22,38 +25,23 @@ export interface SchedulerOptions {
 /** Runs until the signal aborts; resolves then. A database that goes away is tried again. */
 export async function runScheduler(options: SchedulerOptions): Promise<void> {
   const { log, signal } = options;
-  let client: pg.Client | undefined;
-  try {
-    while (!signal.aborted) {
-      try {
-        if (client === undefined) {
-          client = await options.connect();
-          // An idle connection the server closes must not crash the process: the next query fails
-          // and the loop connects again.
-          client.on("error", (error) =>
-            log({ level: "warn", msg: "the scheduler's connection failed", error: String(error) }),
-          );
-        }
-        const { rows } = await client.query<{ schedule: string; job_id: string }>(
-          "SELECT schedule, job_id FROM worker.run_due_schedules()",
-        );
-        for (const row of rows) {
-          log({
-            level: "debug",
-            msg: "scheduled job sent",
-            schedule: row.schedule,
-            jobId: row.job_id,
-          });
-        }
-      } catch (error) {
-        log({ level: "warn", msg: "cannot run the schedules; trying again", error: String(error) });
-        await client?.end().catch(() => undefined);
-        client = undefined;
+  while (!signal.aborted) {
+    try {
+      const { rows } = await options.database.query<{ schedule: string; job_id: string }>(
+        "SELECT schedule, job_id FROM worker.run_due_schedules()",
+      );
+      for (const row of rows) {
+        log({
+          level: "debug",
+          msg: "scheduled job sent",
+          schedule: row.schedule,
+          jobId: row.job_id,
+        });
       }
-      const jitter = Math.random() * options.intervalMs * 0.2;
-      await sleep(options.intervalMs + jitter, undefined, { signal }).catch(() => undefined);
+    } catch (error) {
+      log({ level: "warn", msg: "cannot run the schedules; trying again", error: String(error) });
     }
-  } finally {
-    await client?.end().catch(() => undefined);
+    const jitter = Math.random() * options.intervalMs * 0.2;
+    await sleep(options.intervalMs + jitter, undefined, { signal }).catch(() => undefined);
   }
 }
