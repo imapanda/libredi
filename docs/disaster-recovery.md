@@ -16,7 +16,7 @@ as the backups, since they hold passwords and keys.
 | What | Why it is needed | When to copy it |
 | --- | --- | --- |
 | The backup of the night ([backup](backup.md)), several generations | The database, the archive, the SFTP gateway's database, host keys and folders, and the configuration folder but its `secrets/` | Every night, off the machine |
-| `.env` | The passwords, the connectors' service secret, and the master keys of the endpoints' secrets (`LIBREDI_MASTER_KEYS`): without them, the secrets stored sealed cannot be opened, and every endpoint with one must be given it again | After every change: install, upgrade, a new master key |
+| `.env` | The passwords, the connectors' service secret, and the keys that seal the endpoints' secrets (`LIBREDI_SEAL_PRIVATE_KEYS`, and the api's `LIBREDI_SEAL_PUBLIC_KEY`): without the private ones, the secrets stored sealed cannot be opened, and every endpoint with one must be given it again | After every change: install, upgrade, new sealing keys |
 | `config/secrets/` and `config/alertmanager/` | The files of the secrets that the endpoints name, and those of Alertmanager's receivers, which the backup leaves out unless `backup.sh --config-secrets` puts them in it | After every change |
 | `compose.override.yaml`, `tls-extra.caddy` | The changes of this installation, if you made some | After every change |
 | The age private key of the backups | It opens them; it is never on the server | Kept where it is, with a second copy |
@@ -111,8 +111,8 @@ address, and nothing reaches a database that is not restored yet.
    back. The bootstrap admin token of `.env` stays revoked: the backup recorded it so.
 
 **If the old machine may have been compromised**, not just lost, everything it held must be taken
-as known: before the partners send again, rotate the master keys of the secrets and give every
-endpoint its secrets again ([operations](operations.md#the-master-key-of-the-secrets)), revoke and
+as known: before the partners send again, rotate the sealing keys of the secrets and give every
+endpoint its secrets again ([operations](operations.md#the-sealing-keys-of-the-secrets)), revoke and
 recreate the API tokens, change the passwords of `.env` (`scripts/init-env.sh` fills the ones you
 empty), and ask the partners for new credentials. Make a new host key for the SFTP gateway too,
 and tell the partners first: they will see it change, which is the point. Make new backup keys if

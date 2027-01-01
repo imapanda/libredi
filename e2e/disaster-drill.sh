@@ -121,7 +121,7 @@ partner_id=$(query "$old" "WITH p AS (INSERT INTO api.partners (environment_id, 
   e AS (INSERT INTO api.endpoints (environment_id, partner_id, name, kind) SELECT environment_id, id, 'partner-drop', 'local-folder' FROM p UNION ALL SELECT environment_id, NULL, 'erp-orders', 'local-folder' FROM p RETURNING id),
   c AS (INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, id, 'interchange', 901, 'IC', 6 FROM p RETURNING partner_id)
   SELECT id FROM p")
-# An endpoint whose password is stored sealed by the api, with the master keys of .env: the
+# An endpoint whose password the api stores sealed to the public key of .env: the
 # connectors open it at start-up, and do not start when they cannot. It is never dialled.
 sealed_id=$(query "$old" "INSERT INTO api.endpoints (environment_id, partner_id, name, kind) SELECT environment_id, id, 'drill-sftp', 'sftp-remote' FROM api.partners WHERE id = $partner_id RETURNING id")
 (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$old/first-admin-token")" >"$work/authorization")
@@ -361,7 +361,7 @@ order 199 "$new"
 echo "A new order went from the partner's folder to the ERP's, on the new machine."
 in_dir "$new" docker compose ps --status running --services | grep -qx connectors ||
   { echo "The connectors do not run: they could not open the sealed secret" >&2; exit 1; }
-echo "The connectors opened the endpoint's sealed secret with the master keys of the kept .env."
+echo "The connectors opened the endpoint's sealed secret with the private sealing keys of the kept .env."
 
 echo
 echo "OK: disaster drill, $messages messages. Times, in seconds:"
