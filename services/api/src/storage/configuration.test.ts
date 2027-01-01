@@ -37,6 +37,67 @@ describe.skipIf(TEST_DATABASE_URL === "")("the configuration on PostgreSQL", () 
     );
     return new ConfigurationService({ repository: new PgConfigurationRepository(api) });
   });
+
+  it("registers one of two partners whose identifiers could name the same sender, at the same moment", async () => {
+    await owner.query("TRUNCATE api.partner_identifiers, api.partners CASCADE");
+    const service = new ConfigurationService({ repository: new PgConfigurationRepository(api) });
+    // One with a qualifier, one without (which takes any): two transactions, at once, each of
+    // which sees no clash before it writes unless they are taken one after the other.
+    for (let round = 0; round < 5; round++) {
+      const value = `RACE-${round}`;
+      const results = await Promise.allSettled([
+        service.createPartner("test", {
+          name: `First ${round}`,
+          identifiers: [{ scheme: "other", qualifier: "14", value }],
+        }),
+        service.createPartner("test", {
+          name: `Second ${round}`,
+          identifiers: [{ scheme: "other", qualifier: "", value }],
+        }),
+      ]);
+      expect(results.map((result) => result.status).sort(), value).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      const refused = results.find((result) => result.status === "rejected");
+      expect(refused?.status === "rejected" ? refused.reason : undefined).toMatchObject({
+        statusCode: 409,
+      });
+    }
+  });
+
+  it("changes one of two partners given identifiers that could name the same sender, at the same moment", async () => {
+    await owner.query("TRUNCATE api.partner_identifiers, api.partners CASCADE");
+    const service = new ConfigurationService({ repository: new PgConfigurationRepository(api) });
+    const first = await service.createPartner("test", { name: "First" });
+    const second = await service.createPartner("test", { name: "Second" });
+    for (let round = 0; round < 5; round++) {
+      const value = `UPDATE-${round}`;
+      const results = await Promise.allSettled([
+        service.updatePartner("test", first.id, {
+          identifiers: [{ scheme: "other", qualifier: "14", value }],
+        }),
+        service.updatePartner("test", second.id, {
+          identifiers: [{ scheme: "other", qualifier: "", value }],
+        }),
+      ]);
+      expect(results.map((result) => result.status).sort(), value).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      // Each round starts again from partners without identifiers.
+      await owner.query("DELETE FROM api.partner_identifiers");
+    }
+  });
+
+  it("locks the partners of an environment inside a transaction only, and of one that exists", async () => {
+    const repository = new PgConfigurationRepository(api);
+    await expect(repository.lockPartners("test")).rejects.toThrow("inside a transaction only");
+    await expect(
+      repository.transaction(() => repository.lockPartners("nowhere")),
+    ).rejects.toBeInstanceOf(EnvironmentMissing);
+    await repository.transaction(() => repository.lockPartners("test"));
+  });
 });
 
 describe.skipIf(TEST_DATABASE_URL === "")(
