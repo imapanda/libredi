@@ -239,7 +239,13 @@ function storyOf(
       () =>
         as(`senders ${partner}`, async (client) => [
           await store.partnerIdentifiers(client, partner),
-          await store.senderPartners(client, "test", "9520000000011", "14"),
+          (
+            await client.query("SELECT api.worker_sender_partners($1, $2, $3) AS count", [
+              "test",
+              "9520000000011",
+              "14",
+            ])
+          ).rows,
         ]),
       () =>
         as(`flow ${partner}2`, async (client) => {
