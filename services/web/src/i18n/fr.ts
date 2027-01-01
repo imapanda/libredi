@@ -255,7 +255,7 @@ export const fr: Messages = {
   "replay.submit": "Rejouer en {environment}",
   "replay.done": "Rejoué comme un nouveau message :",
   "replay.unknown":
-    "Le résultat n’est pas connu\u00A0: aucune réponse n’est arrivée à temps. Le message a peut-être été rejoué\u00A0: voyez son historique, ou renvoyez le même rejeu, qui n’en crée pas un second.",
+    "Le résultat n’est pas connu\u00A0: aucune réponse n’est arrivée à temps. Le message a peut-être été rejoué\u00A0: voyez son historique, ou renvoyez le même rejeu, qui n’en crée pas un second. Une autre version crée un autre rejeu.",
   "replay.mappingsError": "Les mappings n’ont pas pu être chargés.",
   "replay.error": "Le message n’a pas pu être rejoué.",
   "message.sha256": "SHA-256",

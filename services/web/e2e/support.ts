@@ -3,6 +3,18 @@ import { expect, type Page } from "@playwright/test";
 
 /* What the specs of the console share: the sign-in, the navigation, and axe in the real browser. */
 
+/** What the page's code or its Content Security Policy (Trusted Types included) refuses. */
+export function watchErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (/Content Security Policy|TrustedScript|TrustedHTML/.test(message.text())) {
+      errors.push(message.text());
+    }
+  });
+  return errors;
+}
+
 /** Signs in through the form, as a person does, with the admin token of the run. */
 export async function signIn(page: Page) {
   const token = process.env["LIBREDI_E2E_TOKEN"];

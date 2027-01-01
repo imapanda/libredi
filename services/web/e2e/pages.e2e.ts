@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { en } from "../src/i18n/en.ts";
 import { fr } from "../src/i18n/fr.ts";
-import { expectNoViolation, signIn } from "./support.ts";
+import { expectNoViolation, signIn, watchErrors } from "./support.ts";
 
 /*
  * Every page of the console in a real browser, in each language and each theme: axe with the
@@ -44,8 +44,7 @@ for (const language of ["en", "fr"] as const) {
   for (const theme of THEMES) {
     test(`every page, in ${language}, ${theme}: axe, no error, and reflow`, async ({ page }) => {
       test.setTimeout(240_000);
-      const errors: string[] = [];
-      page.on("pageerror", (error) => errors.push(error.message));
+      const errors = watchErrors(page);
       await signIn(page);
       await page.evaluate(
         ([chosen, colours]) => {

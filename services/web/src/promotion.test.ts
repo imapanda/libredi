@@ -191,6 +191,17 @@ describe("compareMappingParts (#688)", () => {
     expect(compareMappingParts(before, { ...same, version: 9 })).toEqual([]);
   });
 
+  it("keeps apart two fixtures of one name, and two entries that dots would make one", () => {
+    const one = { lookups: { "a.b": { c: 1 } }, fixtures: [{ name: "x" }, { name: "x", a: 1 }] };
+    const two = { lookups: { a: { "b.c": 1 }, empty: {} }, fixtures: [{ name: "x" }] };
+    expect(compareMappingParts(one, two).map(({ name, change }) => [name, change])).toEqual([
+      ['a["b.c"]', "added"],
+      ["empty", "added"],
+      ['a.b["c"]', "removed"],
+      ["x (2)", "removed"],
+    ]);
+  });
+
   it("does not stop at a document that is not what the contract says", () => {
     expect(compareMappingParts({ lookups: [1], fixtures: "none" }, { lookups: null })).toEqual([]);
   });

@@ -250,7 +250,7 @@ export const en = {
   "replay.submit": "Replay in {environment}",
   "replay.done": "Replayed as a new message:",
   "replay.unknown":
-    "The outcome is not known: no answer came in time. The message may have been replayed: see its history, or send the same replay again, which does not make a second one.",
+    "The outcome is not known: no answer came in time. The message may have been replayed: see its history, or send the same replay again, which does not make a second one. Another version makes another replay.",
   "replay.mappingsError": "The mappings could not be loaded.",
   "replay.error": "The message could not be replayed.",
   "message.sha256": "SHA-256",

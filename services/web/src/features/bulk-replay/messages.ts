@@ -29,7 +29,7 @@ export const bulkEn = {
   "bulk.cancel": "Cancel",
   "bulk.error": "The messages could not be replayed.",
   "bulk.unknown":
-    "The outcome is not known: no answer came in time. The messages may have been replayed. Send it again as it is: those already replayed are not replayed twice.",
+    "The outcome is not known: no answer came in time. The messages may have been replayed. Send it again as it is: those already replayed are not replayed twice. With another selection or version, they may be.",
   "bulk.result":
     "Replayed: {replayed}. Already replayed by this action: {already}. Refused: {refused}.",
   "bulk.replayedAs": "{message} replayed as",

@@ -1,5 +1,5 @@
 import { expect, type Page, type Route, test } from "@playwright/test";
-import { expectNoViolation, expectStateWithin, openPage, signIn } from "./support.ts";
+import { expectNoViolation, expectStateWithin, openPage, signIn, watchErrors } from "./support.ts";
 
 /*
  * What an administrator does in the console, in a real browser and with the real services: the
@@ -192,7 +192,10 @@ test("a token is created, shown once, and revoked", async ({ page }) => {
 
 test("unsaved changes of a mapping are not lost without a question", async ({ page }) => {
   await openPage(page, "Mappings");
+  const errors = watchErrors(page);
   await page.getByRole("button", { name: "Open the example" }).click();
+  // The preview runs in a Web Worker, which the policy of the page lets start (#673).
+  await expect(page.getByText("The output is what the fixture expects.")).toBeVisible();
   await page.getByRole("button", { name: "Edit rows.unit", exact: true }).click();
   const expression = page.getByRole("textbox", { name: "JSONata expression" });
   await expression.fill("quantity.value");
@@ -209,4 +212,5 @@ test("unsaved changes of a mapping are not lost without a question", async ({ pa
   agree = true;
   await page.getByRole("link", { name: "Messages", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Messages" })).toBeVisible();
+  expect(errors).toEqual([]);
 });

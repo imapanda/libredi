@@ -239,20 +239,31 @@ function lookupEntries(document: Readonly<Record<string, unknown>>): Map<string,
   for (const [table, values] of Object.entries(
     isRecord(document["lookups"]) ? document["lookups"] : {},
   )) {
-    if (!isRecord(values)) entries.set(table, values);
-    else for (const [key, value] of Object.entries(values)) entries.set(`${table}.${key}`, value);
+    if (!isRecord(values) || Object.keys(values).length === 0) entries.set(table, values);
+    else {
+      for (const [key, value] of Object.entries(values)) {
+        // Two entries never have one name, whatever dots a table or a key has.
+        const name = `${table}${key}`.includes(".")
+          ? `${table}[${JSON.stringify(key)}]`
+          : `${table}.${key}`;
+        entries.set(name, value);
+      }
+    }
   }
   return entries;
 }
 
 function namedFixtures(document: Readonly<Record<string, unknown>>): Map<string, unknown> {
-  const fixtures = Array.isArray(document["fixtures"]) ? document["fixtures"] : [];
-  return new Map(
-    fixtures.map((fixture: unknown, index) => [
-      isRecord(fixture) && typeof fixture["name"] === "string" ? fixture["name"] : `#${index + 1}`,
-      fixture,
-    ]),
-  );
+  const fixtures: unknown[] = Array.isArray(document["fixtures"]) ? document["fixtures"] : [];
+  const named = new Map<string, unknown>();
+  for (const fixture of fixtures) {
+    const given = isRecord(fixture) && typeof fixture["name"] === "string" ? fixture["name"] : "#";
+    // The contract does not make the names unique: the second of a name is "name (2)".
+    let name = given;
+    for (let n = 2; named.has(name); n++) name = `${given} (${n})`;
+    named.set(name, fixture);
+  }
+  return named;
 }
 
 /** What the specification and the note say of each field: they change no output. */

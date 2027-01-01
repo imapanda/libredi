@@ -48,12 +48,20 @@ async function open(
   await user.type(screen.getByLabelText("API token"), token);
   if (options.remember === true) await user.click(screen.getByRole("checkbox"));
   await user.click(screen.getByRole("button", { name: "Sign in" }));
-  return { api, user, history, token };
+  return { api, user, history };
 }
 const environment = async () =>
   ((await screen.findByLabelText("Environment")) as HTMLSelectElement).value;
 
 describe("the environment (#689)", () => {
+  it("of a link to the alerts is the one of the next pages too", async () => {
+    const { user } = await open("/alerts?environment=production");
+    await screen.findByRole("heading", { level: 1, name: "Alerts" });
+    await user.click(screen.getByRole("link", { name: "Endpoints" }));
+    await screen.findByRole("heading", { level: 1, name: "Endpoints" });
+    expect(await environment()).toBe("production");
+  });
+
   it("chosen on a page is the one of the next pages, and of the way back from a message", async () => {
     const { user } = await open("/partners", (api) => {
       api.addMessage({ fileName: "prod.edi", environment: "production" });
@@ -220,19 +228,33 @@ describe("the smaller slips (#689)", () => {
   });
 
   it("signing out in a tab signs out the others that had the token of the device", async () => {
-    const { token } = await open("/partners", () => {}, { remember: true });
+    await open("/partners", () => {}, { remember: true });
     await screen.findByRole("heading", { level: 1, name: "Partners" });
     const saved = localStorage.getItem("libredi.token");
-    expect(saved).toContain(token);
-    const removed = (oldValue: string | null) =>
+    expect(saved).not.toBeNull();
+    // What the browser tells this tab after another one wrote or removed the token.
+    const removed = () =>
       globalThis.dispatchEvent(
-        new StorageEvent("storage", { key: "libredi.token", oldValue, newValue: null }),
+        new StorageEvent("storage", { key: "libredi.token", oldValue: saved, newValue: null }),
       );
-    // The token of someone else on this device is not this tab's.
-    removed(JSON.stringify({ token: "libredi_other", expiresAt: "2027-01-01T00:00:00.000Z" }));
+    // A sign-in in another tab removes the token, and has written its own when this one hears of it.
+    const other = JSON.stringify({ token: "libredi_other", expiresAt: "2099-01-01T00:00:00.000Z" });
+    localStorage.setItem("libredi.token", other);
+    removed();
     expect(screen.getByRole("heading", { level: 1, name: "Partners" })).toBeTruthy();
-    removed(saved);
+    expect(localStorage.getItem("libredi.token")).toBe(other);
+    localStorage.removeItem("libredi.token");
+    removed();
     expect(await screen.findByLabelText("API token")).toBeTruthy();
+  });
+
+  it("a tab that has a token of its own stays signed in when the one of the device goes", async () => {
+    await open("/partners");
+    await screen.findByRole("heading", { level: 1, name: "Partners" });
+    globalThis.dispatchEvent(
+      new StorageEvent("storage", { key: "libredi.token", oldValue: "{}", newValue: null }),
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Partners" })).toBeTruthy();
   });
 
   it("an expression that YAML takes for an alias is said, not a crash", () => {

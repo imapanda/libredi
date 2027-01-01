@@ -125,15 +125,19 @@ export function SessionProvider({
     setMe(undefined);
   }, []);
 
-  // Signing out forgets the token of the device: the other tabs that had it are signed out too.
+  // Signing out forgets the token of the device: the other tabs that had it from there are signed
+  // out too. Not by a sign-in, which writes another token at once, nor a tab that has its own.
   useEffect(() => {
     const forgotten = (event: StorageEvent) => {
-      if (event.key !== TOKEN_KEY || event.newValue !== null || event.oldValue === null) return;
-      if (token !== undefined && event.oldValue.includes(JSON.stringify(token))) signOut();
+      if (event.key !== TOKEN_KEY || event.newValue !== null) return;
+      if (readSetting(TOKEN_KEY, "local") !== undefined) return;
+      if (readSetting(TOKEN_KEY, "session") !== undefined) return;
+      setToken(undefined);
+      setMe(undefined);
     };
     globalThis.addEventListener("storage", forgotten);
     return () => globalThis.removeEventListener("storage", forgotten);
-  }, [token, signOut]);
+  }, []);
 
   const expire = useCallback(() => {
     signOut();
