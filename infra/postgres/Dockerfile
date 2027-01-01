@@ -8,6 +8,17 @@
 # and read https://github.com/pgmq/pgmq/blob/main/UPDATING.md. The unversioned SQL
 # install only supports a fresh database, so an existing one needs the upgrade scripts.
 
+# age (https://age-encryption.org, BSD-3-Clause) encrypts the backups to public keys: the scripts of
+# docs/backup.md run it from this image, in a container with no network, so the operator installs
+# nothing and the version is the one tested. It is built here from its tagged module, checked by the
+# Go checksum database, with the Go of the connectors (scripts/check-pins.sh): Alpine's package is
+# built with the Go of its release, which lags behind Go's security fixes, and the image scan fails
+# on them. 1.4 makes post-quantum keys by default, and warns when it encrypts to an older X25519 key
+# (docs/backup.md).
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS age
+ENV CGO_ENABLED=0 GOFLAGS=-trimpath GOTOOLCHAIN=local
+RUN go install filippo.io/age/cmd/age@v1.4.0 filippo.io/age/cmd/age-keygen@v1.4.0
+
 FROM postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 LABEL org.opencontainers.image.title="libredi-postgres" \
       org.opencontainers.image.description="PostgreSQL with the pgmq job queue, for Libredi" \
@@ -15,11 +26,7 @@ LABEL org.opencontainers.image.title="libredi-postgres" \
       org.opencontainers.image.licenses="PostgreSQL"
 # The base image lags behind Alpine's security fixes (libcurl, krb5, OpenSSL, zlib...): take them now.
 RUN apk upgrade --no-cache
-# age (https://age-encryption.org, BSD-3-Clause) encrypts the backups to public keys: the scripts of
-# docs/backup.md run it from this image, in a container with no network, so the operator installs
-# nothing and the version is the one tested. 1.4 (Alpine 3.25) and its security fixes only: it makes
-# post-quantum keys by default, and warns when it encrypts to an older X25519 key (docs/backup.md).
-RUN apk add --no-cache 'age~1.4'
+COPY --from=age /go/bin/age /go/bin/age-keygen /usr/local/bin/
 ADD --checksum=sha256:e861fcbd8c602df70a00eb9d230b1a2f591860a2230b9a6084172e3eff463642 \
     --chmod=0644 \
     https://raw.githubusercontent.com/pgmq/pgmq/v1.13.1/pgmq-extension/sql/pgmq.sql \
