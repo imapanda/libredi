@@ -134,6 +134,8 @@ or change before v1.0.0:
 
 | Decision | Why | Alternative |
 | --- | --- | --- |
+| A minor version may ask for a procedure, such as stopping the services; only a file or a script to change makes a major one | The [upgrade guide](upgrades.md#versions) said "a migration that needs a manual step" before, which would make a major version of each migration that is not rolling | Keep that wording: more major versions, or fewer such migrations |
+| Any release may correct a result that was wrong, and its notes say which | Waiting for a major version would keep sending wrong amounts to partners | A setting that keeps the former result, for each correction |
 | Something deprecated works until the next major version, and six months at least | A small team upgrades a few times a year and must find the time to change a flow. The [upgrade guide](upgrades.md#configuration) said one minor version for a setting, which is too short for a promise of semantic versioning | One minor version, as before 1.0 |
 | The database is not a contract, and the api is the only way in | The schema still changes with every feature, and a report that reads it would freeze it | Publish a few read-only views, as a contract of their own |
 | A new value in an enumeration of an answer is not a break, and one in a canonical document is | States and actions are data that grows ([rules for changes](upgrades.md#database-migrations)); the mappings of the users list the canonical values one by one | Treat both as breaks: each new audit action would wait for a major version |

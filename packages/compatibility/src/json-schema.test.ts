@@ -348,6 +348,22 @@ describe("the comparison", () => {
     expect(accepts(text, { ...text, externalDocs: { url: "https://example.com" } })).toEqual([]);
   });
 
+  it("follows a reference by the path of a file, or by its $id", () => {
+    const set = (maxLength: number) => {
+      const common = { $id: "https://example.com/v1/b.json", $defs: { t: { ...text, maxLength } } };
+      const both = { type: "array", items: { $ref: `${common.$id}#/$defs/t` } };
+      const near = { type: "array", items: { $ref: "b.json#/$defs/t" } };
+      const files = { "x/a.json": both, "x/c.json": near, "x/b.json": common };
+      return new SchemaSet(new Map(Object.entries(files)));
+    };
+    for (const file of ["x/a.json", "x/c.json"]) {
+      const [before, after] = [set(5), set(3)].map((one) => ({ set: one, schema: one.root(file) }));
+      expect(
+        compareSchemas(before as never, after as never, `${file}:`, { side: "accepts" }),
+      ).toEqual(["x/b.json: t: maxLength 5 becomes 3"]);
+    }
+  });
+
   it("refuses a reference it cannot follow", () => {
     expect(() => accepts(text, { $ref: "#name" })).toThrow(/no anchor/);
   });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { noLongerBreaks, notAccepted, problemsOf } from "./accepted.ts";
+import { parse } from "yaml";
+import { expectNoBreak, noLongerBreaks, notAccepted, problemsOf } from "./accepted.ts";
 import { baseline, workingTree } from "./baseline.ts";
 
 const entry = {
@@ -13,6 +14,33 @@ describe("the accepted breaks", () => {
   it("leave out what a person accepted, and say how the rest shows", () => {
     const breaks = ["metric a: is removed", "metric c: is removed", { what: "x: fails", how: "y" }];
     expect(notAccepted(breaks, [entry])).toEqual(["metric c: is removed", "x: fails\n  y"]);
+  });
+
+  it("say what to do with the others: what breaks, and the entry to add, ready to paste", () => {
+    const breaks = ['x "y": fails', { what: "z: is refused", how: "a reason" }];
+    expect(() => expectNoBreak(["metric a: is removed"], "v1", false, [entry])).not.toThrow();
+    const message = (unreleased: boolean) => {
+      try {
+        expectNoBreak(breaks, "v1", unreleased, [entry]);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return "";
+    };
+    const pasted = (text: string) => parse(text.slice(text.indexOf("  - breaks:")));
+    expect(message(false)).toContain("- z: is refused\n  a reason");
+    expect(pasted(message(false))).toEqual([
+      {
+        breaks: ['x "y": fails', "z: is refused"],
+        why: expect.any(String),
+        note: "docs/upgrades.md#contracts-changed-since-100-rc1",
+      },
+    ]);
+    expect(pasted(message(true))).toMatchObject([{ unreleased: true }]);
+    // The entry as it is pasted, without its reason, is not enough.
+    const tree = workingTree();
+    const problems = problemsOf(file({ ...pasted(message(false))[0] }), baseline, tree);
+    expect(problems).toEqual(['x "y": fails: why says too little']);
   });
 
   it("must each still be a break, except one of main only or one being fixed", () => {

@@ -197,11 +197,10 @@ function checksOf(path: string, document: unknown): (readonly [schema: string, v
 export function exampleBreaks(tree: Tree, now: Tree = workingTree()): Break[] {
   const ajv = new Ajv2020({ strict: false, allErrors: true });
   addFormats(ajv);
-  // The canonical schemas refer to each other by relative path, and to no other.
-  for (const path of now.paths.filter((one) => one.endsWith("/common.schema.json"))) {
-    ajv.addSchema(JSON.parse(now.text(path)) as object);
+  // All of them, by their path here and by their $id: they refer to each other.
+  for (const path of now.paths.filter((one) => /^contracts\/.*\.schema\.json$/.test(one))) {
+    ajv.addSchema(JSON.parse(now.text(path)) as object, path);
   }
-  const validators = new Map<string, ValidateFunction>();
   const breaks: Break[] = [];
   for (const path of filesOf(tree, /^contracts\/.*\/examples\/[^/]+\.json$/)) {
     for (const [schema, value] of checksOf(path, JSON.parse(tree.text(path)))) {
@@ -209,9 +208,7 @@ export function exampleBreaks(tree: Tree, now: Tree = workingTree()): Break[] {
         breaks.push({ what: `${path}: has no schema`, how: `no ${schema}` });
         continue;
       }
-      const validate =
-        validators.get(schema) ?? ajv.compile(JSON.parse(now.text(schema)) as object);
-      validators.set(schema, validate);
+      const validate = ajv.getSchema(schema) as ValidateFunction;
       if (!validate(value)) {
         breaks.push({ what: `${path}: is no longer valid`, how: ajv.errorsText(validate.errors) });
       }

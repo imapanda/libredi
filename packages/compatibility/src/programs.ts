@@ -95,6 +95,12 @@ async function toolsOf(server: Module): Promise<Record<string, Tool>> {
 export async function programsOf(folder: string, files = folder): Promise<Programs> {
   const remote = await load(folder, "services/mcp/src/tools.ts");
   const local = await load(folder, "packages/mcp-local/src/server.ts");
+  const createRemote = remote["createTools"] ?? remote["createReadTools"];
+  if (typeof createRemote !== "function") {
+    throw new Error(
+      "services/mcp/src/tools.ts makes its tools under another name: say which, in packages/compatibility/src/programs.ts",
+    );
+  }
   const work = await mkdtemp(join(tmpdir(), "libredi-programs-"));
   let tools: Programs["tools"];
   try {
@@ -103,7 +109,7 @@ export async function programsOf(folder: string, files = folder): Promise<Progra
     const folders = await local["Folders"].open([work], work);
     const drafts = await local["Drafts"].open(join(work, "drafts"), work);
     tools = {
-      mcp: await toolsOf(remote["createReadTools"](() => ({}))),
+      mcp: await toolsOf(createRemote(() => ({}))),
       "mcp-local": await toolsOf(local["createServer"](folders, "0.0.0", { drafts })),
     };
   } finally {
@@ -212,9 +218,16 @@ export function comparePrograms(before: Programs, after: Programs): string[] {
           schema: { schema, file: "" },
         });
         const options = { side: direction };
-        found.push(
-          ...compareSchemas(located(one), located(other ?? true), `${what}: ${side}`, options),
+        const gone = compareSchemas(
+          located(one),
+          located(other ?? true),
+          `${what}: ${side}`,
+          options,
         );
+        // An assistant reads the inputs at each connection, and gives no other: a tool may refuse
+        // what it does not know.
+        const refused = `${what}: ${side}: unknown properties are no longer accepted`;
+        found.push(...gone.filter((line) => line !== refused));
       }
     }
   }

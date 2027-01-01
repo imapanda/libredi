@@ -60,14 +60,15 @@ path of your installation.
 Since 1.0.0-rc.1, three changes ask something of an upgrade (and files set aside while the api
 refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
-- **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
-  (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
-  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
-  you upgrade: one without it stays off after the start, with `endpoint disabled` and
+- **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain (by
+  default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
+  `authServId` of that server. Give it to every mailbox in the connectors' configuration before you
+  upgrade: one without it stays off after the start, with `endpoint disabled` and
   `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
   ([connectors](connectors.md#files-in)). Check too that the server removes the
   `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
-  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on
+  both.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
@@ -274,11 +275,11 @@ by the version before and after it ([contracts](../contracts/README.md)):
 ### Contracts changed since 1.0.0-rc.1
 
 A script, a dashboard, a flow or a configuration written for 1.0.0-rc.1 works as it is with this
-version, except for what follows, and for the [flow folders](#flows-from-files-to-the-database-452)
-and the [padded numbers](#numbers-read-from-edifact-534) below. The list is complete as far as the
-[compatibility tests](../packages/compatibility/README.md) see: they compare every contract with
-that release and run its example flows, and a pull request that breaks something else fails until it
-is added here.
+version, except for what follows, for the [senders](#running-an-upgrade) that the checks before an
+upgrade list, and for the [padded numbers](#numbers-read-from-edifact-534) below. The
+[compatibility tests](../packages/compatibility/README.md) compare the contracts with that release
+and run its example flows: a pull request that breaks something they see fails until it is added
+here. What they do not see (a limit, a default of SFTPGo) is added by hand.
 
 | What changed | What to do |
 | --- | --- |
@@ -290,6 +291,10 @@ is added here.
 | The channels of the alert settings name an `endpoint` of the connectors, which holds the mail server or the secret of the webhook; `secret` and `secretSet` are gone | Write the settings again, in the console or the api. 1.0.0-rc.1 kept them in memory: none are stored |
 | The names of delivered files follow the rules of [the connectors](connectors.md): at most 200 bytes; no control or invisible character, none of `/ \ : * ? " < >` or the vertical bar; no space or dot at an end; no name that Windows reserves, such as `CON` or `NUL` ([#654](https://github.com/imapanda/libredi/issues/654)) | Before the upgrade, change the `outputName` or the format of the flows whose names break them, and let the queue `connectors_deliver` empty |
 | A mailbox (`imap`) endpoint without the `authServId` of its mail server stays off ([#489](https://github.com/imapanda/libredi/issues/489)) | Give it to every mailbox of the connectors' configuration before the upgrade ([mailboxes](#running-an-upgrade)) |
+| The SFTP gateway takes keys only: a login with a password is refused ([#487](https://github.com/imapanda/libredi/issues/487)) | Before the upgrade, ask each partner that has a password for a public key. For one that cannot, set `LIBREDI_SFTP_PASSWORD_LOGIN=true` ([SFTP gateway](sftp-gateway.md#against-password-guessing-and-floods)) |
+| A partner may send 120 files a minute, 20,000 files and 10 GiB a day; the api answers 429 beyond, and the connectors try again later ([#398](https://github.com/imapanda/libredi/issues/398)) | For a partner that sends more, raise the `LIBREDI_PARTNER_*` settings first ([what a partner may send](operations.md#what-a-partner-may-send)) |
+| `deliver.concurrency` of the connectors' configuration is at most 16: they refuse to start with more | Write 16 or less, and add replicas to deliver more at once |
+| In a mapping, `$toMillis` fails on a date that does not exist, such as 31 February, which it moved to another day ([#538](https://github.com/imapanda/libredi/issues/538)) | Nothing, unless a partner sends such dates: its message now fails, with the date in the error, instead of carrying a wrong one |
 | `LIBREDI_MASTER_KEYS` is replaced by `LIBREDI_SEAL_PRIVATE_KEYS` (the connectors) and `LIBREDI_SEAL_PUBLIC_KEY` (the api) | `scripts/init-env.sh` adds both. Then store the secrets of the endpoints again ([the sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
 | The metric `libredi_acknowledgements_overdue`, which the shipped alert read and no service wrote, is gone | In your own alerts, read `libredi_acknowledgement_oldest_wait_seconds` |
 | The fixtures of a mapping must be valid canonical documents to promote it ([#537](https://github.com/imapanda/libredi/issues/537)); two of `examples/flows/csv-to-desadv` were not | A mapping already promoted keeps running. Run `libredi test` on your mapping files and complete the fixtures it names |

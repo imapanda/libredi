@@ -18,10 +18,16 @@ export interface Located {
 /** One version of a set of schema files that may refer to each other. */
 export class SchemaSet {
   readonly #documents: ReadonlyMap<string, unknown>;
+  /** The file of each `$id`: a reference may name a schema by it, in full. */
+  readonly #files = new Map<string, string>();
 
   /** The documents by path; a `$ref` to another file is relative to the path of its own. */
   constructor(documents: ReadonlyMap<string, unknown>) {
     this.#documents = documents;
+    for (const [file, document] of documents) {
+      const id = (document as { $id?: unknown } | null)?.$id;
+      if (typeof id === "string") this.#files.set(id, file);
+    }
   }
 
   root(file: string): Located {
@@ -39,7 +45,8 @@ export class SchemaSet {
     if (pointer !== "" && !pointer.startsWith("/")) {
       throw new Error(`${from} refers to ${ref}: only a path into the document is read, no anchor`);
     }
-    const file = path === "" ? from : posix.join(posix.dirname(from), path);
+    const file =
+      path === "" ? from : (this.#files.get(path) ?? posix.join(posix.dirname(from), path));
     let schema = this.#document(file);
     const keys = pointer
       .split("/")

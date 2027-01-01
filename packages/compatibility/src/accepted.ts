@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import type { Baseline, Tree } from "./baseline.ts";
+import { type Baseline, baseline, type Tree } from "./baseline.ts";
 
 /*
  * accepted-breaks.yaml: the breaks that a person decided to make since the last release, each with
@@ -61,11 +61,48 @@ const slug = (heading: string): string =>
     .trim()
     .replace(/\s/g, "-");
 
+/** The heading of the upgrade guide that lists what a user of the last release must change. */
+const NOTES = slug(`Contracts changed since ${baseline.release.slice(1)}`);
+
+/**
+ * Fails with what to do when something breaks that nobody accepted: each break, how it shows, and
+ * the entry to add when it is meant. `against` is who it breaks; `unreleased`, whether no release
+ * had it.
+ */
+export function expectNoBreak(
+  breaks: readonly (Break | string)[],
+  against: string,
+  unreleased = false,
+  accepted: readonly AcceptedBreak[] = acceptedBreaks.accepted,
+): void {
+  const left = notAccepted(breaks, accepted);
+  if (left.length === 0) return;
+  const lines = left.map((one) => `      - ${JSON.stringify(one.split("\n")[0])}`);
+  throw new Error(`This change breaks those who use ${against}:
+
+${left.map((one) => `- ${one}`).join("\n")}
+
+Make it compatible: an optional field, a second name beside the first, a new version of the format
+(contracts/README.md, "Rules"). Or, if it is meant, add this to
+packages/compatibility/accepted-breaks.yaml, with your reason${
+    unreleased
+      ? "; no release had it, so it needs no note"
+      : ", and a row in the table of docs/upgrades.md\nthat tells the users what to do"
+  }:
+
+  - breaks:
+${lines.join("\n")}
+    why: >-
+      <why it must change, in a sentence or two>
+${unreleased ? "    unreleased: true" : `    note: docs/upgrades.md#${NOTES}`}
+`);
+}
+
 /** What is wrong with the file itself, whatever breaks. */
-export function problemsOf(file: AcceptedBreaks, baseline: Baseline, tree: Tree): string[] {
+export function problemsOf(file: AcceptedBreaks, release: Baseline, tree: Tree): string[] {
   const problems: string[] = [];
-  if (file.since !== baseline.release) {
-    problems.push(`since is ${file.since}, and the baseline ${baseline.release}`);
+  if (file.since !== release.release) {
+    problems.push(`since is ${file.since}, and the baseline ${release.release}`);
   }
   const seen = new Set<string>();
   for (const { breaks, why, note, unreleased, issue } of file.accepted) {
@@ -74,7 +111,7 @@ export function problemsOf(file: AcceptedBreaks, baseline: Baseline, tree: Tree)
       if (seen.has(one)) problems.push(`${one}: is accepted twice`);
       seen.add(one);
     }
-    if (typeof why !== "string" || why.trim().length < 20) {
+    if (typeof why !== "string" || why.trim().length < 20 || why.startsWith("<")) {
       problems.push(`${first}: why says too little`);
     }
     if (unreleased !== undefined && unreleased !== true) {

@@ -3,8 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { corpusRegistryFolder } from "@libredi/cli/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { acceptedBreaks, type Break, noLongerBreaks, notAccepted, problemsOf } from "./accepted.ts";
-import { baseline, commitBefore, ROOT, snapshot, workingTree } from "./baseline.ts";
+import {
+  acceptedBreaks,
+  type Break,
+  expectNoBreak,
+  noLongerBreaks,
+  problemsOf,
+} from "./accepted.ts";
+import { baseline, commitBefore, ROOT, snapshot, type Tree, workingTree } from "./baseline.ts";
 import { CONNECTORS_FILES, connectorsCopy } from "./connectors.ts";
 import { compareContracts } from "./contracts.ts";
 import programs from "./generated/programs.json" with { type: "json" };
@@ -24,10 +30,10 @@ const now = workingTree();
 /** What each test found, for the last one. */
 const found: (readonly (Break | string)[])[] = [];
 
-/** Keeps what breaks for the last test, and gives what nobody accepted. */
-function unexpected(breaks: readonly (Break | string)[]): string[] {
+/** Keeps what breaks for the last test, and fails on what nobody accepted, saying what to do. */
+function expectKept(breaks: readonly (Break | string)[]): void {
   found.push(breaks);
-  return notAccepted(breaks);
+  expectNoBreak(breaks, baseline.release);
 }
 
 describe(`what ${baseline.release} promised still holds`, () => {
@@ -47,37 +53,37 @@ describe(`what ${baseline.release} promised still holds`, () => {
   });
 
   it("in the api, the schemas of the files, the jobs and the alerts", () => {
-    expect(unexpected(compareContracts(release, now))).toEqual([]);
+    expectKept(compareContracts(release, now));
   });
 
   it("in the metrics, alerts, settings, Compose file, scripts and error codes", () => {
-    expect(unexpected(compareSurfaces(release, now))).toEqual([]);
+    expectKept(compareSurfaces(release, now));
   });
 
   it("in the tools of the MCP servers and the libredi program", async () => {
     const given = comparePrograms(programs as Programs, await programsOf(ROOT, release.folder));
-    expect(unexpected(given)).toEqual([]);
+    expectKept(given);
   }, 60_000);
 
   it("in the examples of its contracts", () => {
-    expect(unexpected(exampleBreaks(release))).toEqual([]);
+    expectKept(exampleBreaks(release));
   });
 
   it("in its mappings, which give what they gave", async () => {
-    expect(unexpected(await mappingBreaks(release))).toEqual([]);
+    expectKept(await mappingBreaks(release));
   }, 120_000);
 
   it("in its flows, which convert their files as they did, byte for byte", async () => {
     expect(flowsOf(release).length).toBeGreaterThanOrEqual(6);
-    expect(unexpected(await flowBreaks(release, registries.folder, work))).toEqual([]);
+    expectKept(await flowBreaks(release, registries.folder, work));
   }, 120_000);
 
   it("in its flows, which the api still takes and promotes", async () => {
-    expect(unexpected(await installationBreaks(release))).toEqual([]);
+    expectKept(await installationBreaks(release));
   }, 120_000);
 
   it("in its EDIFACT samples, as valid as they were", async () => {
-    expect(unexpected(await sampleBreaks(release, registries.folder))).toEqual([]);
+    expectKept(await sampleBreaks(release, registries.folder));
   }, 60_000);
 
   it.each(CONNECTORS_FILES)("in %s, which the connectors' own test loads", async (path) => {
@@ -106,11 +112,23 @@ describe.skipIf(before === undefined)("this change breaks nothing of main", () =
   });
   afterAll(() => main?.remove());
 
+  const expectKeptFromMain = (compare: (before: Tree, after: Tree) => string[]) => {
+    const released = snapshot(baseline.release, baseline.commit);
+    try {
+      // What the release had too is said by the tests above, with what it needs.
+      const known = new Set(compare(released, now));
+      const breaks = compare(main, now).filter((one) => !known.has(one));
+      expectNoBreak(breaks, "main", true);
+    } finally {
+      released.remove();
+    }
+  };
+
   it("in the api, the schemas of the files, the jobs and the alerts", () => {
-    expect(notAccepted(compareContracts(main, now))).toEqual([]);
+    expectKeptFromMain(compareContracts);
   });
 
   it("in the metrics, alerts, settings, Compose file, scripts and error codes", () => {
-    expect(notAccepted(compareSurfaces(main, now))).toEqual([]);
+    expectKeptFromMain(compareSurfaces);
   });
 });
