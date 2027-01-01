@@ -3,6 +3,7 @@ import { ApiError, createApiClient } from "@libredi/api-client";
 import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@libredi/mapping";
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
+import { mappingVersions } from "./mapping-versions.ts";
 import { plain, reason } from "./plain.ts";
 import { runFixtures } from "./test-mapping.ts";
 
@@ -94,7 +95,7 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
   });
 
   // Every promoted and retired version of every mapping (a retired one is kept for replays,
-  // which run it): the versions carry their documents.
+  // which run it), each read with its document.
   const promoted: {
     mappingId: string;
     version: number;
@@ -103,16 +104,12 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
   }[] = [];
   try {
     for (const mapping of (await api.listMappings()).items) {
-      const versions = await api.listMappingVersions({ params: { id: mapping.id } });
-      for (const version of versions.items) {
-        if (version.status !== "draft") {
-          promoted.push({
-            mappingId: mapping.id,
-            version: version.version,
-            status: version.status,
-            document: version.document,
-          });
-        }
+      for await (const { version, status } of mappingVersions(api, mapping.id)) {
+        if (status === "draft") continue;
+        const { document } = await api.getMappingVersion({
+          params: { id: mapping.id, version: String(version) },
+        });
+        promoted.push({ mappingId: mapping.id, version, status, document });
       }
     }
   } catch (error) {

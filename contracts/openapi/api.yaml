@@ -13,6 +13,12 @@ info:
     is honoured and propagated to the calls the service makes. Errors are problem details
     (RFC 9457) with the `application/problem+json` media type.
 
+    Whatever the operation, 400 refuses a text of the path, the query or a JSON body that holds the
+    character U+0000 or half of a surrogate pair, neither of which can be kept as it is (the input
+    of a mapping run and the content of a specification are taken as they are), and JSON that
+    nests objects and arrays deeper than 100 levels. A time is RFC 3339: the service answers in UTC
+    (`Z`) and takes `Z` or an offset.
+
     Authentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,
     unless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;
     roles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets
@@ -913,6 +919,10 @@ paths:
       operationId: listMappingVersions
       tags: [configuration]
       summary: List the versions of a mapping
+      description: |
+        The versions of a mapping, newest first, without their documents: a document, fixtures
+        included, can take 5 MiB, and is read on its own (`getMappingVersion`). A page holds `limit`
+        versions; pass `nextCursor` as `cursor` for the next one.
       x-libredi-role: viewer
       x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       parameters:
@@ -921,9 +931,21 @@ paths:
           required: true
           schema:
             type: string
+        - name: limit
+          in: query
+          description: Versions per page, 1 to 100, 50 by default.
+          schema:
+            type: string
+            pattern: "^(?:[1-9][0-9]?|100)$"
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page, the number of a version.
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]{0,8}$"
       responses:
         "200":
-          description: The versions, newest first.
+          description: A page of versions.
           content:
             application/json:
               schema:
@@ -1294,13 +1316,13 @@ paths:
             maxLength: 64
         - name: receivedFrom
           in: query
-          description: Received at or after this time.
+          description: Received at or after this time, in UTC (`Z`) or with an offset (`+01:00`).
           schema:
             type: string
             format: date-time
         - name: receivedTo
           in: query
-          description: Received before this time.
+          description: Received before this time, in UTC (`Z`) or with an offset (`+01:00`).
           schema:
             type: string
             format: date-time
@@ -1842,23 +1864,29 @@ paths:
         duplicates, messages delivered and failed, bytes archived, translation time. Counters
         only: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);
         it measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),
-        the last 30 days by default, 366 at most. In memory until the M3 schema has a table.
-        Delivered, failed and translation time are counted once the api records the results of
-        processing; until then they stay at 0.
+        the last 30 days by default, 366 at most.
+
+        On a database, the counters are read from the messages it keeps: they survive a restart,
+        are the same on every replica, and no longer have a message that retention removed. Each
+        message counts on the day it was received: `delivered` and `failed` say where the messages
+        of that day, replays included, have got to now. Without a database they are in memory, and
+        both stay at 0. Translation time is not recorded yet: it stays at 0.
         The rows and the totals are those of the environments of the token only.
       x-libredi-role: admin
       x-libredi-environment-scope: "The rows of the token's environments only."
       parameters:
         - name: from
           in: query
+          description: The first day, one of the calendar (`2026-02-31` is refused).
           schema:
             type: string
-            pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+            format: date
         - name: to
           in: query
+          description: The last day, included.
           schema:
             type: string
-            pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+            format: date
       responses:
         "200":
           description: The counters of the period.
@@ -2292,15 +2320,43 @@ components:
         promotedAt:
           type: [string, "null"]
           format: date-time
+    MappingVersionSummary:
+      type: object
+      description: A version of a mapping, without its document.
+      required: [mappingId, version, status, sha256, createdAt, promotedAt]
+      additionalProperties: false
+      properties:
+        mappingId:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          description: As in MappingVersion.
+          enum: [draft, promoted, retired]
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the canonical JSON text of the document.
+        createdAt:
+          type: string
+          format: date-time
+        promotedAt:
+          type: [string, "null"]
+          format: date-time
     MappingVersionList:
       type: object
-      required: [items]
+      required: [items, nextCursor]
       additionalProperties: false
       properties:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/MappingVersion"
+            $ref: "#/components/schemas/MappingVersionSummary"
+        nextCursor:
+          type: [string, "null"]
+          description: Where the next page starts, or null on the last page.
     NewMappingVersion:
       type: object
       required: [document]
@@ -2973,7 +3029,7 @@ components:
         receivedAt:
           type: string
           format: date-time
-          description: When the connector received the file.
+          description: When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
         idempotencyKey:
           type: string
           pattern: "^[A-Za-z0-9._:-]{1,255}$"
@@ -3631,11 +3687,11 @@ components:
         delivered:
           type: integer
           minimum: 0
-          description: Messages delivered.
+          description: Messages received that day that are delivered or acknowledged now.
         failed:
           type: integer
           minimum: 0
-          description: Messages that failed.
+          description: Messages received that day that are failed now.
         archivedBytes:
           type: integer
           minimum: 0

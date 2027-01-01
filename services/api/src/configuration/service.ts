@@ -1,9 +1,9 @@
 import { partiesProblem } from "@libredi/edifact";
+import { documentSha256 } from "@libredi/mapping/digest";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
 import {
   checkMappingDocument,
-  documentSha256,
   type FixtureResult,
   type FixtureRunner,
   lowConfidenceFields,
@@ -18,8 +18,9 @@ import {
   type Flow,
   type FlowMapping,
   flowKey,
-  type Mapping,
+  type ListedMapping,
   type MappingVersion,
+  type MappingVersionInfo,
   type Partner,
   type PartnerIdentifier,
 } from "./model.ts";
@@ -29,6 +30,8 @@ import { type ConfigurationRepository, InMemoryConfigurationRepository } from ".
 export class ConfigurationError extends Error {
   override readonly name = "ConfigurationError";
   readonly statusCode: number;
+  /** The message is written for the caller, a 503 included: the problem shows it (problem.ts). */
+  readonly expose = true;
   constructor(statusCode: 400 | 404 | 409 | 503, message: string) {
     super(message);
     this.statusCode = statusCode;
@@ -455,32 +458,46 @@ export class ConfigurationService {
 
   // Mappings
 
-  listMappings(): Promise<Mapping[]> {
+  /** Every mapping, by name, with the number of its newest version. */
+  listMappings(): Promise<ListedMapping[]> {
     return this.#repository.listMappings();
   }
 
-  async latestVersion(mappingId: string): Promise<number | null> {
-    return (await this.#repository.listVersions(mappingId))[0]?.version ?? null;
-  }
-
-  async createMapping(input: { name: string }) {
+  async createMapping(input: { name: string }): Promise<ListedMapping> {
     return this.#repository.transaction(async () => {
       if ((await this.#repository.listMappings()).some((mapping) => mapping.name === input.name)) {
         throw new ConfigurationError(409, `A mapping is already named "${input.name}".`);
       }
-      const mapping: Mapping = {
+      const mapping = {
         id: await this.#repository.nextId(),
         name: input.name,
         createdAt: this.#now(),
       };
       await this.#repository.saveMapping(mapping);
-      return mapping;
+      return { ...mapping, latestVersion: null };
     });
   }
 
-  async listVersions(mappingId: string): Promise<MappingVersion[]> {
+  /**
+   * A page of the versions of a mapping, newest first, without their documents, and the number the
+   * next page starts below, or null. A document is read on its own ({@link getVersion}).
+   */
+  async listVersions(
+    mappingId: string,
+    page: { readonly limit: number; readonly before?: number | undefined },
+  ): Promise<{ items: MappingVersionInfo[]; next: number | null }> {
     if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
-    return this.#repository.listVersions(mappingId);
+    const found = await this.#repository.listVersions(mappingId, {
+      ...page,
+      limit: page.limit + 1,
+    });
+    const items = found.slice(0, page.limit);
+    return { items, next: found.length > page.limit ? (items.at(-1)?.version ?? null) : null };
+  }
+
+  /** What is known of a version without its document; undefined when there is none. */
+  versionInfo(mappingId: string, version: number): Promise<MappingVersionInfo | undefined> {
+    return this.#repository.getVersionInfo(mappingId, version);
   }
 
   async getVersion(mappingId: string, version: number): Promise<MappingVersion> {
@@ -515,10 +532,11 @@ export class ConfigurationService {
   async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
     checkMappingDocument(document);
     return this.#repository.transaction(async () => {
-      if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
+      const mapping = await this.#repository.getMapping(mappingId);
+      if (mapping === undefined) throw notFound("mapping");
       const version: MappingVersion = {
         mappingId,
-        version: ((await this.latestVersion(mappingId)) ?? 0) + 1,
+        version: (mapping.latestVersion ?? 0) + 1,
         status: "draft",
         sha256: documentSha256(document),
         document,
@@ -611,7 +629,7 @@ export class ConfigurationService {
       }
     }
     for (const step of flow.mappings) {
-      if ((await this.#repository.getVersion(step.mappingId, step.version)) === undefined) {
+      if ((await this.#repository.getVersionInfo(step.mappingId, step.version)) === undefined) {
         throw new ConfigurationError(
           400,
           `Mapping ${step.mappingId} has no version ${step.version}.`,

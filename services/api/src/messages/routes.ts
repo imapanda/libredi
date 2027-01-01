@@ -6,6 +6,7 @@ import { roleAllows } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
 import {
   ArchivedFile,
+  DateTimeInput,
   Message,
   MessageBulkReplay,
   type MessageBulkReplayItem,
@@ -155,8 +156,8 @@ const ListQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   state: States.optional(),
   partnerId: z.string().min(1).max(64).optional(),
-  receivedFrom: z.iso.datetime().optional(),
-  receivedTo: z.iso.datetime().optional(),
+  receivedFrom: DateTimeInput.optional(),
+  receivedTo: DateTimeInput.optional(),
   q: z.string().min(1).max(200).optional(),
   limit: z
     .string()

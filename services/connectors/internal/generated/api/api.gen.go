@@ -423,6 +423,27 @@ func (e MappingVersionStatus) Valid() bool {
 	}
 }
 
+// Defines values for MappingVersionSummaryStatus.
+const (
+	MappingVersionSummaryStatusDraft    MappingVersionSummaryStatus = "draft"
+	MappingVersionSummaryStatusPromoted MappingVersionSummaryStatus = "promoted"
+	MappingVersionSummaryStatusRetired  MappingVersionSummaryStatus = "retired"
+)
+
+// Valid indicates whether the value is a known member of the MappingVersionSummaryStatus enum.
+func (e MappingVersionSummaryStatus) Valid() bool {
+	switch e {
+	case MappingVersionSummaryStatusDraft:
+		return true
+	case MappingVersionSummaryStatusPromoted:
+		return true
+	case MappingVersionSummaryStatusRetired:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageDirection.
 const (
 	MessageDirectionInbound  MessageDirection = "inbound"
@@ -1105,7 +1126,7 @@ type ArchivedFile struct {
 	// endpoint, the partner the file comes from. It must be one of the environment (422).
 	PartnerId *string `json:"partnerId,omitempty"`
 
-	// ReceivedAt When the connector received the file.
+	// ReceivedAt When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
 	ReceivedAt time.Time `json:"receivedAt"`
 
 	// RemoteName The name of the file where the connector found it.
@@ -1412,7 +1433,10 @@ type MappingVersionStatus string
 
 // MappingVersionList defines model for MappingVersionList.
 type MappingVersionList struct {
-	Items []MappingVersion `json:"items"`
+	Items []MappingVersionSummary `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
 }
 
 // MappingVersionRef A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
@@ -1422,6 +1446,23 @@ type MappingVersionRef struct {
 	Version   int    `json:"version"`
 	VersionId string `json:"versionId"`
 }
+
+// MappingVersionSummary A version of a mapping, without its document.
+type MappingVersionSummary struct {
+	CreatedAt  time.Time  `json:"createdAt"`
+	MappingId  string     `json:"mappingId"`
+	PromotedAt *time.Time `json:"promotedAt"`
+
+	// Sha256 SHA-256 of the canonical JSON text of the document.
+	Sha256 string `json:"sha256"`
+
+	// Status As in MappingVersion.
+	Status  MappingVersionSummaryStatus `json:"status"`
+	Version int                         `json:"version"`
+}
+
+// MappingVersionSummaryStatus As in MappingVersion.
+type MappingVersionSummaryStatus string
 
 // Message defines model for Message.
 type Message struct {
@@ -2044,7 +2085,7 @@ type UsageRow struct {
 	// Day The day, UTC, `YYYY-MM-DD`.
 	Day string `json:"day"`
 
-	// Delivered Messages delivered.
+	// Delivered Messages received that day that are delivered or acknowledged now.
 	Delivered int               `json:"delivered"`
 	Direction UsageRowDirection `json:"direction"`
 
@@ -2052,7 +2093,7 @@ type UsageRow struct {
 	Duplicates  int    `json:"duplicates"`
 	Environment string `json:"environment"`
 
-	// Failed Messages that failed.
+	// Failed Messages received that day that are failed now.
 	Failed int `json:"failed"`
 
 	// Received Files received (originals).

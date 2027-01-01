@@ -1,3 +1,4 @@
+import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { memoryArchive, startReplica } from "@libredi/translator/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { stringify } from "yaml";
@@ -7,13 +8,7 @@ import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { IntakeService } from "../messages/intake.ts";
 import { MemoryIntakeArchive, MemoryProcessingQueue } from "../messages/ports.ts";
-import {
-  canonicalJson,
-  checkMappingDocument,
-  documentSha256,
-  FixturesBusy,
-  PooledFixtureRunner,
-} from "./mappings.ts";
+import { checkMappingDocument, FixturesBusy, PooledFixtureRunner } from "./mappings.ts";
 import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 import { TranslatorFixtureRunner } from "./translator.ts";
@@ -138,7 +133,46 @@ export function describeConfigurationService(
       const mapping = await service.createMapping({ name: "m" });
       expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(1);
       expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(2);
-      expect(await service.latestVersion(mapping.id)).toBe(2);
+      const other = await service.createMapping({ name: "none yet" });
+      expect(other.latestVersion).toBeNull();
+      expect(
+        (await service.listMappings()).map(({ name, latestVersion }) => [name, latestVersion]),
+      ).toEqual([
+        ["m", 2],
+        ["none yet", null],
+      ]);
+    });
+
+    it("lists the versions of a mapping by page, newest first, without their documents (#581)", async () => {
+      const service = await makeService();
+      const mapping = await service.createMapping({ name: "m" });
+      for (let made = 0; made < 5; made++) {
+        await service.createVersion(mapping.id, mappingDocument());
+      }
+      const first = await service.listVersions(mapping.id, { limit: 2 });
+      expect(first.items.map((version) => version.version)).toEqual([5, 4]);
+      expect(first.next).toBe(4);
+      expect(first.items[0]).toEqual({
+        mappingId: mapping.id,
+        version: 5,
+        status: "draft",
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        createdAt: expect.any(Date),
+        promotedAt: null,
+      });
+      const second = await service.listVersions(mapping.id, { limit: 2, before: 4 });
+      expect(second.items.map((version) => version.version)).toEqual([3, 2]);
+      const last = await service.listVersions(mapping.id, { limit: 2, before: 2 });
+      expect(last).toMatchObject({ items: [{ version: 1 }], next: null });
+      // A page that ends with the last version says there is none after.
+      expect((await service.listVersions(mapping.id, { limit: 5 })).next).toBeNull();
+      await expect(service.listVersions("999999", { limit: 2 })).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      expect(await service.versionInfo(mapping.id, 3)).toEqual(second.items[0]);
+      expect(await service.versionInfo(mapping.id, 6)).toBeUndefined();
+      // Past what the database counts versions with: none, without a query that fails.
+      expect(await service.versionInfo(mapping.id, 2 ** 31)).toBeUndefined();
     });
 
     it("finds no partner or endpoint for an id that can name no row (#480)", async () => {
@@ -174,7 +208,6 @@ export function describeConfigurationService(
         Object.keys((found?.["fields"] ?? {}) as Record<string, unknown>),
       ];
       expect(keys((await service.getVersion(mapping.id, 1)).document)).toEqual(written);
-      expect(keys((await service.listVersions(mapping.id))[0]?.document)).toEqual(written);
       const response = await app.inject({
         url: `/mappings/${mapping.id}/versions/1`,
         headers: { authorization: `Bearer ${admin}` },

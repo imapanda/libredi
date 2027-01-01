@@ -21,7 +21,7 @@ import { TokenService } from "./auth/service.ts";
 import { registerConfigurationRoutes } from "./configuration/routes.ts";
 import { registerEndpointSecretRoutes } from "./configuration/secret-routes.ts";
 import { EndpointSecretService } from "./configuration/secrets.ts";
-import { ConfigurationError, ConfigurationService } from "./configuration/service.ts";
+import { ConfigurationService } from "./configuration/service.ts";
 import { type EndpointTester, UnconfiguredEndpointTester } from "./connectors/endpoint-test.ts";
 import { registerEndpointTestRoutes } from "./connectors/routes.ts";
 import {
@@ -41,7 +41,7 @@ import { Health, Readiness } from "./schemas.ts";
 import { registerSpecificationRoutes } from "./specifications/routes.ts";
 import { SpecificationService } from "./specifications/service.ts";
 import { registerTracing, requestIdOf } from "./tracing.ts";
-import { MemoryUsageMeter, type UsageMeter } from "./usage/meter.ts";
+import { MemoryUsageMeter, type UsageReader } from "./usage/meter.ts";
 import { registerUsageRoutes } from "./usage/routes.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "./zod.ts";
 
@@ -96,8 +96,11 @@ export interface AppOptions {
   readonly tokens?: TokenService;
   /** Message intake; in memory (archive, duplicates, records) by default. */
   readonly intake?: IntakeService;
-  /** Usage counters (#177); in memory by default, fed by the default intake. */
-  readonly usage?: UsageMeter;
+  /**
+   * Usage counters (#177): read from the database when there is one. In memory by default, fed by
+   * the default intake: a caller that gives its own intake gives what reads its usage too.
+   */
+  readonly usage?: UsageReader;
   /** Partners, endpoints, mappings and flows; in memory by default. */
   readonly configuration?: ConfigurationService;
   /**
@@ -124,13 +127,8 @@ function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
   return {
     isProduction: (environment) => configuration.environment(environment).isProduction,
     version: async (mappingId, version) => {
-      try {
-        const found = await configuration.getVersion(mappingId, version);
-        return { mappingId, version, status: found.status };
-      } catch (error) {
-        if (error instanceof ConfigurationError && error.statusCode === 404) return undefined;
-        throw error;
-      }
+      const found = await configuration.versionInfo(mappingId, version);
+      return found === undefined ? undefined : { mappingId, version, status: found.status };
     },
     flowMappings: async (environment, flowId) =>
       (await configuration.listFlows(environment)).find((flow) => flow.id === flowId)?.mappings,
@@ -192,8 +190,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const incidents = options.incidents ?? new AlertIncidentService(alerts);
   const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
-  const usage = options.usage ?? new MemoryUsageMeter();
-  const intake = options.intake ?? new IntakeService({ endpoints: configuration, usage });
+  const meter = new MemoryUsageMeter();
+  const usage = options.usage ?? meter;
+  const intake = options.intake ?? new IntakeService({ endpoints: configuration, usage: meter });
   app.addHook("onClose", () => configuration.close());
   const samples = options.samples ?? new SampleValidator(EMPTY_LIBRARY);
   app.addHook("onClose", () => samples.close());

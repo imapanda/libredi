@@ -34,18 +34,26 @@ async function instance(versions: Record<string, { status: string; document: unk
         })),
       });
     }
-    const id = /^\/api\/mappings\/([^/]+)\/versions$/.exec(url.pathname)?.[1];
+    const [, id, number] =
+      /^\/api\/mappings\/([^/]+)\/versions(?:\/(\d+))?$/.exec(url.pathname) ?? [];
     if (id !== undefined && versions[id] !== undefined) {
+      const all = versions[id].map((v, i) => ({
+        mappingId: id,
+        version: i + 1,
+        status: v.status,
+        sha256: "0".repeat(64),
+        createdAt: "2030-10-15T08:00:00Z",
+        promotedAt: v.status === "promoted" ? "2030-10-15T09:00:00Z" : null,
+      }));
+      if (number !== undefined) {
+        const index = Number(number) - 1;
+        return json(200, { ...all[index], document: versions[id][index]?.document });
+      }
+      // One version a page, newest first, without its document (#581).
+      const before = Number(url.searchParams.get("cursor") ?? all.length + 1);
       return json(200, {
-        items: versions[id].map((v, i) => ({
-          mappingId: id,
-          version: i + 1,
-          status: v.status,
-          sha256: "0".repeat(64),
-          document: v.document,
-          createdAt: "2030-10-15T08:00:00Z",
-          promotedAt: v.status === "promoted" ? "2030-10-15T09:00:00Z" : null,
-        })),
+        items: [all[before - 2]],
+        nextCursor: before > 2 ? String(before - 1) : null,
       });
     }
     return json(404, { type: "about:blank", title: "Not Found", status: 404 });
@@ -90,7 +98,12 @@ describe("libredi recheck", () => {
     expect(calls).toEqual([
       "/api/mappings",
       "/api/mappings/1/versions",
+      "/api/mappings/1/versions",
+      "/api/mappings/1/versions/1",
       "/api/mappings/2/versions",
+      "/api/mappings/2/versions/2",
+      "/api/mappings/2/versions",
+      "/api/mappings/2/versions/1",
     ]);
   });
 

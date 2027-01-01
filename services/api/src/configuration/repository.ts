@@ -2,8 +2,10 @@ import {
   type Endpoint,
   type Flow,
   flowKey,
+  type ListedMapping,
   type Mapping,
   type MappingVersion,
+  type MappingVersionInfo,
   type Partner,
 } from "./model.ts";
 
@@ -30,10 +32,17 @@ export interface ConfigurationRepository {
   getEndpoint(environment: string, id: string): Promise<Endpoint | undefined>;
   saveEndpoint(endpoint: Endpoint): Promise<void>;
 
-  listMappings(): Promise<Mapping[]>;
-  getMapping(id: string): Promise<Mapping | undefined>;
+  /** Every mapping, each with its newest version's number: no version is read for it (#581). */
+  listMappings(): Promise<ListedMapping[]>;
+  getMapping(id: string): Promise<ListedMapping | undefined>;
   saveMapping(mapping: Mapping): Promise<void>;
-  listVersions(mappingId: string): Promise<MappingVersion[]>;
+  /** At most `limit` versions older than `before`, newest first, without their documents. */
+  listVersions(
+    mappingId: string,
+    page: { readonly limit: number; readonly before?: number | undefined },
+  ): Promise<MappingVersionInfo[]>;
+  /** One version without its document: whether there is one, and its status. */
+  getVersionInfo(mappingId: string, version: number): Promise<MappingVersionInfo | undefined>;
   getVersion(mappingId: string, version: number): Promise<MappingVersion | undefined>;
   saveVersion(version: MappingVersion): Promise<void>;
 
@@ -41,6 +50,9 @@ export interface ConfigurationRepository {
   getFlow(environment: string, id: string): Promise<Flow | undefined>;
   saveFlow(flow: Flow): Promise<void>;
 }
+
+/** A version without its document. */
+const infoOf = ({ document: _document, ...info }: MappingVersion): MappingVersionInfo => info;
 
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name);
 
@@ -90,19 +102,33 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     this.#endpoints.set(endpoint.id, endpoint);
   }
 
+  #listed(mapping: Mapping): ListedMapping {
+    const numbers = [...this.#versions.values()].flatMap((v) =>
+      v.mappingId === mapping.id ? [v.version] : [],
+    );
+    return { ...mapping, latestVersion: numbers.length === 0 ? null : Math.max(...numbers) };
+  }
+
   async listMappings() {
-    return [...this.#mappings.values()].sort(byName);
+    return [...this.#mappings.values()].sort(byName).map((mapping) => this.#listed(mapping));
   }
   async getMapping(id: string) {
-    return this.#mappings.get(id);
+    const mapping = this.#mappings.get(id);
+    return mapping === undefined ? undefined : this.#listed(mapping);
   }
   async saveMapping(mapping: Mapping) {
     this.#mappings.set(mapping.id, mapping);
   }
-  async listVersions(mappingId: string) {
+  async listVersions(mappingId: string, page: { limit: number; before?: number | undefined }) {
     return [...this.#versions.values()]
-      .filter((v) => v.mappingId === mappingId)
-      .sort((a, b) => b.version - a.version);
+      .filter((v) => v.mappingId === mappingId && v.version < (page.before ?? Infinity))
+      .sort((a, b) => b.version - a.version)
+      .slice(0, page.limit)
+      .map(infoOf);
+  }
+  async getVersionInfo(mappingId: string, version: number) {
+    const found = await this.getVersion(mappingId, version);
+    return found === undefined ? undefined : infoOf(found);
   }
   async getVersion(mappingId: string, version: number) {
     return this.#versions.get(JSON.stringify([mappingId, version]));

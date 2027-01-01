@@ -175,9 +175,16 @@ reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) w
 service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
 `CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
 `GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
-and direction (files received and duplicates, bytes archived, and later messages delivered and
-failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
-only, in memory until the M3 schema has a table.
+and direction (files received and duplicates, bytes archived, messages of that day delivered and
+failed so far, and later translation time), with their totals, for the cost of 1,000 messages of
+ADR 10: counters only. They are read from the messages of the database, so they survive a restart
+and are the same on every replica; a message that retention removed is no longer counted. Without a
+database, they are in memory.
+
+Whatever its route, a request is refused (400, with where) when a text of its path, its query or its
+JSON body holds U+0000 or half of a surrogate pair, which PostgreSQL does not keep, or when its JSON
+nests deeper than 100 levels (`services/api/src/input.ts`). A field that is kept nowhere, or as
+bytes, is marked with `freeText` in `schemas.ts`.
 The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
 ([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
 only. Business logic comes with the milestones of the [roadmap](roadmap.md).
