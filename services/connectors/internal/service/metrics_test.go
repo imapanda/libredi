@@ -104,8 +104,7 @@ func TestTheMetricsOfAnEndpointSayItsEnvironmentAndStartAtZero(t *testing.T) {
 		"libredi_connector_endpoint_disabled" + production + "}",
 		`libredi_connector_files_delivered_total{endpoint="erp-hook",environment="test"}`,
 		`libredi_connector_delivery_errors_total{endpoint="erp-hook",environment="test"}`,
-		`libredi_connector_intake_token_refused{environment="test"}`,
-		`libredi_connector_intake_token_refused{environment="production"}`,
+		"libredi_connector_intake_refusals_total" + test + "}", "libredi_connector_intake_refusals_total" + production + "}",
 	} {
 		if v, ok := value(t, registry, series); !ok || v != 0 {
 			t.Errorf("%s = %v, %v at the start; want 0", series, v, ok)
@@ -131,27 +130,22 @@ func TestTheMetricsOfAnEndpointSayItsEnvironmentAndStartAtZero(t *testing.T) {
 		t.Errorf("the file of production counts in test: %v", v)
 	}
 
-	// The token refused, in the environment of the file, then taken again.
+	// The token refused: the endpoint of the file, in its environment.
 	refuse.Store(http.StatusUnauthorized)
 	if err := os.WriteFile(filepath.Join(in["test"], "invoice.csv"), []byte("c;d\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the refused token", received(`libredi_connector_intake_token_refused{environment="test"}`))
-	if v, _ := value(t, registry, `libredi_connector_intake_token_refused{environment="production"}`); v != 0 {
-		t.Error("the token counts as refused in the other environment")
+	refused := "libredi_connector_intake_refusals_total"
+	eventually(t, "the refused token", func() bool { v, _ := value(t, registry, refused+test+"}"); return v >= 1 })
+	if v, _ := value(t, registry, refused+production+"}"); v != 0 {
+		t.Error("the refusal counts in the other environment")
 	}
 	eventually(t, "the error of the scan", func() bool {
 		v, _ := value(t, registry, "libredi_connector_poll_errors_total"+test+"}")
 		return v >= 1
 	})
 	refuse.Store(0)
-	if err := os.WriteFile(filepath.Join(in["test"], "other.csv"), []byte("e;f\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the token taken again", func() bool {
-		v, _ := value(t, registry, `libredi_connector_intake_token_refused{environment="test"}`)
-		return v == 0
-	})
+	eventually(t, "the file taken in the end", received("libredi_connector_files_received_total"+test+"}"))
 
 	// A destination that fails: each attempt counts, under the endpoint.
 	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNH+1+ORDERS'"))
@@ -285,19 +279,31 @@ func TestTheSweepsOfTheGatewayMoveItsTimes(t *testing.T) {
 	}
 	failed := errors.New("a user's folder")
 	second := start.Add(5 * time.Minute)
-	m.sweep(sftpgateway.SweepReport{Listed: 2, Failed: 1, Left: 3}, failed, 3, second)
+	m.sweep(sftpgateway.SweepReport{Failed: 1}, sftpgateway.Folders{Listed: 2, Left: 3}, failed, 3, second)
 	check("a file fails", second, start, 3)
-	m.sweep(sftpgateway.SweepReport{}, failed, 3, second.Add(5*time.Minute))
+	m.sweep(sftpgateway.SweepReport{}, sftpgateway.Folders{}, failed, 3, second.Add(5*time.Minute))
 	check("the gateway is down", second, start, 3)
 	third := second.Add(10 * time.Minute)
-	m.sweep(sftpgateway.SweepReport{Listed: 3, Rejected: 1}, nil, 3, third)
+	m.sweep(sftpgateway.SweepReport{Rejected: 1}, sftpgateway.Folders{Listed: 3}, nil, 3, third)
 	check("it is back", third, third, 0)
 	if v, _ := value(t, registry, `libredi_sftp_gateway_swept_total{outcome="rejected"}`); v != 1 {
 		t.Errorf("%v rejected, want 1", v)
 	}
+	// Another replica sweeps from now on: what this one found would stay for good.
+	m.sweep(sftpgateway.SweepReport{Unswept: 2}, sftpgateway.Folders{Listed: 1, Left: 2}, nil, 3, third)
+	check("some users cannot be looked at", third, third, 2)
+	if v, _ := value(t, registry, "libredi_sftp_gateway_unswept_users"); v != 2 {
+		t.Errorf("%v users not looked at, want 2", v)
+	}
+	m.sweptElsewhere()
+	check("another replica sweeps", third, third, 0)
+	if v, _ := value(t, registry, "libredi_sftp_gateway_unswept_users"); v != 0 {
+		t.Errorf("%v users not looked at, want none", v)
+	}
 	// Without a registry, nothing is counted, and nothing breaks.
 	var none *serviceMetrics
 	none.gateway(time.Minute, start)
-	none.sweep(sftpgateway.SweepReport{Listed: 1}, nil, 1, start)
+	none.sweep(sftpgateway.SweepReport{}, sftpgateway.Folders{Listed: 1}, nil, 1, start)
 	none.sweepFailed()
+	none.sweptElsewhere()
 }

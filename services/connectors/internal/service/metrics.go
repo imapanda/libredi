@@ -1,11 +1,9 @@
 package service
 
 import (
-	"net/http"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/email"
-	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 )
@@ -21,16 +19,17 @@ var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE", mailSetAside}
 // The labels endpoint and environment are the names of the configuration, a set that is known at
 // start; a name may be used in both environments, so an endpoint is always told with its own.
 type serviceMetrics struct {
-	depth, oldest, tokenRefused *obs.Metric
+	depth, oldest *obs.Metric
 
 	// By endpoint and environment.
 	received, delivered, deliveryErrors           *obs.Metric
 	pollErrors, lastPoll, lastCleanPoll, interval *obs.Metric
 	tooLarge, quarantined, refused, disabled      *obs.Metric
+	intakeRefusals                                *obs.Metric
 	certDays, untrusted                           *obs.Metric
 
 	// Of the sweeper of the SFTP gateway.
-	swept, sweepErrors, lastSweep, lastCleanSweep, sweepInterval, filesLeft *obs.Metric
+	swept, sweepErrors, lastSweep, lastCleanSweep, sweepInterval, filesLeft, unswept *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
@@ -42,9 +41,8 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 	most := max(obs.MostSeries, 2*(endpoints+1)*len(quarantineCodes))
 	byEndpoint := func(m *obs.Metric) *obs.Metric { return m.AtMost(most) }
 	return &serviceMetrics{
-		depth:        r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now", "queue"),
-		oldest:       r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready", "queue"),
-		tokenRefused: r.Gauge("libredi_connector_intake_token_refused", "1 while the api refuses the token of the connectors for an environment: no file of it is recorded", "environment"),
+		depth:  r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now", "queue"),
+		oldest: r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready", "queue"),
 
 		received:       byEndpoint(r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint", "environment")),
 		delivered:      byEndpoint(r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint", "environment")),
@@ -57,6 +55,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		quarantined:    byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL)", "endpoint", "environment", "code")),
 		refused:        byEndpoint(r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by the code of the refusal", "endpoint", "environment", "code")),
 		disabled:       byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix", "endpoint", "environment")),
+		intakeRefusals: byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
 		certDays:       byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment")),
 		untrusted:      byEndpoint(r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment")),
 
@@ -66,6 +65,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		lastCleanSweep: r.Gauge("libredi_sftp_gateway_last_clean_sweep_timestamp_seconds", "When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one"),
 		sweepInterval:  r.Gauge("libredi_sftp_gateway_sweep_interval_seconds", "How often the SFTP gateway is swept, as configured"),
 		filesLeft:      r.Gauge("libredi_sftp_gateway_files_left", "Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there"),
+		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
 	}
 }
 
@@ -157,23 +157,33 @@ func (m *serviceMetrics) gateway(interval time.Duration, now time.Time) {
 	m.sweepInterval.Set(interval.Seconds())
 	m.lastSweep.Set(float64(now.Unix()))
 	m.lastCleanSweep.Set(float64(now.Unix()))
-	m.filesLeft.Set(0)
+	m.sweptElsewhere()
+}
+
+// sweptElsewhere says that another replica sweeps, and tells what it finds: a figure this one left
+// from before would stay for good.
+func (m *serviceMetrics) sweptElsewhere() {
+	if m != nil {
+		m.filesLeft.Set(0)
+		m.unswept.Set(0)
+	}
 }
 
 // sweep tells what a sweep of the SFTP gateway did. The gateway answers when it gave the in folder of
 // one user at least: when it gives none, it is down, or refuses the connectors' key.
-func (m *serviceMetrics) sweep(report sftpgateway.SweepReport, err error, users int, now time.Time) {
+func (m *serviceMetrics) sweep(report sftpgateway.SweepReport, folders sftpgateway.Folders, err error, users int, now time.Time) {
 	if m == nil {
 		return
 	}
 	m.swept.Add(float64(report.Recorded), "recorded")
 	m.swept.Add(float64(report.Rejected), "rejected")
 	m.swept.Add(float64(report.Failed), "failed")
-	if report.Listed == 0 && users > 0 {
+	m.unswept.Set(float64(report.Unswept))
+	if folders.Listed == 0 && users > 0 {
 		return
 	}
 	m.lastSweep.Set(float64(now.Unix()))
-	m.filesLeft.Set(float64(report.Left))
+	m.filesLeft.Set(float64(folders.Left))
 	if err == nil {
 		m.lastCleanSweep.Set(float64(now.Unix()))
 	}
@@ -182,25 +192,5 @@ func (m *serviceMetrics) sweep(report sftpgateway.SweepReport, err error, users 
 func (m *serviceMetrics) sweepFailed() {
 	if m != nil {
 		m.sweepErrors.Inc()
-	}
-}
-
-// watchToken keeps the gauge of the connectors' own token as the api answers: refused on 401 (a
-// token that expired or was revoked) and 403 (one without the role or the environment), taken on any
-// answer about the file itself. An api that fails (5xx), or that asks to wait, says nothing of it.
-func (m *serviceMetrics) watchToken(in *intake.Client, environments []string) {
-	if m == nil || in == nil {
-		return
-	}
-	for _, environment := range environments {
-		m.tokenRefused.Set(0, environment)
-	}
-	in.Answered = func(environment string, status int) {
-		switch {
-		case status == http.StatusUnauthorized, status == http.StatusForbidden:
-			m.tokenRefused.Set(1, environment)
-		case status < http.StatusInternalServerError && status != http.StatusTooManyRequests:
-			m.tokenRefused.Set(0, environment)
-		}
 	}
 }

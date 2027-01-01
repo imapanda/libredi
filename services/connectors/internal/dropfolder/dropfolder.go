@@ -256,14 +256,17 @@ type Received struct {
 	Name string
 	Ref  archive.Ref
 	Size int64
+	// ModTime is the time the file was written: with its name and Ref, the same when it is
+	// delivered again, another when the ERP writes the same file again.
+	ModTime time.Time
 }
 
 // Watcher scans a drop folder and hands complete files over.
 type Watcher struct {
 	Config  Config
 	Archive archive.Archive
-	// Deliver hands a file over. It must be idempotent on Ref: a crash between Deliver
-	// and the move to the done folder delivers the file again.
+	// Deliver hands a file over. It must be idempotent on Name, ModTime and Ref: a crash between
+	// Deliver and the move to the done folder delivers the file again.
 	Deliver func(ctx context.Context, r Received) error
 	// Leases, when set, lets replicas that share the folder scan it one at a time.
 	Leases lease.Leaser
@@ -278,8 +281,9 @@ type Watcher struct {
 	// intake or the archive no longer answered.
 	Polled func(clean bool)
 
-	mu   sync.Mutex
-	seen map[string]observation
+	mu      sync.Mutex
+	seen    map[string]observation
+	stopped map[string]bool // the files earlier scans stopped at: they go last
 }
 
 type observation struct {
@@ -329,14 +333,31 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	for _, e := range entries {
 		names[e.Name()] = true
 	}
-	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	// The files earlier scans stopped at go last: if one of them is the cause after all, it does not
+	// hold the others back.
+	stopped := map[string]bool{}
+	for name := range w.stopped {
+		if names[name] {
+			stopped[name] = true
+		}
+	}
+	w.stopped = stopped
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
+		if stopped[a.Name()] != stopped[b.Name()] {
+			if stopped[b.Name()] {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name(), b.Name())
+	})
 
 	seen := map[string]observation{}
 	var got []Received
 	var errs []error
 	endpoint := cmp.Or(w.Name, c.Dir)
 	setAside := w.Quarantine.Skipper(ctx, endpoint) // one read of the store per scan
-	stopped := false
+	cutShort := false
 	for i, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || CheckName(name) != nil {
@@ -366,7 +387,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			w.observe(seen, entries[i+1:])
-			stopped = true
+			cutShort = true
 			break
 		}
 		key := quarantine.Key{Endpoint: endpoint, Name: name, Size: info.Size(), ModTime: info.ModTime()}
@@ -386,15 +407,16 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
 			// not the file's failure, and the next file would get the same. The scan stops here.
 			errs = append(errs, err)
+			w.stopped[name] = true
 			w.observe(seen, entries[i+1:])
-			stopped = true
+			cutShort = true
 			break
 		}
 		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
 			// Delivered, then not moved to done (the intake knows it: taken again, it gives the
 			// same message), or the scan's problem: not a failure of the file.
 			errs = append(errs, err)
-			stopped = stopped || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
+			cutShort = cutShort || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
 			continue
 		}
 		if _, statErr := root.Lstat(name); errors.Is(statErr, fs.ErrNotExist) {
@@ -404,7 +426,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
-	if w.Polled != nil && !stopped {
+	if w.Polled != nil && !cutShort {
 		w.Polled(len(errs) == 0)
 	}
 	return got, errors.Join(errs...)
@@ -469,7 +491,7 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 	if size != listed.size || !unchanged(root, name, listed) {
 		return Received{}, nil
 	}
-	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size}
+	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size, ModTime: listed.modTime}
 	if err := w.Deliver(ctx, r); err != nil {
 		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
 	}

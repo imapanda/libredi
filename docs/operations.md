@@ -324,7 +324,6 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |
-| `LibrediIntakeTokenRefused` (critical) | The api refuses the token of the connectors: no file that comes in is recorded | [A new token](#api-tokens) for the connectors, then restart them |
 | `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its polling stopped on a refused login or host key | The line `endpoint disabled` or `polling stopped` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
 | `LibrediEndpointNotPolled` | No poll of an endpoint has gone through for an hour: what its partner sends does not come in | The connectors' log (`poll failed`), the test of the endpoint in the console; call the partner |
 | `LibrediEndpointFilesFailing` | An endpoint answers, but a file fails at every poll for three hours | The connectors' log (`poll failed`): the code of the error |
@@ -335,6 +334,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMailsRefused` | Mails in the name of an allowed sender had no valid DMARC or DKIM | The error mailbox; ask the partner, by another channel, whether it sent them |
 | `LibrediCertificateExpiring` | The certificate of an endpoint expires within 10 days | Tell the partner ([a certificate or a host key](#a-certificate-or-a-host-key)) |
 | `LibrediEndpointUntrusted` (critical) | The host key or the certificate of an endpoint is refused | [A certificate or a host key](#a-certificate-or-a-host-key) |
+| `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
+| `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
 | `LibrediRulesFailing` | Prometheus cannot evaluate some rules: their alerts may be blind | `docker compose logs prometheus`; `scripts/check-observability.sh` for a rule you changed |

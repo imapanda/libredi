@@ -66,10 +66,14 @@ incident A partner's server is down for hours, both ways
   holds LibrediMessagesStuck environment=production state=mapped
 
 incident The connectors' token expired
-  tells LibrediIntakeTokenRefused environment=production
+  tells LibrediIntakeRefused endpoint=partner-a environment=production
   holds LibrediEndpointNotPolled endpoint=partner-a environment=production
-  holds LibrediFilesSetAside endpoint=partner-b environment=production
+  holds LibrediSftpGatewayFilesLeft
   tells LibrediApiTokenExpiring
+
+incident Our SFTP gateway is down
+  tells LibrediSftpGatewayFailing
+  holds LibrediSftpGatewayUsersNotSwept
 
 incident A partner is out of reach in production, and messages are stuck for other reasons
   tells LibrediDeliveriesFailing endpoint=partner-a environment=production
@@ -78,7 +82,7 @@ incident A partner is out of reach in production, and messages are stuck for oth
   tells LibrediMessagesStuck environment=test state=mapped
 
 incident The connectors' token is refused in one environment only
-  tells LibrediIntakeTokenRefused environment=test
+  tells LibrediIntakeRefused endpoint=partner-a environment=test
   holds LibrediEndpointNotPolled endpoint=partner-a environment=test
   tells LibrediEndpointNotPolled endpoint=partner-a environment=production
 

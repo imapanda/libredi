@@ -232,6 +232,50 @@ tests:
               description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
+  - name: the api refusing the connectors' token is critical once it lasts, and ends by itself
+    interval: 1m
+    input_series:
+      # Two replicas: the one the api refused files of from 5 to 20 minutes takes none after.
+      - series: 'libredi_connector_intake_refusals_total{service="connectors",instance="a",endpoint="acme-sftp",environment="production"}'
+        values: '0x5 1+1x15 16x60'
+      - series: 'libredi_connector_intake_refusals_total{service="connectors",instance="b",endpoint="acme-sftp",environment="production"}'
+        values: '0x80'
+      - series: 'libredi_connector_intake_refusals_total{service="connectors",instance="a",endpoint="erp-out",environment="production"}'
+        values: '0x80'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LibrediIntakeRefused
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: LibrediIntakeRefused
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LibrediIntakeRefused
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: acme-sftp, environment: production }
+            exp_annotations:
+              summary: "The api refuses the connectors for the endpoint acme-sftp of production"
+              description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
+
+  - name: users the sweeper cannot look at for an hour are a warning
+    interval: 1m
+    input_series:
+      - series: 'libredi_sftp_gateway_unswept_users{service="connectors"}'
+        values: '3x30 2x60'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: LibrediSftpGatewayUsersNotSwept
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: LibrediSftpGatewayUsersNotSwept
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The connectors' sweeper cannot look at 2 users of the SFTP gateway"
+              description: "An upload whose hook call failed waits in their in folder. The connectors' log says why: a user without a folder on the gateway (SFTPGO_NO_IN_FOLDER), or the sweeper's account, its key or the connectors' address refused (SFTPGO_)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayusersnotswept"
+
   - name: failed messages and late acknowledgements alert once, whatever the number of api replicas
     interval: 1m
     input_series:
@@ -1031,26 +1075,6 @@ tests:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimailsrefused"
               summary: "Mails that say they are from a partner were refused at mailbox (production)"
               description: "The receiving mail server found no valid DMARC or DKIM for their sender. They are in the error mailbox: a person tells the partner from someone else."
-
-  - name: a token of the connectors that the api refuses is critical, in its environment
-    interval: 1m
-    input_series:
-      - series: 'libredi_connector_intake_token_refused{environment="production", instance="10.0.0.5:9464"}'
-        values: '0x9 1x30'
-      - series: 'libredi_connector_intake_token_refused{environment="test", instance="10.0.0.5:9464"}'
-        values: '0x40'
-    alert_rule_test:
-      - eval_time: 12m
-        alertname: LibrediIntakeTokenRefused
-        exp_alerts: []
-      - eval_time: 20m
-        alertname: LibrediIntakeTokenRefused
-        exp_alerts:
-          - exp_labels: { severity: critical, environment: production }
-            exp_annotations:
-              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintaketokenrefused"
-              summary: "The api refuses the connectors' token in production: no file is recorded"
-              description: "The token expired, was revoked, or has not the role or the environment. Make a new one, set it, and restart the connectors."
 
   - name: a certificate that did not renew is told ten days ahead, whichever replica checked last
     interval: 1m

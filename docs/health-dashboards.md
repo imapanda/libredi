@@ -85,12 +85,12 @@ in [connectors](connectors.md#observability):
 | Metric | Labels | Alerts |
 | --- | --- | --- |
 | `libredi_connector_last_poll_timestamp_seconds`, `libredi_connector_last_clean_poll_timestamp_seconds`, `libredi_connector_poll_interval_seconds` | `endpoint`, `environment` | An endpoint that no poll reads, or whose files fail at every poll |
-| `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds`, `libredi_sftp_gateway_files_left` | | The SFTP gateway down, or files left in it |
+| `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds`, `libredi_sftp_gateway_files_left`, `libredi_sftp_gateway_unswept_users` | | The SFTP gateway down, files left in it, or users the connectors cannot look at |
 | `libredi_connector_delivery_errors_total`, `libredi_connector_files_delivered_total` | `endpoint`, `environment` | A destination that takes nothing |
 | `libredi_connector_files_quarantined_total`, `libredi_connector_files_too_large_total`, `libredi_sftp_gateway_swept_total` | `endpoint`, `environment`, `code`; `outcome` | Files set aside |
 | `libredi_connector_mails_refused_total` | `endpoint`, `environment`, `code` | Mails in the name of a partner that are not authenticated |
 | `libredi_connector_endpoint_disabled`, `libredi_connector_endpoint_untrusted`, `libredi_connector_certificate_days_left` | `endpoint`, `environment` | An endpoint that is off, refused, or whose certificate expires soon |
-| `libredi_connector_intake_token_refused` | `environment` | The api refuses the connectors' token |
+| `libredi_connector_intake_refusals_total` | `endpoint`, `environment` | The api refuses the connectors, not their files |
 
 From the worker, about the in-app alerts it sends (#457):
 

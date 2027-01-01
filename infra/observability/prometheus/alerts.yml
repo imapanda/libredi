@@ -322,16 +322,29 @@ groups:
           summary: "Mails that say they are from a partner were refused at {{ $labels.endpoint }} ({{ $labels.environment }})"
           description: "The receiving mail server found no valid DMARC or DKIM for their sender. They are in the error mailbox: a person tells the partner from someone else."
 
-      # The api refuses the token of the connectors: nothing that comes in is recorded.
-      - alert: LibrediIntakeTokenRefused
-        expr: max by (environment) (libredi_connector_intake_token_refused) > 0
+      # The api refuses the connectors rather than their files (#648): the files wait at their
+      # source until the token or the configuration is fixed.
+      - alert: LibrediIntakeRefused
+        expr: sum by (endpoint, environment) (increase(libredi_connector_intake_refusals_total[30m])) > 0
         for: 5m
         labels:
           severity: critical
         annotations:
-          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintaketokenrefused"
-          summary: "The api refuses the connectors' token in {{ $labels.environment }}: no file is recorded"
-          description: "The token expired, was revoked, or has not the role or the environment. Make a new one, set it, and restart the connectors."
+          summary: "The api refuses the connectors for the endpoint {{ $labels.endpoint }} of {{ $labels.environment }}"
+          description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
+
+      # An hour: without an account of its own, the sweeper tries the users SFTPGo refuses one at a time
+      # after a restart (#646).
+      - alert: LibrediSftpGatewayUsersNotSwept
+        expr: max(libredi_sftp_gateway_unswept_users) > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The connectors' sweeper cannot look at {{ $value }} users of the SFTP gateway"
+          description: "An upload whose hook call failed waits in their in folder. The connectors' log says why: a user without a folder on the gateway (SFTPGO_NO_IN_FOLDER), or the sweeper's account, its key or the connectors' address refused (SFTPGO_)."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayusersnotswept"
 
       # The days left are checked every 12 hours by one replica at a time: the max is the latest.
       - alert: LibrediCertificateExpiring

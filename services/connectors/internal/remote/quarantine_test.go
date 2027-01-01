@@ -333,3 +333,29 @@ func (a *statAfterPut) Put(ctx context.Context, r io.Reader) (archive.Ref, int64
 	}
 	return a.Memory.Put(ctx, r)
 }
+
+// Files the intake does not take for a reason it says is not theirs stop the poll, without being
+// set aside (#648), but they do not hold the others back: each goes last at the next polls.
+func TestPollTriesTheFilesItStoppedAtLast(t *testing.T) {
+	s := newStub("a.edi", "b.edi", "c.edi", "d.edi")
+	var delivered []string
+	p, set := quarantinePoller(s, func(r Received) error {
+		name := path.Base(r.RemotePath)
+		if name == "a.edi" || name == "b.edi" {
+			return retry.Later(errors.New("intake answered 422"))
+		}
+		delivered = append(delivered, name)
+		return nil
+	})
+	for range 3 {
+		if _, err := p.PollOnce(t.Context()); err == nil {
+			t.Fatal("the files the intake does not take gave no error")
+		}
+	}
+	if strings.Join(delivered, " ") != "c.edi d.edi" {
+		t.Fatalf("delivered %v, want the two other files by the third poll", delivered)
+	}
+	if len(*set) != 0 || s.files["/in/a.edi"] == "" || s.files["/in/b.edi"] == "" {
+		t.Fatalf("set aside %v, left %v", *set, s.files)
+	}
+}
