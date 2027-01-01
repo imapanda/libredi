@@ -239,7 +239,7 @@ export const fr: Messages = {
   "message.offset": "Octet",
   "message.text": "Texte",
   "flows.review": "Vérifier et promouvoir",
-  "flows.reviewLabel": "Vérifier le flux «\u00A0{name}\u00A0» et le promouvoir",
+  "flows.reviewLabel": "Vérifier et promouvoir le flux «\u00A0{name}\u00A0»",
   "promotion.title": "Promotion",
   "promotion.heading": "Promouvoir «\u00A0{name}\u00A0»",
   "promotion.loading": "Comparaison avec la production…",

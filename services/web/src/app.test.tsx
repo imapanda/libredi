@@ -605,7 +605,7 @@ describe("configuration screens", () => {
     expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
 
     await user.click(
-      screen.getByRole("link", { name: "Review the flow “broken orders” and promote it" }),
+      screen.getByRole("link", { name: "Review and promote the flow “broken orders”" }),
     );
     expect(
       await screen.findByText("This flow is not in production yet: the promotion creates it."),

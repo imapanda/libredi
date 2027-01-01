@@ -234,7 +234,7 @@ export const en = {
   "message.offset": "Byte",
   "message.text": "Text",
   "flows.review": "Review and promote",
-  "flows.reviewLabel": "Review the flow “{name}” and promote it",
+  "flows.reviewLabel": "Review and promote the flow “{name}”",
   "promotion.title": "Promotion",
   "promotion.heading": "Promote “{name}”",
   "promotion.loading": "Comparing with production…",
