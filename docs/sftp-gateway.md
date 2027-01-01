@@ -200,16 +200,23 @@ Like every Libredi service, the gateway scales to N replicas
 
 ## Network exposure
 
-To publish its port, Docker needs the gateway on a network that is not internal: in
-Compose it sits on `edge`, next to the proxy, and so it can open connections to the
-Internet. That breaks the rule that only `connectors` reaches out. SFTPGo has no reason to,
-except for features Libredi leaves off (HTTP actions to outside hosts, cloud storage
-backends, plugins). In production, close that path:
+In Compose the gateway has two networks ([networks](operations.md#networks)):
 
-- an egress firewall on the host or the network that drops new outbound connections from
-  the gateway's containers, except to PostgreSQL, the storage and the connectors hook; or
-- a TCP proxy (or the load balancer) on its own network in front of the gateway, with the
-  gateway itself on internal networks only.
+- `edge-sftp`, for its published port: Docker publishes none on an internal network. The gateway
+  is alone on it, and it does not masquerade the gateway's address: partners get their answers, but
+  a connection that SFTPGo opens to the Internet gets none. SFTPGo has no reason to open one,
+  except for features Libredi leaves off (HTTP actions to outside hosts, cloud storage backends,
+  plugins).
+- `sftp`, internal, with its database (PostgreSQL) and the connectors (the upload hook, and the
+  sweeper that calls SFTPGo's REST API). It reaches neither the api, nor the MCP server, nor the
+  proxies.
+
+What stays open from `edge-sftp`: names resolve (Docker asks the machine's resolver), packets that
+need no answer leave the machine with a private source address, which the router of a cloud network
+drops, and the services that the machine itself listens with on all its addresses (its SSH port,
+say) answer. Where that matters, or with a storage backend outside the machine, which needs a way
+out, put an egress firewall on the host (Docker's `DOCKER-USER` chain), or a TCP proxy (or the load
+balancer) in front of the gateway, with the gateway itself on internal networks only.
 
 ## From an upload to a Libredi message
 

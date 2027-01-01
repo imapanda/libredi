@@ -151,20 +151,81 @@ code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 
   --header 'Host: attacker.example' "$base/api/healthz")
 [ "$code" = 421 ] || fail "the proxy answered a foreign Host header (HTTP $code), expected 421"
 
-# Who can reach whom, from inside the containers (the images have Node.js, not nc).
+# Who can reach whom (#612), tried from the network of each container: a short-lived container of
+# the api's image shares it, since some images have neither a shell nor Node.js.
+container_of() { docker compose ps --quiet "$1" | head -n 1; }
+node_image=$(docker inspect --format '{{.Image}}' "$(container_of api)")
 can_connect() {
-  docker compose exec -T "$1" node -e "
+  # 0: connected; 3: refused, no route or no answer. Anything else: the probe itself did not run.
+  probe_status=0
+  docker run --rm --network "container:$(container_of "$1")" --read-only --cap-drop ALL \
+    --entrypoint node "$node_image" -e "
     const socket = require('node:net').connect($3, '$2');
     socket.on('connect', () => process.exit(0));
-    socket.on('error', () => process.exit(1));
-    setTimeout(() => process.exit(1), 3000);
-  " >/dev/null 2>&1
+    socket.on('error', () => process.exit(3));
+    setTimeout(() => process.exit(3), 3000);
+  " >/dev/null 2>&1 || probe_status=$?
+  case "$probe_status" in
+    0) return 0 ;;
+    3) return 1 ;;
+    *) fail "the probe from $1 to $2:$3 did not run (exit $probe_status)" ;;
+  esac
 }
-can_connect worker postgres 5432 || fail "worker cannot reach postgres"
-can_connect worker translator 8080 || fail "worker cannot reach translator"
-can_connect api postgres 5432 || fail "api cannot reach postgres"
-! can_connect translator postgres 5432 || fail "translator can reach postgres: it must not"
-! can_connect mcp postgres 5432 || fail "mcp can reach postgres: it must not"
+while read -r from to port; do
+  can_connect "$from" "$to" "$port" </dev/null || fail "$from cannot reach $to:$port"
+done <<'ROUTES'
+worker postgres 5432
+worker translator 8080
+api postgres 5432
+api connectors 8080
+mcp api 8080
+connectors api 8080
+connectors sftp-gateway 8080
+sftp-gateway postgres 5432
+sftp-gateway connectors 8080
+ROUTES
+while read -r from to port; do
+  # By address: a name the service cannot resolve would pass for a closed path.
+  for address in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
+    "$(container_of "$to")"); do
+    ! can_connect "$from" "$address" "$port" </dev/null || fail "$from can reach $to:$port: it must not"
+  done
+done <<'CLOSED'
+translator postgres 5432
+mcp postgres 5432
+web postgres 5432
+proxy postgres 5432
+sftp-gateway api 8080
+sftp-gateway mcp 8080
+sftp-gateway web 8080
+sftp-gateway proxy 80
+CLOSED
+
+# Only the connectors open connections to the Internet (and the proxy of the profile tls, for its
+# certificates). The address is looked up here: internal networks resolve no outside name.
+outside="${SMOKE_OUTSIDE:-github.com}"
+outside_address=$(getent ahostsv4 "$outside" | awk 'NR == 1 { print $1 }')
+[ -n "$outside_address" ] || fail "cannot resolve $outside (SMOKE_OUTSIDE names another host)"
+can_connect connectors "$outside_address" 443 ||
+  fail "connectors cannot reach $outside ($outside_address:443): the checks below would prove nothing (SMOKE_OUTSIDE names another host)"
+for service in $(docker compose ps --services | grep -vx connectors); do
+  ! can_connect "$service" "$outside_address" 443 ||
+    fail "$service can open a connection to the Internet: it must not"
+done
+
+# The machine has no address on the internal networks: a process of it reaches PostgreSQL and the
+# api through Docker or the proxy only. (No answer at all: curl's 7 and 28.)
+for target in postgres:5432 api:8080; do
+  for address in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
+    "$(container_of "${target%:*}")"); do
+    reached=0
+    curl --silent --max-time 2 "http://$address:${target#*:}/" >/dev/null 2>&1 || reached=$?
+    case "$reached" in
+      7 | 28) ;;
+      *) fail "the machine reaches ${target%:*} at $address:${target#*:} (curl $reached): it must not" ;;
+    esac
+  done
+done
 
 queued=$(docker compose exec -T postgres psql --username=libredi --dbname=libredi \
   --set=ON_ERROR_STOP=1 --tuples-only --no-align --quiet <<'SQL'

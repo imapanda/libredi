@@ -39,8 +39,10 @@ in `LIBREDI_HOSTS` (default `localhost 127.0.0.1`) and replies 421 to any other 
 so a web page cannot reach it through DNS rebinding.
 
 Compose networks enforce the architecture: the `translator` shares a network with the `worker`
-only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have no Internet
-access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
+only, so it cannot reach PostgreSQL; only `connectors` can open connections to the Internet, and
+`proxy-tls` for its certificates ([networks](operations.md#networks)).
+`packages/contracts/src/compose-networks.test.ts` has the table of who is on what, and
+`scripts/smoke-compose.sh` tries the connections.
 
 The proxy listens on plain HTTP on `127.0.0.1`. The Compose profile `tls` (`COMPOSE_PROFILES=tls`) adds
 a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by default and publishes

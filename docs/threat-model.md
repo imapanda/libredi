@@ -90,9 +90,14 @@ when one leaks: [security operations](security-operations.md).
 On `main`:
 
 - **Network isolation** in [`compose.yaml`](../compose.yaml): only the proxy publishes a port, on
-  `127.0.0.1`; `postgres`, `worker` and `translator` have no Internet access; the `translator`
-  cannot reach the database; only `connectors` reach partners. `scripts/smoke-compose.sh` checks
-  it in CI.
+  `127.0.0.1` (and the `tls` proxy and the SFTP gateway, with their profiles); only `connectors`
+  can open connections to the Internet, and the `tls` proxy for its certificates (#612); the
+  `translator` cannot reach the database, and the SFTP gateway reaches PostgreSQL and the
+  connectors only. The internal networks have no address of the machine, so a container reaches
+  none of its services and no local user reaches a container on them
+  ([networks](operations.md#networks)). `packages/contracts/src/compose-networks.test.ts` fails for
+  a service or a network that is not in its table, and `scripts/smoke-compose.sh` tries the
+  connections in CI.
 - **Hardened containers**: every container, PostgreSQL and the proxy included, runs on a read-only
   file system, with no capability, `no-new-privileges`, Docker's default seccomp profile (unless
   the daemon sets another; AppArmor only on hosts that have it, SELinux hosts use their own
@@ -253,6 +258,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
 | D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
 | E | A route exposes an internal service | Only `/api/*` and `/mcp/*` are routed; a test checks the routes | |
+| I | A compromised dependency of the api, the MCP server, the console, the worker or the translator sends out what it can read | Their networks are internal: no route out, and no outside name resolved (#612) | What the connectors deliver for them is checked by the connectors (#358), not hidden from a service that can write a job |
 
 ### `sftp-gateway`, `as2-gateway`, `connectors` (partner transports)
 

@@ -636,7 +636,8 @@ What runs, and how it is protected:
   processes. So do PostgreSQL (as `postgres`), the SFTP gateway (as `sftpgo`) and the proxy (as
   65532, which opens port 80 without a capability); the `tls` proxy runs as root, without any
   capability either ([operations](operations.md#how-the-containers-run)). Only the
-  connectors reach the Internet; the translator cannot reach the database. The `api` and the
+  connectors, and the `tls` proxy for its certificates, open connections to the Internet
+  ([networks](operations.md#networks)); the translator cannot reach the database. The `api` and the
   `connectors` share the internal `db` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).
 - **PostgreSQL** keeps its data in the volume `libredi_postgres-data`, and every service logs in

@@ -6,8 +6,15 @@
 # folder and deliver to an ERP folder on the host (e2e/connectors.json), with the intake token and
 # the hook password of the run; SFTPGo gets an admin of the run; the api is published on 127.0.0.1
 # for the run, so that the script creates the flows through it. Fictitious data only.
+networks:
+  # For the port of the api: its own networks are internal, and publish none.
+  e2e-api:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
 services:
   api:
+    networks: [e2e-api]
     ports:
       - "127.0.0.1:${E2E_API_PORT:?}:8080"
 

@@ -53,7 +53,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, four changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -65,6 +65,11 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Networks** (#612): the networks of `compose.yaml` changed, and `docker compose up` creates the
+  new ones. The api, the MCP server and the console are on internal networks only: a
+  `compose.override.yaml` that publishes a port of theirs, or sends them to a host outside, must
+  give them a network that can ([networks](operations.md#networks)), and one that names the network
+  `edge` for them must name `app`.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 
