@@ -125,6 +125,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **Promotions through the api** (#687): a program that promotes flows sends the report it read,
   `{"reviewed": "<digest of the check>"}` ([contract](../contracts/openapi/api.yaml), `promoteFlow`);
   without it the answer is 400. The console of the same version does it.
+- **Replays through the api** (#665, #686): a program that replays a message whose file was delivered,
+  by it or by another replay, says so with `"deliverAgain": true`; without it the answer is 409
+  (`WOULD_DELIVER_AGAIN`), for that message alone in a replay of several. The console asks.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 
