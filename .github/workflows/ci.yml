@@ -268,12 +268,17 @@ jobs:
               - 'packages/**'
               - 'release-please-config.json'
               - 'samples/**'
-              - 'scripts/check-pins.sh'
               - 'services/**'
               - 'tools/codegen/go.mod'
               - 'tools/as2-partner/go.mod'
-              - 'infra/caddy/Dockerfile'
-              - 'infra/caddy/go.mod'
+              # What tests of packages/ read: how the containers run and are pinned, the alert rules
+              # and their runbook, the scripts, and the pages of docs/ that must say what the code does.
+              - '.env.example'
+              - 'compose*.yaml'
+              - 'docs/**'
+              - 'examples/**'
+              - 'infra/**'
+              - 'scripts/**'
             # The chaos test of the queue: the queue, its database image and the script.
             chaos:
               - '.github/workflows/ci.yml'
@@ -394,6 +399,12 @@ jobs:
         run: scripts/check-pins.sh
       - run: pnpm --filter "./packages/*" typecheck
       - run: pnpm --filter "./packages/*" test
+      # The other tests of the services run when a service changes, not when a page of docs/ does.
+      - name: The pages of docs/ that tests of the services keep
+        run: |
+          pnpm --filter @libredi/api exec vitest run src/limits-doc.test.ts src/permissions.test.ts
+          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts
+          pnpm --filter @libredi/web exec vitest run src/features/errors/catalogue.test.ts
       - name: The API types and client regenerate to what is committed
         run: |
           pnpm --filter @libredi/contracts generate
