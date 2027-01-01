@@ -1,17 +1,19 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: a setting of Compose
-import { describe, expect, it } from "vitest";
-import { type Tree, workingTree } from "./baseline.ts";
+import { afterAll, describe, expect, it } from "vitest";
+import { baseline, snapshot, type Tree, workingTree } from "./baseline.ts";
 import { compareSurfaces, metrics, scripts, settings } from "./surfaces.ts";
 
-const now = workingTree();
+// The breaks are planted in the last release: what this checkout renames does not fail here too.
+const release = snapshot(baseline.release, baseline.commit);
+afterAll(() => release.remove());
 
-/** This checkout with some files changed: what is given is replaced in every file of the folder. */
+/** The release with some files changed: what is given is replaced in every file of the folder. */
 function changed(folder: RegExp, from: string | RegExp, to: string): Tree {
   let used = false;
   const tree = {
-    ...now,
+    ...release,
     text: (path: string) => {
-      const text = now.text(path);
+      const text = release.text(path);
       if (!folder.test(path)) return text;
       const other = text.replaceAll(from, to);
       used ||= other !== text;
@@ -19,12 +21,14 @@ function changed(folder: RegExp, from: string | RegExp, to: string): Tree {
     },
   };
   // A planted change that changes nothing would prove nothing.
-  compareSurfaces(now, tree);
+  compareSurfaces(release, tree);
   expect(used, `${from} in ${folder}`).toBe(true);
   return tree;
 }
 
 describe("the surfaces of this checkout", () => {
+  const now = workingTree();
+
   it("are found", () => {
     expect(metrics(now).get("libredi_http_requests_total")).toEqual({
       type: "counter",
@@ -56,16 +60,16 @@ describe("a change of what people rely on", () => {
     [
       "a metric of another type",
       changed(
-        /^services\/api\//,
-        /registry\.gauge\(\s*"libredi_messages_in_state"/g,
-        'registry.counter("libredi_messages_in_state"',
+        /^packages\/service-kit\//,
+        'registry.gauge("libredi_http_requests_in_flight"',
+        'registry.counter("libredi_http_requests_in_flight"',
       ),
-      ["metric libredi_messages_in_state: gauge becomes counter"],
+      ["metric libredi_http_requests_in_flight: gauge becomes counter"],
     ],
     [
       "a label that is gone",
-      changed(/^services\/api\/src\/metrics\.ts$/, '["environment", "state"]', '["state"]'),
-      ["metric libredi_messages_in_state: label environment is removed"],
+      changed(/^packages\/service-kit\/src\/observe\.ts$/, '["method", "route"]', '["route"]'),
+      ["metric libredi_http_request_duration_seconds: label method is removed"],
     ],
     [
       "a metric of a script",
@@ -134,13 +138,13 @@ describe("a change of what people rely on", () => {
       ],
     ],
   ])("%s", (_, tree, expected) => {
-    expect(compareSurfaces(now, tree)).toEqual(expected);
+    expect(compareSurfaces(release, tree)).toEqual(expected);
   });
 
   it("is never compared with nothing: a surface that is not found stops the comparison", () => {
     const empty = (path: RegExp) => ({
-      ...now,
-      text: (one: string) => (path.test(one) ? "" : now.text(one)),
+      ...release,
+      text: (one: string) => (path.test(one) ? "" : release.text(one)),
     });
     for (const [path, message] of [
       [/\.(ts|go)$/, /no metric is found/],
@@ -148,7 +152,7 @@ describe("a change of what people rely on", () => {
       [/^scripts\//, /no option of a script is found/],
       [/validation-errors\.md$/, /no error code of .* is found/],
     ] as const) {
-      expect(() => compareSurfaces(empty(path), now), String(path)).toThrow(message);
+      expect(() => compareSurfaces(empty(path), release), String(path)).toThrow(message);
     }
   });
 
@@ -166,8 +170,8 @@ describe("a change of what people rely on", () => {
   });
 
   it("a script that is gone", () => {
-    const has = (path: string) => path !== "scripts/backup.sh" && now.has(path);
-    const tree = { ...now, has, paths: now.paths.filter(has) };
-    expect(compareSurfaces(now, tree)).toEqual(["scripts/backup.sh: is removed"]);
+    const has = (path: string) => path !== "scripts/backup.sh" && release.has(path);
+    const tree = { ...release, has, paths: release.paths.filter(has) };
+    expect(compareSurfaces(release, tree)).toEqual(["scripts/backup.sh: is removed"]);
   });
 });

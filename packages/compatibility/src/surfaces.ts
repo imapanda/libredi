@@ -201,11 +201,10 @@ export function compareSurfaces(before: Tree, after: Tree): string[] {
   }
   const readAfter = metricsRead(after);
   const exported = { has: (name: string) => metricsAfter.has(name) || readAfter.has(name) };
-  gone(
-    [...metricsRead(before)].filter((name) => !metricsBefore.has(name)),
-    exported,
-    "metric",
-  );
+  for (const name of metricsRead(before)) {
+    if (metricsBefore.has(name) || exported.has(name)) continue; // the first ones are said above
+    found.push(`metric ${name}: is removed`);
+  }
   gone(alerts(before), alerts(after), "alert");
 
   const [settingsBefore, settingsAfter] = [settings(before), settings(after)];
