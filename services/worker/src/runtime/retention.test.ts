@@ -662,7 +662,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       await run(from, true);
       expect(logs.filter(({ files }) => files !== undefined)).toEqual([]);
 
-      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
       await run(from, true);
       expect(await archive.has(refused)).toBe(false);
       expect(await archive.has(young)).toBe(true);
@@ -675,7 +677,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(await planned(resent)).toBe(true);
       await file("a file refused once, then accepted"); // its row cancels the removal
       expect(await planned(resent)).toBe(false);
-      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
       await run(aged(40), true);
       expect(await archive.has(resent)).toBe(true);
     });
