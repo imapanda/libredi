@@ -1,7 +1,13 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { message, messages, minutesAgo, NOW, settings } from "./fixtures.ts";
-import { endpointIncidentId, findIncidents, incidentId, kindOf } from "./incidents.ts";
+import {
+  endpointIncidentId,
+  findIncidents,
+  incidentId,
+  kindOf,
+  undeliveredAcknowledgements,
+} from "./incidents.ts";
 
 describe("which messages alert", () => {
   it.each([
@@ -36,6 +42,23 @@ describe("which messages alert", () => {
     ["a failed message of another environment", message({ environment: "test" }), undefined],
   ])("%s", (_label, snapshot, expected) => {
     expect(kindOf(snapshot, settings, NOW)).toBe(expected);
+  });
+
+  it("alerts on an acknowledgement that did not reach the partner, whatever the message's state", () => {
+    const given = [
+      message({ state: "delivered" }),
+      message({ state: "duplicate" }),
+      message({ environment: "test" }),
+    ];
+    const found = undeliveredAcknowledgements(given, settings);
+    expect(found.map((incident) => [incident.kind, incident.message.state])).toEqual([
+      ["acknowledgement-not-delivered", "delivered"],
+      ["acknowledgement-not-delivered", "duplicate"],
+    ]);
+    // Not the incident of the message itself, when it failed at the same moment.
+    const [failed] = findIncidents([message()], settings, NOW);
+    expect(undeliveredAcknowledgements([message()], settings)[0]?.id).not.toBe(failed?.id);
+    expect(undeliveredAcknowledgements(given, { ...settings, failed: false })).toEqual([]);
   });
 
   it("follows the settings: what is switched off never alerts", () => {

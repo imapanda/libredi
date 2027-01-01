@@ -24,7 +24,8 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     UNEXPECTED_MESSAGE: "The message is not of the type the flow reads",
     DELIVERY_FAILED: "The delivery failed",
     CONTRL_REJECTED: "The partner refused the interchange (CONTRL)",
-    CONTRL_NOT_MATCHED: "An acknowledgement that matches nothing sent",
+    CONTRL_NOT_MATCHED: "An acknowledgement that does not apply to what was sent",
+    CONTRL_INCOMPLETE: "An acknowledgement (CONTRL) that can be read only in part",
     NOT_A_CONTRL: "Not an acknowledgement (CONTRL)",
     EDIFACT_NOT_WRITTEN: "The EDIFACT file cannot be written",
     DOCUMENT_NOT_EDIFACT: "The mapping gives what cannot be an EDIFACT message",
@@ -37,6 +38,8 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     CONTRL_SENDER_AMBIGUOUS:
       "The sender of the acknowledgement (CONTRL) could be more than one partner",
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
+    TOO_MANY_ACKNOWLEDGEMENTS:
+      "The file asks for too many acknowledgements (CONTRL): ask the partner to split it",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
   },
   fr: WORKER_TITLES_FR,

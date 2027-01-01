@@ -417,6 +417,7 @@ export const fr: Messages = {
   "alerts.waiting.kind.failed": "En échec",
   "alerts.waiting.kind.stuck": "Bloqué dans une étape",
   "alerts.waiting.kind.missing-acknowledgement": "Sans accusé de réception",
+  "alerts.waiting.kind.acknowledgement-not-delivered": "Notre accusé de réception n’est pas parti",
   "alerts.waiting.noFileName": "(sans nom de fichier)",
   "alerts.waiting.noPartner": "Sans partenaire",
   "alerts.waiting.whyFailed": "Il a échoué ; aucune raison n’est enregistrée.",

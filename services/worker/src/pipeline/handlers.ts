@@ -155,6 +155,14 @@ export interface PipelineDependencies {
 export const MOST_MESSAGES_PER_FILE = 10_000;
 
 /**
+ * The most interchanges of a file that the worker answers, each with a CONTRL of its own: a number
+ * of the partner's counter, a file in the archive and a delivery. Like the limit above, it keeps the
+ * job within its time, on a slow archive too; a file that asks for more is refused before any is
+ * written.
+ */
+export const MOST_ACKNOWLEDGEMENTS_PER_FILE = 500;
+
+/**
  * The codes of a file that failed at `received` and whose sender got no CONTRL, though it may have
  * asked for one: refused before it was answered, or not read at all. A replay of it answers, once.
  * After any other outcome the partner has its answer (#606).
@@ -164,6 +172,7 @@ const UNANSWERED: ReadonlySet<string> = new Set([
   "PROCESSING_STOPPED",
   "SENDER_AMBIGUOUS",
   "SENDER_NOT_PARTNER",
+  "TOO_MANY_ACKNOWLEDGEMENTS",
   "TOO_MANY_MESSAGES",
 ]);
 
@@ -790,6 +799,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const refusal = await notFromPartner(client, message, report.interchanges);
     if (refusal !== null) {
       await moved(client, message.id, "received", "failed", { component, error: refusal });
+      return "refused";
+    }
+    const asked = report.interchanges.filter((interchange) => interchange.acknowledgementRequest);
+    if (flow.acknowledgements !== undefined && asked.length > MOST_ACKNOWLEDGEMENTS_PER_FILE) {
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: {
+          code: "TOO_MANY_ACKNOWLEDGEMENTS",
+          message: `${asked.length} interchanges of the file ask for an acknowledgement, and the worker writes at most ${MOST_ACKNOWLEDGEMENTS_PER_FILE} for one file: it is not processed, and gets none. Ask the partner to send its interchanges in several files.`,
+        },
+      });
       return "refused";
     }
     const errors = report.issues.filter((issue) => issue.severity === "error");

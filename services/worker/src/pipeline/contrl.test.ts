@@ -300,11 +300,12 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
   });
 
-  it("checks the sender of what it reads of a damaged CONTRL, without throwing", async () => {
+  it("applies what it reads of a damaged CONTRL, whose sender it checks, and fails for the rest", async () => {
     const sent = await sentAndDelivered();
     const damaged = `${new TextDecoder().decode(partnerContrl(sent.edifact))}UNB+UNOA:3+A`;
     const contrl = await receiveContrl(new TextEncoder().encode(damaged));
-    expect(history(contrl)?.at(-1)).toBe("validated>acknowledged");
+    expect(history(contrl)?.at(-1)).toBe("parsed>failed");
+    expect(store.transitions.get(contrl)?.at(-1)?.error?.code).toBe("CONTRL_INCOMPLETE");
     expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
   });
 

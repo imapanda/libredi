@@ -25,7 +25,8 @@ export interface MessageSnapshot {
   readonly error?: { readonly code: string; readonly message: string } | undefined;
 }
 
-export type MessageIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
+export type MessageIncidentKind =
+  "failed" | "stuck" | "missing-acknowledgement" | "acknowledgement-not-delivered";
 
 /** What the connectors find on an endpoint when they check its certificate or host key (#329). */
 export type EndpointIncidentKind =
@@ -130,6 +131,22 @@ export function kindOf(
     return limit !== null && waited >= limit * MINUTE ? "missing-acknowledgement" : undefined;
   }
   return undefined;
+}
+
+/**
+ * The incidents of the messages received whose acknowledgement (CONTRL) did not reach the partner,
+ * whatever their own state: the connectors gave its delivery up, and the partner waits. `since` is
+ * then when they did, and `error` why. Told with the failed messages, under the same setting.
+ */
+export function undeliveredAcknowledgements(
+  messages: Iterable<MessageSnapshot>,
+  settings: AlertSettings,
+): MessageIncident[] {
+  if (!settings.failed) return [];
+  const kind = "acknowledgement-not-delivered";
+  return Array.from(messages)
+    .filter((message) => message.environment === settings.environment)
+    .map((message) => ({ id: incidentId(kind, message), kind, message }));
 }
 
 /**

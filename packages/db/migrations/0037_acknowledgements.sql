@@ -11,6 +11,33 @@ SET LOCAL ROLE libredi_owner;
 -- default, so the table is not rewritten.
 ALTER TABLE api.interchanges ADD COLUMN acknowledgement_requested boolean;
 
+-- Since when the CONTRL an interchange asked for is awaited: from the moment its message is
+-- `delivered` until it is anything else (acknowledged, or failed: the partner refused it). What is
+-- outstanding is read from the index alone, whatever the history: the metrics count it every minute.
+-- Of the messages delivered before this migration, it is not known whether they asked: null.
+ALTER TABLE api.interchanges ADD COLUMN acknowledgement_awaited_since timestamptz;
+CREATE INDEX interchanges_acknowledgement_awaited
+  ON api.interchanges (environment_id, acknowledgement_awaited_since)
+  WHERE acknowledgement_awaited_since IS NOT NULL;
+
+-- Kept with the move, whoever makes it, as the audit entry of a late delivery (0008).
+CREATE FUNCTION api.await_acknowledgement() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  UPDATE api.interchanges i
+    SET acknowledgement_awaited_since = CASE WHEN NEW.to_state = 'delivered' THEN NEW.at END
+    WHERE i.message_id = NEW.message_id AND i.direction = 'outbound' AND i.acknowledgement_requested;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION api.await_acknowledgement() FROM PUBLIC;
+CREATE TRIGGER await_acknowledgement AFTER INSERT ON api.transitions
+  FOR EACH ROW WHEN (NEW.to_state = 'delivered' OR NEW.from_state = 'delivered')
+  EXECUTE FUNCTION api.await_acknowledgement();
+
 -- An acknowledgement of an interchange: its file is the one of api.message_files with the same role,
 -- so that retention keeps it as long as the message it is about, and removes it then.
 CREATE TABLE api.acknowledgements (
@@ -190,3 +217,76 @@ END
 $$;
 REVOKE ALL ON FUNCTION api.worker_record_acknowledgements_received(uuid, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.worker_record_acknowledgements_received(uuid, jsonb) TO libredi_worker;
+
+-- As in 0021, without the messages whose interchange asked for no CONTRL (#653), and with whether
+-- the others did: null when it is not known, and the worker then reads the file sent (#572). The
+-- result of the function changes, so it is made again, with the same grants.
+DROP FUNCTION api.worker_alert_messages(text, timestamptz, boolean, timestamptz, timestamptz);
+CREATE FUNCTION api.worker_alert_messages(
+  p_environment text, p_received_after timestamptz, p_failed boolean,
+  p_stuck_since timestamptz, p_unacknowledged_since timestamptz
+)
+RETURNS TABLE (
+  id uuid, state text, since timestamptz, partner text, reference text, error jsonb,
+  acknowledgement_requested boolean
+)
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT m.id, m.state, entered.since, p.name,
+    (SELECT i.control_reference FROM api.interchanges i WHERE i.message_id = m.id
+      ORDER BY i.position LIMIT 1),
+    m.error, sent.acknowledgement_requested
+  FROM api.messages m
+  JOIN api.environments e ON e.id = m.environment_id
+  CROSS JOIN LATERAL (
+    SELECT coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+      m.received_at) AS since
+  ) entered
+  LEFT JOIN LATERAL (
+    SELECT i.acknowledgement_requested FROM api.interchanges i
+    WHERE i.message_id = m.id AND m.state = 'delivered' AND m.direction = 'outbound'
+    ORDER BY i.position DESC LIMIT 1
+  ) sent ON true
+  LEFT JOIN api.partners p ON p.id = m.partner_id
+  WHERE e.key = p_environment
+    AND m.received_at >= p_received_after
+    AND m.state IN ('received', 'parsed', 'validated', 'mapped', 'delivered', 'failed')
+    AND ((m.state = 'failed' AND p_failed)
+      OR (m.state IN ('received', 'parsed', 'validated', 'mapped')
+        AND entered.since <= p_stuck_since)
+      OR (m.state = 'delivered' AND m.direction = 'outbound'
+        AND entered.since <= p_unacknowledged_since
+        AND sent.acknowledgement_requested IS NOT FALSE))
+  ORDER BY m.id
+$$;
+REVOKE ALL ON FUNCTION api.worker_alert_messages(text, timestamptz, boolean, timestamptz, timestamptz)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.worker_alert_messages(text, timestamptz, boolean, timestamptz, timestamptz)
+  TO libredi_worker;
+
+-- The inbound messages of an environment one of whose CONTRLs did not reach the partner, since
+-- `p_failed_after`: the connectors gave the delivery up, and the partner waits for an answer. One row
+-- for each message, with the first of its failures.
+CREATE FUNCTION api.worker_undelivered_acknowledgements(p_environment text, p_failed_after timestamptz)
+RETURNS TABLE (id uuid, state text, since timestamptz, partner text, reference text, error jsonb)
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT m.id, m.state, a.failed_at, p.name, a.interchange_reference, a.error
+  FROM (
+    SELECT DISTINCT ON (x.message_id) x.message_id, x.failed_at, x.interchange_reference, x.error
+    FROM api.acknowledgements x
+    WHERE x.failed_at IS NOT NULL AND x.failed_at >= p_failed_after
+    ORDER BY x.message_id, x.failed_at, x.id
+  ) a
+  JOIN api.messages m ON m.id = a.message_id
+  JOIN api.environments e ON e.id = m.environment_id
+  LEFT JOIN api.partners p ON p.id = m.partner_id
+  WHERE e.key = p_environment
+  ORDER BY a.failed_at, m.id
+$$;
+REVOKE ALL ON FUNCTION api.worker_undelivered_acknowledgements(text, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.worker_undelivered_acknowledgements(text, timestamptz) TO libredi_worker;

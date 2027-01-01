@@ -403,6 +403,7 @@ export const en = {
   "alerts.waiting.kind.failed": "Failed",
   "alerts.waiting.kind.stuck": "Stuck in a step",
   "alerts.waiting.kind.missing-acknowledgement": "Not acknowledged",
+  "alerts.waiting.kind.acknowledgement-not-delivered": "Our acknowledgement not delivered",
   "alerts.waiting.noFileName": "(no file name)",
   "alerts.waiting.noPartner": "No partner",
   "alerts.waiting.whyFailed": "It failed; no reason is recorded.",
