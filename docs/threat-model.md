@@ -2,11 +2,11 @@
 
 > Status: **checked against the code of `main`, claim by claim, on 1 January 2027** (#148, #609):
 > each control below was read in the code, with the test that keeps it; the claims that no test
-> keeps yet are in #674. It follows the services of [ADR
-> 10](adr/0010-service-boundaries-and-communication.md) and the [architecture](architecture.md). It
-> says what protects each service, what is still missing with the issue that tracks it, and in which
-> order to do it ([what to do first](#what-to-do-first)). Review it again at each milestone, and
-> before any public exposure.
+> keeps yet are in #674. It follows the services of
+> [ADR 10](adr/0010-service-boundaries-and-communication.md) and the
+> [architecture](architecture.md). It says what protects each service, what is still missing with
+> the issue that tracks it, and in which order to do it ([what to do first](#what-to-do-first)).
+> Review it again at each milestone, and before any public exposure.
 
 Scope of the first production, decided on 11 December 2026: one Linux machine running Docker
 Compose behind Caddy, with SFTP and FTP, email and webhooks as the transports; the images are
