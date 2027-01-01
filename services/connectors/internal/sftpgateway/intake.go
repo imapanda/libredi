@@ -2,10 +2,8 @@ package sftpgateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"mime"
-	"net/http"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
@@ -27,7 +25,7 @@ type APIIntake struct {
 	Client *intake.Client
 	// Endpoints maps an SFTPGo user name to the api endpoint its uploads are recorded through
 	// (#546). The api takes the direction and the partner of a file from its endpoint. Once it
-	// names a user, a user it does not name is refused (its files set aside): taken through
+	// names a user, a user it does not name is refused (its files stay in its in folder): taken through
 	// DefaultEndpoint, a forgotten ERP user's file would be a partner's. Without it, every user
 	// goes through DefaultEndpoint, as before.
 	Endpoints map[string]string
@@ -42,11 +40,33 @@ type APIIntake struct {
 
 // Receive implements Intake.
 func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
+	file, err := a.file(u)
+	if err != nil {
+		return "", err
+	}
+	recorded, err := a.Client.Record(ctx, file)
+	if err != nil {
+		return "", classify(err)
+	}
+	return recorded.MessageID, nil
+}
+
+// Recorded implements SweepIntake.
+func (a *APIIntake) Recorded(ctx context.Context, u Upload, since time.Time) (string, error) {
+	file, err := a.file(u)
+	if err != nil {
+		return "", err
+	}
+	return a.Client.Find(ctx, file, since)
+}
+
+// file is the upload as the api's intake takes it.
+func (a *APIIntake) file(u Upload) (intake.File, error) {
 	endpoint := DefaultEndpoint
 	if len(a.Endpoints) > 0 {
 		name := a.Endpoints[u.User]
 		if name == "" {
-			return "", fmt.Errorf("%w: %q", ErrUnnamedUser, u.User)
+			return intake.File{}, fmt.Errorf("%w: %q", ErrUnnamedUser, u.User)
 		}
 		endpoint = name
 	}
@@ -60,20 +80,16 @@ func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 	if a.Environment != nil {
 		file.Environment = a.Environment(u.User)
 	}
-	id, err := a.Client.Record(ctx, file)
-	var refused *intake.StatusError
-	switch {
-	case errors.As(err, &refused) && refused.StatusCode == http.StatusTooManyRequests:
-		// The partner's quota (#480): the hook answers 503, and the sweeper waits as told.
-		wait := refused.RetryAfter
-		if wait == 0 {
-			wait = time.Minute
-		}
-		return "", retry.After(err, wait)
-	case errors.As(err, &refused) && refused.Permanent():
-		return "", fmt.Errorf("%w: %w", ErrRejected, err)
-	case err != nil:
-		return "", retry.Later(err) // the intake unavailable: the hook answers 503, the sweeper stops
+	return file, nil
+}
+
+// classify says what an error of the api means for the upload: ErrRejected when it refuses the file
+// itself. Otherwise the hook answers 503 and the file stays in the in folder, where the sweeper
+// stops at it until the intake takes it.
+func classify(err error) error {
+	err = intake.Classify(err)
+	if retry.IsPermanent(err) {
+		return fmt.Errorf("%w: %w", ErrRejected, err)
 	}
-	return id, nil
+	return err
 }

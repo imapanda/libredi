@@ -16,9 +16,13 @@
 # transfers must work before and after the attempts, so that an account that is broken or banned
 # cannot pass for a safe one.
 #
+# The gateway being there with its database, it also checks what scripts/check-go-live.sh reads of it:
+# its queries, on the tables SFTPGo makes, with the rules, the sweeper's account and a user that
+# scripts/sftp-gateway.sh sets up.
+#
 #   scripts/test-sftp-isolation.sh
 #
-# Needs docker compose, curl, node, ssh, sftp, scp and ssh-keygen. Removes its containers, volumes,
+# Needs docker compose, curl, jq, node, ssh, sftp, scp and ssh-keygen. Removes its containers, volumes,
 # network and the PostgreSQL image it built, whatever happens. Fictitious data only.
 set -eu
 
@@ -247,5 +251,33 @@ case $outside_after in
 *) fail "cannot read the storage of the gateway after the attempts" ;;
 esac
 [ "$outside_after" = "$outside_before" ] || fail "something changed outside the attackers' folders"
+
+# What the go-live check reads, on the real tables: its queries, as they are in the script.
+mkdir -p "$work/gateway/secrets"
+printf 'fictitious-hook-password\n' >"$work/gateway/secrets/sftpgo-hook-password"
+for step in rules sweeper "user strict --key $work/keys/beta.pub"; do
+  # shellcheck disable=SC2086 # a command and its arguments
+  LIBREDI_CONFIG_PATH="$work/gateway" SFTPGO_API="$api" SFTPGO_ADMIN=isolation-admin \
+    SFTPGO_ADMIN_PASSWORD="$SFTP_ADMIN_PASSWORD" \
+    SFTPGO_EXEC="docker compose --project-name $project -f compose.yaml -f e2e/compose.sftp.yaml exec -T sftp-gateway" \
+    scripts/sftp-gateway.sh $step
+done
+# The query of check-go-live.sh that holds a text, run on SFTPGo's database.
+go_live_query() {
+  awk -v holds="$1" '/query sftpgo <<.SQL.$/ { inside = 1; text = ""; next }
+    inside && /^SQL$/ { inside = 0; if (index(text, holds)) printf "%s", text; next }
+    inside { text = text $0 "\n" }' scripts/check-go-live.sh |
+    compose exec -T postgres psql --quiet --tuples-only --no-align --field-separator='|' \
+      --set ON_ERROR_STOP=1 --username=libredi --dbname=sftpgo
+}
+go_live_query 'FROM users WHERE status' >"$work/go-live-users" || fail "the query of the go-live check on the users"
+for row in 'libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo|' \
+  'strict|0|1|2|0|0|1|download,create_dirs|0|0|/srv/sftpgo/strict|' \
+  'alpha|0|1|0|0|0|0||1|0|/srv/sftpgo/alpha|*'; do
+  grep -qxF -e "$row" "$work/go-live-users" ||
+    { cat "$work/go-live-users" >&2; fail "the go-live check does not read a user as it is: $row"; }
+done
+[ "$(go_live_query events_rules)" = 2 ] || fail "the go-live check does not find the gateway's two rules"
+echo "OK: the go-live check reads the gateway's users, its rules and the sweeper's account on SFTPGo's own tables."
 
 echo "OK: #399, beta and al made $attempts attempts on alpha's folder ($refused refused, the others stayed in their own folders); nothing of alpha's reached them, and nothing outside their folders changed."
