@@ -25,15 +25,16 @@ SSCC. Everything in them is fictitious.
   fails its fixtures instead of vanishing.
 - **Numbers are decimal strings** (`"12"`, `"2.50"`): no digit is lost on the way, whatever
   the language of the reader. Quantities, prices, rates and amounts all use them; compare
-  them as numbers (`"5.5"` and `"5.50"` are the same rate). Prices, rates and the amounts of
+  them as numbers (`"5.5"` and `"5.50"` are the same rate). They have at most 32 characters, and
+  every decimal given is kept: nothing is rounded. Prices, rates and the amounts of
   discounts and charges cannot be negative. A credit note keeps positive amounts:
   `invoiceKind` says which way they go.
 - **Dates** are `YYYY-MM-DD`. Where a time can matter (`issueDate`, `despatchDate`,
   `estimatedDeliveryDate`) a date-time with a UTC offset is also accepted: a mapping adds the
   offset of the partner when its message has none.
 - **Identifiers** are GLN (13 digits), GTIN (8, 12, 13 or 14) and SSCC (18). The schemas check
-  the shape, not the check digit nor arithmetic such as "the lines add up to the total"; the
-  validator does.
+  the shape. Nothing checks the check digit: a wrong one is for the partner to correct, and the
+  goods and the invoice are right all the same.
 - **Codes** are short upper-case strings (`EUR`, `FR`, `PCE`). The schemas do not list them:
   they are not ours to copy (see the
   [standards licensing decision](../../docs/adr/0007-standards-licensing.md)). Concepts that
@@ -78,6 +79,35 @@ check off: an instance that could would send the invoices it exists to stop.
 It runs for every message, so it is counted: a schema is compiled once in a process, on the first
 document of its type; each document is checked once, in the memory it is already in, without a
 copy; the check stops at the first problem.
+
+## Rules between fields
+
+What a schema cannot say, the same check verifies once the document follows its schema
+([`canonical-rules.ts`](../../packages/contracts/src/canonical-rules.ts)), with the same error:
+the place, and the name of the rule. Amounts are added exactly, never as binary floats.
+
+| Document | Rule | What must hold |
+| --- | --- | --- |
+| Invoice | `netTotal` | The lines, less the discounts, plus the charges, make `totals.netTotal` |
+| Invoice | `oneSubtotalPerRate` | `taxSubtotals` has one entry per category and rate (`5.5` and `5.50` are one) |
+| Invoice | `taxableAmount` | The lines and the adjustments of a rate make the `taxableAmount` of its entry |
+| Invoice | `subtotalOfEachRate` | Every rate of a line or of an adjustment has its entry |
+| Invoice | `taxAmount` | The `taxAmount` of an entry is its base times its rate, give or take half a cent for each amount of that rate and for the total: some senders round the tax of each line |
+| Invoice | `taxTotal` | The taxes of the entries make `totals.taxTotal` |
+| Invoice | `grossTotal` | `netTotal` and `taxTotal` make `grossTotal` |
+| Invoice | `payableAmount` | `grossTotal`, less `prepaidAmount`, makes `payableAmount` |
+| Despatch advice | `lineNumber` | When it has packages, each line has a number of its own |
+| Despatch advice | `packedLine` | The packages hold lines that the document has |
+
+- **Rounding.** Amounts of two decimals are added exactly. A finer one (a line of `12.345`) may have
+  been rounded before it was added: half a cent for each, and for the total. An invoice whose
+  amounts all are whole numbers, as in CFP francs, rounds its taxes to the unit.
+- **A rate that is not given.** When an adjustment has no `tax`, or a `standard` one no `rate`, the
+  base of each rate is not known: `taxableAmount` and `subtotalOfEachRate` are not checked, the
+  others are.
+- **What is not checked**: that a line's amount is its quantity times its price (prices are often
+  rounded), that line numbers differ in a document without packages, and that an amount rounded for
+  payment in cash agrees: a `payableAmount` rounded to 0.05 is refused.
 
 ## Versioning
 

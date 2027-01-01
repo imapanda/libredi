@@ -68,8 +68,10 @@ Since 1.0.0-rc.1, four changes ask something of an upgrade:
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 - **Canonical documents** (#638): a message whose canonical document breaks its schema now fails
-  with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate or a
-  date the ERP writes `25/10/2030`. A mapping that gives such documents today stops working on them
+  with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate, one
+  whose totals are not those of its lines
+  ([rules between fields](../contracts/canonical/README.md#rules-between-fields)), or a date the ERP
+  writes `25/10/2030`. A mapping that gives such documents today stops working on them
   after the upgrade, and its fixtures may not show it. `libredi recheck` (step 2 of a git checkout)
   runs the last messages of the instance through their mappings again and lists those this version
   would refuse. Correct the mappings it names, promote them, and run it until it passes. There is

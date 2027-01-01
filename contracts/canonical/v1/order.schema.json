@@ -5,14 +5,15 @@
   "description": "A purchase order from a buyer to a supplier (canonical document, version 1).",
   "type": "object",
   "properties": {
-    "documentType": { "const": "order" },
-    "schemaVersion": { "const": 1 },
+    "documentType": { "description": "What the document is.", "const": "order" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
     "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
     "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
     "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
     "requestedDeliveryDate": { "$ref": "common.schema.json#/$defs/date" },
     "currency": { "$ref": "common.schema.json#/$defs/currency" },
     "parties": {
+      "description": "`buyer` orders from `supplier`. `shipTo` receives the goods and `invoicee` the invoice, when they are not the buyer.",
       "type": "object",
       "properties": {
         "buyer": { "$ref": "common.schema.json#/$defs/party" },
@@ -23,9 +24,18 @@
       "required": ["buyer", "supplier"],
       "additionalProperties": false
     },
-    "references": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/reference" } },
+    "references": {
+      "description": "What the order refers to, such as the contract it is placed under.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
     "notes": { "$ref": "common.schema.json#/$defs/notes" },
-    "lines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/line" } }
+    "lines": {
+      "description": "What is ordered.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
   },
   "required": ["documentType", "schemaVersion", "documentNumber", "issueDate", "parties", "lines"],
   "additionalProperties": false,

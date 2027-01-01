@@ -5,15 +5,19 @@
   "description": "The answer of a supplier to an order: accepted, changed or rejected, as a whole and line by line (canonical document, version 1).",
   "type": "object",
   "properties": {
-    "documentType": { "const": "orderResponse" },
-    "schemaVersion": { "const": 1 },
+    "documentType": { "description": "What the document is.", "const": "orderResponse" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
     "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
     "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
     "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
-    "responseStatus": { "enum": ["accepted", "changed", "rejected"] },
+    "responseStatus": {
+      "description": "The answer to the order as a whole: accepted as it is, accepted with changes, or rejected.",
+      "enum": ["accepted", "changed", "rejected"]
+    },
     "confirmedDeliveryDate": { "$ref": "common.schema.json#/$defs/date" },
     "currency": { "$ref": "common.schema.json#/$defs/currency" },
     "parties": {
+      "description": "The buyer and the supplier of the order, and where it is delivered (`shipTo`) when it is not to the buyer.",
       "type": "object",
       "properties": {
         "buyer": { "$ref": "common.schema.json#/$defs/party" },
@@ -29,7 +33,12 @@
       "items": { "$ref": "common.schema.json#/$defs/reference" }
     },
     "notes": { "$ref": "common.schema.json#/$defs/notes" },
-    "lines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/line" } }
+    "lines": {
+      "description": "The answer to each line of the order.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
   },
   "required": [
     "documentType",
@@ -44,12 +53,15 @@
   "$defs": {
     "line": {
       "title": "OrderResponseLine",
-      "description": "`confirmedQuantity` is zero for a rejected line, and `unitPrice` is the confirmed price.",
+      "description": "`orderedQuantity` is what the order asked for and `confirmedQuantity` what will be delivered. `confirmedQuantity` is zero for a rejected line, and `unitPrice` is the confirmed price.",
       "type": "object",
       "properties": {
         "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
         "product": { "$ref": "common.schema.json#/$defs/product" },
-        "status": { "enum": ["accepted", "changed", "rejected"] },
+        "status": {
+          "description": "The answer to this line: accepted as it is, accepted with changes, or rejected.",
+          "enum": ["accepted", "changed", "rejected"]
+        },
         "orderedQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
         "confirmedQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
         "unitPrice": { "$ref": "common.schema.json#/$defs/unitPrice" },

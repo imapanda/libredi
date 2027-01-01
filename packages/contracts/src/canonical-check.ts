@@ -1,5 +1,6 @@
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { canonicalRules } from "./canonical-rules.ts";
 import { canonicalSchemas } from "./generated/canonical-schemas.ts";
 
 /*
@@ -29,7 +30,10 @@ export interface CanonicalProblem {
    * `lines[2].unitPrice`, empty for the whole document. What is missing is named, not its parent.
    */
   readonly path: string;
-  /** The rule of the schema that is broken: its JSON Schema keyword, such as `required`. */
+  /**
+   * The rule that is broken: a JSON Schema keyword of the schema, such as `required`, or the name
+   * of a rule between fields (contracts/canonical, "Rules between fields"), such as `netTotal`.
+   */
   readonly rule: string;
   /** What is wrong there, to read after the path: `it is missing, ...`. */
   readonly message: string;
@@ -117,6 +121,10 @@ function messageOf(error: ErrorObject, documentType: string): string {
       return Number(params["limit"]) === 1
         ? "it is empty"
         : `it must have at least ${String(params["limit"])} ${error.keyword === "minLength" ? "characters" : "items"}`;
+    case "contains":
+      return "it has no entry of the kind it needs";
+    case "false schema":
+      return `it is not expected in this canonical ${documentType}`;
     case "maxLength":
       return `it has ${(data as string).length} characters, and may have at most ${String(params["limit"])}`;
     default:
@@ -173,9 +181,15 @@ export class CanonicalChecker {
     const schema = id.slice(id.indexOf("contracts/"));
     let error: ErrorObject;
     try {
-      if (validate(document)) return null;
-      // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches.
-      error = validate.errors?.at(-1) as ErrorObject;
+      if (validate(document)) {
+        const disagreement = Object.hasOwn(canonicalRules, documentType)
+          ? canonicalRules[documentType]?.(document as never)
+          : null;
+        return disagreement ? { schema, ...disagreement } : null;
+      }
+      // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches; of
+      // a condition (`if`), it only says that the condition applied.
+      error = validate.errors?.findLast(({ keyword }) => keyword !== "if") as ErrorObject;
     } catch (thrown) {
       // Packages hold packages: a document nested by the thousand overflows the stack.
       if (!(thrown instanceof RangeError)) throw thrown;
