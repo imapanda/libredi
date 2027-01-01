@@ -71,7 +71,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
    * has an interchange reference of its own, or it would be a duplicate of the first.
    */
   let received = 100;
-  const receive = async (environment: "test" | "production", flow: string) => {
+  const receive = async (
+    environment: "test" | "production",
+    flow: string,
+    partner = ids[`${environment} partner`],
+  ) => {
     const archive = await folderArchive(join(scratch, "archive"));
     const reference = `IC${String(++received).padStart(6, "0")}`;
     const fileSha256 = await archive.put(
@@ -89,7 +93,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       await one(
         `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256)
           VALUES ($1, 'inbound', $2, $3, decode($4, 'hex')) RETURNING id`,
-        [ids[environment], ids[`${environment} partner`], flow, fileSha256],
+        [ids[environment], partner, flow, fileSha256],
       )
     )["id"] as string;
     await owner.query("SELECT pgmq.send('messages', $1::jsonb)", [
@@ -344,7 +348,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     for (let i = 0; i < 100 && (await alerts()).length === 0; i++)
       await new Promise((r) => setTimeout(r, 100));
     const [alert] = await alerts();
+    // The file is named for partners' file systems, a colon read as a dash (#472); the mail
+    // keeps the real subject, which the job carries.
     expect(alert?.message.payload["fileName"]).toMatch(
+      /^\[Libredi\] Test - message .* received since .*\.txt$/,
+    );
+    expect(alert?.message.payload["subject"]).toMatch(
       /^\[Libredi\] Test: message .* received since/,
     );
     const archive = await folderArchive(join(scratch, "archive"));
@@ -419,6 +428,64 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     expect((await until(retired, ["mapped", "failed"])).error?.message).toContain(
       'mapping "Distributor orders" version 1 is retired',
     );
+  }, 30_000);
+
+  it("refuses a file whose sender two partners could own, and takes it once one only can", async () => {
+    // Another partner of test, with the value of the test partner's GLN and no qualifier (which
+    // takes any): written by SQL, as before the api refused such a pair (#485).
+    const other = String(
+      (
+        await one(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Another Retail') RETURNING id",
+          [ids["test"]],
+        )
+      )["id"],
+    );
+    const unqualified = String(
+      (
+        await one(
+          "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'other', '', '9520000000011') RETURNING id",
+          [ids["test"], other],
+        )
+      )["id"],
+    );
+    try {
+      // Through the test partner's endpoint, and through the other's: either could own the sender.
+      const mine = await receive("test", ids["test flow"] as string);
+      const theirs = await receive("test", ids["test flow"] as string, other);
+      for (const id of [mine, theirs]) {
+        const { state, error } = await until(id, ["failed", "mapped", "delivered"]);
+        expect([state, error?.code], id).toEqual(["failed", "SENDER_AMBIGUOUS"]);
+        // Neither partner is named: the reason is for the operator, who has both.
+        expect(JSON.stringify(error)).not.toMatch(/Retail|9520000000011/);
+      }
+      expect(
+        (
+          await owner.query(
+            "SELECT action, details ->> 'code' AS code FROM api.audit_log WHERE entity_id = $1",
+            [mine],
+          )
+        ).rows,
+      ).toEqual([{ action: "message.sender-refused", code: "SENDER_AMBIGUOUS" }]);
+      // One partner only can own it again: its file goes through, with a qualifier or without.
+      await owner.query("DELETE FROM api.partner_identifiers WHERE id = $1", [unqualified]);
+      expect(
+        (await until(await receive("test", ids["test flow"] as string), ["mapped", "delivered"]))
+          .state,
+      ).not.toBe("failed");
+      await owner.query("UPDATE api.partner_identifiers SET qualifier = '' WHERE partner_id = $1", [
+        ids["test partner"],
+      ]);
+      const alone = await receive("test", ids["test flow"] as string);
+      expect((await until(alone, ["mapped", "delivered", "failed"])).state).not.toBe("failed");
+    } finally {
+      // The later tests find the test partner as it was, whatever failed above.
+      await owner.query("DELETE FROM api.partner_identifiers WHERE id = $1", [unqualified]);
+      await owner.query(
+        "UPDATE api.partner_identifiers SET qualifier = '14' WHERE partner_id = $1",
+        [ids["test partner"]],
+      );
+    }
   }, 30_000);
 
   it("stops cleanly: the consumers finish and close their connections", async () => {
