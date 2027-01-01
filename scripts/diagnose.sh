@@ -669,10 +669,28 @@ connectors=$(container connectors)
 if ! runs connectors; then
   :
 elif [ -z "$endpoints" ]; then
-  report warn endpoints "not checked (--skip-endpoints)" "scripts/diagnose.sh"
+  report warn endpoints "not checked, nor the alert channels (--skip-endpoints)" "scripts/diagnose.sh"
 elif [ -z "$connectors" ]; then
   report fail endpoints "not checked: the connectors do not run" "docker compose logs --tail 50 connectors"
 else
+  # What this command reads and tests is connectors.json as it is now. The connectors run with the one
+  # they read when they started, and an endpoint that failed for good is not polled again until then.
+  old=""
+  stopped=""
+  while IFS='|' read -r service id state _; do
+    [ "$service:$state" = connectors:running ] || continue
+    started=$(bounded inspect --format '{{.State.StartedAt}}' "$id" 2>/dev/null </dev/null || true)
+    at=$(date -d "$started" +%s 2>/dev/null || echo "")
+    written=$(stat -c %Y "$config/connectors/connectors.json" 2>/dev/null || echo "")
+    [ -z "$at" ] || [ -z "$written" ] || [ "$written" -le "$at" ] || old=1
+    [ -z "$started" ] || stopped="$stopped $(bounded logs --since "$started" "$id" 2>&1 </dev/null |
+      grep -F '"msg":"polling stopped' | grep -o '"endpoint":"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\n' ' ' || true)"
+  done <"$work/containers"
+  stopped=$(printf '%s' "$stopped" | tr ' ' '\n' | grep . | sort -u | tr '\n' ' ' || true)
+  [ -z "$old" ] || report warn connectors "connectors.json was written after they started: they run with the one before" \
+    "docker compose restart connectors"
+  [ -z "$stopped" ] || report fail connectors "these endpoints are not polled since an error that they do not try again: ${stopped% }" \
+    "docker compose logs connectors | grep 'polling stopped' says why; fix it, then docker compose restart connectors"
   # The connectors themselves test what their configuration names, with their own secrets and from
   # their own network: `level, endpoint, what was found, what to do`, separated by tabs.
   status=0
@@ -692,7 +710,12 @@ else
       "docker compose exec connectors /connectors check-endpoints, without a limit"
   elif [ "$status" -gt 2 ] || { [ "$status" -ne 0 ] && [ ! -s "$work/tested" ]; }; then
     report fail endpoints "the connectors could not test their endpoints (exit $status)" "docker compose logs --tail 50 connectors"
+  elif [ "$status" -eq 2 ] && ! cut -f 2 "$work/tested" | grep -qx configuration; then
+    # 2 is the configuration, which has its line, or a program that broke.
+    report fail endpoints "the test stopped on its way: the endpoints that are not above were not tested" \
+      "docker compose exec connectors /connectors check-endpoints, and report what it says"
   fi
+  [ "$status" -le 1 ] || report warn "alert channels" "not checked, as the endpoints of the connectors are not all known" "scripts/diagnose.sh, once the above is fixed"
   # An alert goes through an endpoint of the connectors, named by its channel: one they do not have
   # tells nobody. Settings saved through the api (the console) take the place of the file's.
   if [ "$status" -le 1 ] && [ -n "$database" ]; then

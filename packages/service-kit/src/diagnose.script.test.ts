@@ -52,14 +52,16 @@ case "$*" in
 esac
 case "$*" in
   "compose config") [ -z "\${STUB_BAD_ENV:-}" ] || { echo "$STUB_BAD_ENV" >&2; exit 1; }; cat "$WORLD/stack.yaml" ;;
-  "compose config --hash *") cat "$WORLD/hashes" ;;
+  "compose config --hash *") [ -z "\${STUB_NO_HASHES:-}" ] || exit 1; cat "$WORLD/hashes" ;;
   "compose ps --all --quiet") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; cut -d'|' -f2 "$WORLD/containers" ;;
   "inspect --format {{range .Config.Env}}"*) cat "$WORLD/env.\${*##* }" 2>/dev/null ;;
   "compose port proxy 80") echo 127.0.0.1:18080 ;;
   "compose port proxy-tls 443") echo 0.0.0.0:443 ;;
   "compose port sftp-gateway 2022") echo "[::]:2022" ;;
+  "inspect --format {{.State.StartedAt}} "*) echo "\${STUB_STARTED:-2035-01-01T00:00:00.123456789Z}" ;;
+  "logs --since "*) printf '%s\\n' '{"level":"info","msg":"polling"}' "\${STUB_LOGS:-}" ;;
   "inspect "*) cat "$WORLD/containers" ;;
-  "image inspect "*) echo "\${STUB_IMAGE_ID:-sha256:1}" ;;
+  "image inspect "*) echo "\${STUB_IMAGE_ID-sha256:1}" ;;
   *" pg_isready "*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   *" date +%s") case "$*" in *connectors*) echo "exec: date: not found" >&2; exit 127 ;; *) echo $(($(date +%s) + \${STUB_SKEW:-0})) ;; esac ;;
   *"/connectors check-endpoints") cat "$WORLD/endpoints"; exit "\${STUB_ENDPOINTS_EXIT:-0}" ;;
@@ -689,6 +691,44 @@ describe("scripts/diagnose.sh", () => {
     );
   });
 
+  it("says when the connectors run an older configuration, or gave up on an endpoint", () => {
+    mkdirSync(join(install, "config/connectors"), { recursive: true });
+    writeFileSync(join(install, "config/connectors/connectors.json"), "{}");
+    expect(of(diagnose().out, "connectors")).toEqual([]);
+    const old = diagnose({ STUB_STARTED: "2020-01-01T00:00:00.123456789Z" });
+    expect(of(old.out, "connectors")).toEqual([
+      "warn connectors: connectors.json was written after they started: they run with the one before -> docker compose restart connectors",
+    ]);
+    const stopped =
+      '{"level":"error","msg":"polling stopped: fix it","err":"no","endpoint":"retail"}';
+    const gone = diagnose({ STUB_LOGS: `${stopped}\n${stopped}` });
+    expect(of(gone.out, "connectors")[0]).toMatch(
+      /^fail connectors: these endpoints are not polled since an error that they do not try again: retail -> /,
+    );
+    expect(gone.status).toBe(1);
+  });
+
+  it("does not pass what it could not compare", () => {
+    const images = diagnose({ STUB_IMAGE_ID: "" });
+    expect(of(images.out, "images")[0]).toMatch(
+      /^warn images: the image that these services run is not/,
+    );
+    const settings = diagnose({ STUB_NO_HASHES: "1" });
+    expect(of(settings.out, "settings")[0]).toMatch(
+      /^fail settings: Compose did not say within 20 s/,
+    );
+    // The program broke after some lines: 2 without the line that the configuration has.
+    write("endpoints", ["pass\ttest/first\tsftp answers\t"]);
+    const broken = diagnose({ STUB_ENDPOINTS_EXIT: "2" });
+    expect(of(broken.out, "endpoints")[0]).toMatch(/^fail endpoints: the test stopped on its way/);
+    expect(of(broken.out, "alert channels")[0]).toMatch(/^warn alert channels: not checked/);
+    write("endpoints", ["fail\tconfiguration\tarchiveDir is required\tfix it"]);
+    const refused = diagnose({ STUB_ENDPOINTS_EXIT: "2" });
+    expect(of(refused.out, "endpoints")).toEqual([]);
+    expect(of(refused.out, "endpoint configuration")[0]).toMatch(/^fail/);
+    write("endpoints", ENDPOINTS);
+  });
+
   it("hands over what the connectors find of their endpoints", () => {
     write("endpoints", [
       "fail\ttest/acme\tThe server refused the credentials (authentication, AUTHENTICATION_FAILED)\tcheck the user",
@@ -746,7 +786,7 @@ describe("scripts/diagnose.sh", () => {
     // A machine without jq: the programs that the script needs, and no other.
     const few = join(folder, "few");
     mkdirSync(few);
-    for (const tool of "sh awk sed grep date sort tail head cat cut tr mktemp rm timeout sha256sum id uname dirname basename sleep wc".split(
+    for (const tool of "sh awk sed grep date stat sort tail head cat cut tr mktemp rm timeout sha256sum id uname dirname basename sleep wc".split(
       " ",
     )) {
       symlinkSync(
@@ -771,6 +811,20 @@ describe("scripts/diagnose.sh", () => {
     const other = diagnose({ STUB_BAD_ENV: "something else: w0rd" });
     expect(other.out).toContain("docker compose config --quiet says why");
     expect(other.out).not.toContain("w0rd");
+  });
+
+  it("shows a text as it is, without the characters that show nothing", () => {
+    script(
+      "check-stack.sh",
+      "Services\n  ok       a\u200bb\u202ec\u2028d\u2066e\u061cf\ufeffg é\nOK: nothing needs a person",
+    );
+    expect(diagnose().out).toContain("pass  services: abcdefg é\n");
+    writeFileSync(
+      join(install, ".env"),
+      `${readFileSync(join(install, ".env"), "utf8")}LIBREDI_VERSION=1.2\u202e.3"x\n`,
+    );
+    const { version } = JSON.parse(diagnose({}, ["--json"]).out) as { version: string };
+    expect(version).toBe("1.2.3x");
   });
 
   it("writes JSON that a program reads even when a text is not UTF-8", () => {
