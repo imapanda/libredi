@@ -297,14 +297,15 @@ stays in `in/`, while the partner believes it delivered. The **sweeper** of the 
 (`sftpGateway.sweep`, under a lease so that one replica sweeps) lists the `in/` folder of each user
 every `interval` (5 minutes by default), and each file older than `after` (10 minutes by default;
 at least 10 seconds) goes through the steps of the hook: the archive, then the intake, unless the
-api has a message of the same user, path and content received since the file was written: the hook
-did record it, and the log gives the message. It is then moved to `in/.processed/`, as the rule
-would have moved it. An empty file, one over what its partner may send, or one over 50 MiB, goes to
-`in/.rejected/` for a person to look at. Each file found is logged at the `error` level (`an upload
-was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what the sweeper did by
-`outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep). The sweeper relies on
-atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that stalls or breaks stays in
-`in/` cut short, and would be recorded as it is.
+api has a message of the same user, path and content received since the file was written, in the
+last 3 days: the hook did record it, and the log gives the message. It is then moved to
+`in/.processed/`, as the rule would have moved it. An empty file, one over what its partner may
+send, or one over 50 MiB, goes to `in/.rejected/` for a person to look at. Each file found is
+logged at the `error` level (`an upload was left in the in folder`), and
+`libredi_sftp_gateway_swept_total` counts what the sweeper did by `outcome`: `recorded`,
+`rejected`, or `failed` (left for the next sweep). The sweeper relies on atomic uploads: with
+SFTPGo's default `upload_mode` 0, an upload that stalls or breaks stays in `in/` cut short, and
+would be recorded as it is.
 
 - A sweep takes at most 100 files per user; the next one takes the others.
 - A file whose download is not the size listed is still being written, and is left.
@@ -315,8 +316,8 @@ atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that stalls or 
 - When the api refuses the connectors rather than the file (#648), the files stay in `in/` and the
   sweep of that user stops: their token expired or was revoked, the api does not have the endpoint
   or the partner that `sftpGateway` names, `endpoints` does not name the user. They are recorded
-  once it is fixed. `libredi_connector_intake_refused` is 1 meanwhile, and the alert
-  `LibrediIntakeRefused` fires.
+  once it is fixed. `libredi_connector_intake_refusals_total` counts them at each sweep, and the
+  alert `LibrediIntakeRefused` fires.
 - **A user SFTPGo refuses** (it does not exist, or does not let an API key act as it) is logged
   once, at the `warn` level with `SFTPGO_USER_REFUSED`, and tried again when its turn comes, one
   such user every 11 minutes ([why](#against-password-guessing-and-floods)). The users SFTPGo

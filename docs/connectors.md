@@ -236,7 +236,8 @@ endpoint.
   - the intake refusing the connectors rather than the file (any 4xx but 413 and 429, #648): their
     token expired or was revoked, or the api does not have the endpoint or the partner the
     configuration names. The log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED`,
-    `libredi_connector_intake_refused` is 1, and the alert `LibrediIntakeRefused` fires;
+    `libredi_connector_intake_refusals_total` counts them, and the alert `LibrediIntakeRefused`
+    fires;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
@@ -609,7 +610,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
-| `libredi_connector_intake_refused` | gauge | `endpoint`, `environment`: 1 while the api refuses the connectors rather than a file (alert `LibrediIntakeRefused`) |
+| `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users SFTPGo refuses the sweeper as (alert `LibrediSftpGatewayUsersNotSwept`) |

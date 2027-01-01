@@ -61,7 +61,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   `authServId` of that server. Give it to every mailbox in the connectors' configuration before
   you upgrade: one without it stays off after the start, with `endpoint disabled` and
   `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
-  ([connectors](connectors.md#files-in)).
+  ([connectors](connectors.md#files-in)). Check too that the server removes the
+  `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could

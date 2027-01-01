@@ -146,6 +146,7 @@ type recordingIntake struct {
 	// before are the messages the api has already, for Recorded; lost makes Recorded fail.
 	before []recordedBefore
 	lost   error
+	asked  []time.Time        // since when it was asked
 	after  func(received int) // told of each file received
 }
 
@@ -158,6 +159,7 @@ type recordedBefore struct {
 func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.asked = append(r.asked, since)
 	if r.lost != nil {
 		return "", r.lost
 	}
