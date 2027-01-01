@@ -129,8 +129,8 @@ The arguments in bold are required; `environment` is `test` by default for the t
 - **Secrets stay a person's.** The settings of an endpoint name a secret as
   `{"stored": "<field>"}`, which a person stores in the console; a reference to a variable or a file
   of the connectors is refused. Of an address (an alert webhook, the `url` of an endpoint), the
-  assistant reads where it goes, `https://host/…#<digest>`, never its path, which is often its
-  credential; given back as it was read, the address is kept.
+  assistant reads where it goes, `https://host/…`, never its path, which is often its credential.
+  Given back as it was read, and where it was read, the address is kept; anywhere else it is refused.
 - **A flow's settings are checked by name and shape**: the ERP format and the envelope, as
   [contracts/flow](../contracts/flow/README.md#in-the-database) has them.
 - **Sizes**: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the
@@ -180,14 +180,15 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
 - The service passes on to the api the address of each client, as the reverse proxy found it: the
   api's limit per address (`LIBREDI_API_REQUESTS_PER_MINUTE`) counts each client of the service on
   its own, not the service as one client.
-- A token may make 300 tool calls a minute, and every request counts against the api's limit per
-  token (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the
-  api's explanation, and a request the api limits before the tools gets 429 with the api's
+- The tools of a token make 300 calls of the api a minute at most, and every request counts against
+  the api's limit per token (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). A tool makes one or a few
+  (a dry run of `replay_messages` reads each of the first 20 messages). Beyond, a tool answers
+  `RATE_LIMITED`, and a request the api limits before the tools gets 429 with the api's
   `Retry-After`.
 - A replica serves 8 requests of one token at once, and 48 in all: each may hold a body of 1.5 MiB
-  and the answers of the api. Beyond, 429 for the token or 503 for the replica, with
-  `Retry-After: 1`, before the body is read; more replicas serve more. A body has 20 seconds to
-  arrive (408 after that), and an answer 60 to be read. A client that leaves stops what was asked of the api for it.
+  and the answers of the api. Beyond, 429 for the token or 503 for the replica, before the body is
+  read, with `Retry-After: 1`; more replicas serve more. A body has 20 seconds to arrive (408 after
+  that), and an answer 60 to be read. A client that leaves stops what was asked of the api for it.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;

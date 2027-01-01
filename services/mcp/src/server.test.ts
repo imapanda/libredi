@@ -417,9 +417,9 @@ describe("the mcp service over HTTP", () => {
       const reads = effect === undefined || effect.startsWith("Nothing");
       expect(tool.annotations?.readOnlyHint, tool.name).toBe(reads);
       if (!reads) expect(tool.inputSchema.properties, tool.name).toHaveProperty("dry_run");
-      // Only a delete destroys.
+      // What replaces settings loses the old ones: the audit log keeps the names of the fields.
       expect(tool.annotations?.destructiveHint === true, tool.name).toBe(
-        tool.name === "delete_specification",
+        /^(update_|delete_|save_)/.test(tool.name),
       );
     }
     expect(tools.every((tool) => (tool.description ?? "").length > 40)).toBe(true);

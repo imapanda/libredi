@@ -355,7 +355,7 @@ on `main` but its test partner (#342).
 | R | An assistant's action cannot be traced | Every request a tool makes to the api recorded under the caller's token, up to the 300 a minute it may make (#345, #344), in the database (#484) | |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343); a specification kept on an instance is read by operators of its test environment only (#513) | |
 | D | An assistant floods the api | 300 requests of the MCP server to the api a minute per token (#344); the server runs 8 requests of a token at once, and 48 in all, and stops what it asked for a client that left; the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |
-| E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file | Started without a folder, it serves the current one: always give it one ([local MCP server](mcp-local.md)) |
+| E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file; a file outside them and one that is not there are refused alike | Started without a folder, it serves the current one, unless that is the root of the disk or holds the home folder: always give it one ([local MCP server](mcp-local.md)) |
 
 ### `web`
 

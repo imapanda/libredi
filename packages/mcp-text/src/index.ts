@@ -1,13 +1,21 @@
 import { randomBytes } from "node:crypto";
 
-/**
- * What may stand in a sentence besides its words: an id, a code, a date, a path without a space, a
- * digest; and nothing at all. Not an address (`https://…`), which an assistant could open.
- */
-const PLAIN = /^(?:(?!.*:\/\/)[A-Za-z0-9._~/][A-Za-z0-9._~:@/+-]{0,255})?$/;
+/** What a value that may stand in a sentence is written with: no space, no slash, no quote. */
+const PLAIN = /^(?:[A-Za-z0-9._](?:[A-Za-z0-9._@+-]|:(?=\d)){0,63})?$/;
+/** A digest, or an id of digits and letters up to f: its letters are no words. */
+const DIGEST = /^[0-9a-f]+(?:-[0-9a-f]+)*$/;
+const WORD = /[A-Za-z]{2,}/g;
+/** Words of the longest codes of Libredi, such as `UNB_UNZ_REFERENCE_MISMATCH`. */
+const MOST_WORDS = 4;
 
-/** Whether a value may stand in a sentence: nobody could read it as a sentence of the server. */
-export const isPlain = (value: string): boolean => PLAIN.test(value);
+/**
+ * Whether a value may stand in a sentence besides its words: an id, a code, a date, a digest, a short
+ * name without a space; and nothing at all. Words joined by dashes, dots or underscores would read as
+ * a sentence all the same, so no more of them than a code has. An address, a path or the name of a
+ * file is never one: it is given as data.
+ */
+export const isPlain = (value: string): boolean =>
+  PLAIN.test(value) && (DIGEST.test(value) || (value.match(WORD) ?? []).length <= MOST_WORDS);
 
 /** What a sentence says in the place of a value that is not plain. */
 export const IN_THE_DATA = "(a text that is not shown here)";

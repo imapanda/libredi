@@ -35,7 +35,7 @@ the assistant can correct its call. The codes do not change:
 
 | Code | Meaning |
 | --- | --- |
-| `NOT_POSSIBLE` | What was asked cannot be done as it is: a path outside the folders, a draft that does not exist, a field without a confidence. The sentence says what to change |
+| `NOT_POSSIBLE` | What was asked cannot be done as it is: a path that is not in the folders or not there (the answer is the same), a draft that does not exist, a field without a confidence. The sentence says what to change |
 | `NOT_VALID` | The command refuses the request |
 | `UNREADABLE` | A file could not be read, or is not valid (a registry, overrides, a mapping) |
 | `UNKNOWN_CODE` | `explain_error` does not know this code; the answer lists those that look like it |

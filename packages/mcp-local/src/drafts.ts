@@ -200,10 +200,10 @@ export class Drafts {
 
   static async open(path: string, cwd: string): Promise<Drafts> {
     const real = await realpath(resolve(cwd, path)).catch(() => {
-      throw new ToolProblem(say`The drafts folder ${path} does not exist: create it first.`, path);
+      throw new ToolProblem(say`The drafts folder does not exist: create it first.`, path);
     });
     if (!(await stat(real)).isDirectory())
-      throw new ToolProblem(say`${path} is not a folder.`, path);
+      throw new ToolProblem(say`The drafts folder is not a folder.`, path);
     const drafts = new Drafts(real);
     await drafts.subfolder(real, SOURCES);
     return drafts;
@@ -221,7 +221,7 @@ export class Drafts {
       !create &&
       (await lstat(join(this.sourcesRoot, name)).catch(() => undefined)) === undefined
     ) {
-      throw new ToolProblem(say`Nothing was taken in under ${name}.`, name);
+      throw new ToolProblem(say`Nothing was taken in under this name.`, name);
     }
     return this.subfolder(this.sourcesRoot, name);
   }
@@ -244,12 +244,12 @@ export class Drafts {
       }
     }
     if (!info.isDirectory() || info.isSymbolicLink()) {
-      throw new ToolProblem(say`${name} in ${parent} is not a folder.`, name);
+      throw new ToolProblem(say`This is not a folder: it is left alone.`, folder);
     }
     if ((info.mode & 0o077) !== 0) {
       await chmod(folder, 0o700).catch(() => {
         throw new ToolProblem(
-          say`${folder} can be read by other users and its mode cannot be changed: make it private (chmod 700) and try again.`,
+          say`This folder can be read by other users and its mode cannot be changed: make it private (chmod 700) and try again.`,
           folder,
         );
       });
@@ -264,10 +264,13 @@ export class Drafts {
     const info = await lstat(folder).catch(() => undefined);
     if (info === undefined) {
       if (!create)
-        throw new ToolProblem(say`There is no draft ${name} in the drafts folder.`, name);
+        throw new ToolProblem(say`There is no draft of this name in the drafts folder.`, name);
       await mkdir(folder, { mode: 0o700 });
     } else if (!info.isDirectory() || info.isSymbolicLink()) {
-      throw new ToolProblem(say`${name} in the drafts folder is not a folder of a draft.`, name);
+      throw new ToolProblem(
+        say`What has this name in the drafts folder is not the folder of a draft.`,
+        name,
+      );
     }
     return folder;
   }
@@ -291,7 +294,10 @@ export class Drafts {
     const target = join(folder, file);
     const existing = await lstat(target).catch(() => undefined);
     if (existing?.isSymbolicLink() || (existing !== undefined && !existing.isFile())) {
-      throw new ToolProblem(say`${file} in the draft is not a plain file: it is left alone.`, file);
+      throw new ToolProblem(
+        say`This file of the draft is not a plain file: it is left alone.`,
+        file,
+      );
     }
     const temporary = join(folder, `.${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
     try {

@@ -1,5 +1,7 @@
 # End to end on the Compose stack (#114, #115): scripts/e2e-compose.sh, by hand and every night,
 # then the restore drill (e2e/restore-drill.sh): back up, destroy every volume, restore, compare.
+# A second job, on a stack of its own, puts a partner in place through the MCP server alone
+# (e2e/assistant.sh).
 # Not required to merge: it builds every image and runs the whole chain, about twelve minutes, so
 # it runs on a pull request only when the backup scripts or the drill change (the minutes of the CI
 # are limited). Its report goes to the summary of the job. See docs/ci-cd.md.
@@ -96,4 +98,17 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: e2e/assistant.sh
+      - name: Put a fictitious partner in place, through the MCP server alone
+        run: |
+          set -o pipefail
+          e2e/assistant.sh 2>&1 | tee assistant.log
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## An assistant, end to end"
+            echo
+            echo '```text'
+            grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' assistant.log | tail -n 150
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

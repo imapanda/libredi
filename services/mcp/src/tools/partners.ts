@@ -1,3 +1,4 @@
+import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import {
   changesOf,
@@ -12,6 +13,7 @@ import {
   pageOf,
   refusal,
   result,
+  type Said,
   SHOWN,
   sameValue,
   say,
@@ -81,10 +83,6 @@ export function registerPartnerTools(tools: Toolbox): void {
     plan: async (input, api) => {
       const { items } = await api.listPartners({ params: { environment: input.environment } });
       const same = items.find((partner) => partner.name === input.name);
-      const wanted = new Set(input.identifiers.map((i) => i.value));
-      const taken = items.filter(
-        (p) => p !== same && p.identifiers.some((i) => wanted.has(i.value)),
-      );
       const asked = same?.active === true && sameValue(same.identifiers, input.identifiers);
       return {
         would: asked
@@ -95,9 +93,7 @@ export function registerPartnerTools(tools: Toolbox): void {
           ? []
           : [
               ...(same === undefined ? [] : [say`partner ${same.id} already has this name`]),
-              ...taken.map(
-                (partner) => say`partner ${partner.id} may have one of these identifiers`,
-              ),
+              ...identifierProblems(items, same?.id, input.identifiers),
             ],
       };
     },
@@ -134,6 +130,7 @@ export function registerPartnerTools(tools: Toolbox): void {
       identifiers: identifiers.optional(),
     },
     role: "admin",
+    destructive: true,
     idempotent: true,
     plan: async ({ environment, id, ...patch }, api) => {
       const { items } = await api.listPartners({ params: { environment } });
@@ -148,6 +145,12 @@ export function registerPartnerTools(tools: Toolbox): void {
       return {
         would: say`change ${namesOf(changes)} of partner ${id} in ${environment}`,
         details: changes,
+        problems: [
+          ...items
+            .filter((other) => other.id !== id && other.name === patch.name)
+            .map((other) => say`partner ${other.id} already has this name`),
+          ...identifierProblems(items, id, patch.identifiers ?? []),
+        ],
       };
     },
     run: async ({ environment, id, ...patch }, api) => {
@@ -170,4 +173,29 @@ export function registerPartnerTools(tools: Toolbox): void {
       });
     },
   });
+}
+
+type Identifier = z.infer<typeof identifiers>[number];
+type Partner = Awaited<ReturnType<LibrediApi["listPartners"]>>["items"][number];
+
+/**
+ * Why identifiers are not ones a partner may have, as the api says it: the sender of an interchange is
+ * one partner's, whatever the scheme, and an empty qualifier stands for any.
+ */
+function identifierProblems(
+  partners: readonly Partner[],
+  self: string | undefined,
+  wanted: readonly Identifier[],
+): Said[] {
+  const keys = wanted.map((one) => JSON.stringify([one.scheme, one.qualifier, one.value]));
+  const same = (a: Pick<Identifier, "qualifier" | "value">, b: typeof a) =>
+    a.value === b.value &&
+    (a.qualifier === b.qualifier || a.qualifier === "" || b.qualifier === "");
+  return [
+    ...(new Set(keys).size < keys.length ? [say`an identifier is given twice`] : []),
+    ...partners
+      .filter((one) => one.id !== self)
+      .filter((one) => one.identifiers.some((its) => wanted.some((mine) => same(its, mine))))
+      .map((one) => say`partner ${one.id} has one of these identifiers`),
+  ];
 }

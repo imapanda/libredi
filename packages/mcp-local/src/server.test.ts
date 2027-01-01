@@ -164,7 +164,7 @@ describe("the local MCP server", () => {
     expect(climbing.text).toContain("is not in the folders this server may read");
     const missing = await call("validate_edifact", { path: `${samples}nothing.edi` });
     // Said alike: which of them is there is nothing this server tells.
-    const said = ({ text }: { text: string }) => text.replaceAll(/\S+\/\S+/g, "");
+    const said = ({ text }: { text: string }) => text.split("\n")[0];
     expect(said(missing)).toBe(said(outside));
     const both = await call("inspect_edifact", { path: "a.edi", content: "UNA" });
     expect(both.text).toBe(
@@ -193,7 +193,8 @@ describe("the local MCP server", () => {
       expect(leak.text).not.toContain("TOPSECRET");
 
       const folder = await call("inspect_edifact", { path: "valid" });
-      expect(folder.text).toBe("Error NOT_POSSIBLE: valid is not a file.");
+      expect(folder.text).toMatch(/^Error NOT_POSSIBLE: This is not a file\.\n/);
+      expect(dataIn(folder.text)).toBe("valid");
     } finally {
       await rm(outside, { recursive: true, force: true });
     }

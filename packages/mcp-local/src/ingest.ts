@@ -381,12 +381,7 @@ export async function takeSamples(
     const taken: SourceFile[] = [];
     try {
       for (const file of files) {
-        const bytes = await readRegularFile(
-          file,
-          MAX_FILE_BYTES,
-          say`The sample ${basename(file)}`,
-          basename(file),
-        );
+        const bytes = await readRegularFile(file, MAX_FILE_BYTES, say`This sample`, basename(file));
         const digest = sha256(bytes);
         const known = record.samples.find((sample) => sample.sha256 === digest);
         if (known !== undefined) {

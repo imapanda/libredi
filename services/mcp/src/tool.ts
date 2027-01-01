@@ -252,7 +252,7 @@ export interface ActionTool<S extends Shape> extends Described<S> {
   readonly role: "operator" | "admin";
   /** Whether it only tries something: nothing is kept, changed or sent. */
   readonly tries?: boolean;
-  /** Whether it loses something that cannot be put back. */
+  /** Whether it replaces or deletes what is there, which nothing of the server puts back. */
   readonly destructive?: boolean;
   /** Whether it reaches something outside the instance, such as a partner's server. */
   readonly outside?: boolean;
