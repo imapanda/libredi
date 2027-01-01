@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   cpSync,
@@ -68,6 +69,8 @@ const PLANTED = {
 const PEOPLE = {
   partner: "Zanzibar Supplies",
   gln: "9520000000011",
+  vat: "FR40303265045",
+  fileWords: "Quillfeather and sons 4711",
   endpoint: "zanzibar-sftp",
   sftpUser: "zanzibar",
   host: "sftp.zanzibar.test",
@@ -142,7 +145,10 @@ chmodSync(join(bin, "docker"), 0o755);
 const json = (...lines: Record<string, unknown>[]) =>
   `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
 const secrets = Object.values(PLANTED).join(" ");
-const people = Object.values(PEOPLE).join(" ");
+// The words of a file name are known by the path they end, and not alone in a sentence.
+const people = Object.values(PEOPLE)
+  .filter((value) => value !== PEOPLE.fileWords)
+  .join(" ");
 
 beforeEach(() => {
   for (const path of [install, world, out]) rmSync(path, { recursive: true, force: true });
@@ -326,6 +332,11 @@ beforeEach(() => {
       `${own}Error: cannot read ${DOCUMENT}\n    at parse (file:///app/dist/main.js:12:5)\n${secrets}\n${people}\n`,
     );
   }
+  // As SFTPGo writes what it could not do, with the name that the partner gave its file.
+  appendFileSync(
+    join(world, "sftp-gateway.log"),
+    `${JSON.stringify({ level: "error", sender: "sftpd", message: `error renaming /srv/sftpgo/data/in/ORDERS ${PEOPLE.fileWords}.edi -> /srv/x: permission denied, ${PEOPLE.vat}` })}\n`,
+  );
   writeFileSync(
     join(world, "postgres.log"),
     `2030-10-14 02:00:00.000 UTC [7] ERROR:  duplicate key value violates unique constraint "partners_name_key"\n2030-10-14 02:00:00.000 UTC [7] DETAIL:  Key (name)=(${PEOPLE.partner}) already exists.\n2030-10-14 02:00:00.000 UTC [7] STATEMENT:  ALTER ROLE libredi PASSWORD '${PLANTED.ownerPassword}' ${DOCUMENT}\n${secrets}\n`,
@@ -465,6 +476,10 @@ describe("scripts/support-bundle.sh", () => {
     const argv = readFileSync(join(world, "argv"), "utf8");
     for (const secret of Object.values(PLANTED)) expect(argv).not.toContain(secret);
     expect(argv).toContain("--network none --read-only --cap-drop ALL");
+    // Without it, the signal of a time limit does not stop Node.js, process 1 of its container.
+    expect(argv.match(/^run --rm --init --interactive /gm)?.length).toBe(
+      argv.match(/^run /gm)?.length,
+    );
   });
 
   it("writes no bundle when the last look finds something, and says where", () => {
