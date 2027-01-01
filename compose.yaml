@@ -343,8 +343,8 @@ services:
       SFTPGO_COMMON__DEFENDER__ENTRIES_HARD_LIMIT: "1500"
       # Connections at once, per address and in all (0 would mean no limit); a session idle for 5
       # minutes is closed by a check every 3 minutes. A connection that does not log in stays up to
-      # 2 minutes (fixed in SFTPGo). New SFTP connections of an address: 10 a second, bursts of 20. The REST API, on the machine
-      # only, is not counted.
+      # 2 minutes (fixed in SFTPGo). New SFTP connections of an address: 10 a second, bursts of 20.
+      # The REST API, on the machine only, is not counted.
       SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS:-20}
       SFTPGO_COMMON__MAX_TOTAL_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS:-200}
       SFTPGO_COMMON__IDLE_TIMEOUT: "5"
