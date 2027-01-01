@@ -422,7 +422,7 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
   COMMITTED, the default: at a stricter level, a row updated since its snapshot fails its commit, as
   it failed the send before.
 
-### The state of a queue ([`0999`](migrations/0999_queue_state.sql))
+### The state of a queue ([`0046`](migrations/0046_queue_state.sql))
 
 `api.queue_state(queue, cap, group)` says how many jobs of a queue are ready, and how long the one
 ready the longest has waited, for the whole queue or one group of it (#811). The services read it
