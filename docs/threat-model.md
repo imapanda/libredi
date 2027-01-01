@@ -231,6 +231,7 @@ In review (open pull requests, 12 December 2026):
 | #489 | **Mailbox intake checks the sender by default**: a DKIM or DMARC pass is required unless turned off |
 | #491 | **The MCP traffic limited per client and per token** by the api, after authentication |
 | #498 | **The alerts checked**: a dead man's switch for the alerts, and the in-app alerts' health |
+| #143 | **A partner's specification and samples on an instance**, to draft a flow: kept as given, in a test environment only (the api's routes, and a trigger of the table behind them), read by the operators of that environment only, every read in the audit log without the content, deleted for good on request. Not sealed: since #509 the api can open nothing it seals, and they are read back through it. They are protected as the partner's messages and files are: the roles of the api and of the database, encrypted volumes and backups |
 
 ## Threats by service
 
@@ -326,7 +327,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
-| I | A backup or a disk leaks | Endpoint secrets stored sealed, the private keys outside the database and its backups (#397); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
+| I | A backup or a disk leaks | Endpoint secrets stored sealed, the private keys outside the database and its backups (#397); the partner's files, and the specifications and samples kept to draft a flow (#143), are in clear inside them, hence what follows; backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
 | I | A flaw of the api reads the database, or its answers and logs show a secret | The api's role cannot read a sealed value, only which fields are set (#397); values are never answered, logged or audited | |
 | D | The database or the archive fills up | Container limits (#306), logs of every container capped at 100 MB, alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402); retention of messages and files on a schedule (#456), once applied | |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |

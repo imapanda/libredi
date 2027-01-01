@@ -8,9 +8,9 @@ How to build, test and run Libredi on your machine. For how a change reaches `ma
 | Tool | Version | Notes |
 | --- | --- | --- |
 | Docker | Engine 28 or later, with Compose v2 | Runs the whole stack and builds the images. Older engines can expose a port published on `127.0.0.1` to other hosts of the same network. |
-| Node.js | 26.14.0 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
+| Node.js | 26.15.1 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
 | pnpm | 12.15.0 | Pinned in `package.json` (`packageManager`). Node.js no longer ships Corepack: `npm install --global pnpm@12.15.0`. |
-| Go | 1.27.4 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
+| Go | 1.27.5 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
 
 No local install is needed in a Codespace or the VS Code dev container
 ([`.devcontainer`](../.devcontainer/devcontainer.json)): it provides all of the above and runs
@@ -241,7 +241,7 @@ go vet ./... && go test -race ./...
 Without a local Go installation, from the repository root:
 
 ```bash
-docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.4 go test -race ./...
+docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.5 go test -race ./...
 ```
 
 ## TypeScript conventions
@@ -286,7 +286,7 @@ repository root (the shared packages are in the context); `connectors` builds fr
 directory.
 
 - Multi-stage builds; the TypeScript images ship one bundled `dist/main.js` on
-  `node:26.14.0-alpine`, the Go image one static binary on distroless.
+  `node:26.15.1-alpine`, the Go image one static binary on distroless.
 - Non-root user, no write access needed (Compose runs them read-only, without capabilities).
 - Base images are pinned by tag **and digest**; Dependabot proposes updates. The runtime stage
   upgrades the Alpine packages (`apk upgrade`) and the Node.js images drop npm.
@@ -364,7 +364,7 @@ update, and remove the line when Caddy's go-jose is v4 only.
 | --- | --- |
 | Node.js | `.nvmrc`, `engines.node` in `package.json`, the two `FROM` lines of each TypeScript `Dockerfile`, `--target=node26` in each service's `build` script, the major of `@types/node` in `pnpm-workspace.yaml`, `.devcontainer/devcontainer.json`, this page |
 | pnpm | `packageManager` and `engines.pnpm` in `package.json`, the `npm install` line of each TypeScript `Dockerfile`, `.devcontainer/devcontainer.json`, this page |
-| Go | `go.mod` of `services/connectors`, `tools/codegen` and `infra/caddy`, the build `FROM` line of `services/connectors/Dockerfile` and of `infra/caddy/Dockerfile`, `.devcontainer/devcontainer.json`, this page |
+| Go | `go.mod` of `services/connectors`, `tools/codegen`, `infra/caddy` and `tools/as2-partner`, the build `FROM` line of `services/connectors/Dockerfile`, `infra/caddy/Dockerfile` and `infra/postgres/Dockerfile` (which builds age), `.devcontainer/devcontainer.json`, this page |
 | Biome | the `catalog:` of `pnpm-workspace.yaml` and the `$schema` URL of `biome.json` |
 
 Dependabot proposes the Docker and npm updates and leaves the other places alone, so

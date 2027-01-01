@@ -28,6 +28,9 @@ export const AUDIT_ACTIONS = [
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",
+  "specification.ingest",
+  "specification.read",
+  "specification.delete",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export type AuditVia = "api" | "console" | "mcp";
