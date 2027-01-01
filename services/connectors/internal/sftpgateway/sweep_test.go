@@ -3,6 +3,8 @@ package sftpgateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // fakeSFTPGo serves the user APIs the sweeper calls, over files kept in memory per user.
@@ -30,6 +34,8 @@ type fakeSFTPGo struct {
 	// moveStatus, when set, is the answer to every move: 500 for a failure, 404 for a file
 	// the rule moved first.
 	moveStatus int
+	failMove   map[string]bool // paths whose move fails (500)
+	failGet    map[string]bool // paths whose download fails (500)
 }
 
 type fakeFile struct {
@@ -81,6 +87,10 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if f.failGet[p] {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		_, _ = io.WriteString(w, file.body)
 	case "POST /api/v2/user/dirs":
 		if _, ok := files[p]; ok {
@@ -90,8 +100,8 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		files[p] = fakeFile{dir: true}
 		w.WriteHeader(http.StatusCreated)
 	case "POST /api/v2/user/file-actions/move":
-		if f.moveStatus != 0 {
-			w.WriteHeader(f.moveStatus)
+		if f.moveStatus != 0 || f.failMove[p] {
+			w.WriteHeader(cmp(f.moveStatus, http.StatusInternalServerError))
 			return
 		}
 		target := r.URL.Query().Get("target")
@@ -127,6 +137,7 @@ type recordingIntake struct {
 	received []Upload
 	refuse   map[string]bool
 	down     bool
+	wait     time.Duration // asks to wait this long (429) when set
 }
 
 func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
@@ -134,6 +145,9 @@ func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
 	defer r.mu.Unlock()
 	if r.down {
 		return "", errors.New("api unavailable")
+	}
+	if r.wait > 0 {
+		return "", retry.After(errors.New("intake answered 429"), r.wait)
 	}
 	if r.refuse[u.FileName] {
 		return "", ErrRejected
@@ -192,7 +206,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 	}
 	got := in.received[0]
 	if got.User != "retail" || got.Path != "/in/po-0100.edi" || got.FileName != "po-0100.edi" ||
-		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", []byte("UNB+UNOA:3+RETAIL'")) ||
+		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", sha256Hex("UNB+UNOA:3+RETAIL'")) ||
 		got.Size != int64(len("UNB+UNOA:3+RETAIL'")) || !got.Ref.Valid() {
 		t.Fatalf("intake got %+v", got)
 	}
@@ -312,7 +326,7 @@ func TestSweepGivesUpOnAFileThatCannotBeMoved(t *testing.T) {
 	if len(in.received) != 3 || in.received[0].IdempotencyKey != in.received[2].IdempotencyKey {
 		t.Fatalf("intake got %d calls; want 3 with one key", len(in.received))
 	}
-	if strings.Count(logs.String(), "keeps failing: left alone until a restart") != 1 {
+	if strings.Count(logs.String(), "cannot be moved out of it: left alone until a restart") != 1 {
 		t.Fatalf("want one line giving up:\n%s", logs)
 	}
 	if strings.Count(logs.String(), "its hook call having failed: sending it again") != 1 {
@@ -338,8 +352,16 @@ func TestSweepSkipsAFileStillBeingWritten(t *testing.T) {
 	f := fake.files["retail"]["/in/po-0100.edi"]
 	f.listed = 1000
 	fake.files["retail"]["/in/po-0100.edi"] = f
+	root := t.TempDir()
+	s.Archive = &archive.Filesystem{Root: root}
 	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) || len(in.received) != 0 {
 		t.Fatalf("report %+v, %v, received %v", report, err, in.received)
+	}
+	// Shorter than listed: the archive links no object for it.
+	for _, pattern := range []string{"objects/*/*/*", "tmp/*"} {
+		if left, _ := filepath.Glob(filepath.Join(root, pattern)); len(left) != 0 {
+			t.Fatalf("left in the archive: %v", left)
+		}
 	}
 }
 
@@ -372,5 +394,110 @@ func TestSweepNamesAndLimits(t *testing.T) {
 		if len(name) > 200 {
 			t.Errorf("a target name of %d bytes", len(name))
 		}
+	}
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// #510: the intake down for more sweeps than MaxTries gives no file up: once it is back, the
+// next sweep records them.
+func TestSweepGivesNothingUpWhileTheIntakeIsDown(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	in.down = true
+	for sweep := 1; sweep <= 5; sweep++ {
+		if report, err := s.Sweep(t.Context()); err == nil || report.Failed != 2 {
+			t.Fatalf("sweep %d: %+v, %v", sweep, report, err)
+		}
+	}
+	in.down = false
+	if report, err := s.Sweep(t.Context()); err != nil || report.Recorded != 1 || report.Rejected != 1 {
+		t.Fatalf("the intake back: %+v, %v", report, err)
+	}
+	if left := fake.in("retail", "/in"); len(left) != 2 { // the fresh upload and the hidden file
+		t.Fatalf("left in /in: %v", left)
+	}
+	if strings.Contains(logs.String(), "left alone") {
+		t.Fatalf("a file was given up:\n%s", logs)
+	}
+}
+
+// When the intake asks to wait (429: the partner's quota), the sweep of that user stops, and
+// its files are not downloaded again before the time the intake gave.
+func TestSweepWaitsAsTheIntakeAsks(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	in.wait = time.Hour
+	if report, err := s.Sweep(t.Context()); report.Failed != 1 {
+		t.Fatalf("first sweep: %+v, %v; want the first file only", report, err)
+	} else if wait, ok := retry.AfterOf(err); !ok || wait != time.Hour {
+		t.Fatalf("first sweep: %v; want the wait", err)
+	}
+	downloads := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		n := 0
+		for _, c := range fake.calls {
+			if strings.HasPrefix(c, "GET /api/v2/user/files ") {
+				n++
+			}
+		}
+		return n
+	}
+	before := downloads()
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) || downloads() != before {
+		t.Fatalf("a sweep within the hour: %+v, %v, %d downloads", report, err, downloads()-before)
+	}
+	in.wait = 0
+	s.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	if report, err := s.Sweep(t.Context()); err != nil || report.Recorded != 2 || report.Rejected != 1 {
+		t.Fatalf("after the hour: %+v, %v; want both uploads recorded and the refusal set aside", report, err)
+	}
+}
+
+// Files that keep failing by themselves go after the others: they do not take the MaxFiles
+// places of a sweep for ever.
+func TestSweepTakesTheOtherFilesBeforeThoseThatKeepFailing(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	fake.files["retail"]["/in/po-0099.edi"] = fakeFile{body: "UNB+UNOA:3+BROKEN'", modified: now.Add(-time.Hour)}
+	fake.failGet = map[string]bool{"/in/po-0099.edi": true}
+	s.MaxFiles = 1
+	if report, _ := s.Sweep(t.Context()); report.Failed != 1 {
+		t.Fatalf("first sweep: %+v; want the broken file tried", report)
+	}
+	if report, err := s.Sweep(t.Context()); err != nil || report.Recorded != 1 || len(in.received) != 1 {
+		t.Fatalf("second sweep: %+v, %v; want the other file recorded", report, err)
+	}
+}
+
+// What a sweep did not get to (stopped by the intake) is kept: a file given up stays so, and
+// is not tried again.
+func TestSweepKeepsWhatItGaveUpWhenItStops(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	fake.failMove = map[string]bool{"/in/po-0100.edi": true}
+	for range 3 {
+		_, _ = s.Sweep(t.Context())
+	}
+	fake.files["retail"]["/in/po-0200.edi"] = fakeFile{body: "UNB+UNOA:3+NEW'", modified: now.Add(-time.Hour)}
+	in.wait = time.Hour
+	if _, err := s.Sweep(t.Context()); err == nil {
+		t.Fatal("the sweep did not stop at the intake's 429")
+	}
+	in.wait = 0
+	s.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	if _, err := s.Sweep(t.Context()); err != nil {
+		t.Fatalf("after the wait: %v", err)
+	}
+	stuck := 0
+	for _, u := range in.received {
+		if u.FileName == "po-0100.edi" {
+			stuck++
+		}
+	}
+	if stuck != 3 || strings.Count(logs.String(), "left alone until a restart") != 1 {
+		t.Fatalf("the file given up was sent %d times, want 3:\n%s", stuck, logs)
 	}
 }

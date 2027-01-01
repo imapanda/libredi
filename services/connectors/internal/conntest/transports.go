@@ -82,7 +82,7 @@ func (t *Tester) sftp(r *run, req Request) error {
 	if ok, err := t.openStored(r, req, &s, sftpDestination(s.SFTPConfig)); err != nil || !ok {
 		return err
 	}
-	checked, err := t.sftpConfig(s.SFTPConfig)
+	checked, err := t.sftpConfig(s.SFTPConfig, req.EndpointID)
 	if err != nil {
 		return err
 	}
@@ -196,7 +196,7 @@ func (t *Tester) ftp(r *run, req Request) error {
 	if ok, err := t.openStored(r, req, &s, ftpDestination(s.FTPConfig)); err != nil || !ok {
 		return err
 	}
-	cfg, err := t.ftpConfig(s.FTPConfig)
+	cfg, err := t.ftpConfig(s.FTPConfig, req.EndpointID)
 	if err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	if ok, err := t.openStored(r, req, &s, imapDestination(s.Server)); err != nil || !ok {
 		return err
 	}
-	ref, err := t.allowRef(s.Password)
+	ref, err := t.allowRef(s.Password, req.EndpointID, imapDestination(s.Server))
 	if err != nil {
 		return err
 	}

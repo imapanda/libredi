@@ -8,6 +8,7 @@ import Fastify, {
   type RouteOptions,
 } from "fastify";
 import { z } from "zod";
+import { AlertIncidentService } from "./alerts/incidents.ts";
 import { registerAlertRoutes } from "./alerts/routes.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
 import { type AuditLog, MemoryAuditLog } from "./audit/log.ts";
@@ -65,6 +66,12 @@ export class ShutdownSignal {
 export type RouteRegistration = (scope: FastifyInstance) => void;
 
 export interface AppOptions {
+  /**
+   * Whether a peer may say the address of its client in X-Forwarded-For: the reverse proxy and the
+   * MCP server (LIBREDI_TRUSTED_FORWARDERS, see server.ts). The private networks and this host by
+   * default.
+   */
+  readonly trustForwarder?: (address: string) => boolean;
   /** Dependency checks of /readyz, by name. */
   readonly readiness?: Readonly<Record<string, ReadinessCheck>>;
   /** Pino logger options; false in tests. */
@@ -80,6 +87,8 @@ export interface AppOptions {
   readonly audit?: AuditLog;
   /** Alert settings; in memory by default. */
   readonly alerts?: AlertSettingsService;
+  /** The incidents the console lists and acknowledges; none, in memory, by default. */
+  readonly incidents?: AlertIncidentService;
   /** Called for each route as it is declared; the contract test lists the routes with it. */
   readonly onRoute?: (route: RouteOptions) => void;
   readonly shutdown?: ShutdownSignal;
@@ -92,8 +101,8 @@ export interface AppOptions {
   /** Partners, endpoints, mappings and flows; in memory by default. */
   readonly configuration?: ConfigurationService;
   /**
-   * The sealed secrets of the endpoints (#397); in memory and without a master key by default, so
-   * that storing one answers 503.
+   * The sealed secrets of the endpoints (#397); in memory and without a public sealing key by
+   * default, so that storing one answers 503.
    */
   readonly endpointSecrets?: EndpointSecretService;
   /**
@@ -123,6 +132,8 @@ function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
         throw error;
       }
     },
+    flowMappings: async (environment, flowId) =>
+      (await configuration.listFlows(environment)).find((flow) => flow.id === flowId)?.mappings,
   };
 }
 
@@ -134,16 +145,13 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     bodyLimit: limits.bodyBytes,
     genReqId: requestIdOf,
     requestIdHeader: false,
-    // The client address is the one the reverse proxy forwards: only proxies on a private network
-    // or this host are believed, so a client cannot choose the address it is limited by.
-    trustProxy: [
-      "loopback",
-      "linklocal",
-      "uniquelocal",
-      "10.0.0.0/8",
-      "172.16.0.0/12",
-      "192.168.0.0/16",
-    ],
+    // The client address is the one the reverse proxy forwards: only the forwarders of the
+    // deployment are believed (by default the private networks and this host), so a client cannot
+    // choose the address it is limited by.
+    trustProxy:
+      options.trustForwarder === undefined
+        ? ["loopback", "linklocal", "uniquelocal", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+        : (address: string) => (options.trustForwarder as (address: string) => boolean)(address),
     serverFactory: (handler) => {
       // Check timeouts every second instead of every 30 s.
       const server = createHttpServer({ connectionsCheckingInterval: 1_000 }, handler);
@@ -158,6 +166,17 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
   registerProblemHandlers(app);
+  // Every answer of the api is data, a partner's file included: nothing in it may run, be read
+  // as another type, be framed or be read by another site, whatever proxy is in front.
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
+    reply.header("cross-origin-resource-policy", "same-origin");
+    // Partner data and configuration: kept by no cache, the browser's included, unless a route
+    // says otherwise.
+    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+    return payload;
+  });
 
   const shutdown = options.shutdown ?? new ShutdownSignal();
   // Loaded first, without a global hook: the v1 plugin places it before the token check.
@@ -170,6 +189,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const endpointSecrets = options.endpointSecrets ?? new EndpointSecretService({ configuration });
   const specifications = options.specifications ?? new SpecificationService({ configuration });
   const alerts = options.alerts ?? new AlertSettingsService();
+  const incidents = options.incidents ?? new AlertIncidentService(alerts);
   const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
   const usage = options.usage ?? new MemoryUsageMeter();
@@ -183,7 +203,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerEndpointSecretRoutes(scope, endpointSecrets, audit);
-      registerAlertRoutes(scope, alerts, audit);
+      registerAlertRoutes(scope, alerts, audit, incidents);
       registerAuditRoutes(scope, audit);
       registerSampleRoutes(scope, configuration, samples, audit);
       registerSpecificationRoutes(scope, specifications, audit);

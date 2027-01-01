@@ -199,3 +199,24 @@ func TestNewRefusesAnUnparsableURL(t *testing.T) {
 		t.Fatal("accepted")
 	}
 }
+
+// Retry-After in seconds or as a date, within a day; what cannot be read is no wait.
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	for v, want := range map[string]time.Duration{
+		"":                              0,
+		"120":                           2 * time.Minute,
+		"0":                             0,
+		"-5":                            0,
+		"999999":                        maxRetryAfter,
+		"99999999999999999999999":       maxRetryAfter, // more than an int64
+		"-99999999999999999999999":      0,
+		"Sat, 12 Dec 2026 02:30:00 GMT": 30 * time.Minute,
+		"Fri, 11 Dec 2026 02:30:00 GMT": 0, // past
+		"soon":                          0,
+	} {
+		if got := retryAfter(v, now); got != want {
+			t.Errorf("Retry-After %q: %v, want %v", v, got, want)
+		}
+	}
+}

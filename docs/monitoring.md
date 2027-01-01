@@ -1,0 +1,157 @@
+# Monitoring and alerts
+
+How the operator of one machine is told, within minutes and out of band, that Libredi is not
+processing: a service down, PostgreSQL down, a queue stuck, messages failed or stuck, the in-app
+alerts silent, or the whole machine gone (#457). `compose.monitoring.yaml` adds three containers to
+the stack:
+
+| Container | Does |
+| --- | --- |
+| `prometheus` | Scrapes the services and node_exporter every 30 s, evaluates the rules of [`alerts.yml`](../infra/observability/prometheus/alerts.yml), keeps 15 days of figures (2 GB at most) |
+| `alertmanager` | Sends what fires to you, by email and/or webhook, once per problem, again every 4 hours while it lasts, and when it is over; and the heartbeat, every minute, to a URL outside the machine |
+| `node-exporter` | Only its textfile collector: the figures that `check-storage.sh`, `check-postgres.sh`, `backup.sh` and `verify-backup.sh` write with `--metrics` |
+
+Nothing is published on the host, no account is needed anywhere, and the stack runs as before
+without the file. The metrics and rules are described in [health dashboards](health-dashboards.md),
+and what to do for each alert in [operations](operations.md#dashboards-and-alerts).
+
+## Turning it on
+
+1. Run `scripts/init-env.sh` once more (it keeps what exists): it creates
+   `config/alertmanager/alertmanager.yml`, from
+   [`alertmanager.example.yml`](../infra/observability/alertmanager/alertmanager.example.yml), and
+   the folders `data/alertmanager` and `data/metrics`.
+2. Set the receivers in `config/alertmanager/alertmanager.yml` ([below](#receivers)), and put each
+   secret alone in a file of that folder, readable by you only:
+
+   ```bash
+   (umask 077 && read -rs secret && printf '%s' "$secret" >config/alertmanager/smtp-password)
+   ```
+
+   It reads the password without showing it or keeping it in the shell's history.
+
+3. Add the file to `COMPOSE_FILE` in `.env`, after the ones already there (`scripts/install.sh`
+   writes `compose.yaml:compose.images.yaml`):
+
+   ```bash
+   COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.monitoring.yaml
+   ```
+
+4. Start it, and check your copy of the configuration:
+
+   ```bash
+   docker compose up --detach --wait
+   docker compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
+   ```
+
+5. Point the cron jobs of [backup](backup.md#schedule) and of
+   [`check-postgres.sh`](operations.md#postgresql) at `--metrics ./data/metrics` (or set
+   `LIBREDI_METRICS_PATH` to the folder they already use). Until they run, the alerts on backups,
+   storage and PostgreSQL say that nothing measures them: that is on purpose.
+6. [Test](#testing-the-receivers) the receivers and the heartbeat.
+
+The overlay sets `METRICS_PORT=9464` on the api, the worker, the translator, the MCP server and the
+connectors: the api then counts the messages every minute for its gauges
+([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
+
+## Receivers
+
+`config/alertmanager/alertmanager.yml` is yours: an upgrade never replaces it. The `operator`
+receiver gets every alert of the rules; the `heartbeat` receiver gets the watchdog only.
+
+- **Email**: the relay, the sender and the login in `global`, the password in the file
+  `smtp_auth_password_file` names, the address in `to`. Use the relay of the `smtp` endpoint of
+  `connectors.json` and the address of the email channel of `config/alerts/alerts.json`: the
+  alerts of Prometheus and the in-app alerts then reach the same person the same way.
+- **Webhook** (a chat, an incident tool): `webhook_configs` with `url_file`, a file of the folder
+  that holds the URL, which often carries a token. Alertmanager posts its own JSON
+  ([format](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config)).
+
+## The dead man's switch
+
+Nothing on a machine can say that the machine is off. `LibrediWatchdog` always fires while
+Prometheus and Alertmanager work; the `heartbeat` receiver posts it every minute to a URL outside the
+machine, and the service behind that URL tells you when the posts stop: the machine, Docker,
+Prometheus or Alertmanager is down.
+
+Choose that service yourself; Libredi needs no account anywhere. Without any third party: a
+[Healthchecks](https://github.com/healthchecks/healthchecks) or
+[Uptime Kuma](https://github.com/louislam/uptime-kuma) ("push" monitor) that you run on another
+machine, expecting a ping every minute with a grace of five. Put its URL in
+`config/alertmanager/heartbeat-url` (mode 600) and uncomment the `webhook_configs` of `heartbeat`.
+Use a public `https` address only for it and the webhooks: Alertmanager posts to whatever they
+name.
+
+The same outside service can also fetch `https://<your domain>/api/healthz` every few minutes:
+that sees a proxy or an api down even when Alertmanager is fine.
+
+## What tells you what
+
+| Problem | Told by |
+| --- | --- |
+| The machine, Docker, Prometheus or Alertmanager down | The heartbeat stops: your outside service |
+| A service stopped or not answering (api, worker, translator, mcp, connectors) | `LibrediServiceDown`, within 3 minutes |
+| PostgreSQL down, a queue not drained, dead letters | `LibrediPostgresDown`, `LibrediQueueStuck`, `LibrediDeadLetters` (with `check-postgres.sh`) |
+| Messages failed, stuck in a step, or not acknowledged | `LibrediMessagesFailed`, `LibrediMessagesStuck`, `LibrediAcknowledgementsOverdue`, and the in-app alerts per message |
+| The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` |
+| Storage filling, backups missing or not verified | The storage and backup alerts (with the cron jobs of [backup](backup.md#alerts)) |
+
+The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they
+name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The
+alerts of Prometheus cover those, and the heartbeat covers Prometheus.
+
+## Testing the receivers
+
+Send a test alert through Alertmanager; it reaches the `operator` receiver within a minute:
+
+```bash
+docker compose exec alertmanager amtool alert add LibrediTest severity=warning \
+  --annotation=summary="A test of the receivers of Libredi" --alertmanager.url=http://127.0.0.1:9093
+```
+
+`docker compose logs alertmanager` says when a send fails (`Notify for alerts failed`), with the
+answer of the relay or the webhook. Check also that your outside service sees the heartbeat.
+
+## Looking at it
+
+Prometheus and Alertmanager publish no port. To see them in a browser, publish them on the
+machine's loopback in a `compose.override.yaml`, then reach them through an SSH tunnel:
+
+```yaml
+services:
+  prometheus:
+    ports: ["127.0.0.1:9090:9090"]
+  alertmanager:
+    ports: ["127.0.0.1:9093:9093"]
+```
+
+A published port lets anyone who can log in to the machine read the figures and add or remove
+silences (neither has a login): publish only while you look. Or ask them from the command line:
+`docker compose exec prometheus wget -qO-
+http://127.0.0.1:9090/api/v1/alerts`. Grafana is not part of the stack: import the dashboards of
+[health dashboards](health-dashboards.md) into yours, with this Prometheus as its source.
+
+## Security and cost
+
+- Prometheus reaches the services on their internal networks only (`db`, `work`, and
+  `metrics-mcp`, which it shares with the MCP server alone), so it has no route to the Internet.
+  It only scrapes: no admin API, no remote write, no port on the host. The translator, alone on
+  `work`, can reach Prometheus's API there, which holds figures and never a document value
+  ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); it still cannot reach PostgreSQL.
+- The services serve their metrics on every network they are on, without a login: the proxy, the
+  console and the SFTP gateway, on `edge`, could read those of the api and the MCP server. They are
+  figures with bounded labels, never a partner, a message or a token.
+- Alertmanager alone reaches the Internet, on a network of its own (`alerting`), for the relay, the
+  webhooks and the heartbeat. It runs as `LIBREDI_UID`, so its secret files stay mode 600.
+- `config/alertmanager` holds those secrets: keep it with `.env`, as [backup](backup.md) says of
+  the configuration folder.
+- The three containers may use 1.2 GB of memory at most, and Prometheus 2 GB of disk; the api's
+  minute count of the messages reads `api.messages` once per replica.
+
+## Without the overlay
+
+If you run Prometheus elsewhere, use [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml)
+and `alerts.yml` as they are, with `METRICS_PORT` set on the services, and change the targets of
+`alerting` and of the job `libredi-host` to where your Alertmanager and node_exporter listen. Without
+any Prometheus, the cron jobs of [backup](backup.md#alerts) and `check-postgres.sh` mail what needs
+you, through a mail transfer agent of the machine, but nothing tells you of a service down.

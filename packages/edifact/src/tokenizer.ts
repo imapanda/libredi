@@ -36,6 +36,23 @@ const FINISHED = 2;
 const LF = 0x0a;
 const CR = 0x0d;
 
+/** Padding after the last UNZ: space, tab, NUL, and SUB (0x1A, the end of file of DOS tools). */
+function isPadding(byte: number): boolean {
+  return (
+    byte === 0x20 || byte === 0x09 || byte === 0x00 || byte === 0x1a || byte === LF || byte === CR
+  );
+}
+
+/** Whether every byte from `from` to the end is padding. */
+function paddingToTheEnd(bytes: Uint8Array, from: number): boolean {
+  for (let i = from; i < bytes.length; i++) {
+    if (!isPadding(bytes[i] as number)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** The token that ends a run of text, by the class of the byte that ended it. */
 const SEPARATOR_KIND = Uint8Array.of(
   0,
@@ -114,6 +131,9 @@ class Batch implements TokenBatch {
  *   (`UNB+UNOC:4+...`), which is what that version assumes;
  * - honours the release character: a released byte is data, whatever it is;
  * - skips CR and LF between segments (and before the first one, after UNA, at the end);
+ * - after the last UNZ of the file, skips padding up to the end: spaces, tabs, NUL bytes and the
+ *   end-of-file character 0x1A, which mainframes, block-padding networks and DOS tools add. Only
+ *   up to the end: such a byte between two interchanges, or inside one, is still an error;
  * - treats a UNA string anywhere between segments as the start of a new interchange, and goes
  *   back to the default characters after UNZ;
  * - stops with a {@link TokenizeError} on a bad UNA string, a bad segment tag, or a file that
@@ -261,6 +281,13 @@ export class Tokenizer implements Iterable<TokenBatch> {
           state = FINISHED;
           break;
         }
+        // After an interchange that ended with UNZ, padding that runs to the end of the file is
+        // not a segment: the interchange before it is whole.
+        if (isUnz && isPadding(bytes[pos] as number) && paddingToTheEnd(bytes, pos)) {
+          pos = length;
+          state = FINISHED;
+          break;
+        }
 
         if (
           bytes[pos] === 0x55 &&
@@ -307,6 +334,8 @@ export class Tokenizer implements Iterable<TokenBatch> {
           n++;
           pos += SERVICE_STRING_LENGTH;
           segment = 0;
+          // A UNA starts an interchange: what follows it is no longer after a UNZ.
+          isUnz = false;
           continue;
         }
 

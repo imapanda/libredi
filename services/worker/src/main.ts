@@ -33,4 +33,6 @@ await runService({
   createServer,
   onShutdown: () => worker?.stop(),
   onClose: async () => worker?.closed(),
+  // A job or a lease left half done is recovered by a restart, not by going on.
+  onUnhandledRejection: "exit",
 });

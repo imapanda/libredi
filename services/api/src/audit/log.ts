@@ -26,6 +26,8 @@ export const AUDIT_ACTIONS = [
   "mcp.call",
   "message.replay",
   "message.receive",
+  "message.bulk-replay",
+  "alert.acknowledge",
   "specification.ingest",
   "specification.read",
   "specification.delete",

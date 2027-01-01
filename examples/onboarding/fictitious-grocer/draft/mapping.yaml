@@ -1,0 +1,191 @@
+# yaml-language-server: $schema=../../../../contracts/mapping/mapping.schema.json
+# What an AI assistant drafts from specification.txt and the two samples, through the local MCP
+# server (docs/partner-onboarding.md, "From a specification to a flow in test"). Fictitious data.
+formatVersion: 1
+name: Fictitious grocer orders (EDIFACT ORDERS D.96A) to canonical order
+description: >-
+  Reads an ORDERS message of the fictitious grocer cooperative and builds the canonical order.
+  Dates are in format 102; the requested delivery date may be absent; quantities are in pieces
+  or kilograms.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: ORDERS
+    version: D.96A
+  canonical:
+    documentType: order
+    schemaVersion: 1
+fields:
+  documentType:
+    expression: '"order"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: BGM.e2
+    confidence: high
+    specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, BGM element 1004" }
+  issueDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "137"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+    confidence: high
+    specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, DTM qualifier 137" }
+  requestedDeliveryDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "2"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+    confidence: high
+    specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, DTM qualifier 2 (optional)" }
+  currency:
+    expression: SG7.CUX.e1[c1 = "2"].c2
+    confidence: high
+    specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, CUX" }
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln:
+            expression: 'SG2.NAD[e1 = "BY"].e2.c1'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, NAD BY" }
+          name:
+            expression: 'SG2.NAD[e1 = "BY"].e4.c1'
+            confidence: medium
+            specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, NAD BY (its name)" }
+      supplier:
+        fields:
+          gln:
+            expression: 'SG2.NAD[e1 = "SU"].e2.c1'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, NAD SU" }
+      shipTo:
+        fields:
+          gln:
+            expression: 'SG2.NAD[e1 = "DP"].e2.c1'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, NAD DP" }
+          name:
+            expression: 'SG2.NAD[e1 = "DP"].e4.c1'
+            confidence: medium
+            specRef: { source: fictitious-grocer.txt, location: "page 2, section 3, NAD DP (its name)" }
+  lines:
+    forEach: SG25
+    confidence: high
+    specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, segment group 25" }
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+        confidence: high
+        specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, LIN element 1082" }
+      product:
+        fields:
+          gtin:
+            expression: 'LIN.e3[c2 = "EN"].c1'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, LIN C212 type EN" }
+          supplierItemId:
+            expression: 'PIA.e2[c2 = "SA"].c1'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, PIA type SA (optional)" }
+          description:
+            expression: 'IMD[e1 = "F"].e3.c4'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, IMD type F, 7008" }
+      quantity:
+        fields:
+          value:
+            expression: 'QTY.e1[c1 = "21"].c2'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, QTY qualifier 21" }
+          unit:
+            expression: 'QTY.e1[c1 = "21"].c3'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, QTY unit PCE or KGM" }
+      unitPrice:
+        fields:
+          amount:
+            expression: 'SG28.PRI.e1[c1 = "AAA"].c2'
+            confidence: high
+            specRef: { source: fictitious-grocer.txt, location: "page 3, section 4, PRI qualifier AAA" }
+fixtures:
+  - name: an order of three lines with a requested delivery date (sample order-1001)
+    input:
+      interchange:
+        sender: { id: "9520000000059", qualifier: "14" }
+        recipient: { id: "9520000000035", qualifier: "14" }
+        reference: GC000501
+      message: { reference: "1", type: ORDERS, version: D, release: 96A, agency: UN }
+      BGM: { e1: { c1: "220" }, e2: GC-1001, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301104", c3: "102" } }
+        - { e1: { c1: "2", c2: "20301108", c3: "102" } }
+      SG2:
+        - NAD: { e1: BY, e2: { c1: "9520000000059", c3: "9" }, e4: { c1: FICTITIOUS GROCER COOP } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: DP, e2: { c1: "9520000000066", c3: "9" }, e4: { c1: GROCER DEPOT SUD } }
+      SG7:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "9" } }
+      SG25:
+        - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+          PIA: [{ e1: "1", e2: { c1: SUP-001, c2: SA } }]
+          IMD: [{ e1: F, e3: { c4: SAMPLE BISCUITS 200G } }]
+          QTY: [{ e1: { c1: "21", c2: "48", c3: PCE } }]
+          SG28: [{ PRI: { e1: { c1: AAA, c2: "0.95" } } }]
+      UNS: { e1: S }
+      CNT: [{ e1: { c1: "2", c2: "1" } }]
+    expected:
+      documentType: order
+      schemaVersion: 1
+      documentNumber: GC-1001
+      issueDate: "2030-11-04"
+      requestedDeliveryDate: "2030-11-08"
+      currency: EUR
+      parties:
+        buyer: { gln: "9520000000059", name: FICTITIOUS GROCER COOP }
+        supplier: { gln: "9520000000035" }
+        shipTo: { gln: "9520000000066", name: GROCER DEPOT SUD }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010", supplierItemId: SUP-001, description: SAMPLE BISCUITS 200G }
+          quantity: { value: "48", unit: PCE }
+          unitPrice: { amount: "0.95" }
+  - name: an order without a delivery date, a line sold by weight (sample order-1002)
+    input:
+      interchange:
+        sender: { id: "9520000000059", qualifier: "14" }
+        recipient: { id: "9520000000035", qualifier: "14" }
+        reference: GC000502
+      message: { reference: "1", type: ORDERS, version: D, release: 96A, agency: UN }
+      BGM: { e1: { c1: "220" }, e2: GC-1002, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301105", c3: "102" } }
+      SG2:
+        - NAD: { e1: BY, e2: { c1: "9520000000059", c3: "9" }, e4: { c1: FICTITIOUS GROCER COOP } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: DP, e2: { c1: "9520000000073", c3: "9" }, e4: { c1: GROCER DEPOT NORD } }
+      SG7:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "9" } }
+      SG25:
+        - LIN: { e1: "1", e3: { c1: "9520000010041", c2: EN } }
+          IMD: [{ e1: F, e3: { c4: SAMPLE CHEESE BY WEIGHT } }]
+          QTY: [{ e1: { c1: "21", c2: "12.5", c3: KGM } }]
+          SG28: [{ PRI: { e1: { c1: AAA, c2: "14.20" } } }]
+      UNS: { e1: S }
+      CNT: [{ e1: { c1: "2", c2: "1" } }]
+    expected:
+      documentType: order
+      schemaVersion: 1
+      documentNumber: GC-1002
+      issueDate: "2030-11-05"
+      currency: EUR
+      parties:
+        buyer: { gln: "9520000000059", name: FICTITIOUS GROCER COOP }
+        supplier: { gln: "9520000000035" }
+        shipTo: { gln: "9520000000073", name: GROCER DEPOT NORD }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010041", description: SAMPLE CHEESE BY WEIGHT }
+          quantity: { value: "12.5", unit: KGM }
+          unitPrice: { amount: "14.20" }

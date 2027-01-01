@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
+import { ProblemMessage } from "../ProblemMessage.tsx";
 import { type ApiToken, type Role, roleAllows, useMe, useSession } from "../session.tsx";
 
 type Environment = ApiToken["environments"][number];
@@ -55,11 +56,17 @@ function TokensAdmin() {
       {created !== undefined && (
         <CreatedSecret secret={created.secret} onDismiss={() => setCreated(undefined)} />
       )}
-      <CreateTokenForm onCreated={setCreated} />
+      <CreateTokenForm
+        onCreated={(token) => {
+          // A new token makes an earlier refusal to revoke stale.
+          revoke.reset();
+          setCreated(token);
+        }}
+      />
       {tokens.isPending ? (
         <p role="status">{t("tokens.loading")}</p>
       ) : tokens.isError ? (
-        <p role="alert">{t("tokens.error")}</p>
+        <ProblemMessage error={tokens.error} message="tokens.error" />
       ) : tokens.data.items.length === 0 ? (
         <p>{t("tokens.empty")}</p>
       ) : (
@@ -119,6 +126,10 @@ function TokensAdmin() {
           </tbody>
         </table>
       )}
+      {/* A refused revoke says why (#585): the api's reason, such as the last admin token. */}
+      <div aria-live="polite">
+        {revoke.isError && <ProblemMessage error={revoke.error} message="tokens.revokeError" />}
+      </div>
     </section>
   );
 }
@@ -223,7 +234,7 @@ function CreateTokenForm({
       <button type="submit" disabled={create.isPending || environments.length === 0}>
         {t("tokens.create.submit")}
       </button>
-      {create.isError && <p role="alert">{t("tokens.create.error")}</p>}
+      {create.isError && <ProblemMessage error={create.error} message="tokens.create.error" />}
     </form>
   );
 }

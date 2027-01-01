@@ -57,11 +57,23 @@ export function referenceTokenize(bytes: Uint8Array): ReferenceResult {
     return { tokens, error, separatorsOfToken };
   };
 
+  // After the last UNZ of the file, padding up to the end is not a segment (#544).
+  const padding = (byte: number | undefined) =>
+    byte === 0x20 ||
+    byte === 0x09 ||
+    byte === 0x00 ||
+    byte === 0x1a ||
+    byte === 0x0a ||
+    byte === 0x0d;
+  let afterUnz = false;
   for (;;) {
     while (pos < bytes.length && (bytes[pos] === 0x0a || bytes[pos] === 0x0d)) {
       pos++;
     }
     if (pos >= bytes.length) {
+      return { tokens, error: null, separatorsOfToken };
+    }
+    if (afterUnz && bytes.subarray(pos).every((byte) => padding(byte))) {
       return { tokens, error: null, separatorsOfToken };
     }
 
@@ -77,6 +89,7 @@ export function referenceTokenize(bytes: Uint8Array): ReferenceResult {
       }
       separators = advice.separators;
       segment = 0;
+      afterUnz = false;
       push(TokenKind.ServiceStringAdvice, pos, pos + 9);
       pos += 9;
       continue;
@@ -156,6 +169,7 @@ export function referenceTokenize(bytes: Uint8Array): ReferenceResult {
       }
     }
 
+    afterUnz = tag === "UNZ";
     if (tag === "UNZ") {
       separators = DEFAULT_SEPARATORS;
       segment = 0;

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"regexp"
@@ -15,18 +18,20 @@ import (
 // This file implements the sealed secrets of contracts/secrets/README.md, the same format as
 // packages/secrets (TypeScript), checked against contracts/secrets/vectors.json:
 //
-//	lsec1.<key id>.<wrapped data key>.<sealed data>
+//	lsec2.<key id>.<ephemeral public key>.<sealed data>
 //
-// Each secret has its own data key; a master key of the keyring wraps it. Both AES-256-GCM
-// encryptions authenticate the key id and the context, so a value copied to another place
-// does not open there. No error message contains a secret or a key.
+// A secret is sealed to the public key of a sealing key pair: whoever seals (the api) cannot
+// open, and only the holder of the private key (the connectors) can. Each value has its own
+// ephemeral X25519 key; the key that encrypts it (AES-256-GCM) is derived from the shared
+// secret with HKDF-SHA256, and the encryption authenticates the key id and the context, so a
+// value copied to another place does not open there. No error message contains a secret or a
+// key.
 
 const (
-	prefix     = "lsec1"
+	prefix     = "lsec2"
 	keyBytes   = 32
 	nonceBytes = 12
 	tagBytes   = 16
-	wrapBytes  = nonceBytes + keyBytes + tagBytes
 	maxContext = 512
 )
 
@@ -38,6 +43,9 @@ const (
 	CodeBadKeyring = "BAD_KEYRING"
 	CodeBadContext = "BAD_CONTEXT"
 )
+
+// KeysVariable holds the private sealing keys of the connectors.
+const KeysVariable = "LIBREDI_SEAL_PRIVATE_KEYS"
 
 var keyID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
@@ -57,47 +65,57 @@ func sealErr(code, format string, args ...any) *SealError {
 	return &SealError{Code: code, msg: fmt.Sprintf(format, args...)}
 }
 
-// Keyring holds the master keys by id; the first of LIBREDI_MASTER_KEYS is the current one,
-// which seals, and all of them open.
+// Keyring holds the private sealing keys by id; the first of LIBREDI_SEAL_PRIVATE_KEYS is the
+// current one, whose public key the api seals to (and a rewrap too), and all of them open.
 type Keyring struct {
 	current string
-	keys    map[string][]byte
+	keys    map[string]*ecdh.PrivateKey
 }
 
-// ParseKeyring reads the value of LIBREDI_MASTER_KEYS: id:base64key pairs separated by
-// commas, the first being the current key. A key is 32 bytes in standard base64. It refuses an
-// empty value, a malformed list, a key of another length, a key whose bytes are all the same,
-// an id given twice and the same key under two ids.
+const badList = KeysVariable + " must be id:base64key pairs separated by commas; an id is lower case letters, digits and -"
+
+// ParseKeyring reads the value of LIBREDI_SEAL_PRIVATE_KEYS: id:base64key pairs separated by
+// commas, the first being the current key. A key is an X25519 private key, 32 bytes in standard
+// base64. It refuses an empty value, a malformed list, a key of another length, a key whose
+// bytes are all the same, an id given twice and the same key under two ids.
 func ParseKeyring(value string) (*Keyring, error) {
 	if strings.TrimSpace(value) == "" {
-		return nil, sealErr(CodeBadKeyring, "LIBREDI_MASTER_KEYS is not set: secrets cannot be sealed or opened")
+		return nil, sealErr(CodeBadKeyring, "%s is not set: stored secrets cannot be opened", KeysVariable)
 	}
-	k := &Keyring{keys: map[string][]byte{}}
+	k := &Keyring{keys: map[string]*ecdh.PrivateKey{}}
 	seen := map[string]bool{}
 	for entry := range strings.SplitSeq(value, ",") {
 		at := strings.Index(entry, ":")
 		if at < 1 {
-			return nil, sealErr(CodeBadKeyring, "LIBREDI_MASTER_KEYS must be id:base64key pairs separated by commas; an id is lower case letters, digits and -")
+			return nil, sealErr(CodeBadKeyring, badList)
 		}
 		id, encoded := strings.TrimSpace(entry[:at]), strings.TrimSpace(entry[at+1:])
 		if !keyID.MatchString(id) {
-			return nil, sealErr(CodeBadKeyring, "LIBREDI_MASTER_KEYS must be id:base64key pairs separated by commas; an id is lower case letters, digits and -")
+			return nil, sealErr(CodeBadKeyring, badList)
 		}
-		key, err := base64.RawStdEncoding.Strict().DecodeString(strings.TrimRight(encoded, "="))
-		if err != nil || len(key) != keyBytes {
-			return nil, sealErr(CodeBadKeyring, "The master key %s is not 32 bytes in base64", id)
+		// The canonical encoding only, with or without its padding.
+		raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil {
+			raw, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
 		}
-		if bytes.Count(key, key[:1]) == len(key) {
-			return nil, sealErr(CodeBadKeyring, "The master key %s is not random: all its bytes are the same", id)
+		if err != nil || len(raw) != keyBytes {
+			return nil, sealErr(CodeBadKeyring, "The sealing key %s is not 32 bytes in base64", id)
+		}
+		if bytes.Count(raw, raw[:1]) == len(raw) {
+			return nil, sealErr(CodeBadKeyring, "The sealing key %s is not random: all its bytes are the same", id)
 		}
 		if _, dup := k.keys[id]; dup {
-			return nil, sealErr(CodeBadKeyring, "The master key id %s is given twice", id)
+			return nil, sealErr(CodeBadKeyring, "The sealing key id %s is given twice", id)
 		}
-		if seen[string(key)] {
-			return nil, sealErr(CodeBadKeyring, "The master key %s is the same key as another id", id)
+		if seen[string(raw)] {
+			return nil, sealErr(CodeBadKeyring, "The sealing key %s is the same key as another id", id)
 		}
-		seen[string(key)] = true
-		k.keys[id] = key
+		seen[string(raw)] = true
+		private, err := ecdh.X25519().NewPrivateKey(raw)
+		if err != nil {
+			return nil, sealErr(CodeBadKeyring, "The sealing key %s is not an X25519 private key", id)
+		}
+		k.keys[id] = private
 		if k.current == "" {
 			k.current = id
 		}
@@ -108,6 +126,28 @@ func ParseKeyring(value string) (*Keyring, error) {
 // Current is the id of the key that seals.
 func (k *Keyring) Current() string { return k.current }
 
+// PublicKey is the public key of the current sealing key, as the api's LIBREDI_SEAL_PUBLIC_KEY
+// takes it: id:base64key. A public key is not a secret.
+func (k *Keyring) PublicKey() string {
+	return k.current + ":" + base64.StdEncoding.EncodeToString(k.keys[k.current].PublicKey().Bytes())
+}
+
+// MatchesPublicKey reports whether line, as the api's LIBREDI_SEAL_PUBLIC_KEY holds it
+// (id:base64key), is the public key of the current private key: the api seals to it, so a
+// mismatch would only show when a value does not open.
+func (k *Keyring) MatchesPublicKey(line string) bool {
+	id, encoded, ok := strings.Cut(strings.TrimSpace(line), ":")
+	if !ok || strings.TrimSpace(id) != k.current {
+		return false
+	}
+	encoded = strings.TrimSpace(encoded)
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
+	}
+	return err == nil && bytes.Equal(raw, k.keys[k.current].PublicKey().Bytes())
+}
+
 // aead is AES-256-GCM under key.
 func aead(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
@@ -117,50 +157,31 @@ func aead(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// encrypt returns nonce ‖ ciphertext ‖ tag with a fresh random nonce.
-func encrypt(key []byte, aad string, plaintext []byte) ([]byte, error) {
-	g, err := aead(key)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, nonceBytes, nonceBytes+len(plaintext)+tagBytes)
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return g.Seal(nonce, nonce, plaintext, []byte(aad)), nil
-}
-
 var errTampered = sealErr(CodeTampered, "The sealed value does not open: it was changed, or belongs to another place than this context")
 
-// decrypt opens nonce ‖ ciphertext ‖ tag.
-func decrypt(key []byte, aad string, sealed []byte) ([]byte, error) {
-	if len(sealed) < nonceBytes+tagBytes {
-		return nil, sealErr(CodeMalformed, "The sealed value is too short")
-	}
-	g, err := aead(key)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := g.Open(nil, sealed[:nonceBytes], sealed[nonceBytes:], []byte(aad))
-	if err != nil {
+// dataKey derives the key of one sealed value from the shared secret of its ephemeral key and
+// the recipient's key; the salt binds both public keys, the info the format and the key id.
+func dataKey(shared, ephemeral, recipient []byte, id string) ([]byte, error) {
+	if bytes.Count(shared, []byte{0}) == len(shared) {
+		// A low-order point gives an all-zero secret, which crypto/ecdh already refuses.
 		return nil, errTampered
 	}
-	return plain, nil
+	salt := append(append([]byte{}, ephemeral...), recipient...)
+	return hkdf.Key(sha256.New, shared, salt, prefix+"\nkey\n"+id, keyBytes)
 }
 
-func wrapAAD(id, context string) string { return prefix + "\nwrap\n" + id + "\n" + context }
 func dataAAD(id, context string) string { return prefix + "\ndata\n" + id + "\n" + context }
 
 func checkContext(context string) error {
 	if n := utf8.RuneCountInString(context); n == 0 || n > maxContext {
-		return sealErr(CodeBadContext, "The context names where the secret is stored, such as endpoint:<id>:password")
+		return sealErr(CodeBadContext, "The context names where the secret is stored, such as endpoint:<environment>:<id>:password")
 	}
 	return nil
 }
 
 type parsed struct {
-	keyID         string
-	wrapped, data []byte
+	keyID           string
+	ephemeral, data []byte
 }
 
 // canonicalDecode decodes base64url without padding, refusing any text that is not the
@@ -175,57 +196,76 @@ func canonicalDecode(part string) ([]byte, bool) {
 
 func parse(sealed string) (parsed, error) {
 	parts := strings.Split(sealed, ".")
-	if len(parts) != 4 || parts[0] != prefix || !keyID.MatchString(parts[1]) {
-		return parsed{}, sealErr(CodeMalformed, "This is not a sealed secret of Libredi (lsec1.<key>.<key data>.<data>)")
+	if parts[0] == "lsec1" {
+		return parsed{}, sealErr(CodeMalformed, "This value was sealed in the former format (lsec1), which no longer opens: store it again")
 	}
-	wrapped, ok1 := canonicalDecode(parts[2])
+	if len(parts) != 4 || parts[0] != prefix || !keyID.MatchString(parts[1]) {
+		return parsed{}, sealErr(CodeMalformed, "This is not a sealed secret of Libredi (lsec2.<key>.<ephemeral key>.<data>)")
+	}
+	ephemeral, ok1 := canonicalDecode(parts[2])
 	data, ok2 := canonicalDecode(parts[3])
 	if !ok1 || !ok2 || parts[2] == "" || parts[3] == "" {
 		return parsed{}, sealErr(CodeMalformed, "A part of the sealed secret is not canonical base64url")
 	}
-	if len(wrapped) != wrapBytes {
-		return parsed{}, sealErr(CodeMalformed, "The wrapped data key of the sealed secret has the wrong length")
+	if len(ephemeral) != keyBytes {
+		return parsed{}, sealErr(CodeMalformed, "The ephemeral key of the sealed secret has the wrong length")
 	}
 	if len(data) < nonceBytes+tagBytes {
 		return parsed{}, sealErr(CodeMalformed, "The sealed value is too short")
 	}
-	return parsed{parts[1], wrapped, data}, nil
+	return parsed{parts[1], ephemeral, data}, nil
 }
 
-func (k *Keyring) masterKey(id string) ([]byte, error) {
+func (k *Keyring) privateKey(id string) (*ecdh.PrivateKey, error) {
 	key, ok := k.keys[id]
 	if !ok {
-		return nil, sealErr(CodeUnknownKey, "The secret was sealed with master key %s, which is not in LIBREDI_MASTER_KEYS", id)
+		return nil, sealErr(CodeUnknownKey, "The secret was sealed to sealing key %s, which is not in %s", id, KeysVariable)
 	}
 	return key, nil
 }
 
 func zero(b []byte) { clear(b) }
 
-// Seal seals plaintext for the place context names, under the current master key.
-func (k *Keyring) Seal(context string, plaintext []byte) (string, error) {
+// SealTo seals plaintext to the public key of a sealing key pair, for the place context names:
+// what the api does, and the rewrap after a rotation.
+func SealTo(id string, recipient *ecdh.PublicKey, context string, plaintext []byte) (string, error) {
 	if err := checkContext(context); err != nil {
 		return "", err
 	}
-	master, err := k.masterKey(k.current)
+	if !keyID.MatchString(id) {
+		return "", sealErr(CodeBadKeyring, "A sealing key id is lower case letters, digits and -")
+	}
+	ephemeral, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return "", err
 	}
-	dataKey := make([]byte, keyBytes)
-	defer zero(dataKey)
-	if _, err := rand.Read(dataKey); err != nil {
-		return "", err
+	shared, err := ephemeral.ECDH(recipient)
+	if err != nil {
+		return "", sealErr(CodeBadKeyring, "The public sealing key %s cannot be sealed to", id)
 	}
-	data, err := encrypt(dataKey, dataAAD(k.current, context), plaintext)
+	defer zero(shared)
+	eph := ephemeral.PublicKey().Bytes()
+	key, err := dataKey(shared, eph, recipient.Bytes(), id)
 	if err != nil {
 		return "", err
 	}
-	wrapped, err := encrypt(master, wrapAAD(k.current, context), dataKey)
+	defer zero(key)
+	g, err := aead(key)
 	if err != nil {
 		return "", err
 	}
+	nonce := make([]byte, nonceBytes, nonceBytes+len(plaintext)+tagBytes)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	data := g.Seal(nonce, nonce, plaintext, []byte(dataAAD(id, context)))
 	enc := base64.RawURLEncoding
-	return prefix + "." + k.current + "." + enc.EncodeToString(wrapped) + "." + enc.EncodeToString(data), nil
+	return prefix + "." + id + "." + enc.EncodeToString(eph) + "." + enc.EncodeToString(data), nil
+}
+
+// Seal seals plaintext for the place context names, to the current key's public key.
+func (k *Keyring) Seal(context string, plaintext []byte) (string, error) {
+	return SealTo(k.current, k.keys[k.current].PublicKey(), context, plaintext)
 }
 
 // Open opens a sealed secret. It fails when the value was changed or sealed for another
@@ -238,19 +278,37 @@ func (k *Keyring) Open(context, sealed string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	master, err := k.masterKey(p.keyID)
+	private, err := k.privateKey(p.keyID)
 	if err != nil {
 		return nil, err
 	}
-	dataKey, err := decrypt(master, wrapAAD(p.keyID, context), p.wrapped)
+	ephemeral, err := ecdh.X25519().NewPublicKey(p.ephemeral)
+	if err != nil {
+		return nil, errTampered
+	}
+	shared, err := private.ECDH(ephemeral)
+	if err != nil {
+		// An all-zero secret: a low-order ephemeral key, which no sealer makes.
+		return nil, errTampered
+	}
+	defer zero(shared)
+	key, err := dataKey(shared, p.ephemeral, private.PublicKey().Bytes(), p.keyID)
 	if err != nil {
 		return nil, err
 	}
-	defer zero(dataKey)
-	return decrypt(dataKey, dataAAD(p.keyID, context), p.data)
+	defer zero(key)
+	g, err := aead(key)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := g.Open(nil, p.data[:nonceBytes], p.data[nonceBytes:], []byte(dataAAD(p.keyID, context)))
+	if err != nil {
+		return nil, errTampered
+	}
+	return plain, nil
 }
 
-// NeedsRewrap reports whether the value is under another master key than the current one.
+// NeedsRewrap reports whether the value is sealed to another key than the current one.
 func (k *Keyring) NeedsRewrap(sealed string) (bool, error) {
 	p, err := parse(sealed)
 	if err != nil {
@@ -259,8 +317,8 @@ func (k *Keyring) NeedsRewrap(sealed string) (bool, error) {
 	return p.keyID != k.current, nil
 }
 
-// Rewrap seals the same secret again under the current master key (a new data key and new
-// nonces), for a rotation. A value already under the current key comes back unchanged.
+// Rewrap seals the same secret again to the current key (a new ephemeral key and a new nonce),
+// for a rotation. A value already sealed to the current key comes back unchanged.
 func (k *Keyring) Rewrap(context, sealed string) (string, error) {
 	need, err := k.NeedsRewrap(sealed)
 	if err != nil || !need {

@@ -40,10 +40,12 @@ func main() {
 // run returns the process exit code: 0 on success, 1 on failure, 2 on bad configuration.
 //
 //	connectors healthcheck   probes the local /healthz (container HEALTHCHECK)
-//	connectors rewrap-secrets  seals the endpoints' stored secrets again under the current
-//	                         master key after a rotation of LIBREDI_MASTER_KEYS, then exits (0: done,
+//	connectors rewrap-secrets  seals the endpoints' stored secrets again to the current sealing
+//	                         key after a rotation of LIBREDI_SEAL_PRIVATE_KEYS, then exits (0: done,
 //	                         1: a value could not be rewrapped or the database failed, 2: bad
 //	                         configuration); it listens on no port
+//	connectors seal-public-key  prints the api's LIBREDI_SEAL_PUBLIC_KEY line: the public key of
+//	                         the current key of LIBREDI_SEAL_PRIVATE_KEYS (2: not set or bad)
 //	connectors               serves until SIGTERM or SIGINT, then drains and exits
 func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	level, levelErr := obs.LevelFromEnv(getenv)
@@ -74,6 +76,16 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 
 	if len(args) > 0 && args[0] == "rewrap-secrets" {
 		return rewrapSecrets(getenv, logger)
+	}
+	if len(args) > 0 && args[0] == "seal-public-key" {
+		ring, err := secret.ParseKeyring(getenv(secret.KeysVariable))
+		if err != nil {
+			logger.Error("invalid configuration", "error", err)
+			return 2
+		}
+		// A public key is not a secret: it goes to the api's environment.
+		_, _ = fmt.Fprintf(stdout, "LIBREDI_SEAL_PUBLIC_KEY=%s\n", ring.PublicKey())
+		return 0
 	}
 
 	// Every interface: inside a container the port is only reachable through the proxy.
@@ -116,6 +128,8 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	egress.SetDefault(egress.Policy{})
 	mux := http.NewServeMux()
 	tester := &conntest.Tester{Getenv: getenv}
+	// The file of the service secret is never a secret of a test.
+	tester.RefuseFile(getenv("CONNECTORS_API_SECRET_FILE"))
 	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger})
 
 	var svc *service.Service
@@ -126,10 +140,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			logger.Error("invalid configuration", "error", err)
 			return 2
 		}
-		// Every outbound connection of the endpoints goes through the destination guard:
-		// no loopback, private, link-local or metadata address unless the configuration
-		// allows it (validated by Load).
-		tester.AllowedEnvs = cfg.EndpointEnvs()
+		// The endpoints' variables and files, each for a test of its own endpoints only, and
+		// the prefixes and folders of connectionTest.
+		tester.Configure(cfg)
 		// The endpoints' sealed secrets: opened at start-up, and by the connection test for
 		// the endpoints the configuration names, and only for their own destination.
 		store, closeStore, err := service.NewSecretStore(ctx, cfg, getenv)
@@ -144,10 +157,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			tester.Opener, tester.Endpoints = store, conntest.DestinationsFrom(cfg)
 			opts.Secrets = store
 		}
-		if cfg.ConnectionTest != nil {
-			tester.AllowedDirs = cfg.ConnectionTest.AllowedDirs
-			tester.AllowedEnvPrefixes = cfg.ConnectionTest.AllowedEnvPrefixes
-		}
+		// Every outbound connection of the endpoints goes through the destination guard:
+		// no loopback, private, link-local or metadata address unless the configuration
+		// allows it (validated by Load).
 		policy, _ := cfg.EgressPolicy()
 		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, opts); err != nil {
@@ -178,7 +190,8 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 }
 
 // rewrapSecrets is the rewrap-secrets subcommand: the database of CONNECTORS_CONFIG and the
-// keyring of LIBREDI_MASTER_KEYS (the new key first, the old ones after it). It logs one line
+// private sealing keys of LIBREDI_SEAL_PRIVATE_KEYS (the new key first, the old ones after it),
+// once the api seals to the new public key. It logs one line
 // with the counts and the failed values' endpoint ids, fields and codes, never a value.
 func rewrapSecrets(getenv func(string) string, logger *slog.Logger) int {
 	path := getenv("CONNECTORS_CONFIG")
@@ -195,7 +208,7 @@ func rewrapSecrets(getenv func(string) string, logger *slog.Logger) int {
 		logger.Error("invalid configuration", "error", "rewrap-secrets needs database in the configuration")
 		return 2
 	}
-	ring, err := secret.ParseKeyring(getenv("LIBREDI_MASTER_KEYS"))
+	ring, err := secret.ParseKeyring(getenv(secret.KeysVariable))
 	if err != nil {
 		logger.Error("invalid configuration", "error", err)
 		return 2

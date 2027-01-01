@@ -173,6 +173,17 @@ describe("the pipeline of the worker", () => {
     });
   });
 
+  it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
+    const file = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    // Spaces, NUL bytes and the end of file of DOS tools, as a mainframe or a VAN may add.
+    const padded = Buffer.concat([file, Buffer.from("   \0\0\x1a", "latin1")]);
+    const id = await receiveBytes(new Uint8Array(padded));
+    const outcomes = await work();
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+    expect(store.messages.get(id)?.state).toBe("mapped");
+    expect(await deliveries()).toHaveLength(1);
+  });
+
   it("records the EDIFACT tree of each document at validated and its canonical document at mapped", async () => {
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     await work();
@@ -381,6 +392,28 @@ describe("the pipeline of the worker", () => {
     expect(`${last?.from}>${last?.to}`).toBe("validated>failed");
     expect(last?.error?.message).toContain('The mapping "refuses everything" failed');
     expect(await deliveries()).toEqual([]);
+  });
+
+  it("fails a message whose ERP file cannot be written, and dead-letters nothing", async () => {
+    // An order whose date the mapping does not find (here, a qualifier that is not in the file): the
+    // CSV format requires ORDER_DATE, and sending the job again would fail the same way.
+    const base = (await ordersFlow()).mappings[0] as unknown as {
+      fields: Record<string, { expression: string }>;
+    };
+    const mapping = structuredClone(base);
+    mapping.fields["issueDate"] = { expression: '(DTM[e1.c1 = "999"].e1.c2)' };
+    flow = await ordersFlow([mapping as unknown as InboundFlow["mappings"][number]]);
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const outcomes = await work();
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+    const last = store.transitions.get(id)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("mapped>failed");
+    expect(last?.error?.code).toBe("ERP_FILE_NOT_WRITTEN");
+    expect(last?.error?.message).toContain("The ERP file cannot be written:");
+    expect(last?.error?.message).toContain("ORDER_DATE");
+    expect(await deliveries()).toEqual([]);
+    const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+    expect(letters.rows).toEqual([]);
   });
 
   it("retries when the translator does not answer, and goes on once it does", async () => {
@@ -685,5 +718,44 @@ describe("the flow of a message, as the api stores it (#452)", () => {
       to: "failed",
       error: { code: "FLOW_NOT_CONFIGURED", message: "Mapping version 99 does not exist." },
     });
+  });
+});
+
+describe("the flow's expected parties, inbound", () => {
+  it("passes the order of the reference flow, which names the buyer the flow expects", async () => {
+    flow = {
+      ...(await ordersFlow()),
+      parties: [{ function: "BY", identifiers: ["9520000000011"] }],
+    };
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    await work(undefined, new MemoryFlows([flow]), true);
+    expect(store.messages.get(id)?.state).toBe("mapped");
+    expect(await deliveries()).toHaveLength(1);
+  });
+
+  it("refuses a message that names another buyer, before mapping it, by position only", async () => {
+    flow = {
+      ...(await ordersFlow()),
+      parties: [{ function: "BY", identifiers: ["9520000000097"], agency: "9" }],
+    };
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const translator = new LocalTranslator(archive);
+    await work(translator, new MemoryFlows([flow]), true);
+    expect(translator.calls).toBe(0);
+    expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+      "received>parsed",
+      "parsed>failed",
+    ]);
+    const { error } = store.transitions.get(id)?.at(-1) ?? {};
+    expect(error).toMatchObject({
+      code: "UNEXPECTED_PARTY",
+      issueCount: 1,
+      issues: [{ code: "UNEXPECTED_PARTY", tag: "NAD", element: 2, component: 1, found: null }],
+    });
+    // Neither the buyer of the file nor the one expected is quoted.
+    expect(JSON.stringify(error)).not.toMatch(/952000000/);
+    // The trees of its messages are kept, for the console to show the NAD at fault.
+    expect(store.documents.get(id)?.[0]?.edifact).toBeDefined();
+    expect(await deliveries()).toEqual([]);
   });
 });

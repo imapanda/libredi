@@ -41,6 +41,8 @@ export type AuditAction =
   | "mcp.call"
   | "message.replay"
   | "message.receive"
+  | "message.bulk-replay"
+  | "alert.acknowledge"
   | "specification.ingest"
   | "specification.read"
   | "specification.delete";
@@ -255,6 +257,7 @@ export type AlertChannelInput =
        */
       secret?: string;
     };
+export type AlertIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
 
 export interface Components {
   schemas: {
@@ -298,6 +301,7 @@ export interface Components {
     PromotionReport: PromotionReport;
     PromotionResult: PromotionResult;
     Message: Message;
+    MessageCounts: MessageCounts;
     MessageErrorIssue: MessageErrorIssue;
     MappingVersionRef: MappingVersionRef;
     MessageTransition: MessageTransition;
@@ -307,6 +311,9 @@ export interface Components {
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
     MessageReplay: MessageReplay;
+    MessageBulkReplay: MessageBulkReplay;
+    MessageBulkReplayItem: MessageBulkReplayItem;
+    MessageBulkReplayResult: MessageBulkReplayResult;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
     EndpointTestResult: EndpointTestResult;
@@ -330,6 +337,11 @@ export interface Components {
     AlertSettingsView: AlertSettingsView;
     AlertSettingsUpdate: AlertSettingsUpdate;
     AlertTestResult: AlertTestResult;
+    AlertIncidentKind: AlertIncidentKind;
+    AlertAcknowledgement: AlertAcknowledgement;
+    AlertIncident: AlertIncident;
+    AlertIncidentList: AlertIncidentList;
+    AlertAcknowledge: AlertAcknowledge;
     UsageRow: UsageRow;
     UsageReport: UsageReport;
     Problem: Problem;
@@ -525,7 +537,7 @@ export interface EndpointSecret {
    */
   field: string;
   /**
-   * The master key that seals it; another than the current one until a rewrap.
+   * The sealing key it is sealed to; another than the current one until a rewrap.
    */
   keyId: string;
   updatedAt: string;
@@ -804,6 +816,39 @@ export interface Message {
    */
   replayOf: string | null;
   receivedAt: string;
+  /**
+   * Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
+   * history (GET /messages/{id}/history) has the positions in the file and every earlier
+   * error.
+   *
+   */
+  error: {
+    code: string;
+    message: string;
+  } | null;
+}
+/**
+ * How many messages of an environment, per partner and state, since a moment.
+ */
+export interface MessageCounts {
+  environment: string;
+  since: string;
+  rows: {
+    /**
+     * Null for the messages without a partner (from the ERP).
+     */
+    partnerId: string | null;
+    state:
+      | "received"
+      | "duplicate"
+      | "parsed"
+      | "validated"
+      | "mapped"
+      | "delivered"
+      | "acknowledged"
+      | "failed";
+    count: number;
+  }[];
 }
 /**
  * A problem the worker found in the file, and where it is.
@@ -1016,12 +1061,15 @@ export interface MessageHistory {
  */
 export interface MessageReplay {
   /**
-   * The mapping versions to run, in the order they run; each must exist.
+   * The mapping versions to run, in the order they run; each must exist. Left out, the
+   * versions the message's flow runs now: what sends back a message whose processing
+   * stopped (#439).
+   *
    *
    * @minItems 1
    * @maxItems 10
    */
-  mappings:
+  mappings?:
     | [FlowMapping]
     | [FlowMapping, FlowMapping]
     | [FlowMapping, FlowMapping, FlowMapping]
@@ -1066,6 +1114,94 @@ export interface MessageReplay {
    * Why it is replayed, for the people who read its history.
    */
   reason?: string;
+}
+/**
+ * Several messages to replay with the same mapping versions, and why.
+ */
+export interface MessageBulkReplay {
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  messageIds: [string, ...string[]];
+  /**
+   * The mapping versions to run, in the order they run; each must exist. Left out, each
+   * message runs the versions its own flow runs now.
+   *
+   *
+   * @minItems 1
+   * @maxItems 10
+   */
+  mappings?:
+    | [FlowMapping]
+    | [FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ];
+  /**
+   * Why they are replayed, for the people who read their history.
+   */
+  reason?: string;
+}
+/**
+ * What became of one message of a bulk replay.
+ */
+export interface MessageBulkReplayItem {
+  messageId: string;
+  outcome: "replayed" | "already-replayed" | "refused";
+  /**
+   * The new message, when it was replayed now or by an earlier send.
+   */
+  replayId: string | null;
+  /**
+   * For a refusal, the status a single replay would have had (404, 409, 422).
+   */
+  status: number | null;
+  /**
+   * For a refusal, why.
+   */
+  detail: string | null;
+}
+export interface MessageBulkReplayResult {
+  replayed: number;
+  alreadyReplayed: number;
+  refused: number;
+  items: MessageBulkReplayItem[];
 }
 /**
  * A file a connector received and wrote to the archive.
@@ -1419,6 +1555,55 @@ export interface AlertTestResult {
    * How many channels it was handed over for.
    */
   channels: number;
+}
+export interface AlertAcknowledgement {
+  at: string;
+  /**
+   * The id of the token that acknowledged.
+   */
+  tokenId: string;
+  note: string | null;
+}
+export interface AlertIncident {
+  /**
+   * The identifier of the incident, the one the alerts carry.
+   */
+  incident: string;
+  kind: AlertIncidentKind;
+  messageId: string;
+  fileName: string | null;
+  /**
+   * The name of the partner, when the message has one.
+   */
+  partner: string | null;
+  /**
+   * The state of the message.
+   */
+  state: string;
+  /**
+   * When the message entered its state.
+   */
+  since: string;
+  /**
+   * Why the message failed, when it did.
+   */
+  error: {
+    code: string;
+    message: string;
+  } | null;
+  acknowledged: AlertAcknowledgement | null;
+}
+export interface AlertIncidentList {
+  items: AlertIncident[];
+  /**
+   * More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
+   * (the newest are then not listed, and cannot be acknowledged until older ones end).
+   *
+   */
+  truncated: boolean;
+}
+export interface AlertAcknowledge {
+  note?: string;
 }
 export interface UsageRow {
   /**

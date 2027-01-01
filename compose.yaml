@@ -4,6 +4,9 @@
 #   docker compose up --build --wait          starts everything and waits until healthy
 #   docker compose up --scale worker=5 --wait add replicas, for example 5 workers
 #
+# Each replica holds PostgreSQL connections, all from LIBREDI_POSTGRES_MAX_CONNECTIONS (200): a
+# worker 12 with the defaults, the api 10 (docs/operations.md#connections).
+#
 # No service publishes a port: they are reached through the proxy, so any number of
 # replicas can run. Only the proxy listens on the host, on 127.0.0.1.
 #
@@ -90,6 +93,8 @@ services:
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
+    # The image's 100 connections, 97 for the services, are too few for a few replicas (#557).
+    command: ["postgres", "-c", "max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}"]
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
@@ -143,13 +148,17 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
+      # Who may say the address of a client (X-Forwarded-For): the proxies, and the MCP server for
+      # its clients. Nothing else of the private networks chooses the address a client is limited by.
+      LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls,mcp
       LIBREDI_DATABASE_URL: postgres://libredi_api_login:${LIBREDI_API_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
       # Shared with the connectors, which the api calls for connection tests (empty: tests off).
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
-      # Seals the secrets of the endpoints an admin stores (empty: storing one answers 503).
-      LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
+      # The public key the secrets of the endpoints an admin stores are sealed to: the api cannot
+      # open them (empty: storing one answers 503).
+      LIBREDI_SEAL_PUBLIC_KEY: ${LIBREDI_SEAL_PUBLIC_KEY:-}
       # Limits of the api (#396); empty: the defaults of services/api/src/limits.ts.
       LIBREDI_API_REQUESTS_PER_MINUTE: ${LIBREDI_API_REQUESTS_PER_MINUTE:-}
       LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: ${LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN:-}
@@ -157,6 +166,8 @@ services:
       LIBREDI_API_REQUEST_TIMEOUT_MS: ${LIBREDI_API_REQUEST_TIMEOUT_MS:-}
       LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: ${LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS:-}
       LIBREDI_API_ROUTE_TIMEOUT_MS: ${LIBREDI_API_ROUTE_TIMEOUT_MS:-}
+      # The api's pool of PostgreSQL connections, per replica; empty: 10.
+      LIBREDI_API_DATABASE_CONNECTIONS: ${LIBREDI_API_DATABASE_CONNECTIONS:-}
     volumes:
       - *archive
     depends_on:
@@ -236,6 +247,8 @@ services:
     environment:
       # The api, reached directly on the edge network; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
+      # Who may say the address of a client (X-Forwarded-For): the proxies only.
+      LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls
     depends_on:
       api:
         condition: service_healthy
@@ -265,8 +278,11 @@ services:
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
-      # Opens the stored secrets of the endpoints, and rewraps them after a rotation.
-      LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
+      # The private keys that open the stored secrets of the endpoints, and rewrap them after a
+      # rotation: only the connectors have them.
+      LIBREDI_SEAL_PRIVATE_KEYS: ${LIBREDI_SEAL_PRIVATE_KEYS:-}
+      # The api's public key, checked at start-up against the current private key.
+      LIBREDI_SEAL_PUBLIC_KEY: ${LIBREDI_SEAL_PUBLIC_KEY:-}
     volumes:
       - *archive
       - type: bind
@@ -304,8 +320,15 @@ services:
       SFTPGO_DATA_PROVIDER__USERNAME: sftpgo
       SFTPGO_DATA_PROVIDER__PASSWORD: ${SFTPGO_DB_PASSWORD:-}
       SFTPGO_DATA_PROVIDER__SSLMODE: "0" # internal network only
+      # Its connections count against max_connections with the services' (unlimited otherwise).
+      SFTPGO_DATA_PROVIDER__POOL_SIZE: "5"
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+      # Atomic uploads: a file is written under a hidden temporary name and renamed into the
+      # partner's folder once complete, and removed if the upload fails. SFTPGo's default (0) writes
+      # in place, so the sweeper of the connectors (#421) could take a stalled or broken upload
+      # for a whole file and record it cut short.
+      SFTPGO_COMMON__UPLOAD_MODE: "1"
     volumes:
       # Host keys, generated on first start: partners pin them, so they must survive restarts.
       - sftpgo-keys:/var/lib/sftpgo

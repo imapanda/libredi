@@ -95,7 +95,7 @@ func TestForgedJobsAreDeadLetteredAndTheServiceGoesOn(t *testing.T) {
 		ReplicaID:  "test-replica",
 		ArchiveDir: filepath.Join(root, "archive"),
 		Deliver:    &DeliverConfig{},
-		Endpoints:  []Endpoint{{Name: "erp-in", Kind: KindFolder, Folder: &dropfolder.Config{Dir: dst}}},
+		Endpoints:  []Endpoint{{Name: "erp-in", Kind: KindFolder, Environment: "test", Folder: &dropfolder.Config{Dir: dst}}},
 	}
 	if err := cfg.Endpoints[0].Folder.Validate(); err != nil {
 		t.Fatal(err)

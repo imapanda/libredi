@@ -15,7 +15,8 @@ runs it with the others, and a violation fails the build.
 | --- | --- |
 | Signed out | sign-in |
 | An administrator | dashboard, messages, partners, endpoints, flows, API tokens; the forms of partners, endpoints and flows; a token just created |
-| A viewer | the same pages, without their forms; the detail of a message, with its file segment by segment; the mapping editor, empty, with a mapping and the preview of its fixture, and with a field whose expression does not parse |
+| A viewer | the same pages, without their forms; the detail of a message with each of its four tabs selected (what happened, the file segment by segment, a document opened, an output shown); the mapping editor, empty, with a mapping and the preview of its fixture, and with a field whose expression does not parse |
+| An operator | the list of messages with a message selected, and the bulk replay to confirm |
 | Data that cannot be loaded | each page but the dashboard, with its error |
 | The API cannot be reached | the console as it keeps the session |
 
@@ -23,20 +24,36 @@ What axe checks there: names of controls, links and landmarks; roles and their s
 of headings; tables and their headers; labels of form fields; the language of the document;
 duplicate ids. A new page is added to `PAGES` in the test.
 
+Two more tests cover what axe cannot see in jsdom:
+
+- `contrast.test.ts` reads the tokens of `styles.css` and `mappings.css` and computes WCAG
+  ratios in the light theme, the dark theme and the theme of the system (the two dark blocks
+  must be identical). Text, muted text, links and errors: 4.5:1 on the page and on a surface.
+  Button text on the accent, and the syntax colours of the mapping editor: 4.5:1. Focus outline,
+  field borders (`--color-field-border`, also used by tabs) and accent marks: 3:1. A failure names
+  the pair of tokens and the ratio. It also checks the style sheets: fields and tabs use the
+  field border token (`--color-border` stays for decoration), no colour literal outside the
+  tokens, no `animation`, `transition` or smooth scroll without a `prefers-reduced-motion` guard,
+  and `main` and the document forms scroll sideways while the navigation wraps (reflow).
+- `keyboard.test.tsx` checks that the focus is on the `h1` after a navigation (three pages), and,
+  on the message list and on each tab of a message, that no `tabindex` is positive and no control
+  is out of the tab order, but the roving tabs and the rows and headings that take the focus by
+  script. Every control takes the focus.
+
 ## Checked by a person
 
-axe runs in jsdom, which has no layout: it cannot measure contrast, and no tool says how a page
-sounds. Before a release, and after a change of layout or colours:
+No tool says how a page sounds, and jsdom has no layout. Before a release, and after a change of
+layout, colours or interaction:
 
-- [ ] **Contrast, in both themes**: text 4.5:1 and large text 3:1 against its background, and 3:1
-      for borders of fields, focus outlines and marks that carry meaning (the confidence of a
-      field, an error), in the light theme, the dark theme and the theme of the system. The dark
-      theme is the one most likely to fall short.
-- [ ] **Keyboard only**: every action reachable with Tab, Shift+Tab, Enter, Space and the arrows;
-      the focus always visible; no trap; after a page change the focus on its heading.
+- [ ] **Contrast of what the tokens do not cover**: a new colour, a text over an image or a
+      gradient, a state drawn by colour (check it in both themes, and that it is not the only sign).
+- [ ] **Keyboard only**: the order of Tab is the order of reading; the focus outline is visible
+      on every control, over its real background; no trap in a dialog or a menu. The tests above
+      check that controls can be reached, not that the order makes sense.
 - [ ] **Screen reader**: NVDA with Firefox and VoiceOver with Safari, in English and in French:
       the title of each page, the announcements of the live regions (a token created, a status),
       the error of a form read with its field, and tables read with their headers.
-- [ ] **Zoom and reflow**: 200 % zoom, and a width of 320 CSS pixels, without loss of content or
-      horizontal scrolling but for tables of data.
-- [ ] **Motion and preferences**: nothing moves on its own; the theme of the system is followed.
+- [ ] **Zoom and reflow**: 200 % zoom, and a width of 320 CSS pixels, in a real browser: the tests
+      check that wide content scrolls inside the page, not that nothing is cut.
+- [ ] **Motion and preferences**: the theme of the system is followed, and the system setting
+      "reduce motion" is respected by anything new that moves.

@@ -26,7 +26,9 @@ const (
 
 var (
 	errUnknownEndpoint = errors.New("no destination endpoint has this name")
-	errInvalidJob      = errors.New("invalid transport.deliver job")
+	// errWrongEnvironment: an endpoint has the name, in another environment only (#437).
+	errWrongEnvironment = errors.New("the destination endpoint is not of the job's environment")
+	errInvalidJob       = errors.New("invalid transport.deliver job")
 )
 
 // resultError is the error of a failed delivery as the worker sees it: a code and a
@@ -57,6 +59,8 @@ func classify(err error) *resultError {
 		return &resultError{"WORKER_STOPPED", "The delivery stopped its worker on every attempt."}
 	case errors.Is(err, errUnknownEndpoint):
 		return &resultError{"UNKNOWN_ENDPOINT", "No destination endpoint has the name the job gives."}
+	case errors.Is(err, errWrongEnvironment):
+		return &resultError{"WRONG_ENVIRONMENT", "The destination endpoint the job names serves another environment: the file is not sent there."}
 	case errors.Is(err, errInvalidJob):
 		return &resultError{"INVALID_JOB", "The delivery job is not a valid transport.deliver v1 job."}
 	case errors.Is(err, archive.ErrNotFound), errors.Is(err, archive.ErrCorrupted):

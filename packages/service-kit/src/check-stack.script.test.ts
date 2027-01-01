@@ -1,0 +1,212 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+
+/*
+ * scripts/check-stack.sh with a stand-in for docker: what it says, and its exit status, for a
+ * healthy stack and for each kind of problem. The stand-in answers each question of the script from
+ * STUB_* variables; the real stack is checked by hand (docs/operations.md).
+ */
+
+const root = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+const script = join(root, "scripts/check-stack.sh");
+const folder = mkdtempSync(join(tmpdir(), "libredi-check-stack-"));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+const bin = join(folder, "bin");
+mkdirSync(bin);
+const metrics = join(folder, "metrics");
+mkdirSync(metrics);
+
+writeFileSync(
+  join(bin, "docker"),
+  `#!/bin/sh
+case "$*" in
+  "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
+  "compose ps --all --format"*) printf '%s\\n' "$STUB_PS" ;;
+  *"pg_isready"*) [ -z "\${STUB_HANG:-}" ] || sleep 5; [ -z "\${STUB_DB_DOWN:-}" ] ;;
+  *"libredi_migrations.applied"*) echo "\${STUB_MIGRATION:-0017}" ;;
+  *"api.environments"*) printf '%s\\n' "$STUB_MESSAGES" ;;
+  *"worker.schedules"*) printf '%s' "\${STUB_LATE:-}" ;;
+  # The queues: the query comes on the input (\\gexec), not as --command.
+  *"psql"*) grep -q 'pgmq.meta' && printf '%s\\n' "$STUB_QUEUES" ;;
+  *"amtool alert query"*) printf '%s\\n' "Alertname Starts At Summary" "\${STUB_FIRING:-}" ;;
+  *) echo "unexpected: docker $*" >&2; exit 9 ;;
+esac
+`,
+);
+chmodSync(join(bin, "docker"), 0o755);
+
+const HEALTHY: Record<string, string> = {
+  STUB_SERVICES: "postgres migrate api worker",
+  STUB_PS: [
+    "postgres|running|healthy|0",
+    "migrate|exited||0",
+    "api|running|healthy|0",
+    "worker|running|healthy|0",
+    "worker|running|healthy|0",
+  ].join("\n"),
+  // queue, jobs, jobs ready, age of the oldest ready job
+  STUB_QUEUES: "messages 0 0 0\nmessages_dlq 0 0 0\nworker_events 2 2 3",
+  STUB_MESSAGES: "production 0 0\ntest 0 0",
+};
+
+function check(args: string[], env: Record<string, string> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  writeFileSync(
+    join(metrics, "libredi_backup.prom"),
+    `# TYPE libredi_backup_last_success_timestamp_seconds gauge\nlibredi_backup_last_success_timestamp_seconds ${env["BACKUP_AT"] ?? now - 3600}\n`,
+  );
+  writeFileSync(
+    join(metrics, "libredi_backup_verify.prom"),
+    `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\n`,
+  );
+  const result = spawnSync("sh", [script, "--metrics", metrics, ...args], {
+    encoding: "utf8",
+    env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: folder, ...HEALTHY, ...env },
+  });
+  return { status: result.status, out: result.stdout, err: result.stderr };
+}
+
+describe("scripts/check-stack.sh", () => {
+  it("says that nothing needs a person on a healthy stack, and prints nothing with --quiet", () => {
+    const run = check([]);
+    expect(run.err).toBe("");
+    expect(run.out).toContain("ok       worker: 2 running, healthy");
+    expect(run.out).toContain("ok       migrate: the migrations ran");
+    expect(run.out).toContain("ok       every queue is drained");
+    expect(run.out).toContain("note     no compose.monitoring.yaml");
+    expect(run.out).toContain("ok       the last backup is 1 h 0 min old");
+    expect(run.out).toMatch(/OK: nothing needs a person\n$/);
+    expect(run.status).toBe(0);
+
+    const quiet = check(["--quiet"]);
+    expect(quiet).toMatchObject({ status: 0, out: "" });
+  });
+
+  it("names each problem, and exits 1", () => {
+    const run = check(["--quiet"], {
+      STUB_PS: [
+        "postgres|running|healthy|0",
+        "migrate|exited||1",
+        "api|running|unhealthy|0",
+        "worker|running|healthy|0",
+        "worker|restarting||1",
+      ].join("\n"),
+      // worker_events: five jobs, none ready (they wait for their retry): not a problem.
+      STUB_QUEUES: "messages 40 40 1200\nmessages_dlq 3 3 50000\nworker_events 5 0 0",
+      STUB_MESSAGES: "production 2 1\ntest 0 0",
+      STUB_LATE: "alerts-production 900\n",
+      BACKUP_AT: String(Math.floor(Date.now() / 1000) - 3 * 86400),
+    });
+    expect(run.status).toBe(1);
+    const lines = run.out.trimEnd().split("\n");
+    expect(lines).toEqual([
+      "  PROBLEM  migrate: exited (exit 1): docker compose logs migrate",
+      "  PROBLEM  api: 1 of 1 replicas not healthy (running, unhealthy): docker compose logs api",
+      "  PROBLEM  worker: 1 of 2 replicas not healthy (restarting): docker compose logs worker",
+      "  PROBLEM  messages: 40 jobs ready, the oldest waiting for 20 min: is its consumer running?",
+      "  PROBLEM  messages_dlq: 3 dead letters wait for a person (docs/operations.md#the-dead-letter-queue)",
+      "  PROBLEM  production: 2 failed messages wait for a person (the console, Messages, failed)",
+      "  PROBLEM  production: 1 messages stuck in a step for more than an hour",
+      "  PROBLEM  schedule alerts-production is 15 min late: is a worker running? docker compose logs worker",
+      "  PROBLEM  the last backup is 3 d 0 h old (docs/backup.md)",
+      "9 problems need a person",
+    ]);
+  });
+
+  it("says when a service is not started, and when PostgreSQL does not answer", () => {
+    const run = check(["--quiet"], {
+      STUB_PS: "postgres|exited||1\nmigrate|exited||0\napi|running|healthy|0",
+      STUB_DB_DOWN: "1",
+    });
+    expect(run.status).toBe(1);
+    expect(run.out).toContain(
+      "PROBLEM  postgres: 1 of 1 replicas not healthy (exited): docker compose logs postgres",
+    );
+    expect(run.out).toContain("PROBLEM  worker: not started: docker compose up --detach --wait");
+    expect(run.out).toContain(
+      "PROBLEM  PostgreSQL does not answer within 20 s: docker compose logs postgres",
+    );
+    expect(run.out).not.toContain("queue");
+  });
+
+  it("reads the alerts that fire from Alertmanager, without the watchdog", () => {
+    mkdirSync(join(folder, "config", "alertmanager"), { recursive: true });
+    writeFileSync(
+      join(folder, "config", "alertmanager", "alertmanager.yml"),
+      "receivers:\n  - name: operator\n    email_configs:\n      - to: ops@relay.invalid\n  - name: heartbeat\n    webhook_configs:\n      - url_file: /etc/alertmanager/heartbeat-url\n",
+    );
+    const run = check(["--quiet"], {
+      STUB_SERVICES: "postgres migrate api worker alertmanager",
+      STUB_PS: `${HEALTHY["STUB_PS"]}\nalertmanager|running|healthy|0`,
+      LIBREDI_CONFIG_PATH: join(folder, "config"),
+      STUB_FIRING:
+        "LibrediWatchdog 2026-12-12 01:00:00 UTC Prometheus works\nLibrediBackupMissing 2026-12-12 02:00:00 UTC No backup",
+    });
+    expect(run.out).toContain("PROBLEM  alert LibrediBackupMissing fires since 2026-12-12");
+    expect(run.out).not.toContain("LibrediWatchdog");
+    expect(run.status).toBe(1);
+  });
+
+  it("says when the receivers of Alertmanager are still those of the example", () => {
+    mkdirSync(join(folder, "config", "alertmanager"), { recursive: true });
+    writeFileSync(
+      join(folder, "config", "alertmanager", "alertmanager.yml"),
+      // As infra/observability/alertmanager/alertmanager.example.yml ships it.
+      [
+        "global:",
+        "  smtp_smarthost: smtp.example.com:587",
+        "receivers:",
+        "  - name: operator",
+        "    email_configs:",
+        "      - to: ops@example.com",
+        "  - name: heartbeat",
+        "    # webhook_configs:",
+        "    #   - url_file: /etc/alertmanager/heartbeat-url",
+        "inhibit_rules: []",
+        "",
+      ].join("\n"),
+    );
+    const run = check(["--quiet"], {
+      STUB_SERVICES: "postgres migrate api worker alertmanager",
+      STUB_PS: `${HEALTHY["STUB_PS"]}\nalertmanager|running|healthy|0`,
+      LIBREDI_CONFIG_PATH: join(folder, "config"),
+    });
+    expect(run.out).toContain("still sends to example.com");
+    expect(run.out).toMatch(/the heartbeat receiver of .*alertmanager\.yml is empty/);
+    expect(run.status).toBe(1);
+  });
+
+  it("says when no backup is known", () => {
+    const run = spawnSync("sh", [script, "--quiet", "--metrics", join(folder, "bin")], {
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: folder, ...HEALTHY },
+    });
+    expect(run.stdout).toContain("PROBLEM  no backup is known");
+    expect(run.status).toBe(1);
+  });
+
+  it("checks only the services it is given, and never reads a time in exponent form", () => {
+    const run = check(["--quiet", "--services", "postgres migrate api"], {
+      STUB_PS: "postgres|running|healthy|0\nmigrate|exited||0\napi|running|healthy|0",
+      BACKUP_AT: "1.7e+09",
+    });
+    // The worker is not checked; a backup time written as 1.7e+09 is not one.
+    expect(run.out).not.toContain("worker");
+    expect(run.out).toContain("PROBLEM  no backup is known");
+    expect(run.status).toBe(1);
+  });
+
+  it("gives up on a database that does not answer in time, instead of hanging", () => {
+    const run = check(["--quiet"], { STUB_HANG: "1", CHECK_STACK_TIMEOUT: "1" });
+    expect(run.out).toContain("PROBLEM  PostgreSQL does not answer within 1 s");
+    expect(run.status).toBe(1);
+  });
+
+  it("refuses an unknown option", () => {
+    expect(check(["--nope"]).status).toBe(2);
+  });
+});

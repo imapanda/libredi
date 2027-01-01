@@ -16,7 +16,8 @@
 # It checks the signature and the checksums of the files, decrypts them (age refuses a cut file, or
 # one changed by someone without the public key), creates the roles, restores the databases
 # (Libredi's and the SFTP gateway's) in one transaction each, stopping at the first error, checks
-# the hash of every archive object, and that every object the database refers to is in the backup.
+# the hash of every archive object, and that every object the database refers to is in the backup,
+# and that the configuration folder, when the backup has it, unpacks with files and folders only.
 # Then it prints what the backup holds. Exits 1 when a check fails. See docs/backup.md.
 set -eu
 
@@ -200,6 +201,29 @@ if has sftpgo-folders.tar; then
   sftpgo_line="${sftpgo_line:+$sftpgo_line, }its folders ($(wc -l <"$work/folders" | tr -d ' '))"
 fi
 
+# The configuration folder: files and folders only, and what the worker and the connectors need.
+config_line="none in this backup: put back the configuration folder by hand"
+if has config.tar; then
+  open_file config.tar | docker exec --interactive "$container" tar -tv -f - >"$work/config" ||
+    echo "listing the configuration" >>"$work/failed"
+  check_failed
+  odd=$(grep -v -E '^[-d]' "$work/config" | head -n 3 | tr '\n' ' ')
+  [ -z "$odd" ] || fail "the configuration of the backup holds links or special files: $odd"
+  files=$(grep -c '^-' "$work/config" || true)
+  flows=$(awk '{ print $NF }' "$work/config" | sed -n 's|^\./flows/\([^/]*\)/.*|\1|p' | sort -u | wc -l | tr -d ' ')
+  endpoints=$(awk '{ print $NF }' "$work/config" | grep -c '^\./connectors/connectors\.json$' || true)
+  if [ "$endpoints" = 1 ]; then
+    config_line="$files files: $flows flow folders, connectors/connectors.json"
+  else
+    config_line="$files files: $flows flow folders, no connectors/connectors.json"
+  fi
+  if awk '{ print $NF }' "$work/config" | grep -q -E '^\./(secrets|alertmanager)/.'; then
+    config_line="$config_line, its secrets"
+  else
+    config_line="$config_line; secrets/ kept apart"
+  fi
+fi
+
 # 4. The archive: every object has the hash it is named by, and every object the database refers
 # to is there. The objects are unpacked in the throwaway container, and go with it.
 # A database where no migration ran (a stack only started) has no table of Libredi.
@@ -266,6 +290,7 @@ echo "  messages:           $messages"
 echo "  archive:            $archive_line"
 echo "  jobs in the queues: $queues"
 echo "  SFTP gateway:       $sftpgo_line"
+echo "  configuration:      $config_line"
 
 if [ -n "$metrics" ]; then
   temporary=$(mktemp "$metrics/.libredi_backup_verify.prom.XXXXXX")

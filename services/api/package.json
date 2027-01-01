@@ -26,11 +26,16 @@
     "ajv-formats": "catalog:",
     "fastify": "catalog:",
     "pg": "catalog:",
+    "yaml": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@libredi/api-client": "workspace:*",
+    "@libredi/cli": "workspace:*",
+    "@libredi/mcp-local": "workspace:*",
     "@libredi/translator": "workspace:*",
+    "@modelcontextprotocol/client": "catalog:",
+    "@modelcontextprotocol/server": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "esbuild": "catalog:",

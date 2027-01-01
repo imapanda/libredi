@@ -27,7 +27,8 @@ describe("the worker's log lines", () => {
       const shown = entries.filter((entry) => entry["level"] !== "debug");
       expect(shown).toHaveLength(1);
       expect(shown[0]).toMatchObject({
-        level: "info",
+        // A dead letter is for a person now, a retry soon (#439).
+        level: outcome.result === "dead" ? "error" : "warn",
         msg: "job",
         queue: "messages",
         msgId: outcome.msgId,
@@ -49,6 +50,12 @@ describe("the worker's log lines", () => {
     expect(outcomeEntries("messages", { msgId: "9", result: "done" })).toEqual([
       { level: "debug", msg: "job", queue: "messages", msgId: "9", result: "done" },
     ]);
+    expect(outcomeEntries("messages", { msgId: "10", result: "lost" })).toEqual([
+      { level: "warn", msg: "job", queue: "messages", msgId: "10", result: "lost" },
+    ]);
+    expect(outcomeEntries("messages", { msgId: "11", result: "released" })).toEqual([
+      { level: "info", msg: "job", queue: "messages", msgId: "11", result: "released" },
+    ]);
   });
 
   it("are written from the level of LOG_LEVEL up, info by default", () => {
@@ -58,13 +65,13 @@ describe("the worker's log lines", () => {
     for (const entry of outcomeEntries("messages", dead)) atInfo(entry);
     atInfo({ level: "error", msg: "cannot start" });
     atInfo({ msg: "no level is info" });
-    expect(lines.map((line) => line["level"] ?? "info")).toEqual(["info", "error", "info"]);
+    expect(lines.map((line) => line["level"] ?? "info")).toEqual(["error", "error", "info"]);
     expect(JSON.stringify(lines)).not.toMatch(QUOTED);
 
     lines.length = 0;
     const atDebug = leveled(write, { LOG_LEVEL: "debug" });
     for (const entry of outcomeEntries("messages", dead)) atDebug(entry);
-    expect(lines.map((line) => line["level"])).toEqual(["info", "debug"]);
+    expect(lines.map((line) => line["level"])).toEqual(["error", "debug"]);
     lines.length = 0;
     leveled(write, { LOG_LEVEL: "warn" })({ level: "info", msg: "x" });
     expect(lines).toEqual([]);

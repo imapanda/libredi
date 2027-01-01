@@ -19,6 +19,7 @@ const message: Message = {
   duplicateOf: null,
   replayOf: null,
   receivedAt: "2030-10-15T08:00:00.000Z",
+  error: null,
 };
 
 const empty: History = {

@@ -14,7 +14,7 @@ const CHECK_VIOLATION = "23514";
 
 /*
  * A partner's specifications and samples (#143) on api.specifications (migration specifications):
- * the content is sealed before it reaches the database, and leaves it sealed.
+ * the content is kept as given, and only the api's role reads the table.
  */
 
 interface Row {
@@ -80,21 +80,21 @@ export class PgSpecificationRepository implements SpecificationRepository {
 
   async get(environment: string, id: string) {
     if (!UUID.test(id)) return undefined;
-    const { rows } = await this.#pool.query<Row & { sealed: string }>(
-      `SELECT ${COLUMNS}, s.sealed FROM api.specifications s
+    const { rows } = await this.#pool.query<Row & { content: Buffer }>(
+      `SELECT ${COLUMNS}, s.content FROM api.specifications s
         JOIN api.environments e ON e.id = s.environment_id
         WHERE e.key = $1 AND s.id = $2::uuid`,
       [environment, id],
     );
     const row = rows[0];
-    return row === undefined ? undefined : { info: info(row), sealed: row.sealed };
+    return row === undefined ? undefined : { info: info(row), content: new Uint8Array(row.content) };
   }
 
-  async insert(spec: SpecificationInfo, sealed: string): Promise<void> {
+  async insert(spec: SpecificationInfo, content: Uint8Array): Promise<void> {
     await this.#pool
       .query(
         `INSERT INTO api.specifications
-            (id, environment_id, partner_id, kind, name, size, sha256, sealed, created_at)
+            (id, environment_id, partner_id, kind, name, size, sha256, content, created_at)
           SELECT $1::uuid, e.id, $3::bigint, $4, $5, $6, decode($7, 'hex'), $8, $9
             FROM api.environments e WHERE e.key = $2`,
         [
@@ -105,7 +105,7 @@ export class PgSpecificationRepository implements SpecificationRepository {
           spec.name,
           spec.size,
           spec.sha256,
-          sealed,
+          Buffer.from(content),
           spec.createdAt,
         ],
       )
@@ -118,8 +118,9 @@ export class PgSpecificationRepository implements SpecificationRepository {
         if (code === FOREIGN_KEY_VIOLATION) {
           throw new SpecificationError(404, "There is no such partner in this environment.");
         }
-        // The trigger of the table: a production environment, past the check of the routes.
-        if (code === CHECK_VIOLATION) {
+        // The trigger of the table: a production environment, past the check of the routes. A
+        // check of a column (the size or the SHA-256 of the content) is a bug, not the caller's.
+        if (code === CHECK_VIOLATION && (error as { constraint?: string }).constraint === undefined) {
           throw new SpecificationError(409, "Specifications are kept in a test environment only.");
         }
         throw error;

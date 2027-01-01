@@ -36,3 +36,5 @@ coverage/
 
 # The configuration folder of a Compose installation (scripts/init-env.sh)
 /config/
+# What scripts/restore.sh keeps of a configuration folder it replaced
+/config.before-restore-*.tar

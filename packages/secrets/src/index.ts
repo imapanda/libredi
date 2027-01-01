@@ -1,12 +1,14 @@
 export {
   type Keyring,
+  keyIdOf,
   keyringFrom,
-  needsRewrap,
   open,
   openBytes,
-  rewrap,
+  type SealKey,
   Secret,
   SecretError,
   type SecretErrorCode,
   seal,
+  sealKeyFrom,
+  sealKeyOf,
 } from "./secrets.ts";

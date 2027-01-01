@@ -1,4 +1,3 @@
-import { keyringFrom, open } from "@libredi/secrets";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
@@ -9,17 +8,12 @@ import {
   InMemorySpecificationRepository,
   MAX_SAMPLE_BYTES,
   SpecificationService,
-  specificationContext,
 } from "./service.ts";
-
-// A fictitious master key, for tests only.
-const KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 7)).toString("base64");
-const KEYRING = keyringFrom(`test-1:${KEY}`);
 
 /** Text no answer but the read itself, no audit entry and no stored row may hold in clear. */
 const SECRET_TEXT = "Fictitious Retail EDI guide v2\fPage 2: ORDERS D.96A, BGM 220, DTM 137";
 
-async function setup(keyring: typeof KEYRING | null = KEYRING) {
+async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
   const both = ["test", "production"] as const;
   const operator = (await tokens.create({ name: "ops", role: "operator", environments: both }))
@@ -33,11 +27,7 @@ async function setup(keyring: typeof KEYRING | null = KEYRING) {
     tokens,
     configuration,
     audit,
-    specifications: new SpecificationService({
-      configuration,
-      repository,
-      keyring: keyring ?? undefined,
-    }),
+    specifications: new SpecificationService({ configuration, repository }),
   });
   const call = (
     method: "GET" | "POST" | "DELETE",
@@ -60,7 +50,7 @@ describe("a partner's specifications and samples, kept privately in test", () =>
     for (const app of apps) await app.close();
   });
 
-  it("keeps a specification sealed, lists it without content, and reads it back", async () => {
+  it("keeps a specification as given, lists it without content, and reads it back", async () => {
     const { app, call, repository, audit } = await setup();
     apps.push(app);
     const created = await call("POST", "/environments/test/specifications", {
@@ -79,12 +69,10 @@ describe("a partner's specifications and samples, kept privately in test", () =>
     expect(spec.size).toBe(Buffer.byteLength(SECRET_TEXT));
     expect(JSON.stringify(spec)).not.toContain("BGM 220");
 
-    // Sealed at rest, for this row only.
-    const sealed = repository.sealedValue(spec.id) ?? "";
-    expect(sealed.startsWith("lsec1.test-1.")).toBe(true);
-    expect(sealed).not.toContain("BGM");
-    expect(open(KEYRING, specificationContext(spec.id), sealed).reveal()).toBe(SECRET_TEXT);
-    expect(() => open(KEYRING, specificationContext("another-id"), sealed)).toThrow();
+    // As given, in the environment: the routes decide who reads it (#509 leaves the api no key).
+    const kept = await repository.get("test", spec.id);
+    expect(Buffer.from(kept?.content ?? []).toString("utf8")).toBe(SECRET_TEXT);
+    expect(await repository.get("production", spec.id)).toBeUndefined();
 
     const listed = await call("GET", "/environments/test/specifications");
     expect(listed.json().items).toEqual([spec]);
@@ -154,7 +142,7 @@ describe("a partner's specifications and samples, kept privately in test", () =>
       })
     ).json();
     expect((await call("DELETE", `/environments/test/specifications/${id}`)).statusCode).toBe(204);
-    expect(repository.sealedValue(id)).toBeUndefined();
+    expect(await repository.get("test", id)).toBeUndefined();
     expect((await call("GET", `/environments/test/specifications/${id}`)).statusCode).toBe(404);
     expect((await call("DELETE", `/environments/test/specifications/${id}`)).statusCode).toBe(404);
     expect((await call("GET", "/environments/test/specifications/not-an-id")).statusCode).toBe(404);
@@ -236,16 +224,13 @@ describe("a partner's specifications and samples, kept privately in test", () =>
     expect(mine.json().items.map((item: { name: string }) => item.name)).toEqual(["guide"]);
   });
 
-  it("answers 503 without a master key, and keeps nothing", async () => {
-    const { app, call, repository } = await setup(null);
-    apps.push(app);
-    const response = await call("POST", "/environments/test/specifications", {
-      name: "s",
-      kind: "sample",
-      content: "UNA",
-    });
-    expect(response.statusCode).toBe(503);
-    expect(response.json().detail).toContain("LIBREDI_MASTER_KEYS");
-    expect(await repository.list("test")).toEqual([]);
+  it("keeps a copy of the content: what the caller does with its bytes afterwards changes nothing", async () => {
+    const configuration = new ConfigurationService();
+    const repository = new InMemorySpecificationRepository();
+    const service = new SpecificationService({ configuration, repository });
+    const bytes = new TextEncoder().encode("UNA:+.? 'UNB+UNOC:3'");
+    const { info } = await service.ingest("test", { name: "s", kind: "sample", content: bytes });
+    bytes.fill(0);
+    expect((await service.read("test", info.id)).content).toBe("UNA:+.? 'UNB+UNOC:3'");
   });
 });

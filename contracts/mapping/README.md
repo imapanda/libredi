@@ -3,8 +3,9 @@
 A mapping is a YAML file that turns one message into one [canonical
 document](../canonical/README.md), or the other way round. It is meant to be read by a person,
 written by an AI assistant, tested without a partner, and run in a sandbox
-([ADR 6](../../docs/adr/0006-declarative-mappings-with-jsonata.md)). The format is described by
-[`mapping.schema.json`](mapping.schema.json) (JSON Schema 2020-12). This page defines what a
+([ADR 6](../../docs/adr/0006-declarative-mappings-with-jsonata.md)). Its expressions are JSONata, as
+evaluated by the `jsonata` package in the catalog of `pnpm-workspace.yaml`. The format is described
+by [`mapping.schema.json`](mapping.schema.json) (JSON Schema 2020-12). This page defines what a
 mapping says, and how it must be read; the runner, [`@libredi/mapping`](../../packages/mapping/README.md),
 executes it, and `libredi test <mapping>` runs its fixtures.
 

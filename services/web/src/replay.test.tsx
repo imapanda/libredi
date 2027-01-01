@@ -36,6 +36,7 @@ describe("replaying a message from its page", () => {
     await signIn(user, token);
     const panel = await screen.findByRole("region", { name: "Replay" });
     expect(panel).toBeTruthy();
+    await user.click(await screen.findByLabelText("A version I choose"));
     await user.selectOptions(await screen.findByLabelText("Mapping"), "7");
     expect((screen.getByLabelText("Mapping version") as HTMLInputElement).value).toBe("2");
     await user.clear(screen.getByLabelText("Mapping version"));
@@ -63,9 +64,22 @@ describe("replaying a message from its page", () => {
     expect(screen.getByRole("link", { name: id })).toBeTruthy();
   });
 
+  it("sends a stopped message back with the versions of its flow, by default", async () => {
+    const { api, id, user, token } = setup({ state: "failed" });
+    await signIn(user, token);
+    expect(
+      ((await screen.findByLabelText("Those its flow runs now")) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(screen.queryByLabelText("Mapping")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Replay in test" }));
+    await screen.findByText("Replayed as a new message:");
+    expect(api.replays).toEqual([{ id, key: expect.stringMatching(/^replay-/), body: {} }]);
+  });
+
   it("asks to confirm a new delivery when the message was delivered", async () => {
     const { api, id, user, token } = setup({ state: "delivered" });
     await signIn(user, token);
+    await user.click(await screen.findByLabelText("A version I choose"));
     await user.selectOptions(await screen.findByLabelText("Mapping"), "7");
     const submit = screen.getByRole("button", { name: "Replay in test" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);

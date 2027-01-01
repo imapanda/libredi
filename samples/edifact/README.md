@@ -199,7 +199,9 @@ Known limits:
   action and error code values 4, 7, 28 and 29. They are written from memory of ISO 9735 and are
   unverified; the samples check the structure of an acknowledgement, not the meaning of codes.
   In particular, an interchange-level action 7 above a rejected message (action 4) in
-  `contrl-s3-unoa-partially-rejected` is unconfirmed.
+  `contrl-s3-unoa-partially-rejected` is unconfirmed. Unlike `position.element` of the expected
+  errors, the data element position in a CONTRL counts the segment tag as 1: `UNZ+3` names the
+  interchange control reference of UNZ (#541).
 - The invalid samples use values (for example the party qualifier `QQQ`) that are not in the
   D.96A code lists as far as we know, and data types and lengths as remembered for D.96A.
   Confirm them with the validator once it reads the real directories.

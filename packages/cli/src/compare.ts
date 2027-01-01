@@ -1,4 +1,4 @@
-import { open, readdir, readFile } from "node:fs/promises";
+import { open, readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -24,11 +24,15 @@ Compares the files of an ERP format that two tools wrote for the same messages, 
 and the EDI provider it replaces: record by record and column by column. What does not change a
 value is not a difference: the byte order mark, the line endings, the padding of fixed-width
 columns, the decimal mark, the zeros that do not count in a number and, with --sort, the order
-of records whose order carries no meaning. Reads CSV and fixed-width formats.
+of records whose order carries no meaning. The other decimal mark than the format's is read as
+one only where it cannot be a thousands separator: 1.500 against 1,500 is a difference. Reads
+CSV and fixed-width formats.
 
 Arguments:
   <ours> <theirs>         Two files, or two folders of files. Folders are paired file by file,
-                          by name or, with --pair-by, by a reference the files hold.
+                          by name or, with --pair-by, by a reference the files hold. A link to a
+                          file is compared as the file; subfolders, hidden entries and links to
+                          anything else are not compared, and are listed.
 
 Options:
   --flow <path>           The flow whose ERP format the files follow.
@@ -42,6 +46,8 @@ Options:
                           record.COLUMN in one. Repeat for several.
   --pair-by <how>         Folders: "name" (default), or <record>.<column>, the value of that
                           column in the first record of that type of each file.
+  --allow-empty           Folders: two folders without a file to compare are a success (a day
+                          without traffic), not a failure.
   --json                  Write the report as JSON.
   --limit <n>             In the text, the most differences shown for each file (default 50; 0
                           for all). The JSON has them all.
@@ -50,7 +56,8 @@ Options:
 Exit status:
   0  the files are the same once normalized
   1  they differ: a value, a record or a file that one side only has, or a file that does not
-      follow the format
+      follow the format; or, for two folders, nothing was compared, as neither holds a file
+      (without --allow-empty)
   2  the command line is wrong
   3  a file, a folder, the flow or the format cannot be read, or is not valid
   4  something else went wrong
@@ -68,6 +75,7 @@ interface Arguments {
   readonly pairBy: { readonly record: string; readonly column: string } | undefined;
   readonly json: boolean;
   readonly limit: number;
+  readonly allowEmpty: boolean;
 }
 
 function parseArguments(argv: readonly string[]): Arguments | "help" {
@@ -84,6 +92,7 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
       "pair-by": { type: "string" },
       json: { type: "boolean" },
       limit: { type: "string" },
+      "allow-empty": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -130,6 +139,7 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
     pairBy,
     json: values.json ?? false,
     limit,
+    allowEmpty: values["allow-empty"] ?? false,
   };
 }
 
@@ -207,11 +217,59 @@ async function readInput(path: string): Promise<Input> {
   }
 }
 
-async function filesOf(folder: string): Promise<string[]> {
-  const names = (await readdir(folder, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
-    .map((entry) => entry.name);
-  return names.sort();
+/** An entry of a folder that is not compared, and why. */
+interface Skipped {
+  readonly side: "ours" | "theirs";
+  readonly path: string;
+  readonly reason: string;
+}
+
+/**
+ * The files of a folder to compare, a link to a file counting as the file, and the other entries
+ * with the reason each is not compared: nothing is left out without a word (#535).
+ */
+async function filesOf(
+  folder: string,
+): Promise<{ files: string[]; skipped: { name: string; reason: string }[] }> {
+  const files: string[] = [];
+  const skipped: { name: string; reason: string }[] = [];
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    const name = entry.name;
+    if (name.startsWith(".")) {
+      skipped.push({ name, reason: "hidden" });
+    } else if (entry.isFile()) {
+      files.push(name);
+    } else if (entry.isSymbolicLink()) {
+      let target: Awaited<ReturnType<typeof stat>> | undefined;
+      try {
+        target = await stat(join(folder, name));
+      } catch {
+        target = undefined;
+      }
+      if (target?.isFile()) files.push(name);
+      else {
+        skipped.push({
+          name,
+          reason:
+            target === undefined
+              ? "a link to nothing"
+              : target.isDirectory()
+                ? "a link to a folder"
+                : "a link to what is not a file",
+        });
+      }
+    } else {
+      skipped.push({
+        name,
+        reason: entry.isDirectory() ? "a subfolder, whose files are not compared" : "not a file",
+      });
+    }
+  }
+  const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return {
+    files: files.sort(byName),
+    skipped: skipped.sort((a, b) => byName(a.name, b.name)),
+  };
 }
 
 function checkPairBy(format: RecordFormat, pairBy: { record: string; column: string }): void {
@@ -299,6 +357,7 @@ export async function compare(argv: readonly string[], context: CliContext): Pro
   const folders = ourInput === "folder";
 
   const entries: Entry[] = [];
+  const skipped: Skipped[] = [];
   try {
     if (args.pairBy) checkPairBy(recordFormat, args.pairBy);
     const compareOne = (file: string, a: Uint8Array, b: Uint8Array) =>
@@ -317,7 +376,9 @@ export async function compare(argv: readonly string[], context: CliContext): Pro
         comparison: compareOne(file, ourInput as Uint8Array, theirInput as Uint8Array),
       });
     } else {
-      entries.push(...(await compareFolders(recordFormat, args, ours, theirs, compareOne)));
+      entries.push(
+        ...(await compareFolders(recordFormat, args, ours, theirs, compareOne, skipped)),
+      );
     }
   } catch (error) {
     if (error instanceof CompareOptionError) return usage(error.message);
@@ -327,12 +388,23 @@ export async function compare(argv: readonly string[], context: CliContext): Pro
     throw error;
   }
 
+  // Two folders without a file are not two identical folders: a day when nothing was gathered
+  // would otherwise count as a clean day (#535).
+  const empty = folders && entries.length === 0;
   const different = entries.some((entry) => resultOf(entry) !== "identical");
   if (args.json) {
-    await stdout(`${JSON.stringify(jsonReport(entries), null, 2)}\n`);
+    await stdout(`${JSON.stringify(jsonReport(entries, skipped, empty), null, 2)}\n`);
   } else {
-    for (const line of textReport(entries, args.limit, folders)) await stdout(line);
+    for (const line of textReport(entries, skipped, args.limit, folders)) await stdout(line);
+    if (empty) {
+      await stdout(
+        args.allowEmpty
+          ? "Nothing was compared: neither folder holds a file (--allow-empty).\n"
+          : "Nothing was compared: neither folder holds a file. For a day without files, --allow-empty.\n",
+      );
+    }
   }
+  if (empty) return args.allowEmpty ? EXIT.ok : EXIT.invalid;
   return different ? EXIT.invalid : EXIT.ok;
 }
 
@@ -342,6 +414,7 @@ async function compareFolders(
   ours: string,
   theirs: string,
   compareOne: (file: string, a: Uint8Array, b: Uint8Array) => FileComparison,
+  skipped: Skipped[],
 ): Promise<Entry[]> {
   const entries: Entry[] = [];
   /** By pairing key, the file of each side; and the files that cannot be paired. */
@@ -352,7 +425,11 @@ async function compareFolders(
     ["ours", ours, args.ours],
     ["theirs", theirs, args.theirs],
   ] as const) {
-    for (const name of await filesOf(folder)) {
+    const listed = await filesOf(folder);
+    for (const entry of listed.skipped) {
+      skipped.push({ side, path: join(shown, entry.name), reason: entry.reason });
+    }
+    for (const name of listed.files) {
       const path = join(folder, name);
       const display = join(shown, name);
       const file = formatFileFor(format, name, args.file);
@@ -431,7 +508,11 @@ async function compareFolders(
   return entries;
 }
 
-function jsonReport(entries: readonly Entry[]): object {
+function jsonReport(
+  entries: readonly Entry[],
+  skipped: readonly Skipped[],
+  empty: boolean,
+): object {
   const summary = { identical: 0, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 };
   const files = entries.map((entry) => {
     const result = resultOf(entry);
@@ -461,8 +542,12 @@ function jsonReport(entries: readonly Entry[]): object {
             }),
     };
   });
-  const result = files.every((file) => file.result === "identical") ? "identical" : "different";
-  return { result, summary, files };
+  const result = empty
+    ? "empty"
+    : files.every((file) => file.result === "identical")
+      ? "identical"
+      : "different";
+  return { result, summary: { ...summary, skipped: skipped.length }, files, skipped };
 }
 
 const quote = (value: string) => JSON.stringify(plain(value));
@@ -473,7 +558,8 @@ function differenceLine(difference: Difference): string {
       difference.ours.line === difference.theirs.line
         ? `line ${difference.ours.line}`
         : `line ${difference.ours.line} of ours, ${difference.theirs.line} of theirs`;
-    return `  ${lines}, ${difference.record}, column ${difference.columnNumber} ${plain(difference.column)}: ours ${quote(difference.ours.value)}, theirs ${quote(difference.theirs.value)}\n`;
+    const why = difference.reason === undefined ? "" : ` (${plain(difference.reason)})`;
+    return `  ${lines}, ${difference.record}, column ${difference.columnNumber} ${plain(difference.column)}: ours ${quote(difference.ours.value)}, theirs ${quote(difference.theirs.value)}${why}\n`;
   }
   const side = difference.kind === "onlyOurs" ? "ours" : "theirs";
   return `  line ${difference.line} of ${side}, ${difference.record}: only in ${side}: ${difference.values.map(plain).join(" | ")}\n`;
@@ -481,6 +567,7 @@ function differenceLine(difference: Difference): string {
 
 function* textReport(
   entries: readonly Entry[],
+  skipped: readonly Skipped[],
   limit: number,
   folders: boolean,
 ): Generator<string> {
@@ -523,7 +610,11 @@ function* textReport(
       }
     }
   }
+  for (const entry of skipped) {
+    yield `${plain(entry.path)}: not compared: ${entry.reason}\n`;
+  }
   if (folders) {
-    yield `Identical: ${counts.identical}, different: ${counts.different}, only in ours: ${counts.onlyOurs}, only in theirs: ${counts.onlyTheirs}, not readable: ${counts.unreadable}.\n`;
+    const notCompared = skipped.length === 0 ? "" : `, not compared: ${skipped.length}`;
+    yield `Identical: ${counts.identical}, different: ${counts.different}, only in ours: ${counts.onlyOurs}, only in theirs: ${counts.onlyTheirs}, not readable: ${counts.unreadable}${notCompared}.\n`;
   }
 }

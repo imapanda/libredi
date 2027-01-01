@@ -256,15 +256,18 @@ The intake token expires in a year: note the date, and rotate it before
   "sftpGateway": {
     "username": "sftpgo",
     "password": { "file": "/etc/libredi/secrets/sftpgo-hook-password" },
+    "endpoints": { "retail": "sftp-gateway" },
     "partners": { "retail": "1" }
   },
   "endpoints": [{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }]
 }
 ```
 
-`partners` maps the SFTPGo user (`retail`) to the id of the partner: replace `1` with the id that
-step 3 printed (`echo $partner`). `erp-orders` is the ERP's folder: mount it for the connectors, so
-that `compose.override.yaml` reads, whole:
+`endpoints` maps the SFTPGo user (`retail`) to the api endpoint its uploads are recorded through,
+the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
+printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of
+its own (*Another partner, or the ERP*, below). `erp-orders` is the ERP's folder: mount it for the
+connectors, so that `compose.override.yaml` reads, whole:
 
 ```yaml
 services:
@@ -316,6 +319,44 @@ the password in your password manager), both together, and
 `docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
 partner, put both back.
 
+**Another partner, or the ERP, over SFTP.** Each has an SFTPGo user, and an endpoint in the api
+that its uploads are recorded through: the api takes the direction and the partner of a file from
+its endpoint, so two partners cannot share one, and the ERP's must have no partner (#546).
+
+1. In the api, with `post` of step 3: the partner, and an endpoint of its own with its
+   `partnerId`; for the ERP, an endpoint without one:
+
+   ```bash
+   second_partner=$(post environments/test/partners \
+     '{"name":"Globex","identifiers":[{"scheme":"gln","qualifier":"14","value":"5412345000020"}]}' | jq -r .id)
+   post environments/test/endpoints \
+     "{\"name\":\"globex-sftp\",\"kind\":\"sftp-folder\",\"partnerId\":\"$second_partner\"}" | jq -r .id
+   post environments/test/endpoints '{"name":"erp-sftp","kind":"sftp-folder"}' | jq -r .id
+   ```
+
+2. In SFTPGo: a user for each, as `retail` above (`globex`, `erp`), with the admin back.
+3. In `config/connectors/connectors.json`, the user's endpoint, and a partner's id:
+
+   ```json
+   "endpoints": {
+     "retail": "sftp-gateway", "globex": "globex-sftp", "erp": "erp-sftp"
+   },
+   "partners": { "retail": "1", "globex": "2" }
+   ```
+
+   Replace `2` with `echo $second_partner`, then `docker compose restart connectors`. For a user
+   in production, create the same partner and endpoints in the production environment, and add
+   `"environments": { "globex": "production" }`. Every user of the gateway must then be in
+   `endpoints`: a user it does not name is refused, its files left in its `in/` with an error
+   line naming it, until it is named. An endpoint name the api does not know, a
+   partner other than its endpoint's, or a partner on the ERP's endpoint (a partner's user mapped
+   to `erp-sftp` by mistake) is a refusal for good too: the file goes to the user's
+   `in/.rejected/`, logged at the `error` level.
+
+   The ERP's user can make Libredi send EDI to partners: give it a key and no password, and
+   SFTPGo's `filters.allowed_ip` with the ERP's addresses, or keep the ERP on a folder endpoint
+   of the connectors (`erp-orders` above), off the gateway partners reach.
+
 **6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
 endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here
 `erp-orders`:
@@ -339,11 +380,14 @@ LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libr
 
 `~/libredi-admin-token` is a copy of `first-admin-token`, readable by you only. A flow changed
 later is imported again: a new version of each changed mapping, which the worker runs from the
-next message, without a restart. Last, put the [registries](#the-edifact-registry) of your
-EDIFACT directories in `config/registries/`, and restart the worker, which reads them when it
-starts. The registries are built with the command line too (`libredi registry build --out
-<folder>`): copy the `.json` files it writes into `config/registries/`, then
-`docker compose restart worker`.
+next message, without a restart. A mapping alone can also be sent from the machine itself, with
+`curl` and no Node.js: its YAML file as a new version (`content-type: application/yaml`,
+[partner onboarding](partner-onboarding.md), step 7).
+
+Last, put the [registries](#the-edifact-registry) of your EDIFACT directories in
+`config/registries/`, and restart the worker, which reads them when it starts. The registries are
+built with the command line too (`libredi registry build --out <folder>`): copy the `.json` files
+it writes into `config/registries/`, then `docker compose restart worker`.
 
 **7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
 uploads a file into it; the first connection asks to accept the host key, to compare with the
@@ -368,8 +412,9 @@ start), then `docker compose logs --tail 20 connectors`: they refuse to start wi
 wrong.
 
 - **A partner's own SFTP or FTP server**, polled for its files and pushed the results:
-  `"kind": "sftp"` with the fingerprint of its host key (`hostKeyFingerprint`), which is required,
-  or `"kind": "ftp"` with `"tls": "explicit"`.
+  `"kind": "sftp"` with the fingerprint of its host key and the key's type (`hostKeyFingerprint`,
+  `"SHA256:... (ED25519)"`, as `ssh-keygen -l` prints it), which is required, or `"kind": "ftp"`
+  with `"tls": "explicit"`.
 - **Email**: `"kind": "imap"` polls a mailbox for attachments from `allowedSenders`; set
   `requireAuthentication` to `dkim` or `dmarc`, with the `authServId` of your mail server, so that
   only mail the server authenticated is taken. `"kind": "smtp"` sends files as attachments.
@@ -411,8 +456,8 @@ password again from `.env`. It is the only container with the database owner's p
 services start once it has succeeded (`docker compose logs migrate` says why when it fails).
 
 `.env` holds every password of the installation: keep a copy of it apart from the backups, as
-safely; the master keys of the secrets of the endpoints will be there too
-([operations](operations.md#the-master-key-of-the-secrets)).
+safely; the private sealing keys of the secrets of the endpoints are there too
+([operations](operations.md#the-sealing-keys-of-the-secrets)).
 Change the services through `compose.override.yaml`, not `compose.yaml`: an upgrade replaces the
 files of the release, and keeps `.env`, `config/`, `data/` and `compose.override.yaml`.
 
@@ -438,10 +483,34 @@ sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt
 ```
 
-It backs up first (with `scripts/backup.sh`; add `--backup-sign-key`, or `--backup-plaintext` for a
-test machine), then gets the files of the new release, adds the settings it needs to `.env`, pulls
-its images and starts it: the migrations run before the services take work. If something fails,
-restore the backup with the earlier version ([upgrades](upgrades.md)).
+It follows the order of [upgrades](upgrades.md), and the flows stop only from the backup to the
+start:
+
+1. **The new release**: it downloads and checks its files, puts them in place (your `.env`,
+   `config/`, `data/` and `compose.override.yaml` stay), and adds to `.env` the settings the new
+   version needs. The old version keeps running.
+2. **Its images**: pulled while the old version runs.
+3. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
+   gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
+   encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`
+   for a test machine), into `backups/before-<version>-<time>/`: the last state of the old version.
+4. **The check of the backup**: restored into a throw-away database when it can be read on the
+   machine (`--backup-plaintext`, or `--backup-identity` with the age private key, brought for the
+   occasion: it does not live on the machine), else its checksums only, and it says so. Only then
+   does `.env` name the new version: until there, a `docker compose up` or a restart of the
+   machine runs the old images, which cannot migrate the database forward.
+5. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
+   the jobs that waited in the queues go on.
+
+An older release than the one installed is refused: its images would run on a database that the
+newer one migrated forward. Going back is a restore of the backup of the older version
+([upgrades](upgrades.md)), then `--allow-downgrade`.
+
+If the backup fails, the services that were stopped start again and nothing is migrated: fix the
+cause and run the same command again. A run stopped after the backup takes up where it was, without
+backing up twice. To go back to the earlier version, restore that backup into a fresh database of
+the earlier version ([upgrades](upgrades.md)): migrations never run backwards. Keep the backup until
+the new version has run for a while.
 
 ## Everyday commands
 
@@ -489,7 +558,7 @@ To run it from a clone instead, for development: `scripts/init-env.sh`, then
 
 ## Command line
 
-Requirements: Git, [Node.js 26.13.1](https://nodejs.org/) and pnpm 12.15.0
+Requirements: Git, [Node.js 26.14.0](https://nodejs.org/) and pnpm 12.15.0
 (`npm install --global pnpm@12.15.0`), on Linux, macOS or Windows. The versions are pinned:
 pnpm refuses another major version of Node.js.
 

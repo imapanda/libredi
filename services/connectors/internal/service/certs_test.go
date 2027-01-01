@@ -10,8 +10,8 @@ import (
 )
 
 func TestCertificateTargetsFollowEachEndpoint(t *testing.T) {
-	targets, err := certTargets([]Endpoint{
-		{Name: "sftp", SFTP: &remote.SFTPConfig{Host: "sftp.example", HostKeyFingerprint: "SHA256:x"}},
+	targets, err := certTargets(&Config{Intake: &IntakeConfig{Environment: "test"}, Endpoints: []Endpoint{
+		{Name: "sftp", Environment: "production", SFTP: &remote.SFTPConfig{Host: "sftp.example", HostKeyFingerprint: "SHA256:x"}},
 		{Name: "ftps", FTP: &remote.FTPConfig{Host: "ftp.example"}},
 		{Name: "ftps-implicit", FTP: &remote.FTPConfig{Host: "ftp.example", TLS: remote.FTPImplicitTLS}},
 		{Name: "ftp-plain", FTP: &remote.FTPConfig{Host: "ftp.example", TLS: remote.FTPPlaintext}},
@@ -20,7 +20,7 @@ func TestCertificateTargetsFollowEachEndpoint(t *testing.T) {
 		{Name: "smtp", SMTP: &SMTPEndpoint{SMTPConfig: email.SMTPConfig{Server: email.Server{Host: "smtp.example"}}}},
 		{Name: "imap", IMAP: &email.IMAPConfig{Server: email.Server{Host: "imap.example", TLS: email.TLSStartTLS}}},
 		{Name: "folder"},
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +38,10 @@ func TestCertificateTargetsFollowEachEndpoint(t *testing.T) {
 	for _, tg := range targets {
 		if w := want[tg.Endpoint]; w[0] != tg.Protocol || w[1] != tg.Addr {
 			t.Errorf("%s: %s %s, want %v", tg.Endpoint, tg.Protocol, tg.Addr, w)
+		}
+		// Each alert names its endpoint's environment (#437): its own, or the intake's.
+		if want := map[bool]string{true: "production", false: "test"}[tg.Endpoint == "sftp"]; tg.Environment != want {
+			t.Errorf("%s: environment %q, want %q", tg.Endpoint, tg.Environment, want)
 		}
 	}
 }

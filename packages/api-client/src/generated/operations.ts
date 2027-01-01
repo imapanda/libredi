@@ -24,6 +24,10 @@ export interface LibrediApi {
   saveAlertSettings(input: { params: { environment: "test" | "production" }; body: Schemas["AlertSettingsUpdate"] }, options?: CallOptions): Promise<Schemas["AlertSettingsView"]>;
   /** Send a test alert. */
   sendTestAlert(input: { params: { environment: "test" | "production" } }, options?: CallOptions): Promise<Schemas["AlertTestResult"]>;
+  /** List what waits for a person. */
+  listAlertIncidents(input: { params: { environment: "test" | "production" }; query?: { limit?: string } }, options?: CallOptions): Promise<Schemas["AlertIncidentList"]>;
+  /** Say "I am on it" for an incident. */
+  acknowledgeAlertIncident(input: { params: { environment: "test" | "production"; incident: string }; body: Schemas["AlertAcknowledge"] }, options?: CallOptions): Promise<Schemas["AlertIncident"]>;
   /** List the endpoints of an environment. */
   listEndpoints(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["EndpointList"]>;
   /** Create an endpoint. */
@@ -50,8 +54,10 @@ export interface LibrediApi {
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */
   runMappingVersion(input: { params: { environment: string; id: string; version: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
+  /** Replay several messages, each as a new message. */
+  replayMessages(input: { params: { environment: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageBulkReplay"] }, options?: CallOptions): Promise<Schemas["MessageBulkReplayResult"]>;
   /** Replay a message, as a new message. */
-  replayMessage(input: { params: { environment: string; id: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
+  replayMessage(input: { params: { environment: string; id: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** List the partners of an environment. */
   listPartners(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["PartnerList"]>;
   /** Create a partner in an environment. */
@@ -88,6 +94,8 @@ export interface LibrediApi {
   receiveMessage(input: { query: { environment: string; partnerId?: string; fileName?: string }; headers?: { "Idempotency-Key"?: string }; body: Blob | Uint8Array<ArrayBuffer> | string }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** Record a file already in the archive. */
   receiveArchivedMessage(input: { body: Schemas["ArchivedFile"] }, options?: CallOptions): Promise<Schemas["Message"]>;
+  /** Count the messages per partner and state. */
+  getMessageCounts(input: { query: { environment: string; days?: string } }, options?: CallOptions): Promise<Schemas["MessageCounts"]>;
   /** Read a message. */
   getMessage(input: { params: { id: string } }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** Read the file of a message. */
@@ -120,6 +128,8 @@ export function bindOperations(transport: Transport): LibrediApi {
     getAlertSettings: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alert-settings", statuses: [200] }, input, options),
     saveAlertSettings: (input, options) => transport.call({ method: "PUT", path: "/environments/{environment}/alert-settings", statuses: [200] }, input, options),
     sendTestAlert: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alert-settings/test", statuses: [202] }, input, options),
+    listAlertIncidents: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alerts", statuses: [200] }, input, options),
+    acknowledgeAlertIncident: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alerts/{incident}/acknowledge", statuses: [200, 201] }, input, options),
     listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
     createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
     updateEndpoint: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
@@ -133,6 +143,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
     checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
     runMappingVersion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/mappings/{id}/versions/{version}/run", statuses: [200] }, input, options),
+    replayMessages: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/replays", statuses: [200] }, input, options),
     replayMessage: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/{id}/replay", statuses: [200, 201] }, input, options),
     listPartners: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners", statuses: [200] }, input, options),
     createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),
@@ -152,6 +163,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     listMessages: (input, options) => transport.call({ method: "GET", path: "/messages", statuses: [200] }, input, options),
     receiveMessage: (input, options) => transport.call({ method: "POST", path: "/messages", statuses: [200, 201], body: "binary" }, input, options),
     receiveArchivedMessage: (input, options) => transport.call({ method: "POST", path: "/messages/archived", statuses: [200, 201] }, input, options),
+    getMessageCounts: (input, options) => transport.call({ method: "GET", path: "/messages/counts", statuses: [200] }, input, options),
     getMessage: (input, options) => transport.call({ method: "GET", path: "/messages/{id}", statuses: [200] }, input, options),
     getMessageContent: (input, options) => transport.call({ method: "GET", path: "/messages/{id}/content", statuses: [200], result: "binary" }, input, options),
     getMessageFile: (input, options) => transport.call({ method: "GET", path: "/messages/{id}/files/{sha256}", statuses: [200], result: "binary" }, input, options),

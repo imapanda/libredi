@@ -18,6 +18,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -32,7 +34,7 @@ const maxAnswer = 1 << 20
 type Options struct {
 	URL         string           // the api, for example "http://api:8080"
 	Token       string           // API token of an operator, sent as a bearer token
-	Environment string           // environment key the messages belong to
+	Environment string           // environment of the messages, unless a File names its own
 	HTTPClient  *http.Client     // nil means a client with a 60 s timeout
 	Now         func() time.Time // nil means time.Now
 }
@@ -45,14 +47,20 @@ type File struct {
 	EndpointID     string // the endpoint it came through
 	RemoteName     string // its name where the connector found it
 	PartnerID      string // when the connector knows it; empty means not sent
+	// Environment is the environment of the endpoint (#437); the client's when empty.
+	Environment string
 }
 
 // ErrNoMessageID means the api answered 200 or 201 without a message in its body. Recording
 // again is safe (the idempotency key), so it is not permanent.
 var ErrNoMessageID = errors.New("intake: answer without a message id")
 
-// StatusError is an answer of the api that is not a recorded message.
-type StatusError struct{ StatusCode int }
+// StatusError is an answer of the api that is not a recorded message. RetryAfter is the wait
+// its Retry-After header asked for (429: a partner's quota, #480), zero when it gave none.
+type StatusError struct {
+	StatusCode int
+	RetryAfter time.Duration
+}
 
 func (e *StatusError) Error() string { return fmt.Sprintf("intake answered %d", e.StatusCode) }
 
@@ -104,8 +112,12 @@ func New(o Options) (*Client, error) {
 // *StatusError (the api refused: see Permanent), ErrNoMessageID, or a transport error, which
 // is worth retrying.
 func (c *Client) Record(ctx context.Context, f File) (string, error) {
+	environment := f.Environment
+	if environment == "" {
+		environment = c.environment
+	}
 	file := api.ArchivedFile{
-		Environment: c.environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
+		Environment: environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
 		ReceivedAt: c.now().UTC(), IdempotencyKey: f.IdempotencyKey,
 		EndpointId: &f.EndpointID, RemoteName: &f.RemoteName,
 	}
@@ -119,7 +131,7 @@ func (c *Client) Record(ctx context.Context, f File) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 	answer, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", &StatusError{StatusCode: resp.StatusCode}
+		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
 	}
 	var m api.Message
 	if json.Unmarshal(answer, &m) != nil || m.Id == "" {
@@ -142,4 +154,30 @@ func (b boundedAnswers) Do(req *http.Request) (*http.Response, error) {
 		io.Closer
 	}{io.LimitReader(resp.Body, maxAnswer), resp.Body}
 	return resp, nil
+}
+
+// maxRetryAfter bounds a wait the api asks for: a day, as its daily quotas end at midnight.
+const maxRetryAfter = 24 * time.Hour
+
+// retryAfter reads a Retry-After header: seconds, or an HTTP date. Zero when absent or not one.
+func retryAfter(v string, now time.Time) time.Duration {
+	if v == "" {
+		return 0
+	}
+	s, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case err == nil && s <= 0:
+		return 0
+	case err == nil:
+		return min(time.Duration(min(s, int64(maxRetryAfter/time.Second)))*time.Second, maxRetryAfter)
+	case errors.Is(err, strconv.ErrRange):
+		if strings.HasPrefix(v, "-") {
+			return 0
+		}
+		return maxRetryAfter // more seconds than an int64 holds: the longest wait
+	}
+	if at, err := http.ParseTime(v); err == nil && at.After(now) {
+		return min(at.Sub(now), maxRetryAfter)
+	}
+	return 0
 }

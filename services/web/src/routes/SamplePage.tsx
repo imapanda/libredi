@@ -9,6 +9,7 @@ import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
+import { SAMPLE_CALL } from "../slow-calls.ts";
 
 type Validation = Components["schemas"]["SampleValidationResult"];
 
@@ -68,13 +69,16 @@ export function SamplePage() {
   const validate = useMutation({
     mutationFn: async (chosen: File) => {
       const bytes = new Uint8Array(await chosen.arrayBuffer());
-      return api.validateSample({
-        params: { environment: "test" },
-        body: {
-          content: toBase64(bytes),
-          ...(overrides === "" ? {} : { overrides: [overrides] }),
+      return api.validateSample(
+        {
+          params: { environment: "test" },
+          body: {
+            content: toBase64(bytes),
+            ...(overrides === "" ? {} : { overrides: [overrides] }),
+          },
         },
-      });
+        SAMPLE_CALL,
+      );
     },
   });
 

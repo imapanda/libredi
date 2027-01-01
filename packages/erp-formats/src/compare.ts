@@ -10,7 +10,8 @@ import type { ReadRecord } from "./records.ts";
  * not change a value is normalized first, so that only real differences are left: the byte order
  * mark and the line endings (by reading), the padding of fixed-width columns, the decimal mark and
  * the zeros that do not count in numbers, and, when asked, the order of the records whose order
- * does not matter.
+ * does not matter. Only what cannot change the number is normalized: the other decimal mark than
+ * the column's is read as one only where it cannot be a thousands separator (#536).
  */
 
 /** The two sides of a comparison. */
@@ -39,6 +40,8 @@ export interface FieldDifference {
   readonly columnNumber: number;
   readonly ours: { readonly line: number; readonly value: string };
   readonly theirs: { readonly line: number; readonly value: string };
+  /** Why the values were not read as numbers, when that is why they differ. */
+  readonly reason?: string;
 }
 
 /** A record that only one of the two files has. */
@@ -150,21 +153,55 @@ export function compareFiles(
   };
 }
 
+/** Before a value kept as written because its mark may group thousands: no number starts so. */
+const KEPT = "\u0000";
+
+/** A number as written: sign, digits before the mark, the mark, digits after. */
+const NUMBER = /^([+-]?)([0-9]*)(?:([.,])([0-9]*))?$/;
+
+/**
+ * Whether `whole`, a mark, then `after` may be a number with a thousands separator: one to three
+ * digits that do not start with 0, then exactly three digits, as in 1.500 or 12,000.
+ */
+const mayBeGrouped = (whole: string, after: string) =>
+  after.length === 3 && whole.length >= 1 && whole.length <= 3 && whole[0] !== "0";
+
+/**
+ * Whether a value of a number column is written with the other decimal mark than the column's
+ * where that mark may also be a thousands separator: 1.500 in a column with a decimal comma is one
+ * and a half to some tools and fifteen hundred to others. Such a value is not read as a number.
+ */
+export function otherMarkMayBeGrouping(column: Column, text: string): boolean {
+  if (column.value !== undefined || column.type === "string") return false;
+  const match = NUMBER.exec(text.trim());
+  return (
+    match !== null &&
+    match[3] !== undefined &&
+    match[3] !== column.decimalMark &&
+    mayBeGrouped(match[2] ?? "", match[4] ?? "")
+  );
+}
+
 /**
  * The value of a column, normalized as the format allows: a number without the zeros that do not
- * count, with a point as decimal mark whichever mark it was written with. A value that is not a
- * number stays as written, so that it shows as different from a number.
+ * count, with a point as decimal mark. The column's own decimal mark is read as one; the other
+ * mark too, except where it may be a thousands separator (otherMarkMayBeGrouping), since reading
+ * it there could make two different numbers equal: such a value is kept as written, behind a NUL,
+ * so that it never equals a number read (1.123 kept must not equal 1,123 read as 1.123). Any other
+ * value that is not read as a number stays as written, so that it shows as different from a number.
  */
 export function normalizeValue(column: Column, text: string): string {
   if (column.value !== undefined || column.type === "string") return text;
   // Trimmed first, and zeros stripped by hand: no pattern here can backtrack on a long value.
-  const match = /^([+-]?)([0-9]*)(?:[.,]([0-9]*))?$/.exec(text.trim());
-  if (!match || ((match[2] ?? "") === "" && (match[3] ?? "") === "")) return text;
+  const trimmed = text.trim();
+  const match = NUMBER.exec(trimmed);
+  if (!match || ((match[2] ?? "") === "" && (match[4] ?? "") === "")) return text;
+  if (otherMarkMayBeGrouping(column, trimmed)) return `${KEPT}${trimmed}`;
   const digits = match[2] ?? "";
   let first = 0;
   while (first < digits.length && digits[first] === "0") first++;
   const whole = digits.slice(first) || "0";
-  const decimals = match[3] ?? "";
+  const decimals = match[4] ?? "";
   let last = decimals.length;
   while (last > 0 && decimals[last - 1] === "0") last--;
   const fraction = decimals.slice(0, last);
@@ -410,19 +447,25 @@ function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>): Difference[
   return differences;
 }
 
+const OTHER_MARK = `written with the other decimal mark than the column's, which may also be a thousands separator: not read as a number`;
+
 function fields(a: Line, b: Line, ignored: Set<string>): FieldDifference[] {
   const record: RecordType = a.read.record;
   const differences: FieldDifference[] = [];
   record.columns.forEach((column, index) => {
     if (ignored.has(`${record.name}.${column.name}`)) return;
     if (a.values[index] === b.values[index]) return;
+    const ours = a.read.cells[index] ?? "";
+    const theirs = b.read.cells[index] ?? "";
+    const grouping = [ours, theirs].some((value) => otherMarkMayBeGrouping(column, value));
     differences.push({
       kind: "field",
       record: record.name,
       column: column.name,
       columnNumber: index + 1,
-      ours: { line: a.read.where.line ?? 0, value: a.read.cells[index] ?? "" },
-      theirs: { line: b.read.where.line ?? 0, value: b.read.cells[index] ?? "" },
+      ours: { line: a.read.where.line ?? 0, value: ours },
+      theirs: { line: b.read.where.line ?? 0, value: theirs },
+      ...(grouping ? { reason: OTHER_MARK } : {}),
     });
   });
   return differences;

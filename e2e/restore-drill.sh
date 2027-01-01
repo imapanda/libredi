@@ -11,12 +11,15 @@
 # scripts/restore.sh brings everything back. Then it checks that:
 #   - the messages, their transitions, the audit log, the archive objects of the database, the
 #     numbering, the queues and the migrations are the same, row for row (counts and checksums);
-#   - the files of the archive are the same, byte for byte;
+#   - the files of the archive are the same, byte for byte, and so are those of the configuration
+#     folder (#455), which the loss empties but for its secrets/, kept apart with .env;
+#   - the worker loads the registries of the restored folder, and the connectors their endpoints;
 #   - the SFTP gateway kept its host key and its partner: the partner uploads a new order with a
 #     client that refuses any other host key than the one it saw before, and the order reaches the
 #     ERP;
 #   - the numbering goes on: a despatch from the ERP gets the next interchange number (IC000902
-#     after the end-to-end test), not one already sent.
+#     after the end-to-end test), not one already sent;
+#   - scripts/check-stack.sh finds every service healthy, the queues drained and the backup.
 # The backup reads the archive as the caller, which the services run as (LIBREDI_UID).
 
 echo
@@ -36,6 +39,10 @@ fingerprint() {
   as_root sh -c 'cd /w/archive && find objects -type f | sort | xargs sha256sum' >"$drill/files"
   [ -s "$drill/files" ] || { echo "Cannot read the archive files" >&2; exit 1; }
   echo "archive files $(wc -l <"$drill/files" | tr -d ' ') $(sha256sum <"$drill/files" | cut -c1-64)"
+  (cd "$config" && find . -path ./secrets -prune -o -type f -print | sort | xargs sha256sum) \
+    >"$drill/config-files"
+  [ -s "$drill/config-files" ] || { echo "Cannot read the configuration folder" >&2; exit 1; }
+  echo "configuration files $(wc -l <"$drill/config-files" | tr -d ' ') $(sha256sum <"$drill/config-files" | cut -c1-64)"
 }
 # Starts or stops services, and shows why when it fails.
 services() {
@@ -60,15 +67,21 @@ COMPOSE_PROJECT_NAME="$project" scripts/backup.sh --recipients "$drill/keys/reci
 COMPOSE_PROJECT_NAME="$project" scripts/verify-backup.sh "$drill/backup" \
   --signer "$drill/keys/sign.pub" --identity "$drill/keys/identity.txt"
 
-# 2. The loss: every volume (database, SFTP gateway's host keys and files) and the archive.
+# 2. The loss: every volume (database, SFTP gateway's host keys and files), the archive, and the
+# configuration but its secrets/, which are kept apart with .env and put back by hand. What remains
+# of the configuration is what scripts/init-env.sh makes on a new machine: its folders, and
+# connectors.json without endpoints.
 services down --volumes
 as_root rm -rf /w/archive/objects
-echo "Destroyed every volume of the stack and the archive."
+find "$config" -mindepth 1 -maxdepth 1 ! -name secrets -exec rm -rf {} +
+mkdir -p "$config/connectors" "$config/flows" "$config/registries" "$config/alerts"
+cp services/connectors/connectors.compose.json "$config/connectors/connectors.json"
+echo "Destroyed every volume of the stack, the archive and the configuration but its secrets."
 
-# 3. A new start, as on a new machine (docs/backup.md#restore): the stack starts once, the services
-# that write stop, and the backup is restored.
-services up --detach --wait api worker translator connectors sftp-gateway
-services stop api worker connectors sftp-gateway
+# 3. A new start, as on a new machine (docs/backup.md#restore): only the database, and the SFTP
+# gateway once for its volumes, since the worker cannot start without its flows; then the restore.
+services up --detach --wait postgres sftp-gateway
+services stop sftp-gateway
 COMPOSE_PROJECT_NAME="$project" scripts/restore.sh "$drill/backup" --signer "$drill/keys/sign.pub" \
   --identity "$drill/keys/identity.txt" --archive "$work/archive" --yes
 
@@ -84,6 +97,9 @@ sed 's/^/  /' "$drill/after"
 # 5. The stack works again, with the same host key and the numbering where it was. Counted from
 # where they are, so that the drill also follows E2E_MEASURE or E2E_CHAOS.
 services up --detach --wait api worker translator connectors sftp-gateway
+# The registries of the restored folder (the flows are in the database since #452).
+compose logs --no-log-prefix worker | grep '"registries loaded"' | grep -q '"registries":[1-9]' ||
+  { echo "The worker did not load the registries of the restored configuration" >&2; compose logs worker | tail -n 20 >&2; exit 1; }
 delivered=$(query "SELECT count(*) FROM api.messages WHERE direction = 'inbound' AND state = 'delivered'")
 next=$(query "SELECT prefix || lpad(next_value::text, width, '0') FROM api.reference_counters WHERE partner_id = 1 AND kind = 'interchange'")
 ssh-keyscan -T 5 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>/dev/null | sort | cmp -s - "$drill/known_hosts" ||
@@ -109,4 +125,16 @@ until [ -f "$work/partner/in/$next.edi" ]; do
   [ "$tries" -lt 90 ] || { echo "No $next in the partner's folder after the restore" >&2; ls "$work/partner/in" >&2; exit 1; }
   sleep 1
 done
+
+# 6. The restored stack as its operator sees it (scripts/check-stack.sh): every service healthy,
+# the migrations applied, the queues drained, and the backup of the drill known.
+COMPOSE_PROJECT_NAME="$project" COMPOSE_FILE="compose.yaml:e2e/compose.e2e.yaml" \
+  scripts/check-stack.sh --backups "$drill" \
+  --services "postgres migrate api worker translator connectors sftp-gateway" >"$drill/health" || true
+sed 's/^/  /' "$drill/health"
+if grep -E 'PROBLEM  ([a-z-]+: (not started|[0-9]+ of [0-9]+ replicas)|migrate|PostgreSQL|[a-z_]+: [0-9]+ jobs|no backup|the last backup|cannot read)' \
+  "$drill/health" >&2; then
+  echo "scripts/check-stack.sh sees a problem on the restored stack (above)" >&2
+  exit 1
+fi
 echo "OK: restore drill, everything came back, and the next despatch is $next."

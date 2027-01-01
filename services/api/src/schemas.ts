@@ -81,15 +81,46 @@ export const Message = z.strictObject({
   duplicateOf: z.string().nullable(),
   replayOf: z.string().nullable(),
   receivedAt: DateTime,
+  /** Why it failed, while it is failed: the code and the worker's sentence (#122's history has more). */
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
 });
 
 /** How a failed message is replayed: the mapping versions to run, and why. */
 export const MessageReplay = z.strictObject({
+  // Left out: the versions the message's flow runs now (#439).
   mappings: z
     .array(z.strictObject({ mappingId: z.string(), version: z.int().min(1) }))
     .min(1)
-    .max(10),
+    .max(10)
+    .optional(),
   reason: z.string().max(500).optional(),
+});
+
+/** Messages replayed at most by one bulk action: the confirmation names each of them. */
+export const BULK_REPLAY_LIMIT = 100;
+
+const MessageId = Message.shape.id;
+
+/** How several messages are replayed at once, each as a new message linked to it (#124). */
+export const MessageBulkReplay = z.strictObject({
+  messageIds: z.array(MessageId).min(1).max(BULK_REPLAY_LIMIT),
+  mappings: MessageReplay.shape.mappings,
+  reason: MessageReplay.shape.reason,
+});
+
+export const MessageBulkReplayItem = z.strictObject({
+  messageId: z.string(),
+  outcome: z.enum(["replayed", "already-replayed", "refused"]),
+  replayId: z.string().nullable(),
+  status: z.int().nullable(),
+  detail: z.string().nullable(),
+});
+
+export const MessageBulkReplayResult = z.strictObject({
+  replayed: z.int().min(0),
+  alreadyReplayed: z.int().min(0),
+  refused: z.int().min(0),
+  items: z.array(MessageBulkReplayItem),
 });
 
 export const ArchivedFile = z.strictObject({
@@ -106,6 +137,19 @@ export const ArchivedFile = z.strictObject({
 export const MessageList = z.strictObject({
   items: z.array(Message),
   nextCursor: z.string().nullable(),
+});
+
+/** How many messages of an environment, per partner and state, received since a moment. */
+export const MessageCounts = z.strictObject({
+  environment: z.string(),
+  since: DateTime,
+  rows: z.array(
+    z.strictObject({
+      partnerId: z.string().nullable(),
+      state: Message.shape.state,
+      count: z.int().min(1),
+    }),
+  ),
 });
 
 const MessageState = Message.shape.state;
@@ -413,6 +457,29 @@ export const AlertSettingsUpdate = z.strictObject({
   channels: z.array(AlertChannelInput).max(10),
 });
 export const AlertTestResult = z.strictObject({ id: z.string(), channels: z.int().min(1) });
+export const AlertIncidentKind = z.enum(["failed", "stuck", "missing-acknowledgement"]);
+export const AlertAcknowledgement = z.strictObject({
+  at: DateTime,
+  tokenId: z.string(),
+  note: z.string().nullable(),
+});
+export const AlertIncident = z.strictObject({
+  incident: z.string().regex(/^[0-9a-f]{64}$/),
+  kind: AlertIncidentKind,
+  messageId: z.string(),
+  fileName: z.string().nullable(),
+  partner: z.string().nullable(),
+  state: z.string(),
+  since: DateTime,
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+  acknowledged: AlertAcknowledgement.nullable(),
+});
+export const AlertIncidentList = z.strictObject({
+  items: z.array(AlertIncident),
+  /** More incidents than listed: past `limit`, or past the messages one listing reads. */
+  truncated: z.boolean(),
+});
+export const AlertAcknowledge = z.strictObject({ note: z.string().max(500).optional() });
 const UsageCounters = {
   received: z.int().min(0),
   duplicates: z.int().min(0),
@@ -557,6 +624,8 @@ export const AuditAction = z.enum([
   "mcp.call",
   "message.replay",
   "message.receive",
+  "message.bulk-replay",
+  "alert.acknowledge",
   "specification.ingest",
   "specification.read",
   "specification.delete",
@@ -615,6 +684,7 @@ export const COMPONENTS = {
   RotatedApiToken,
   Message,
   MessageList,
+  MessageCounts,
   MessageErrorIssue,
   MessageTransition,
   MessageDocument,
@@ -622,6 +692,9 @@ export const COMPONENTS = {
   MessageOutput,
   MessageReplayLink,
   MessageHistory,
+  MessageBulkReplay,
+  MessageBulkReplayItem,
+  MessageBulkReplayResult,
   ArchivedFile,
   Environment,
   EnvironmentList,
@@ -658,6 +731,11 @@ export const COMPONENTS = {
   AlertSettingsView,
   AlertSettingsUpdate,
   AlertTestResult,
+  AlertIncidentKind,
+  AlertAcknowledgement,
+  AlertIncident,
+  AlertIncidentList,
+  AlertAcknowledge,
   EndpointTestResult,
   EndpointTestStep,
   SampleToValidate,

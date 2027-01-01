@@ -1,22 +1,17 @@
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
-import { keyringFrom, open } from "@libredi/secrets";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConfigurationService } from "../configuration/service.ts";
-import { SpecificationService, specificationContext } from "../specifications/service.ts";
+import { SpecificationError, SpecificationService } from "../specifications/service.ts";
 import { PgConfigurationRepository } from "./configuration.ts";
 import { PgSpecificationRepository } from "./specifications.ts";
 
 /*
  * A partner's specifications and samples (#143) on PostgreSQL, as libredi_api: the content is
- * sealed in the row, by environment, gone with its partner and on request. Skipped without
- * LIBREDI_TEST_DATABASE_URL.
+ * kept as given, checked against its size and SHA-256, by environment, gone with its partner and
+ * on request. Skipped without LIBREDI_TEST_DATABASE_URL.
  */
-
-// A fictitious master key, for tests only.
-const KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => 255 - i)).toString("base64");
-const KEYRING = keyringFrom(`test-1:${KEY}`);
 
 describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => {
   let database: TestDatabase;
@@ -37,7 +32,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => 
     service = new SpecificationService({
       configuration,
       repository: new PgSpecificationRepository(api),
-      keyring: KEYRING,
     });
   });
   afterAll(async () => {
@@ -46,7 +40,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => 
     await database?.drop();
   });
 
-  it("keeps the content sealed, reads it back, and deletes it for good", async () => {
+  it("keeps the content as given, reads it back, and deletes it for good", async () => {
     const text = "Fictitious guide\fBGM 220";
     const { info, created } = await service.ingest("test", {
       name: "guide",
@@ -55,13 +49,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => 
     });
     expect(created).toBe(true);
     const row = (
-      await owner.query<{ sealed: string; sha256: Buffer; size: number }>(
-        "SELECT sealed, sha256, size FROM api.specifications WHERE id = $1",
+      await owner.query<{ content: Buffer; sha256: Buffer; size: number }>(
+        "SELECT content, sha256, size FROM api.specifications WHERE id = $1",
         [info.id],
       )
     ).rows[0];
-    expect(row?.sealed).not.toContain("BGM");
-    expect(open(KEYRING, specificationContext(info.id), row?.sealed ?? "").reveal()).toBe(text);
+    expect(row?.content.toString("utf8")).toBe(text);
+    expect(row?.size).toBe(Buffer.byteLength(text));
     expect(row?.sha256.toString("hex")).toBe(info.sha256);
 
     expect(await service.list("test")).toEqual([info]);
@@ -106,7 +100,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => 
     ).rejects.toMatchObject({ statusCode: 409 });
     const state = await api
       .query(
-        "INSERT INTO api.specifications (id, environment_id, kind, name, size, sha256, sealed) SELECT gen_random_uuid(), id, 'sample', 'p', 1, decode(repeat('00', 32), 'hex'), 'lsec1.k1.x' FROM api.environments WHERE key = 'production'",
+        "INSERT INTO api.specifications (id, environment_id, kind, name, size, sha256, content) SELECT gen_random_uuid(), id, 'sample', 'p', 1, sha256('x'::bytea), 'x'::bytea FROM api.environments WHERE key = 'production'",
       )
       .then(
         () => null,
@@ -124,12 +118,30 @@ describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => 
         return (error as { code?: string }).code ?? "no code";
       }
     };
-    expect(await state("SELECT id, sealed FROM api.specifications")).toBeNull();
+    expect(await state("SELECT id, content FROM api.specifications")).toBeNull();
     expect(await state("UPDATE api.specifications SET name = 'x'")).toBe("42501");
+    // A content that is not what its size and SHA-256 say.
     expect(
       await state(
-        "INSERT INTO api.specifications (id, environment_id, kind, name, size, sha256, sealed) VALUES (gen_random_uuid(), 1, 'sample', 'x', 1, decode(repeat('00', 32), 'hex'), 'not sealed')",
+        "INSERT INTO api.specifications (id, environment_id, kind, name, size, sha256, content) VALUES (gen_random_uuid(), 1, 'sample', 'x', 1, decode(repeat('00', 32), 'hex'), 'x'::bytea)",
       ),
     ).toBe("23514");
+  });
+
+  it("reports a content that is not what its info says as a fault, not as production refused", async () => {
+    const repository = new PgSpecificationRepository(api);
+    const info = {
+      id: "0190f0a0-0000-7000-8000-000000000001",
+      environment: "test",
+      name: "wrong",
+      kind: "sample" as const,
+      partnerId: null,
+      size: 2,
+      sha256: "00".repeat(32),
+      createdAt: new Date(),
+    };
+    const error = await repository.insert(info, Buffer.from("x")).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(SpecificationError);
+    expect((error as { code?: string }).code).toBe("23514");
   });
 });

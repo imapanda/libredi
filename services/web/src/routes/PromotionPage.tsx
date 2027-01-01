@@ -7,6 +7,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { compareFlows, compareMappingFields, type DiffField, sameMessage } from "../promotion.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
+import { SLOW_CALL } from "../slow-calls.ts";
 
 type Report = Components["schemas"]["PromotionReport"];
 
@@ -56,7 +57,7 @@ export function PromotionPage() {
   // The gate of the promotion, run by the api without promoting: admins see it at once.
   const check = useQuery({
     queryKey: ["promotion-check", id],
-    queryFn: () => api.checkFlowPromotion({ params: { environment: "test", id } }),
+    queryFn: () => api.checkFlowPromotion({ params: { environment: "test", id } }, SLOW_CALL),
     enabled: admin,
     retry: false,
   });
@@ -87,7 +88,7 @@ export function PromotionPage() {
       (result) => result.data?.mappingId === mappingId && result.data.version === version,
     )?.data?.document;
   const promote = useMutation({
-    mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }),
+    mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }, SLOW_CALL),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
   });
 
@@ -291,6 +292,7 @@ export function PromotionPage() {
         </button>
       )}
       <div aria-live="polite">
+        {promote.isPending && <p role="status">{t("promotion.promoting")}</p>}
         {promote.isSuccess && <p role="status">{t("flows.promoted")}</p>}
         {refused !== undefined && <PromotionRefusal report={refused} />}
         {promote.isError && refused === undefined && (
