@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import type { CANONICAL_INVALID } from "@libredi/contracts/canonical-check";
 import type { MappingErrorCode } from "@libredi/mapping";
 
 /** The problem types of the contract (contracts/openapi/translator.yaml). */
@@ -23,7 +24,7 @@ export interface Problem {
   readonly title: string;
   readonly status: number;
   readonly detail?: string;
-  readonly code?: MappingErrorCode;
+  readonly code?: MappingErrorCode | typeof CANONICAL_INVALID;
   readonly field?: string | null;
   readonly position?: number | null;
   readonly errors?: readonly { path: string; message: string }[];

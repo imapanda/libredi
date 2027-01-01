@@ -1,0 +1,264 @@
+import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
+import { canonicalSchemas } from "./generated/canonical-schemas.ts";
+
+/*
+ * The check of a canonical document against its schema (contracts/canonical, #638), where the
+ * document is produced: the output of a mapping that gives one (`flow.direction: inbound`), or
+ * what the reader of an ERP format gives to a mapping that reads one. The translator, the worker
+ * and the CLI run it on every document of every message, and the fixtures of a mapping go through
+ * the same one (`./fixtures.ts`), so that what promotion accepts is what production accepts.
+ *
+ * It runs for every message, so:
+ *
+ * - a schema is compiled once in a process, on the first document of its type: at most one
+ *   validator for each schema of the release, whatever the number of mappings;
+ * - the document is read where it is, never copied, and the check stops at its first problem: a
+ *   document of a million wrong lines makes one problem, not a million.
+ */
+
+/** The code of a canonical document that does not follow its schema, wherever it is shown. */
+export const CANONICAL_INVALID = "CANONICAL_INVALID";
+
+/** The first thing wrong in a canonical document. */
+export interface CanonicalProblem {
+  /** The schema, such as `contracts/canonical/v1/invoice.schema.json`. */
+  readonly schema: string;
+  /**
+   * Where in the document, written as mapping errors and fixture differences write it:
+   * `lines[2].unitPrice`, empty for the whole document. What is missing is named, not its parent.
+   */
+  readonly path: string;
+  /** The rule of the schema that is broken: its JSON Schema keyword, such as `required`. */
+  readonly rule: string;
+  /** What is wrong there, to read after the path: `it is missing, ...`. */
+  readonly message: string;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Characters of a value, a name and a path that a problem quotes (ADR 14 for the value). */
+const MOST_VALUE = 32;
+const MOST_NAME = 100;
+const MOST_PATH = 200;
+
+const cut = (text: string, most: number): string =>
+  text.length > most ? `${text.slice(0, most)}...` : text;
+
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/** A property added to a path, as `diffJson` of @libredi/mapping writes it. */
+function member(path: string, key: string): string {
+  const name = cut(key, MOST_NAME);
+  if (!IDENTIFIER.test(name)) return `${path}[${JSON.stringify(name)}]`;
+  return path === "" ? name : `${path}.${name}`;
+}
+
+/** A JSON pointer as a path of the document: `/lines/2/unitPrice` is `lines[2].unitPrice`. */
+function pathOf(pointer: string): string {
+  let path = "";
+  for (const part of pointer.split("/").slice(1)) {
+    if (/^[0-9]+$/.test(part)) path += `[${part}]`;
+    else path = member(path, part.replaceAll("~1", "/").replaceAll("~0", "~"));
+  }
+  return path;
+}
+
+/** A value of the document as a problem quotes it, cut. */
+function shown(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(cut(value, MOST_VALUE));
+  if (Array.isArray(value)) return "a list";
+  return isObject(value) ? "an object" : String(value);
+}
+
+const KINDS: Readonly<Record<string, string>> = {
+  string: 'text, in quotes ("2.50")',
+  integer: "a whole number, without quotes",
+  number: "a number, without quotes",
+  object: "an object",
+  array: "a list",
+  boolean: "true or false",
+};
+
+const FORMATS: Readonly<Record<string, string>> = {
+  date: "a date written YYYY-MM-DD",
+  "date-time": "a date and a time with its UTC offset (RFC 3339)",
+};
+
+/** The end of the sentence "it ...", for each keyword the canonical schemas use. */
+function messageOf(error: ErrorObject, documentType: string): string {
+  const { params, data } = error as ErrorObject & { params: Record<string, unknown> };
+  const title = (error.parentSchema as { title?: unknown } | undefined)?.title;
+  const kind = typeof title === "string" ? ` (${title})` : "";
+  switch (error.keyword) {
+    case "required":
+      return `it is missing, and a canonical ${documentType} needs it`;
+    case "additionalProperties":
+      return `it is not a property a canonical ${documentType} has there`;
+    case "type":
+      return `it is ${shown(data)}, and must be ${KINDS[String(params["type"])] ?? String(params["type"])}`;
+    case "const":
+      return `it is ${shown(data)}, and must be ${JSON.stringify(params["allowedValue"])}`;
+    case "enum":
+      return `it is ${shown(data)}, and must be one of ${(params["allowedValues"] as unknown[]).map((value) => JSON.stringify(value)).join(", ")}`;
+    case "format":
+      return `it is ${shown(data)}, and must be ${FORMATS[String(params["format"])] ?? `a ${String(params["format"])}`}`;
+    case "anyOf":
+      // The one choice of the schemas: a moment (common.schema.json).
+      return `it is ${shown(data)}, and must be ${FORMATS["date"]}, or ${FORMATS["date-time"]}`;
+    case "pattern":
+      return `it is ${shown(data)}, and must match ${String(params["pattern"])}${kind}`;
+    case "minLength":
+    case "minItems":
+    case "minProperties":
+      return Number(params["limit"]) === 1
+        ? "it is empty"
+        : `it must have at least ${String(params["limit"])} ${error.keyword === "minLength" ? "characters" : "items"}`;
+    case "maxLength":
+      return `it has ${(data as string).length} characters, and may have at most ${String(params["limit"])}`;
+    default:
+      return `it is ${shown(data)}, and ${error.message ?? "is not valid"}`;
+  }
+}
+
+/** The schemas of the canonical documents, compiled as documents of each type come. */
+export class CanonicalChecker {
+  readonly #validators = new Map<string, ValidateFunction>();
+  #ajv: Ajv2020 | undefined;
+  #compiled = 0;
+  #checked = 0;
+
+  /** What it did so far, for metrics and tests: both are counts, never of anything kept. */
+  get counts(): { readonly compiled: number; readonly checked: number } {
+    return { compiled: this.#compiled, checked: this.#checked };
+  }
+
+  #validator(documentType: string): ValidateFunction | undefined {
+    const known = this.#validators.get(documentType);
+    if (known !== undefined) return known;
+    // Only the types of the release: no name from a mapping fills the map.
+    if (!Object.hasOwn(canonicalSchemas.documents, documentType)) return undefined;
+    if (this.#ajv === undefined) {
+      // The first error only, and the value it is about, to quote it.
+      this.#ajv = new Ajv2020({ strict: true, allErrors: false, verbose: true });
+      addFormats(this.#ajv);
+      this.#ajv.addSchema(canonicalSchemas.common);
+    }
+    const validator = this.#ajv.compile(canonicalSchemas.documents[documentType] as object);
+    this.#compiled++;
+    this.#validators.set(documentType, validator);
+    return validator;
+  }
+
+  /**
+   * The first problem of a document that says to be of a canonical type and version, or null when
+   * it is valid. A type or a version this release does not know is a problem: a document that
+   * nothing can check does not go on.
+   */
+  check(documentType: string, schemaVersion: number, document: unknown): CanonicalProblem | null {
+    const validate = schemaVersion === 1 ? this.#validator(documentType) : undefined;
+    if (validate === undefined) {
+      return {
+        schema: "contracts/canonical",
+        path: "",
+        rule: "schemaVersion",
+        message: `this release of Libredi has no version ${schemaVersion} of a canonical ${cut(documentType, MOST_NAME)}, so it cannot be checked`,
+      };
+    }
+    this.#checked++;
+    const id = String((canonicalSchemas.documents[documentType] as { $id?: unknown }).$id);
+    const schema = id.slice(id.indexOf("contracts/"));
+    try {
+      if (validate(document)) return null;
+    } catch (error) {
+      // Packages hold packages: a document nested by the thousand overflows the stack.
+      if (!(error instanceof RangeError)) throw error;
+      return { schema, path: "", rule: "depth", message: "it is nested too deeply to be checked" };
+    }
+    // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches.
+    const error = validate.errors?.at(-1) as ErrorObject;
+    // The validator is kept: what it holds of this document is not.
+    validate.errors = null;
+    const { params } = error as ErrorObject & { params: Record<string, unknown> };
+    const at = pathOf(error.instancePath);
+    const named = params["missingProperty"] ?? params["additionalProperty"];
+    return {
+      schema,
+      path: cut(named === undefined ? at : member(at, String(named)), MOST_PATH),
+      rule: error.keyword,
+      message: messageOf(error, documentType),
+    };
+  }
+}
+
+/** The checker of the process: every caller shares its compiled schemas. */
+export const canonicalChecker = new CanonicalChecker();
+
+/** The canonical document a mapping names, and whether it gives it or reads it. */
+export interface CanonicalSide {
+  readonly side: "input" | "output";
+  readonly documentType: string;
+  readonly schemaVersion: number;
+}
+
+/**
+ * The side of a mapping that is a canonical document: the output of an inbound one, the input of
+ * an outbound one (contracts/mapping, `flow`). Null for a mapping that names none, which its schema
+ * refuses: only a bare set of expressions has none.
+ */
+export function canonicalSide(mapping: object): CanonicalSide | null {
+  const { flow } = mapping as { readonly flow?: unknown };
+  if (!isObject(flow) || !isObject(flow["canonical"])) return null;
+  const { documentType, schemaVersion } = flow["canonical"];
+  const direction = flow["direction"];
+  if (direction !== "inbound" && direction !== "outbound") return null;
+  return {
+    side: direction === "inbound" ? "output" : "input",
+    documentType: String(documentType),
+    schemaVersion: Number(schemaVersion),
+  };
+}
+
+/**
+ * The first problem of what a mapping gives, when it gives a canonical document; null when that
+ * document is valid, and for a mapping that gives something else (the tree of a message, the rows
+ * of an ERP file), which its own writer checks.
+ */
+export function outputProblem(
+  mapping: object,
+  output: unknown,
+  checker: CanonicalChecker = canonicalChecker,
+): CanonicalProblem | null {
+  const canonical = canonicalSide(mapping);
+  if (canonical?.side !== "output") return null;
+  return checker.check(canonical.documentType, canonical.schemaVersion, output);
+}
+
+/**
+ * What the reader of an ERP format gives to a mapping that reads a canonical document, named as
+ * the mapping names it: the columns of a file hold the values of a document, seldom its
+ * `documentType` and `schemaVersion`. Given as it is for a mapping that reads something else, and
+ * never changed where the file says it: what it says is checked.
+ */
+export function withCanonicalType(mapping: object, document: unknown): unknown {
+  const canonical = canonicalSide(mapping);
+  if (canonical?.side !== "input" || !isObject(document)) return document;
+  const { documentType, schemaVersion } = canonical;
+  return { documentType, schemaVersion, ...document };
+}
+
+/** The first problem of what a mapping reads, when it reads a canonical document; null otherwise. */
+export function inputProblem(
+  mapping: object,
+  input: unknown,
+  checker: CanonicalChecker = canonicalChecker,
+): CanonicalProblem | null {
+  const canonical = canonicalSide(mapping);
+  if (canonical?.side !== "input") return null;
+  return checker.check(canonical.documentType, canonical.schemaVersion, input);
+}
+
+/** A problem in one line: what is wrong, then the schema and the rule that say so. */
+export const problemText = (problem: CanonicalProblem): string =>
+  `${problem.message} (${problem.schema}, rule ${problem.rule})`;

@@ -1,5 +1,6 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { type Archive, ArchiveError } from "@libredi/archive";
+import { CANONICAL_INVALID, outputProblem, problemText } from "@libredi/contracts/canonical-check";
 import { MappingError } from "@libredi/mapping";
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import { createHealthServer, errorDetails, errorFields, readLogLevel } from "@libredi/service-kit";
@@ -256,7 +257,23 @@ async function runMapping(
     });
   }
 
-  const output = await app.pool.run(parsed.value.mapping, input);
+  const { mapping } = parsed.value;
+  const output = await app.pool.run(mapping, input);
+  // A mapping that says it gives a canonical document is held to it on every document, here, where
+  // the document is in memory already: an invalid one is never written, and no mapping or ERP
+  // format after this one reads it (#638).
+  const invalid = outputProblem(mapping, output);
+  if (invalid !== null) {
+    throw new Refusal({
+      type: "mapping-failed",
+      title: "The mapping failed",
+      status: 422,
+      detail: problemText(invalid),
+      code: CANONICAL_INVALID,
+      field: invalid.path === "" ? null : invalid.path,
+      position: null,
+    });
+  }
   return storeOutput(archive, Buffer.from(JSON.stringify(output), "utf8"));
 }
 

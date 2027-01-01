@@ -1,0 +1,267 @@
+import { describe, expect, it } from "vitest";
+import { CANONICAL_DOCUMENTS, loadCanonicalExample } from "./canonical.ts";
+import {
+  CanonicalChecker,
+  canonicalSide,
+  outputProblem,
+  problemText,
+  withCanonicalType,
+} from "./canonical-check.ts";
+import { canonicalSchemas } from "./generated/canonical-schemas.ts";
+
+type Json = Record<string, unknown>;
+
+const invoice = loadCanonicalExample("invoice");
+const despatch = loadCanonicalExample("despatch-advice");
+const lines = invoice["lines"] as Json[];
+const withLine = (change: Json): Json => ({
+  ...invoice,
+  lines: [lines[0], { ...lines[1], ...change }],
+});
+const without = (document: Json, name: string): Json => {
+  const { [name]: _, ...rest } = document;
+  return rest;
+};
+const mapping = (direction: string, documentType = "invoice", schemaVersion = 1) => ({
+  flow: { direction, canonical: { documentType, schemaVersion } },
+});
+
+describe("the check of a canonical document (#638)", () => {
+  const checker = new CanonicalChecker();
+  const check = (document: unknown) => checker.check("invoice", 1, document);
+
+  it.each(CANONICAL_DOCUMENTS)("accepts the example of $type", ({ type, file }) => {
+    expect(checker.check(type, 1, loadCanonicalExample(file))).toBeNull();
+  });
+
+  it.each<[string, Json, string, string, RegExp]>([
+    [
+      "no VAT per rate",
+      without(invoice, "taxSubtotals"),
+      "taxSubtotals",
+      "required",
+      /^it is missing, and a canonical invoice needs it$/,
+    ],
+    [
+      "a line without its unit price",
+      { ...invoice, lines: [lines[0], without(lines[1] as Json, "unitPrice")] },
+      "lines[1].unitPrice",
+      "required",
+      /^it is missing/,
+    ],
+    [
+      "a date in another layout",
+      { ...invoice, issueDate: "25/10/2030" },
+      "issueDate",
+      "anyOf",
+      /^it is "25\/10\/2030", and must be a date written YYYY-MM-DD, or a date and a time/,
+    ],
+    [
+      "a day that does not exist",
+      { ...invoice, deliveryDate: "2030-02-30" },
+      "deliveryDate",
+      "format",
+      /^it is "2030-02-30", and must be a date written YYYY-MM-DD$/,
+    ],
+    [
+      "a number where a decimal is text",
+      withLine({ lineAmount: 12.5 }),
+      "lines[1].lineAmount",
+      "type",
+      /^it is 12.5, and must be text/,
+    ],
+    [
+      "a decimal comma",
+      withLine({ lineAmount: "12,50" }),
+      "lines[1].lineAmount",
+      "pattern",
+      /^it is "12,50", and must match .* \(Decimal\)$/,
+    ],
+    [
+      "a misspelled property",
+      withLine({ unitprice: "1" }),
+      "lines[1].unitprice",
+      "additionalProperties",
+      /^it is not a property/,
+    ],
+    [
+      "another document",
+      { ...invoice, documentType: "order" },
+      "documentType",
+      "const",
+      /^it is "order", and must be "invoice"$/,
+    ],
+    [
+      "an unknown kind",
+      { ...invoice, invoiceKind: "proforma" },
+      "invoiceKind",
+      "enum",
+      /^it is "proforma", and must be one of "invoice", "creditNote"$/,
+    ],
+    ["no line", { ...invoice, lines: [] }, "lines", "minItems", /^it is empty$/],
+    [
+      "a line number from 0",
+      withLine({ lineNumber: 0 }),
+      "lines[1].lineNumber",
+      "minimum",
+      /^it is 0, and must be >= 1$/,
+    ],
+    [
+      "a number too long",
+      { ...invoice, documentNumber: "9".repeat(71) },
+      "documentNumber",
+      "maxLength",
+      /^it has 71 characters, and may have at most 70$/,
+    ],
+  ])("says where and why: %s", (_, document, path, rule, message) => {
+    const problem = check(document);
+    expect(problem).toMatchObject({
+      schema: "contracts/canonical/v1/invoice.schema.json",
+      path,
+      rule,
+    });
+    expect(problem?.message).toMatch(message);
+    expect(problemText(problem as NonNullable<typeof problem>)).toBe(
+      `${problem?.message} (contracts/canonical/v1/invoice.schema.json, rule ${rule})`,
+    );
+  });
+
+  it.each([
+    [null, "null"],
+    [undefined, "undefined"],
+    ["text", '"text"'],
+    [[], "a list"],
+  ])("refuses what is no document: %s", (document, said) => {
+    expect(check(document)).toMatchObject({
+      path: "",
+      rule: "type",
+      message: `it is ${said}, and must be an object`,
+    });
+  });
+
+  it("quotes at most 32 characters of a value, and cuts names and paths (ADR 14)", () => {
+    expect(check({ ...invoice, issueDate: "x".repeat(10_000) })?.message).toContain(
+      `"${"x".repeat(32)}..."`,
+    );
+    const named = check({ ...invoice, ["y".repeat(10_000)]: 1 });
+    expect(named?.path.length).toBeLessThan(210);
+    expect(JSON.stringify(named).length).toBeLessThan(500);
+  });
+
+  it("keeps nothing of the document it refused", () => {
+    expect(check({ ...invoice, lines: [] })).not.toBeNull();
+    expect(check(invoice)).toBeNull();
+  });
+
+  it("refuses packages nested by the thousand in words, without overflowing", () => {
+    let nested: Json = { type: "pallet" };
+    for (let i = 0; i < 200_000; i++) nested = { packages: [nested] };
+    expect(checker.check("despatchAdvice", 1, { ...despatch, packages: [nested] })).toMatchObject({
+      rule: "depth",
+      message: "it is nested too deeply to be checked",
+    });
+  });
+
+  it.each([
+    ["a later version", "invoice", 2],
+    ["a type of a later release", "catalogue", 1],
+    ["a name every object has", "constructor", 1],
+  ])("refuses what it has no schema for: %s", (_, type, version) => {
+    expect(checker.check(type, version, invoice)).toMatchObject({
+      path: "",
+      rule: "schemaVersion",
+      message: `this release of Libredi has no version ${version} of a canonical ${type}, so it cannot be checked`,
+    });
+  });
+});
+
+// What the check costs each message, counted (#638): it runs for all of them.
+describe("the cost of the check", () => {
+  it("compiles a schema once, on the first document of its type, whatever the mappings", () => {
+    const checker = new CanonicalChecker();
+    expect(checker.counts).toEqual({ compiled: 0, checked: 0 });
+    for (let message = 0; message < 1000; message++) {
+      // A mapping of its own for each message: nothing is kept by mapping.
+      expect(outputProblem({ ...mapping("inbound"), name: message }, invoice, checker)).toBeNull();
+    }
+    expect(checker.counts).toEqual({ compiled: 1, checked: 1000 });
+    outputProblem(mapping("inbound", "despatchAdvice"), despatch, checker);
+    expect(checker.counts).toEqual({ compiled: 2, checked: 1001 });
+  });
+
+  it("compiles at most one validator for each schema of the release, whatever it is asked", () => {
+    const checker = new CanonicalChecker();
+    for (let i = 0; i < 500; i++) {
+      checker.check(`type-${i}`, 1, invoice);
+      for (const { type } of CANONICAL_DOCUMENTS) checker.check(type, 1, {});
+    }
+    expect(checker.counts.compiled).toBe(Object.keys(canonicalSchemas.documents).length);
+  });
+
+  it("stops at the first problem, where the document is", () => {
+    const line = new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new Error("a line after the first problem was read");
+        },
+      },
+    );
+    const checker = new CanonicalChecker();
+    expect(checker.check("invoice", 1, { ...invoice, lines: [{}, line] })).toMatchObject({
+      rule: "required",
+    });
+  });
+
+  it("reads the document without writing in it", () => {
+    const freeze = (value: unknown): unknown => {
+      if (typeof value === "object" && value !== null) {
+        Object.values(value).forEach(freeze);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    expect(new CanonicalChecker().check("invoice", 1, freeze(structuredClone(invoice)))).toBeNull();
+  });
+});
+
+describe("the canonical side of a mapping", () => {
+  it("is what an inbound mapping gives and what an outbound one reads", () => {
+    expect(canonicalSide(mapping("inbound"))).toEqual({
+      side: "output",
+      documentType: "invoice",
+      schemaVersion: 1,
+    });
+    expect(canonicalSide(mapping("outbound"))?.side).toBe("input");
+  });
+
+  it.each([
+    [{}],
+    [{ flow: null }],
+    [{ flow: "inbound" }],
+    [{ flow: { direction: "inbound" } }],
+    [{ flow: { direction: "sideways", canonical: { documentType: "invoice", schemaVersion: 1 } } }],
+  ])("is none for a mapping that names none: %j", (bare) => {
+    expect(canonicalSide(bare)).toBeNull();
+    expect(outputProblem(bare, { rows: [] })).toBeNull();
+  });
+
+  it("leaves what an outbound mapping gives to the writer of its format", () => {
+    expect(outputProblem(mapping("outbound"), { rows: [] })).toBeNull();
+    expect(outputProblem(mapping("inbound"), { rows: [] })).toMatchObject({ rule: "required" });
+  });
+
+  it("names a document read from an ERP file as its mapping does, and nothing else", () => {
+    const { documentType: _, schemaVersion: __, ...read } = invoice;
+    expect(withCanonicalType(mapping("outbound"), read)).toEqual(invoice);
+    // What the file says is kept, right or wrong: the check judges it.
+    expect(withCanonicalType(mapping("outbound"), { documentType: "order" })).toEqual({
+      documentType: "order",
+      schemaVersion: 1,
+    });
+    // Rows that a mapping turns into the canonical document are left as they are.
+    const rows = { rows: [] };
+    expect(withCanonicalType(mapping("inbound"), rows)).toBe(rows);
+    expect(withCanonicalType({}, rows)).toBe(rows);
+  });
+});

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CANONICAL_INVALID, outputProblem, problemText } from "@libredi/contracts/canonical-check";
 import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
 import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
@@ -266,7 +267,10 @@ export class MemoryReferences implements References {
   }
 }
 
-/** The translator in the process: the same evaluator the service runs, on the same archive. */
+/**
+ * The translator in the process: the same evaluator and the same check of a canonical output as the
+ * service runs, on the same archive.
+ */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
   calls = 0;
@@ -280,6 +284,10 @@ export class LocalTranslator implements Translator {
     const input = JSON.parse(new TextDecoder().decode(await this.#archive.get(inputSha256)));
     try {
       const output = await compileMapping(mapping).run(input);
+      const invalid = outputProblem(mapping, output);
+      if (invalid !== null) {
+        throw new MappingFailed(CANONICAL_INVALID, invalid.path || null, problemText(invalid));
+      }
       return await this.#archive.put(new TextEncoder().encode(JSON.stringify(output)));
     } catch (error) {
       if (error instanceof MappingError)

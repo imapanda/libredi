@@ -173,7 +173,7 @@ describe("libredi recheck", () => {
     expect(ran.status).toBe(1);
     expect(ran.out).toContain("FAIL mapping 1 version 1");
     expect(ran.out).toMatch(
-      /FIXTURE_INVALID: input must NOT have additional properties \(colour\)/,
+      /FIXTURE_INVALID: input\.colour: it is not a property a canonical order has there/,
     );
   });
 
