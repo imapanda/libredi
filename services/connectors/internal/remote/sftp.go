@@ -344,8 +344,8 @@ func (s *sftpSession) List(dir string) ([]Entry, error) {
 	s.conn.Allow(replies.Listing)
 	infos, err := s.c.ReadDir(dir)
 	s.conn.Allow(replies.Unlimited)
-	if s.conn.Exceeded() {
-		return nil, fmt.Errorf("listing: %w (%d MiB)", replies.ErrTooLong, replies.Listing>>20)
+	if s.conn.Exceeded() || len(infos) > replies.Entries {
+		return nil, fmt.Errorf("listing: %w (%d MiB or %d entries)", replies.ErrTooLong, replies.Listing>>20, replies.Entries)
 	}
 	if err != nil {
 		return nil, err

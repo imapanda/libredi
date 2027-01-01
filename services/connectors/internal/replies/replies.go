@@ -5,7 +5,7 @@
 package replies
 
 import (
-	"errors"
+	"bytes"
 	"math"
 	"net"
 	"sync/atomic"
@@ -15,15 +15,29 @@ const (
 	// Reply is the most a server may send to answer a command, or to greet: replies are a few
 	// hundred bytes.
 	Reply = 1 << 20
-	// Listing is the most a server may send to list a folder: about 50 000 files over SFTP, where
+	// Listing is the most a server may send to list a folder: about 25 000 files over SFTP, where
 	// each takes some 160 bytes, and more over FTP.
-	Listing = 8 << 20
+	Listing = 4 << 20
+	// Entries is the most files and folders of one listing. An entry costs the connectors a few
+	// hundred bytes, whatever it costs the server: a listing of very short ones would be held in
+	// many times its size.
+	Entries = 50_000
 	// Unlimited is for the content of files.
 	Unlimited = math.MaxInt64
 )
 
 // ErrTooLong means the server sent more than it may: its connection reads nothing more.
-var ErrTooLong = errors.New("the server's answer is longer than it may be")
+var ErrTooLong error = tooLong{}
+
+type tooLong struct{}
+
+func (tooLong) Error() string { return "the server's answer is longer than it may be" }
+
+// Code is the errorCode of the logs (obs.Coder), and the code of a connection test's step.
+func (tooLong) Code() string { return Code }
+
+// Code is the code of ErrTooLong.
+const Code = "ANSWER_TOO_LONG"
 
 // Conn is a connection whose reads fail with ErrTooLong once the server sent more than allowed.
 type Conn struct {
@@ -55,6 +69,27 @@ func (c *Conn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if c.left.Add(-int64(n)) < 0 {
 		c.over.Store(true)
+		return 0, ErrTooLong
+	}
+	return n, err
+}
+
+// Lines returns conn, whose reads fail with ErrTooLong once it gave more than n lines: for a
+// listing in text, where conn is what the client library reads, above TLS.
+func Lines(conn net.Conn, n int) net.Conn { return &lines{Conn: conn, left: n} }
+
+type lines struct {
+	net.Conn
+	left int // -1 once there was one more
+}
+
+func (l *lines) Read(b []byte) (int, error) {
+	if l.left < 0 {
+		return 0, ErrTooLong
+	}
+	n, err := l.Conn.Read(b)
+	if l.left -= bytes.Count(b[:n], []byte{'\n'}); l.left < 0 {
+		l.left = -1
 		return 0, ErrTooLong
 	}
 	return n, err

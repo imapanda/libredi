@@ -186,8 +186,12 @@ func TestAnAnswerWithoutAnEndIsCut(t *testing.T) {
 			if ctx.Err() != nil {
 				t.Fatal("the session ended only with its context")
 			}
-			if used := after.TotalAlloc - before.TotalAlloc; used > 512<<20 {
+			// The shortest entries there are, which cost many times what the server sent: still a part
+			// of the 256 MiB of the container, with what the garbage collector lets go.
+			if used := after.TotalAlloc - before.TotalAlloc; used > 150<<20 {
 				t.Fatalf("%d MiB allocated for an answer of %d MiB at most", used>>20, replies.Listing>>20)
+			} else {
+				t.Logf("%d MiB allocated", used>>20)
 			}
 		})
 	}

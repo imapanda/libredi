@@ -495,7 +495,14 @@ const maxFilesPerMail = 100
 // people or programs write has a few: an answer with files, forwarded, signed.
 const maxNesting = 20
 
-var errNesting = fmt.Errorf("parts nested more than %d deep", maxNesting)
+var errNesting error = nestedTooDeep{}
+
+type nestedTooDeep struct{}
+
+func (nestedTooDeep) Error() string { return fmt.Sprintf("parts nested more than %d deep", maxNesting) }
+
+// Code is the errorCode of the logs (obs.Coder).
+func (nestedTooDeep) Code() string { return "MAIL_NESTED_TOO_DEEP" }
 
 // checkNesting fails with errNesting when a mail nests its parts too deep, before any of them is
 // read. What else is wrong with the mail is countFiles's to say.

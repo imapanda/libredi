@@ -128,10 +128,14 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			case s.listing.Load():
 				conn.Allow(replies.Listing)
 			}
-			if tlsConfig == nil || (first && c.TLS != FTPImplicitTLS) {
-				return conn, nil
+			var read net.Conn = conn
+			if tlsConfig != nil && (!first || c.TLS == FTPImplicitTLS) {
+				read = tls.Client(conn, tlsConfig)
 			}
-			return tls.Client(conn, tlsConfig), nil
+			if !first && s.listing.Load() {
+				read = replies.Lines(read, replies.Entries)
+			}
+			return read, nil
 		})}
 		if c.TLS != FTPPlaintext && c.TLS != FTPImplicitTLS {
 			options = append(options, ftp.DialWithExplicitTLS(tlsConfig))
@@ -252,14 +256,15 @@ func (s *ftpSession) Stat(p string) (Entry, error) {
 }
 
 // mlstFallsBack reports whether a failed MLST is answered by a listing of the folder instead:
-// anything but the connection failing (a 4xx, or the network), which a listing would meet too.
+// anything but the connection failing (a 4xx, the network, an answer too long), which a listing
+// would meet too.
 func mlstFallsBack(err error) bool {
 	var ftpErr *textproto.Error
 	if errors.As(err, &ftpErr) {
 		return ftpErr.Code >= 500 && ftpErr.Code <= 599
 	}
 	var netErr net.Error
-	return !errors.As(err, &netErr) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) &&
+	return !errors.As(err, &netErr) && !errors.Is(err, replies.ErrTooLong) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) &&
 		!errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }

@@ -31,6 +31,9 @@ func (r *run) tlsStep(target certcheck.Target, now time.Time) bool {
 	return r.step("tls", func(s *Step) string {
 		deadline, _ := r.ctx.Deadline()
 		f, err := certcheck.Probe(r.ctx, target, time.Until(deadline))
+		if errors.Is(err, replies.ErrTooLong) {
+			return replies.Code
+		}
 		if err != nil {
 			return timeoutOr(r.ctx, "TLS_FAILED")
 		}
@@ -360,7 +363,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		if err != nil {
 			return connectFailure(r.ctx, err)
 		}
-		raw = replies.Limit(raw, replies.Reply)
+		raw = r.limit(raw, replies.Reply)
 		if d, ok := r.ctx.Deadline(); ok {
 			_ = raw.SetDeadline(d)
 		}

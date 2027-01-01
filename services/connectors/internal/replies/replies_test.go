@@ -15,6 +15,18 @@ type fixed struct {
 
 func (f fixed) Read(b []byte) (int, error) { return f.Reader.Read(b) }
 
+func TestALongListingStopsAtItsLines(t *testing.T) {
+	c := Lines(fixed{Reader: bytes.NewReader(bytes.Repeat([]byte("a\n"), 20))}, 10)
+	if _, err := io.ReadFull(c, make([]byte, 20)); err != nil {
+		t.Fatalf("10 lines of 10: %v", err)
+	}
+	for range 2 {
+		if _, err := c.Read(make([]byte, 2)); !errors.Is(err, ErrTooLong) {
+			t.Fatalf("one line over: %v, want %v for good", err, ErrTooLong)
+		}
+	}
+}
+
 func TestAConnectionReadsNoMoreThanAllowed(t *testing.T) {
 	c := Limit(fixed{Reader: bytes.NewReader(make([]byte, 100))}, 10)
 	read := func(n int) error {
