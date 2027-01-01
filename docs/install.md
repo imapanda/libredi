@@ -93,7 +93,10 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
 
 It can run again: it keeps `.env`, the data and the token, and changes only the settings its options
 name. A run that failed is taken up where it stopped. Every `docker compose` command you run later
-in that folder uses the same images and profiles, from `.env`.
+in that folder uses the same images and profiles, from `.env`. A folder that holds only the `.env`
+and `config/` of an earlier installation (and its `compose.override.yaml` or `tls-extra.caddy`) is
+installed with them, without a new admin token: that is how a lost machine is rebuilt
+([disaster recovery](disaster-recovery.md)). Any other folder that is not empty is refused.
 
 | Option | What it does |
 | --- | --- |
@@ -309,8 +312,8 @@ token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .e
 call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
 jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
   public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"],
-  "/in": ["list", "upload", "create_dirs", "rename_files", "download"]}}' |
-  call users
+  "/in": ["list", "upload", "create_dirs", "rename_files", "download"]},
+  filters: {denied_login_methods: ["password", "keyboard-interactive"]}}' | call users
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
   '.event_actions[] | if .type == 1 then .options.http_config.password.payload = $pw else . end' \
   infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
@@ -319,12 +322,15 @@ jq -c '.event_rules[]' infra/sftpgo/upload-rule.json |
 ```
 
 `retail.pub` is the partner's public SSH key, which it sends you. The partner logs in as `retail`
-with its key, creates `in/` once, and uploads into it; it may list and upload, and in `in/` rename
-its files (a client that uploads under a temporary name, `.filepart` or `.tmp`, then renames) and
-download them, nothing else. The connectors' sweeper needs both in `in/`: it reads and moves the
+with its key only, creates `in/` once, and uploads into it; it may list and upload, and in `in/`
+rename its files (a client that uploads under a temporary name, `.filepart` or `.tmp`, then renames)
+and download them, nothing else. The connectors' sweeper needs both in `in/`: it reads and moves the
 files a failed hook call left there as the partner's user, through SFTPGo's API, which refuses it
 (403) what the user may not do. To limit the user further, SFTPGo has `filters.allowed_ip` (the
-partner's addresses) and `max_sessions`.
+partner's addresses) and `max_sessions`. The gateway takes keys only, bans an address whose logins
+fail, and caps connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell
+the partner to name its key (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as
+failed logins.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
@@ -559,7 +565,10 @@ What runs, and how it is protected:
   and 443; with `sftp`, the gateway publishes its port. They route `/api` to the api, `/mcp` to the
   MCP server and the rest to the console.
 - **The services** (`api`, `worker`, `translator`, `connectors`, `mcp`, `web`) run read-only,
-  without capabilities, as your user, with limits on memory, CPU and processes. Only the
+  without capabilities, as your user (or the user of their image), with limits on memory, CPU and
+  processes. So do PostgreSQL (as `postgres`), the SFTP gateway (as `sftpgo`) and the proxy (as
+  65532, which opens port 80 without a capability); the `tls` proxy runs as root, without any
+  capability either ([operations](operations.md#how-the-containers-run)). Only the
   connectors reach the Internet; the translator cannot reach the database. The `api` and the
   `connectors` share the internal `db` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).

@@ -1,10 +1,11 @@
--- Title: inbound files the new version would refuse because of their sender (SENDER_NOT_PARTNER)
+-- Title: inbound files the new version would refuse because of their sender (SENDER_NOT_PARTNER, SENDER_AMBIGUOUS)
 --
 -- From migration 0019 on, the worker processes an inbound file only when the sender (UNB) of
 -- each of its interchanges is one of the identifiers of the partner of its endpoint, and refuses
--- a file that came from no partner. Run before the upgrade, on the database of the version you
--- upgrade from (scripts/check-upgrade.sh): each row is something to fix first, or the files it
--- names would fail after the upgrade. It reads only, and uses tables older than that migration.
+-- a file that came from no partner. From 0034 on, it also refuses a sender that more than one
+-- partner of the environment could own. Run before the upgrade, on the database of the version
+-- you upgrade from (scripts/check-upgrade.sh): each row is something to fix first, or the files
+-- it names would fail after the upgrade. It reads only, and uses tables older than 0019.
 --
 -- Columns: environment | partner | problem | detail.
 WITH recent AS (
@@ -48,6 +49,21 @@ WHERE EXISTS (SELECT FROM api.partner_identifiers i WHERE i.partner_id = p.id)
     SELECT FROM api.partner_identifiers i
     WHERE i.partner_id = p.id AND i.value = s.sender_id
       AND (i.qualifier = '' OR i.qualifier = s.sender_qualifier))
+UNION ALL
+-- An identifier that one sender could carry for another partner of the environment too: the same
+-- value, with the same qualifier or none on either side (which takes any), whatever the scheme.
+-- Active or not, both count. One row for each partner of the pair.
+SELECT DISTINCT e.key, p.name,
+  'an identifier that names another partner too',
+  format('identifier %s%s also names partner %s', a.value,
+    CASE WHEN a.qualifier = '' THEN '' ELSE format(' (qualifier %s)', a.qualifier) END, q.name)
+FROM api.partner_identifiers a
+JOIN api.partner_identifiers b ON b.environment_id = a.environment_id
+  AND b.partner_id <> a.partner_id AND b.value = a.value
+  AND (b.qualifier = a.qualifier OR a.qualifier = '' OR b.qualifier = '')
+JOIN api.partners p ON p.id = a.partner_id
+JOIN api.partners q ON q.id = b.partner_id
+JOIN api.environments e ON e.id = a.environment_id
 UNION ALL
 -- Inbound files of the last 90 days that came from no partner.
 SELECT e.key, '',

@@ -51,7 +51,8 @@ x-service: &service
   restart: unless-stopped
   init: true
   read_only: true
-  tmpfs: [/tmp]
+  # In memory, and nothing in it runs: no program, no set-user-ID, no device.
+  tmpfs: ["/tmp:noexec,nosuid,nodev"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   # Longer than the 10 s the services wait for requests in flight, so they exit by themselves.
@@ -91,6 +92,12 @@ services:
     build: ./infra/postgres
     logging: *logging
     restart: unless-stopped
+    # The user of the image, from the start: its entrypoint then has nothing to change hands for,
+    # and needs no capability. Its data is in the volume, its socket and lock in tmpfs.
+    user: postgres
+    read_only: true
+    tmpfs: ["/tmp:noexec,nosuid,nodev", "/var/run/postgresql:noexec,nosuid,nodev"]
+    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
     # The image's 100 connections, 97 for the services, are too few for a few replicas (#557).
@@ -127,6 +134,7 @@ services:
     build:
       context: .
       dockerfile: services/api/Dockerfile
+    user: node
     command: ["node", "dist/migrate.js"]
     # The image's health check probes the api; this container only runs and exits.
     healthcheck:
@@ -244,6 +252,7 @@ services:
   # The MCP server only talks to the api (through the proxy network).
   mcp:
     <<: *service
+    user: node
     cpus: 0.5
     networks: [edge]
     build:
@@ -261,6 +270,7 @@ services:
   # The console: static files, calling the api through the proxy (/api).
   web:
     <<: *service
+    user: node
     networks: [edge]
     build:
       context: .
@@ -316,6 +326,8 @@ services:
     image: drakkan/sftpgo:v2.8.0-alpine@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd
     profiles: [sftp]
     <<: *service
+    # The image's own user; it listens on 2022 and 8080, above the ports that need a capability.
+    user: sftpgo
     networks: [edge, db]
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: postgresql
@@ -329,6 +341,40 @@ services:
       SFTPGO_DATA_PROVIDER__POOL_SIZE: "5"
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+      # Partners reach it from the Internet (#464). Its defender bans an address whose logins fail:
+      # a refused key of a known user scores 1, an unknown user name 3, a connection refused for
+      # the rate or the connections of an address 1, and an address that reaches 10 within 10
+      # minutes is banned for 30 minutes, longer each time. Docs: sftp-gateway.md, "Against password
+      # guessing and floods".
+      SFTPGO_COMMON__DEFENDER__ENABLED: "true"
+      # In memory: one replica. Several share their bans with `provider` (PostgreSQL).
+      SFTPGO_COMMON__DEFENDER__DRIVER: memory
+      SFTPGO_COMMON__DEFENDER__THRESHOLD: ${LIBREDI_SFTP_BAN_SCORE:-10}
+      SFTPGO_COMMON__DEFENDER__SCORE_VALID: "1"
+      SFTPGO_COMMON__DEFENDER__SCORE_INVALID: "3"
+      SFTPGO_COMMON__DEFENDER__SCORE_LIMIT_EXCEEDED: "1"
+      SFTPGO_COMMON__DEFENDER__OBSERVATION_TIME: "10"
+      SFTPGO_COMMON__DEFENDER__BAN_TIME: ${LIBREDI_SFTP_BAN_MINUTES:-30}
+      # Room for the addresses of a wide attack: an entry costs little.
+      SFTPGO_COMMON__DEFENDER__ENTRIES_SOFT_LIMIT: "1000"
+      SFTPGO_COMMON__DEFENDER__ENTRIES_HARD_LIMIT: "1500"
+      # Connections at once, per address and in all (0 would mean no limit); a session idle for 5
+      # minutes is closed by a check every 3 minutes. A connection that does not log in stays up to
+      # 2 minutes (fixed in SFTPGo). New SFTP connections of an address: 10 a second, bursts of 20.
+      # The REST API, on the machine only, is not counted.
+      SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS:-20}
+      SFTPGO_COMMON__MAX_TOTAL_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS:-200}
+      SFTPGO_COMMON__IDLE_TIMEOUT: "5"
+      SFTPGO_COMMON__RATE_LIMITERS__0__AVERAGE: "10"
+      SFTPGO_COMMON__RATE_LIMITERS__0__PERIOD: "1000"
+      SFTPGO_COMMON__RATE_LIMITERS__0__BURST: "20"
+      SFTPGO_COMMON__RATE_LIMITERS__0__TYPE: "2"
+      SFTPGO_COMMON__RATE_LIMITERS__0__PROTOCOLS: SSH
+      SFTPGO_COMMON__RATE_LIMITERS__0__GENERATE_DEFENDER_EVENTS: "true"
+      # Keys only: no password guessing at all. A partner that cannot use a key needs
+      # LIBREDI_SFTP_PASSWORD_LOGIN=true and a long password. No keyboard-interactive login.
+      SFTPGO_SFTPD__PASSWORD_AUTHENTICATION: ${LIBREDI_SFTP_PASSWORD_LOGIN:-false}
+      SFTPGO_SFTPD__KEYBOARD_INTERACTIVE_AUTHENTICATION: "false"
       # Atomic uploads: a file is written under a hidden temporary name and renamed into the
       # partner's folder once complete, and removed if the upload fails. SFTPGo's default (0) writes
       # in place, so the sweeper of the connectors (#421) could take a stalled or broken upload
@@ -363,10 +409,14 @@ services:
       # The proxies in front of this one (a tunnel, your own reverse proxy), whose X-Forwarded-For
       # gives the address of the client; `private_ranges` covers one on this machine.
       LIBREDI_TRUSTED_PROXIES: ${LIBREDI_TRUSTED_PROXIES:-private_ranges}
+    # Not root, and no capability: port 80 of its own network namespace is open to every user of
+    # the container, which is the proxy alone. Its state is in tmpfs.
+    user: "65532:65532"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
-    tmpfs: [/data, /config]
+    tmpfs: ["/data:noexec,nosuid,nodev", "/config:noexec,nosuid,nodev"]
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
     # tens of thousands of addresses at once.
@@ -424,10 +474,15 @@ services:
       # Strict-Transport-Security, in seconds, for a real domain (never for localhost): 0 tells the
       # browsers to forget it.
       LIBREDI_HSTS_MAX_AGE: ${LIBREDI_HSTS_MAX_AGE:-31536000}
+    # Still root: its volume of certificates was written by root by the releases before (moving it
+    # to a user is an upgrade step of its own). Without any capability all the same: ports 80 and
+    # 443 of its own network namespace are open to every user of the container, which is the proxy
+    # alone, and root reads what it owns without one.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
-    tmpfs: [/config]
+    tmpfs: ["/config:noexec,nosuid,nodev"]
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
     # tens of thousands of addresses at once.
