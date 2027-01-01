@@ -164,7 +164,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       ]);
       await reader.query("BEGIN; SELECT FROM api.messages");
       await expect(
-        migrate({ connection: database?.url ?? "", directory: migrations }),
+        migrate({ connection: database?.url ?? "", directory: migrations, lockAttempts: 1 }),
       ).rejects.toThrow(`migration ${LAST + 2} (waits) failed: canceling statement due to lock`);
       await reader.query("COMMIT");
       const left = await reader.query("SELECT to_regclass('worker.before_the_wait') AS made");

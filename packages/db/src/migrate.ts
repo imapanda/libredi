@@ -1,15 +1,22 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { closeDatabase } from "./access.ts";
+import { describeWait, estimateWait, type Wait } from "./migration-cost.ts";
 
 /*
  * The migration runner. Migrations are plain SQL files, `NNNN_name.sql`, applied in the order of
- * their number, each in its own transaction, and recorded with the SHA-256 of their text.
+ * their number and recorded with the SHA-256 of their text.
+ *
+ * An upgrade is applied whole or not at all: the migrations that are missing run in one
+ * transaction, with their records. Whatever stops it (an error in the last of them, a runner
+ * killed, PostgreSQL restarted), the database is as it was before, and the version that ran on it
+ * can start again.
  *
  * Several replicas may start at once: the runner holds a PostgreSQL advisory lock while it works,
- * so one applies what is missing and the others wait, then find nothing left to do. A migration
- * that fails rolls back whole, and the runner stops there.
+ * so one applies what is missing and the others wait, then find nothing left to do.
  */
 
 /** The folder of the migrations of this package. */
@@ -24,6 +31,21 @@ export const MIGRATION_LOCK = 4_726_190_352_001n;
  * it gives up instead, and changes nothing.
  */
 export const MIGRATION_LOCK_TIMEOUT_MS = 5_000;
+
+/** How often an upgrade that met a lock is tried again from its start, by default. */
+const LOCK_ATTEMPTS = 5;
+
+/** The errors of a lock that another session holds: waiting for it too long, or a deadlock. */
+const LOCKED: ReadonlySet<string> = new Set(["55P03", "40P01"]);
+
+/**
+ * How long an upgrade may hold the large tables, in seconds, before the runner asks first: what an
+ * operator takes for a restart.
+ */
+export const MAX_WAIT_SECONDS = 60;
+
+/** How soon PostgreSQL stops the work of a runner that is gone, in milliseconds. */
+const CLIENT_CHECK_MS = 2_000;
 
 const FILE = /^([0-9]{4})_([a-z0-9_]+)\.sql$/;
 
@@ -42,8 +64,16 @@ export interface MigrateOptions {
   readonly directory?: string;
   /** How long to wait for another runner, in milliseconds. Default 5 minutes. */
   readonly lockTimeoutMs?: number;
-  /** Told of each migration as it is applied. */
+  /** How many times to try an upgrade that meets a lock. Default 5. */
+  readonly lockAttempts?: number;
+  /** The time the missing migrations may hold large tables, in seconds. Default 60. */
+  readonly maxWaitSeconds?: number;
+  /** Told of each migration as it starts, in a transaction that may still be undone. */
+  readonly onStarted?: (migration: Migration) => void;
+  /** Told of each migration once the upgrade is committed. */
   readonly onApplied?: (migration: Migration, durationMs: number) => void;
+  /** Told why an upgrade is tried again. */
+  readonly onRetry?: (error: MigrationError, waitMs: number) => void;
 }
 
 export interface MigrateResult {
@@ -51,6 +81,15 @@ export interface MigrateResult {
   readonly applied: readonly number[];
   /** Versions recorded in the database that this code does not have: a newer release ran. */
   readonly unknown: readonly number[];
+}
+
+export interface MigrationPlan {
+  /** The last version applied, 0 for an empty database. */
+  readonly current: number;
+  readonly missing: readonly Migration[];
+  readonly unknown: readonly number[];
+  /** What the missing migrations hold while they read or write it whole, and for how long. */
+  readonly waits: readonly Wait[];
 }
 
 /** A migration that cannot be applied, or a database that does not match the migrations. */
@@ -83,47 +122,88 @@ export async function readMigrations(directory = MIGRATIONS): Promise<Migration[
 }
 
 /**
- * Applies the migrations the database does not have yet. Safe to call from every replica at
- * startup, and from a command: concurrent calls apply each migration once. Refuses to go on when
- * a migration already applied has changed since, or when the database has a gap.
+ * Applies the migrations the database does not have yet, all or none. Safe to call from every
+ * replica at startup, and from a command: concurrent calls apply each migration once. Refuses to
+ * go on when a migration already applied has changed since, when the database has a gap, or when
+ * large tables would be held longer than allowed.
  */
 export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   const migrations = await readMigrations(options.directory);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await connected(options, (client) => upgrade(client, migrations, options));
+    } catch (error) {
+      // Nothing was changed: the same upgrade can start again once the other session is done.
+      const isLocked = error instanceof MigrationError && LOCKED.has(sqlStateOf(error.cause));
+      if (!isLocked || attempt >= (options.lockAttempts ?? LOCK_ATTEMPTS)) throw error;
+      const waitMs = 1_000 * 2 ** (attempt - 1);
+      options.onRetry?.(error, waitMs);
+      await sleep(waitMs);
+    }
+  }
+}
+
+/** What `migrate` would do, read only: it changes nothing and waits for no lock. */
+export async function planMigrations(options: MigrateOptions): Promise<MigrationPlan> {
+  const migrations = await readMigrations(options.directory);
   const client = new pg.Client(options.connection);
+  client.on("error", () => undefined);
   await client.connect();
   try {
-    // The wait for the lock is bounded; a session lock outlives the transactions below.
-    await client.query(`SET lock_timeout = ${Math.trunc(options.lockTimeoutMs ?? 300_000)}`);
-    await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK.toString()]);
-    await client.query("RESET lock_timeout");
-    try {
-      return await applyMissing(client, migrations, options);
-    } finally {
-      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK.toString()]);
-    }
+    await client.query("SET default_transaction_read_only = on");
+    return await plan(client, migrations);
   } finally {
     await client.end();
   }
 }
 
-async function applyMissing(
-  client: pg.Client,
-  migrations: readonly Migration[],
+/** Runs `use` on a connection that holds the lock of the runner. */
+async function connected<T>(
   options: MigrateOptions,
-): Promise<MigrateResult> {
-  await client.query(`
-    CREATE SCHEMA IF NOT EXISTS libredi_migrations;
-    CREATE TABLE IF NOT EXISTS libredi_migrations.applied (
-      version integer PRIMARY KEY,
-      name text NOT NULL,
-      checksum text NOT NULL,
-      applied_at timestamptz NOT NULL DEFAULT now(),
-      applied_by text NOT NULL DEFAULT current_user,
-      duration_ms integer NOT NULL
-    )`);
-  const { rows } = await client.query<{ version: number; name: string; checksum: string }>(
-    "SELECT version, name, checksum FROM libredi_migrations.applied ORDER BY version",
+  use: (client: pg.Client) => Promise<T>,
+): Promise<T> {
+  const client = new pg.Client(options.connection);
+  // A connection that is lost fails the query under way, which says so. Without a listener, the
+  // event would end the process before that.
+  client.on("error", () => undefined);
+  await client.connect();
+  try {
+    const timeoutMs = Math.trunc(options.lockTimeoutMs ?? 300_000);
+    // The wait for the lock is bounded; a session lock outlives the transactions below.
+    await client.query(`SET lock_timeout = ${timeoutMs}`);
+    try {
+      await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK.toString()]);
+    } catch (error) {
+      if (!LOCKED.has(sqlStateOf(error))) throw error;
+      throw new MigrationError(
+        `another runner has been migrating this database for more than ${timeoutMs / 1000} s: wait until it is done, then run the migrations again`,
+      );
+    }
+    await client.query("RESET lock_timeout");
+    try {
+      return await use(client);
+    } finally {
+      // A connection that is lost has given the lock back already.
+      await client
+        .query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK.toString()])
+        .catch(() => undefined);
+    }
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+/** Compares the migrations with those the database has. */
+async function plan(client: pg.Client, migrations: readonly Migration[]): Promise<MigrationPlan> {
+  const { rows: ledger } = await client.query<{ there: boolean }>(
+    "SELECT to_regclass('libredi_migrations.applied') IS NOT NULL AS there",
   );
+  const { rows } =
+    ledger[0]?.there === true
+      ? await client.query<{ version: number; name: string; checksum: string }>(
+          "SELECT version, name, checksum FROM libredi_migrations.applied ORDER BY version",
+        )
+      : { rows: [] };
   const done = new Map(rows.map((row) => [row.version, row]));
   for (const migration of migrations) {
     const recorded = done.get(migration.version);
@@ -134,24 +214,72 @@ async function applyMissing(
     }
   }
   const known = new Set(migrations.map((m) => m.version));
-  const unknown = rows.map((row) => row.version).filter((version) => !known.has(version));
-  const latest = rows.at(-1)?.version ?? 0;
-  const applied: number[] = [];
-  for (const migration of migrations) {
-    if (done.has(migration.version)) continue;
-    if (migration.version < latest) {
-      throw new MigrationError(
-        `migration ${migration.version} (${migration.name}) is older than ${latest}, already applied: renumber it after it`,
+  const current = rows.at(-1)?.version ?? 0;
+  const missing = migrations.filter((migration) => !done.has(migration.version));
+  const late = missing.find((migration) => migration.version < current);
+  if (late !== undefined) {
+    throw new MigrationError(
+      `migration ${late.version} (${late.name}) is older than ${current}, already applied: renumber it after it`,
+    );
+  }
+  return {
+    current,
+    missing,
+    unknown: rows.map((row) => row.version).filter((version) => !known.has(version)),
+    waits: await estimateWait(client, missing),
+  };
+}
+
+async function upgrade(
+  client: pg.Client,
+  migrations: readonly Migration[],
+  options: MigrateOptions,
+): Promise<MigrateResult> {
+  const { current, missing, unknown, waits } = await plan(client, migrations);
+  const unchanged =
+    current === 0
+      ? "Nothing was changed: the database is still empty."
+      : `Nothing was changed: the database is still at migration ${current}, and the version that ran on it can start again.`;
+  const allowed = options.maxWaitSeconds ?? MAX_WAIT_SECONDS;
+  const seconds = Math.ceil(waits.reduce((sum, wait) => sum + wait.seconds, 0));
+  if (seconds > allowed) {
+    throw new MigrationError(
+      `the missing migrations hold large tables for about ${seconds} s, and ${allowed} s are allowed: ${waits.map(describeWait).join("; ")}. ${unchanged} Plan a stop of that length, then allow it with LIBREDI_MIGRATE_MAX_WAIT_SECONDS=${seconds}`,
+    );
+  }
+
+  const durations: [Migration, number][] = [];
+  await client.query("BEGIN");
+  const transaction = await transactionId(client);
+  let committing = false;
+  let running: Migration | undefined;
+  try {
+    await client.query(`
+      CREATE SCHEMA IF NOT EXISTS libredi_migrations;
+      CREATE TABLE IF NOT EXISTS libredi_migrations.applied (
+        version integer PRIMARY KEY,
+        name text NOT NULL,
+        checksum text NOT NULL,
+        applied_at timestamptz NOT NULL DEFAULT now(),
+        applied_by text NOT NULL DEFAULT current_user,
+        duration_ms integer NOT NULL
+      )`);
+    for (const migration of missing) {
+      running = migration;
+      options.onStarted?.(migration);
+      const started = performance.now();
+      await client.query(
+        `SET LOCAL lock_timeout = ${MIGRATION_LOCK_TIMEOUT_MS};
+        SET LOCAL client_connection_check_interval = ${CLIENT_CHECK_MS}`,
       );
-    }
-    const started = performance.now();
-    await client.query("BEGIN");
-    try {
-      await client.query(`SET LOCAL lock_timeout = ${MIGRATION_LOCK_TIMEOUT_MS}`);
       await client.query(migration.sql);
+      if ((await transactionId(client)) !== transaction) {
+        throw new MigrationError(
+          `migration ${migration.version} (${migration.name}) ended the transaction of the upgrade (a COMMIT or a ROLLBACK in it): part of it may be applied, and it is not recorded. Restore the backup taken before the upgrade`,
+        );
+      }
       // A migration may act as another role (SET LOCAL ROLE libredi_owner) or change a setting:
-      // record it as the runner, and start the next one from the defaults. (A migration must not
-      // COMMIT itself: it would end the transaction the runner records it in.)
+      // record it as the runner, and start the next one from the defaults.
       await client.query("RESET ROLE");
       await client.query("RESET ALL");
       const durationMs = Math.round(performance.now() - started);
@@ -159,19 +287,44 @@ async function applyMissing(
         "INSERT INTO libredi_migrations.applied (version, name, checksum, duration_ms) VALUES ($1, $2, $3, $4)",
         [migration.version, migration.name, migration.checksum, durationMs],
       );
-      await client.query("COMMIT");
-      applied.push(migration.version);
-      options.onApplied?.(migration, durationMs);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      const reason = error instanceof Error ? error.message : String(error);
+      durations.push([migration, durationMs]);
+    }
+    running = undefined;
+    await closeDatabase(client);
+    committing = true;
+    await client.query("COMMIT");
+  } catch (error) {
+    // On a connection that is lost, PostgreSQL has rolled back by itself.
+    await client.query("ROLLBACK").catch(() => undefined);
+    if (error instanceof MigrationError) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    if (committing) {
       throw new MigrationError(
-        `migration ${migration.version} (${migration.name}) failed: ${reason}`,
-        {
-          cause: error,
-        },
+        `the connection failed while the upgrade was being committed (${reason}): all of it is applied, or none. Run the migrations again, they go on from there`,
+        { cause: error },
       );
     }
+    const what =
+      running === undefined ? "the upgrade" : `migration ${running.version} (${running.name})`;
+    throw new MigrationError(
+      `${what} failed${lineOf(error, running)}: ${reason}. ${unchanged} Fix the cause, then run the migrations again`,
+      { cause: error },
+    );
   }
-  return { applied, unknown };
+  for (const [migration, durationMs] of durations) options.onApplied?.(migration, durationMs);
+  return { applied: durations.map(([migration]) => migration.version), unknown };
+}
+
+async function transactionId(client: pg.Client): Promise<string | undefined> {
+  const { rows } = await client.query<{ id: string }>("SELECT pg_current_xact_id()::text AS id");
+  return rows[0]?.id;
+}
+
+const sqlStateOf = (error: unknown): string => (error as { code?: string } | undefined)?.code ?? "";
+
+/** Where in its file a migration failed, when PostgreSQL says it: a position in characters. */
+function lineOf(error: unknown, migration: Migration | undefined): string {
+  const position = Number((error as { position?: string }).position ?? Number.NaN);
+  if (migration === undefined || !Number.isInteger(position)) return "";
+  return ` at line ${[...migration.sql].slice(0, position).join("").split("\n").length}`;
 }
