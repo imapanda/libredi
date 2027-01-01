@@ -147,7 +147,7 @@ describe("the despatch example", () => {
 <e:Export version="2.0" xmlns:e="urn:example:erp:despatch" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="urn:example:erp:despatch despatch.xsd"><e:Body><e:Despatches>
   <e:Despatch number="DES-9"><p:Buyer xmlns:p="urn:example:erp:party" gln = "2"/><Supplier
-   xmlns="urn:example:erp:party" gln="1"></Supplier><e:Dates><e:Issued> 20301020
+    xmlns="urn:example:erp:party" gln="1"></Supplier><e:Dates><e:Issued> 20301020
   </e:Issued><e:Expected/></e:Dates><e:Lines/>
   </e:Despatch></e:Despatches></e:Body><e:Header><e:Kind><![CDATA[despatch]]>Advice</e:Kind>
   <e:Schema>&#49;</e:Schema></e:Header></e:Export>`),
