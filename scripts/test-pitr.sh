@@ -192,7 +192,9 @@ ok "nothing in the repository can be read without the private key"
   refused "the wrong private key" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign --identity "$work/keys/wrong.txt" --no-advance --yes
   up
   expect_rows "150 51 200" "a recovery that fails leaves the database as it was"
-  refused "the counters could not be moved" scripts/pitr-restore.sh --to "$without_counters" $signer $sign $identity --advance-numbering 5 --yes
+  refused "has no table api.reference_counters" scripts/pitr-restore.sh --to "$without_counters" $signer $sign $identity --yes
+  up
+  refused "the counters could not be moved" scripts/pitr-restore.sh --to "$without_counters" $signer $sign $identity --forget --advance-numbering 5 --yes
   up
   expect_rows "150 51 200" "a recovery that fails at its last step leaves the database as it was"
   [ ! -e "$repository/$first_system/timelines/00000002.history" ] || die "a recovery that failed left a history behind, which the next one would follow"
