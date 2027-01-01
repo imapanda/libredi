@@ -50,7 +50,7 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
 | A worker whose lease ended and whose job another worker read (**fencing**) | Every change it makes to the job (removal, archive, retry delay, release, heartbeat, dead letter) names the attempt it read (`read_ct`) and changes nothing for a later attempt. Its removal then removes nothing, its transaction rolls back (outcome `lost`): the effect of a job is committed once. The statements go to the queue's tables directly, which `api.grant_queue` gives to consumers (#237), since pgmq's functions take the id only |
 | The worker is stopped (`signal` aborted, from SIGTERM) | It reads no more jobs, finishes the job in hand, and hands the other jobs it had read back at once (`released`), rather than when their leases end. A released job is as if it had not been read: the attempt is not counted, and it takes its place again |
 | `consume` | Loops on `processJobs` until the signal is aborted, waiting `idleMs` (1 s) when the queue is empty, and returns at once when stopped during that wait. A failure of the database is thrown: the service exits and is restarted |
-| `redrive` | Moves dead letters (all, or those `select` chooses) back to their queue as new jobs, one transaction each, so a letter is either back or still dead |
+| `redrive` (`src/redrive.ts`) | Moves dead letters (all, or those `select` chooses) back to their queue as new jobs, the oldest first, by pages of 500, each in one transaction: a letter is either back or still dead, and each is looked at once. `perMinute` spreads the moment they are ready. Operators use `scripts/dead-letters.sh`, which also knows what became of the messages |
 
 - **Taking a job costs a few pages, whatever waits** (`src/claims.ts`). `pgmq.read` takes jobs by id:
   it goes through every job that is not ready before one that is. With a million deliveries waiting
@@ -91,8 +91,7 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
   `api.prepare_queue` (the indexes and the autovacuum settings of a consumed queue), and granted to
   the services that use them. Services do not create queues; `createQueue` does the same for tests.
 - **No driver here.** The package depends on no PostgreSQL client, so that the worker, the api and
-  the tests choose theirs. The redrive command of the operator (`libredi-worker redrive <queue>`)
-  belongs to the worker service, which has the connection; it calls `redrive`.
+  the tests choose theirs.
 
 ## Tests
 
@@ -125,15 +124,18 @@ connections and a heartbeat) on a real PostgreSQL with pgmq, while `chaos/chaos.
 jobs and, every 150 to 400 ms, kills a replica (SIGKILL), stops one (SIGTERM), starts one, or
 removes one, between 2 and 6 replicas. Each job's effect is a row written in the transaction that
 removes the job, and the table has no unique key, so a job applied twice shows instead of being
-refused. When every job has had its effect, the test fails if one is lost, applied twice, left in
-the queue or dead-lettered, or if no replica was killed.
+refused. Half the replicas have no heartbeat and make 3 % of their jobs last longer than the lease:
+another replica then reads those jobs, and the late commit of the slow one must be refused.
 
-Half the replicas have no heartbeat and make 3 % of their jobs last longer than the lease: another
-replica then reads those jobs, and the late commit of the slow one must be refused.
+One partner sends four jobs in five, an old transaction stays open all along, and some jobs are bad:
+3 kill the replica that runs them, each time; 1 % always fail; 5 % can never work.
 
-A typical run: 3,000 jobs in 25 to 30 s, 70 to 90 replicas started, 30 to 50 killed, 30 to 40
-stopped, 120 to 190 jobs handled again, 5 to 20 late commits refused by the fence (counted on the
-replicas stopped cleanly only); nothing lost or applied twice. It is shown to catch what it is for:
-writing the effect on another connection than the job's transaction gives a job applied twice in a
-run of 2,000, and deleting with `pgmq.delete` without checking that this worker removed the job
-(as before fencing) gives 15 jobs applied twice in a run of 3,000.
+1. The test first checks that each good job had its effect exactly once and is in no letter, and
+   that the bad ones are the dead letters, each once, with its cause and no effect kept.
+2. Then the cause is fixed, and two operators send all the letters back at the same time, under the
+   same chaos. Each job must have had its effect exactly once, with no letter left.
+
+It is shown to catch what it is for: writing the effect on another connection than the job's
+transaction gives a job applied twice in a run of 2,000, and deleting with `pgmq.delete` without
+checking that this worker removed the job (as before fencing) gives 15 jobs applied twice in a run
+of 3,000.

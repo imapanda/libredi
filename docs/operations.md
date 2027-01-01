@@ -483,10 +483,27 @@ and how many times it was tried. Its `id` is a string, in the connectors (Go) as
 (TypeScript), as #312 decides. The connectors write `connectors_deliver_dlq`, and the worker
 `messages_dlq`, `worker_events_dlq` and `worker_schedules_dlq` (migrations `0011` and `0016`).
 
-**Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
+**See what there is**, however many: how many letters, whose they are, the kind of their error,
+and what can be done with them.
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -c "SELECT msg_id, enqueued_at, message->>'reason' AS reason, message->>'attempts' AS attempts FROM pgmq.q_connectors_deliver_dlq ORDER BY msg_id;"
+scripts/dead-letters.sh list connectors_deliver
+```
+
+| `fate` | The letter | What to do |
+| --- | --- | --- |
+| `waits` | Its job was not done | Fix the cause, then `send` |
+| `alert` | An alert that was not sent | The same; or leave it, if it is old news |
+| `replay` | A step of the worker: its message is `failed` | [Replay the message](#a-letter-of-the-workers-pipeline-messages_dlq) |
+| `replayed` | Its message was replayed since | Nothing: sending it too would deliver the file twice |
+| `done` | Its message was delivered or acknowledged, is a duplicate, or is past its retention | Nothing |
+| `unreadable` | It names no message | Find who sent it, below |
+
+**Read one** whole, with the text of its error, which can quote the partner's file (the table of a
+pgmq queue is `pgmq.q_<queue>`):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT msg_id, enqueued_at, message->>'reason' AS reason, message->>'attempts' AS attempts FROM pgmq.q_connectors_deliver_dlq ORDER BY msg_id LIMIT 20;"
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(message) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42;"
 ```
 
@@ -518,21 +535,29 @@ goes to `failed` with the code `INVALID_JOB`.
 > ERP would receive the file twice. Replay only to run the message again with other mapping
 > versions ([below](#a-failed-message-and-replay)).
 
-The state of the message of a letter:
+**Send them again**, one first to see that the cause is fixed, then the rest:
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
+scripts/dead-letters.sh send connectors_deliver --limit 1 --yes
+scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --per-minute 600 --yes
 ```
 
-**Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
-moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
-`connectors_deliver` are the connectors' (since #558, the worker only sends to that queue): for a
-letter of the connectors, the same in SQL as the owner, in one transaction:
+- Only the letters that wait go: never one whose message was delivered or replayed since.
+- They go by thousands, each thousand in one transaction: a letter is either back in the queue or
+  still dead, and a command that was stopped can be run again.
+- Their attempts are counted from 1 again. The endpoints are served in turn, so 100,000 deliveries
+  for one do not hold back the others. `--per-minute` spares a server that has just come back.
+- Without `--yes`, it says how many would go and changes nothing.
+
+**Remove those nobody needs**, by their age in days:
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+scripts/dead-letters.sh purge connectors_deliver --older-than 90 --yes
 ```
+
+It removes what is `replayed`, `done`, `alert` or `unreadable`. It never removes a letter whose job
+is still to be done, nor one that keeps the error of a message that is still `failed`. Nothing
+removes dead letters by itself.
 
 What a delivery sent twice does depends on the endpoint:
 
@@ -568,8 +593,9 @@ once from *Messages* (state `failed`, select, *Replay*), with **the versions its
 which the console proposes by default; or `POST /environments/{environment}/messages/{id}/replay`
 with no `mappings` and an `Idempotency-Key` (required: a client that retries gets the same
 replay back). Do not move its letter back to `messages`: the message is `failed` now, and a
-step starts only from the state it expects, so the job would do nothing. Its letters stay as a
-record; empty the queue once read: `SELECT pgmq.purge_queue('messages_dlq');`.
+step starts only from the state it expects, so the job would do nothing. Its letter stays as a
+record, and `scripts/dead-letters.sh purge messages --older-than 90 --yes` removes it once the
+message is replayed.
 
 An ERP file that the ERP format cannot write from what the mappings gave (a value it requires is
 missing from the partner's document) fails the message with `ERP_FILE_NOT_WRITTEN` and the
@@ -715,7 +741,7 @@ data is removed.
 | The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
 | Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
-| Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
+| Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue), with `scripts/dead-letters.sh` |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |

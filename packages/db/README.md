@@ -432,6 +432,16 @@ send to a queue learns how long it is: numbers, never a job nor whose they are. 
 cap, and never reads the table whole, whatever the statistics say. The connectors, which have no
 access to `api`, call `connectors.queue_state(queue, cap)`.
 
+### Dead letters by the thousand ([`9998`](migrations/9998_dead_letters.sql))
+
+Functions for the operator, which `scripts/dead-letters.sh` runs as the owner; no service may call
+them. `api.letter_fate(queue, job)` decides in one place what may be done with a letter, from what
+became of its message. `api.dead_letters` counts them by fate, group and kind of error,
+`api.redrive_letters` sends back those that wait, and `api.purge_letters` removes the old ones that
+nobody needs. Each call is one transaction of 10,000 letters at most, and says where the next one
+goes on. None sends back the job of a message delivered or replayed since, nor removes the letter of
+a job still to be done.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
