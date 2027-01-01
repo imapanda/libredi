@@ -236,6 +236,12 @@ one by tag) and the scanner that writes the SBOM. Their versions, and that of th
 is never built: Dependabot updates it with the base images. `scripts/check-pins.sh` fails when a
 Dockerfile, `images.yml` or `install.sh` uses anything else.
 
+**Two builds of a commit give the same image**, as long as Alpine has not published new packages in
+between: the files of an image have the time of the commit at most (`SOURCE_DATE_EPOCH`,
+`rewrite-timestamp`), and nothing in it records when it was built. So anyone can rebuild a release
+and compare the images. What changes between two days is `apk upgrade`, which takes the security
+fixes of the day, on purpose.
+
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
 

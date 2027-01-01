@@ -23,7 +23,8 @@ LABEL org.opencontainers.image.title="libredi-postgres" \
       org.opencontainers.image.source="https://github.com/imapanda/libredi" \
       org.opencontainers.image.licenses="PostgreSQL"
 # The base image lags behind Alpine's security fixes (libcurl, krb5, OpenSSL, zlib...): take them now.
-RUN apk upgrade --no-cache
+# The log of apk goes: it holds the time of the build.
+RUN apk upgrade --no-cache && rm -f /var/log/apk.log
 COPY --from=age /go/bin/age /go/bin/age-keygen /usr/local/bin/
 ADD --checksum=sha256:e861fcbd8c602df70a00eb9d230b1a2f591860a2230b9a6084172e3eff463642 \
     --chmod=0644 \
