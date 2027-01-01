@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConfigurationService } from "../configuration/service.ts";
 import { PgConfigurationRepository } from "./configuration.ts";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
+import { PgUsageReader } from "./usage.ts";
 
 /*
  * What a client sends and PostgreSQL would refuse is a client error, never a 500 (#580), and the
@@ -383,6 +384,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
     expect(new Set(testOnly.body.rows.map((r: { environment: string }) => r.environment))).toEqual(
       new Set(["test"]),
     );
+  });
+
+  it("reads one report of usage for several that ask the same at once", async () => {
+    let queries = 0;
+    const pool = {
+      query: async () => {
+        queries += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { rows: [] };
+      },
+    } as unknown as pg.Pool;
+    const usage = new PgUsageReader(pool);
+    await Promise.all([
+      usage.report("2026-12-01", "2026-12-31", ["test", "production"]),
+      usage.report("2026-12-01", "2026-12-31", ["production", "test"]),
+    ]);
+    expect(queries).toBe(1);
+    // Another period, other environments, or the same once answered: read.
+    await usage.report("2026-12-01", "2026-12-30", ["test", "production"]);
+    await usage.report("2026-12-01", "2026-12-31", ["test"]);
+    await usage.report("2026-12-01", "2026-12-31", ["test", "production"]);
+    expect(queries).toBe(4);
   });
 
   it("answers a period of usage at the ends of the calendar, and refuses a day it has not (#582)", async () => {

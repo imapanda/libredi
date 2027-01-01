@@ -79,6 +79,16 @@ export function registerProblemHandlers(app: FastifyInstance): void {
           "An archived file of this request is being removed by retention: send the request again.",
       });
     }
+    // A statement that ran past the api's statement_timeout (server.ts): too much was asked for, or
+    // the database is too busy. The caller can ask for less, or later.
+    if ((error as { code?: unknown }).code === "57014") {
+      request.log.warn(errorFields(error), "request refused: the database took too long");
+      reply.header("retry-after", "30");
+      return sendProblem(request, reply, 503, {
+        detail:
+          "The database took too long to answer, and the request was stopped. Ask for less at once (a shorter period, a filter), or try again later.",
+      });
+    }
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {
       return sendProblem(request, reply, status, { detail: error.message });
