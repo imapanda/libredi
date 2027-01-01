@@ -173,7 +173,7 @@ the small ones, of the same flow too.
 
 | A small document waits at most for | With 2 workers and the default limits |
 | --- | --- |
-| the documents that had their place before it: one in each worker, one behind it | about 2 s if all of them run to the time limit, a few milliseconds otherwise |
+| the documents that had their place before it: one in each worker, one behind it | about 3 s if all of them run to the time limit, a few milliseconds otherwise |
 
 **What is kept between calls.** Each worker keeps the last 32 mappings compiled, 2,000 expressions
 in all. They are named by the SHA-256 of their content, not by their name or version: a new version

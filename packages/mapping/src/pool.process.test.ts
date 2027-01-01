@@ -306,7 +306,10 @@ describe("the places of a pool", () => {
     const watch = setInterval(() => {
       most = Math.max(most, started.filter(alive).length);
     }, 1);
-    await Promise.allSettled(Array.from({ length: 5 }, () => stuck.run(one("1"), {})));
+    // Each comes as the worker of the one before is being stopped.
+    for (let i = 0; i < 5; i++) {
+      await expect(stuck.run(one("1"), {})).rejects.toMatchObject({ code: "TIMEOUT" });
+    }
     clearInterval(watch);
     expect(started).toHaveLength(5);
     expect(most).toBe(1);
