@@ -87,6 +87,23 @@ export const Message = z.strictObject({
   ]),
   duplicateOf: z.string().nullable(),
   replayOf: z.string().nullable(),
+  /** The replay that took it over (#686): the newest that did not fail, else the newest. */
+  replay: z
+    .strictObject({
+      id: z.string(),
+      state: z.enum([
+        "received",
+        "duplicate",
+        "parsed",
+        "validated",
+        "mapped",
+        "delivered",
+        "acknowledged",
+        "failed",
+      ]),
+    })
+    .nullable()
+    .optional(),
   receivedAt: DateTime,
   /** Why it failed, while it is failed: the code and the worker's sentence (#122's history has more). */
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
@@ -101,6 +118,8 @@ export const MessageReplay = z.strictObject({
     .max(10)
     .optional(),
   reason: z.string().max(500).optional(),
+  /** Deliver the file again, when it was delivered already or is on its way (#665, #686). */
+  deliverAgain: z.boolean().optional(),
 });
 
 /** Messages replayed at most by one bulk action: the confirmation names each of them. */
@@ -113,6 +132,7 @@ export const MessageBulkReplay = z.strictObject({
   messageIds: z.array(MessageId).min(1).max(BULK_REPLAY_LIMIT),
   mappings: MessageReplay.shape.mappings,
   reason: MessageReplay.shape.reason,
+  deliverAgain: MessageReplay.shape.deliverAgain,
 });
 
 export const MessageBulkReplayItem = z.strictObject({
@@ -120,6 +140,7 @@ export const MessageBulkReplayItem = z.strictObject({
   outcome: z.enum(["replayed", "already-replayed", "refused"]),
   replayId: z.string().nullable(),
   status: z.int().nullable(),
+  code: z.string().nullable().optional(),
   detail: z.string().nullable(),
 });
 

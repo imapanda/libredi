@@ -1206,7 +1206,14 @@ paths:
         Records a new message from the same archived file, linked to the original by `replayOf`,
         with the mapping versions chosen, and starts its processing (decided for #98 on
         2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or
-        `acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.
+        `acknowledged` message is replayed (409 otherwise).
+
+        A replay that would deliver again what was delivered, or is on its way, has to ask for it
+        (`deliverAgain: true`), else it is refused with 409 (`WOULD_DELIVER_AGAIN`): the message was
+        delivered or acknowledged, another message of the same file, by replays, did not fail, or
+        some of the interchanges of the file were received already in another message
+        (`INTERCHANGE_RECEIVED_ALREADY`).
+
         Operators replay in test; in production, admins of production, with promoted versions only
         (403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions
         the message's flow runs now (422 when it has no flow, or a flow without mappings): the
@@ -2673,6 +2680,21 @@ components:
         replayOf:
           type: [string, "null"]
           description: The message this one replays, when a person replayed it (POST .../replay).
+        replay:
+          type: [object, "null"]
+          description: |
+            The message that took this one over, when it was replayed: the newest replay, or replay
+            of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+            nothing is left to do for this message, and replaying it again would deliver its file
+            twice.
+          required: [id, state]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+            state:
+              type: string
+              enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
         receivedAt:
           type: string
           format: date-time
@@ -2994,6 +3016,11 @@ components:
       description: How a message is replayed.
       additionalProperties: false
       properties:
+        deliverAgain:
+          type: boolean
+          description: |
+            Deliver the file again, when it was delivered already or is on its way: without it, such
+            a replay is refused (409, `WOULD_DELIVER_AGAIN`).
         mappings:
           type: array
           description: |
@@ -3014,6 +3041,11 @@ components:
       required: [messageIds]
       additionalProperties: false
       properties:
+        deliverAgain:
+          type: boolean
+          description: |
+            Deliver the file again, when it was delivered already or is on its way: without it, such
+            a message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.
         messageIds:
           type: array
           minItems: 1
@@ -3051,6 +3083,9 @@ components:
         status:
           type: [integer, "null"]
           description: For a refusal, the status a single replay would have had (404, 409, 422).
+        code:
+          type: [string, "null"]
+          description: The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
         detail:
           type: [string, "null"]
           description: For a refusal, why.
@@ -3846,7 +3881,8 @@ components:
             `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
             (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
             `PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller
-            read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.
+            read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`. A replay does
+            that would deliver a file twice (409): `WOULD_DELIVER_AGAIN`.
         detail:
           type: string
         instance:

@@ -3,7 +3,7 @@ import { incidentId } from "@libredi/alerts";
 import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { AlertIncidentService } from "../alerts/incidents.ts";
 import { AlertSettingsService } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
@@ -306,6 +306,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         actor: { kind: "token", id: "0123456789abcdef" },
         reason: "mapping fixed",
         idempotencyKey: "replay-1",
+        deliverAgain: true,
         at: new Date(),
         ...extra,
       });
@@ -1093,6 +1094,106 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         .catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(ContentTaken);
       expect((error as ContentTaken).existingId).toBe(original.id);
+    });
+  });
+
+  describe("a replay that would deliver a file twice (#665, #686)", () => {
+    const setup = async () => {
+      const messages = new PgMessageRepository(api);
+      const mapping = String(
+        (
+          await owner.query("INSERT INTO api.mappings (name) VALUES ($1) RETURNING id", [
+            `twice ${made++}`,
+          ])
+        ).rows[0].id,
+      );
+      const version = (
+        await owner.query(
+          "INSERT INTO api.mapping_versions (mapping_id, version, document, sha256) VALUES ($1, 1, '{}', $2) RETURNING id",
+          [mapping, Buffer.alloc(32)],
+        )
+      ).rows[0].id;
+      const original = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(original);
+      const flow = (
+        await owner.query("SELECT flow_id AS id FROM api.messages WHERE id = $1", [original.id])
+      ).rows[0].id;
+      await owner.query("DELETE FROM api.flow_mappings WHERE flow_id = $1", [flow]);
+      await owner.query(
+        "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
+        [flow, version],
+      );
+      const moved = (id: string, to: string, error: object | null = null) =>
+        owner.query("UPDATE api.messages SET state = $2, error = $3::jsonb WHERE id = $1", [
+          id,
+          to,
+          error === null ? null : JSON.stringify(error),
+        ]);
+      const replay = (originalId: string, deliverAgain = false) =>
+        messages.replay({
+          id: uuidv7(Date.now()),
+          originalId,
+          environment: "test",
+          production: false,
+          versions: [{ mappingId: mapping, version: 1, status: "draft" }],
+          actor: { kind: "token", id: "0123456789abcdef" },
+          reason: null,
+          idempotencyKey: `twice-${made++}`,
+          deliverAgain,
+          at: new Date(),
+        });
+      await owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
+      onTestFinished(async () => {
+        await owner.query("ALTER TABLE api.messages ENABLE TRIGGER USER");
+      });
+      return { messages, original, moved, replay };
+    };
+    const refused = { statusCode: 409, problemCode: "WOULD_DELIVER_AGAIN" };
+
+    it("is refused for every message of the file, until it is asked for", async () => {
+      const { messages, original, moved, replay } = await setup();
+      const failure = { code: "INVALID", message: "x" };
+      await moved(original.id, "failed", failure);
+      expect(await messages.takenOver([original.id])).toEqual(new Map());
+      const first = (await replay(original.id)).message;
+      await expect(replay(original.id)).rejects.toMatchObject(refused);
+      await moved(first.id, "failed", failure);
+      const second = (await replay(first.id)).message;
+      await moved(second.id, "delivered");
+      for (const id of [original.id, first.id, second.id]) {
+        await expect(replay(id), id).rejects.toMatchObject(refused);
+      }
+      const other = message();
+      await messages.insert(other);
+      expect(await messages.takenOver([original.id, first.id, second.id, other.id])).toEqual(
+        new Map([
+          [original.id, { id: second.id, state: "delivered" }],
+          [first.id, { id: second.id, state: "delivered" }],
+        ]),
+      );
+      expect((await replay(original.id, true)).message.replayOf).toBe(original.id);
+    });
+
+    it("is refused for a file whose interchanges were received in part", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INTERCHANGE_RECEIVED_ALREADY", message: "x" });
+      await expect(replay(original.id)).rejects.toMatchObject(refused);
+      expect((await replay(original.id, true)).replayed).toBe(false);
+    });
+
+    it("is made once by several people at the same moment", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INVALID", message: "x" });
+      const results = await Promise.allSettled([1, 2, 3, 4].map(() => replay(original.id)));
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+        "rejected",
+        "rejected",
+      ]);
+      for (const result of results) {
+        if (result.status === "rejected") expect(result.reason).toMatchObject(refused);
+      }
     });
   });
 

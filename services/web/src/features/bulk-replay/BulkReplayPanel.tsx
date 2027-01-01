@@ -26,6 +26,8 @@ interface Review {
     | { readonly id: string; readonly name: string; readonly version: number }
     | undefined;
   readonly reason: string;
+  /** Asked for in so many words, when one of them was delivered already. */
+  readonly deliverAgain: boolean;
   readonly messages: readonly { readonly id: string; readonly name: string }[];
 }
 
@@ -70,7 +72,11 @@ export function BulkReplayPanel({
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [review, setReview] = useState<Review | undefined>();
-  const redelivers = selected.some((message) => message.state !== "failed");
+  // Delivered already, by the message or by the one that replayed it: the api asks too.
+  const redelivers = selected.some(
+    (message) =>
+      message.state !== "failed" || (message.replay != null && message.replay.state !== "failed"),
+  );
   const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
   const nameOfEnvironment = (key: string) =>
     key === "test" || key === "production" ? t(`environment.${key}`) : key;
@@ -87,6 +93,7 @@ export function BulkReplayPanel({
             ? {}
             : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
           ...(order.reason === "" ? {} : { reason: order.reason }),
+          ...(order.deliverAgain ? { deliverAgain: true } : {}),
         },
       }),
     onSuccess: async (_result, order) => {
@@ -134,6 +141,7 @@ export function BulkReplayPanel({
                   ? undefined
                   : { id: mappingId, name: chosen?.name ?? mappingId, version: Number(version) },
               reason: reason.trim(),
+              deliverAgain: redelivers && confirmed,
               messages: selected.map((message) => ({
                 id: message.id,
                 name: message.fileName ?? message.id,

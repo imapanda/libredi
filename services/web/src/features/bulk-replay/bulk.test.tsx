@@ -81,6 +81,7 @@ describe("replaying several messages from the list", () => {
         environment: "test",
         key: expect.stringMatching(/^bulk-[0-9a-f-]{36}$/),
         body: {
+          deliverAgain: true,
           messageIds: [delivered, failed],
           mappings: [{ mappingId: "7", version: 2 }],
           reason: "mapping fixed",

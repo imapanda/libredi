@@ -35,7 +35,9 @@ export function ReplayPanel({ message }: { message: Message }) {
   const production = message.environment === "production";
   const allowed = mayReplay(me, message.environment);
   const offered = allowed && REPLAYABLE.includes(message.state);
-  const redelivers = message.state !== "failed";
+  // Delivered already, by this message or by the one that replayed it: the api asks too.
+  const redelivers =
+    message.state !== "failed" || (message.replay != null && message.replay.state !== "failed");
   const [mode, setMode] = useState<VersionMode>("flow");
   const mappings = useQuery({
     queryKey: ["mappings"],
@@ -57,6 +59,7 @@ export function ReplayPanel({ message }: { message: Message }) {
           // Without versions, the api runs those of the message's flow.
           ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
+          ...(redelivers && confirmed ? { deliverAgain: true } : {}),
         },
       }),
     // The list, and the history of this message, which names its replays.

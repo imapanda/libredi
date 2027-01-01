@@ -462,6 +462,42 @@ func (e MessageDirection) Valid() bool {
 	}
 }
 
+// Defines values for MessageReplayState.
+const (
+	MessageReplayStateAcknowledged MessageReplayState = "acknowledged"
+	MessageReplayStateDelivered    MessageReplayState = "delivered"
+	MessageReplayStateDuplicate    MessageReplayState = "duplicate"
+	MessageReplayStateFailed       MessageReplayState = "failed"
+	MessageReplayStateMapped       MessageReplayState = "mapped"
+	MessageReplayStateParsed       MessageReplayState = "parsed"
+	MessageReplayStateReceived     MessageReplayState = "received"
+	MessageReplayStateValidated    MessageReplayState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageReplayState enum.
+func (e MessageReplayState) Valid() bool {
+	switch e {
+	case MessageReplayStateAcknowledged:
+		return true
+	case MessageReplayStateDelivered:
+		return true
+	case MessageReplayStateDuplicate:
+		return true
+	case MessageReplayStateFailed:
+		return true
+	case MessageReplayStateMapped:
+		return true
+	case MessageReplayStateParsed:
+		return true
+	case MessageReplayStateReceived:
+		return true
+	case MessageReplayStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageState.
 const (
 	MessageStateAcknowledged MessageState = "acknowledged"
@@ -1500,6 +1536,15 @@ type Message struct {
 	PartnerId  *string   `json:"partnerId"`
 	ReceivedAt time.Time `json:"receivedAt"`
 
+	// Replay The message that took this one over, when it was replayed: the newest replay, or replay
+	// of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+	// nothing is left to do for this message, and replaying it again would deliver its file
+	// twice.
+	Replay *struct {
+		Id    string             `json:"id"`
+		State MessageReplayState `json:"state"`
+	} `json:"replay,omitempty"`
+
 	// ReplayOf The message this one replays, when a person replayed it (POST .../replay).
 	ReplayOf *string `json:"replayOf"`
 	Size     int     `json:"size"`
@@ -1511,11 +1556,18 @@ type Message struct {
 // MessageDirection defines model for Message.Direction.
 type MessageDirection string
 
+// MessageReplayState defines model for Message.Replay.State.
+type MessageReplayState string
+
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
 
 // MessageBulkReplay Several messages to replay with the same mapping versions, and why.
 type MessageBulkReplay struct {
+	// DeliverAgain Deliver the file again, when it was delivered already or is on its way: without it, such
+	// a message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.
+	DeliverAgain *bool `json:"deliverAgain,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, each
 	// message runs the versions its own flow runs now.
 	Mappings   *[]FlowMapping `json:"mappings,omitempty"`
@@ -1527,6 +1579,9 @@ type MessageBulkReplay struct {
 
 // MessageBulkReplayItem What became of one message of a bulk replay.
 type MessageBulkReplayItem struct {
+	// Code The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
+	Code *string `json:"code,omitempty"`
+
 	// Detail For a refusal, why.
 	Detail    *string                      `json:"detail"`
 	MessageId string                       `json:"messageId"`
@@ -1687,6 +1742,10 @@ type MessageOutputFile struct {
 
 // MessageReplay How a message is replayed.
 type MessageReplay struct {
+	// DeliverAgain Deliver the file again, when it was delivered already or is on its way: without it, such
+	// a replay is refused (409, `WOULD_DELIVER_AGAIN`).
+	DeliverAgain *bool `json:"deliverAgain,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, the
 	// versions the message's flow runs now: what sends back a message whose processing
 	// stopped (#439).
@@ -1862,7 +1921,8 @@ type Problem struct {
 	// `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
 	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
 	// `PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller
-	// read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.
+	// read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`. A replay does
+	// that would deliver a file twice (409): `WOULD_DELIVER_AGAIN`.
 	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 

@@ -615,6 +615,15 @@ segment and what to do (#335); the codes and what to do are in
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
 
+   **No file is delivered twice by mistake.** A replay that would deliver again what was delivered,
+   or is on its way, is refused with 409 (`WOULD_DELIVER_AGAIN`) unless the request asks for it
+   (`"deliverAgain": true`; the console asks you to confirm): the message was delivered or
+   acknowledged, a replay of it went through or is still running, or some of its interchanges were
+   received already in another message
+   ([`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already)). A replayed
+   message stays `failed`: the api shows which message took it over, and its state, in `replay`.
+   Replaying the same list again the next day so replays only what still waits.
+
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
    included (a version is retired, not deleted, to be replayed); the move to

@@ -1667,7 +1667,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Replay a message, as a new message",
-        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. The `Idempotency-Key` is required: a repeated request returns the same\nreplay (200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
+        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise).\n\nA replay that would deliver again what was delivered, or is on its way, has to ask for it\n(`deliverAgain: true`), else it is refused with 409 (`WOULD_DELIVER_AGAIN`): the message was\ndelivered or acknowledged, another message of the same file, by replays, did not fail, or\nsome of the interchanges of the file were received already in another message\n(`INTERCHANGE_RECEIVED_ALREADY`).\n\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. The `Idempotency-Key` is required: a repeated request returns the same\nreplay (200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
         "x-libredi-role-in-production": "admin",
         "x-libredi-audit": "message.replay",
@@ -3946,6 +3946,36 @@ export const openapi: { readonly [key: string]: unknown } = {
             ],
             "description": "The message this one replays, when a person replayed it (POST .../replay)."
           },
+          "replay": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The message that took this one over, when it was replayed: the newest replay, or replay\nof a replay, that did not fail, else the newest one. With a `state` other than `failed`,\nnothing is left to do for this message, and replaying it again would deliver its file\ntwice.\n",
+            "required": [
+              "id",
+              "state"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "received",
+                  "duplicate",
+                  "parsed",
+                  "validated",
+                  "mapped",
+                  "delivered",
+                  "acknowledged",
+                  "failed"
+                ]
+              }
+            }
+          },
           "receivedAt": {
             "type": "string",
             "format": "date-time"
@@ -4546,6 +4576,10 @@ export const openapi: { readonly [key: string]: unknown } = {
         "description": "How a message is replayed.",
         "additionalProperties": false,
         "properties": {
+          "deliverAgain": {
+            "type": "boolean",
+            "description": "Deliver the file again, when it was delivered already or is on its way: without it, such\na replay is refused (409, `WOULD_DELIVER_AGAIN`).\n"
+          },
           "mappings": {
             "type": "array",
             "description": "The mapping versions to run, in the order they run; each must exist. Left out, the\nversions the message's flow runs now: what sends back a message whose processing\nstopped (#439).\n",
@@ -4570,6 +4604,10 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "additionalProperties": false,
         "properties": {
+          "deliverAgain": {
+            "type": "boolean",
+            "description": "Deliver the file again, when it was delivered already or is on its way: without it, such\na message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.\n"
+          },
           "messageIds": {
             "type": "array",
             "minItems": 1,
@@ -4631,6 +4669,13 @@ export const openapi: { readonly [key: string]: unknown } = {
               "null"
             ],
             "description": "For a refusal, the status a single replay would have had (404, 409, 422)."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`)."
           },
           "detail": {
             "type": [
@@ -5949,7 +5994,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "code": {
             "type": "string",
             "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
-            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and\n`IDEMPOTENCY_KEY_REUSED` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller\nread (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.\n"
+            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and\n`IDEMPOTENCY_KEY_REUSED` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller\nread (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`. A replay does\nthat would deliver a file twice (409): `WOULD_DELIVER_AGAIN`.\n"
           },
           "detail": {
             "type": "string"

@@ -890,6 +890,25 @@ export interface Message {
    * The message this one replays, when a person replayed it (POST .../replay).
    */
   replayOf: string | null;
+  /**
+   * The message that took this one over, when it was replayed: the newest replay, or replay
+   * of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+   * nothing is left to do for this message, and replaying it again would deliver its file
+   * twice.
+   *
+   */
+  replay?: {
+    id: string;
+    state:
+      | "received"
+      | "duplicate"
+      | "parsed"
+      | "validated"
+      | "mapped"
+      | "delivered"
+      | "acknowledged"
+      | "failed";
+  } | null;
   receivedAt: string;
   /**
    * Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
@@ -1136,6 +1155,12 @@ export interface MessageHistory {
  */
 export interface MessageReplay {
   /**
+   * Deliver the file again, when it was delivered already or is on its way: without it, such
+   * a replay is refused (409, `WOULD_DELIVER_AGAIN`).
+   *
+   */
+  deliverAgain?: boolean;
+  /**
    * The mapping versions to run, in the order they run; each must exist. Left out, the
    * versions the message's flow runs now: what sends back a message whose processing
    * stopped (#439).
@@ -1194,6 +1219,12 @@ export interface MessageReplay {
  * Several messages to replay with the same mapping versions, and why.
  */
 export interface MessageBulkReplay {
+  /**
+   * Deliver the file again, when it was delivered already or is on its way: without it, such
+   * a message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.
+   *
+   */
+  deliverAgain?: boolean;
   /**
    * @minItems 1
    * @maxItems 100
@@ -1267,6 +1298,10 @@ export interface MessageBulkReplayItem {
    * For a refusal, the status a single replay would have had (404, 409, 422).
    */
   status: number | null;
+  /**
+   * The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
+   */
+  code?: string | null;
   /**
    * For a refusal, why.
    */
@@ -1785,7 +1820,8 @@ export interface Problem {
    * `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
    * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
    * `PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller
-   * read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.
+   * read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`. A replay does
+   * that would deliver a file twice (409): `WOULD_DELIVER_AGAIN`.
    *
    */
   code?: string;

@@ -20,6 +20,7 @@ import type {
 } from "../messages/ports.ts";
 import {
   ContentTaken,
+  deliversAgain,
   HISTORY_LIMITS,
   IdempotencyKeyTaken,
   type MappingVersionRef,
@@ -27,12 +28,15 @@ import {
   type MessageHistory,
   type MessageRepository,
   type MessageState,
+  REPLAYABLE_STATES,
   type ReplayRecord,
   ReplayRefused,
   type StateCount,
   type StoredIssue,
   type StoredMessage,
   type StoredOutput,
+  type TakenOver,
+  WouldDeliverAgain,
 } from "../messages/repository.ts";
 import type {
   AwaitedAcknowledgements,
@@ -328,6 +332,8 @@ export class PgMessageRepository implements MessageRepository {
             return;
           }
         }
+        const again = await this.#deliversAgain(client, original.id);
+        if (again !== undefined && !record.deliverAgain) throw new WouldDeliverAgain(again);
         const versions = (
           await client.query<{ id: string | null }>(
             `SELECT v.id::text AS id
@@ -380,6 +386,63 @@ export class PgMessageRepository implements MessageRepository {
     }
     if (made === undefined) throw new Error("api.replay_message gave no message");
     return { message: made, replayed: false };
+  }
+
+  /**
+   * Why a replay would deliver again, inside its transaction: the messages of one file, which
+   * replays link, are replayed one after the other (a lock of the transaction on the first of
+   * them), so that two people who replay at the same moment do not both pass. Few messages each
+   * time, by the primary key and the index on replay_of.
+   */
+  async #deliversAgain(client: pg.PoolClient, id: string): Promise<string | undefined> {
+    const [first] = (
+      await client.query<{ id: string }>(
+        `WITH RECURSIVE up AS (
+            SELECT id, replay_of, 0 AS step FROM api.messages WHERE id = $1
+            UNION ALL
+            SELECT m.id, m.replay_of, up.step + 1 FROM up JOIN api.messages m ON m.id = up.replay_of
+          )
+          SELECT id FROM up ORDER BY step DESC LIMIT 1`,
+        [id],
+      )
+    ).rows;
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `libredi.replayed.${first?.id}`,
+    ]);
+    // Read under the lock: what another replay committed while this one waited is seen.
+    const { rows } = await client.query<{ id: string; state: MessageState; code: string | null }>(
+      `WITH RECURSIVE family AS (
+          SELECT id FROM api.messages WHERE id = $1
+          UNION ALL
+          SELECT m.id FROM family f JOIN api.messages m ON m.replay_of = f.id
+        )
+        SELECT m.id, m.state, m.error->>'code' AS code
+          FROM family JOIN api.messages m USING (id) ORDER BY m.id DESC`,
+      [first?.id],
+    );
+    const message = rows.find((row) => row.id === id);
+    if (message === undefined || !REPLAYABLE_STATES.includes(message.state)) return undefined;
+    return deliversAgain(
+      { state: message.state, error: { code: message.code ?? "", message: "" } },
+      rows.find((row) => row.id !== id && row.state !== "failed"),
+    );
+  }
+
+  async takenOver(ids: readonly string[]): Promise<ReadonlyMap<string, TakenOver>> {
+    if (ids.length === 0) return new Map();
+    const { rows } = await this.#pool.query<{ of: string; id: string; state: MessageState }>(
+      `SELECT o.id AS of, t.id, t.state FROM unnest($1::uuid[]) AS o(id)
+        CROSS JOIN LATERAL (
+          WITH RECURSIVE later AS (
+            SELECT r.id, r.state FROM api.messages r WHERE r.replay_of = o.id
+            UNION ALL
+            SELECT r.id, r.state FROM later l JOIN api.messages r ON r.replay_of = l.id
+          )
+          SELECT id, state FROM later ORDER BY state = 'failed', id DESC LIMIT 1
+        ) t`,
+      [[...ids]],
+    );
+    return new Map(rows.map((row) => [row.of, { id: row.id, state: row.state }]));
   }
 
   async findById(id: string): Promise<StoredMessage | undefined> {
