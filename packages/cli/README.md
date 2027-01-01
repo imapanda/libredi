@@ -411,10 +411,10 @@ else**:
 | `document-time` | no | The time of day of the date of the document (`DTM+137`) | Another day, any other date |
 | `qualified-order` | no | The order of `DTM`, `RFF`, `MOA`, `QTY`, `PIA` and `MEA` that follow each other directly, by qualifier | Two of one qualifier swapped, one under another segment, another one just before a segment that says more about it |
 
-`--no-rule` turns one off and `--rule` turns one on. `--ignore` leaves a place out: a segment (`FTX`,
-`FTX+AAI`), an element (`UNB.7`) or a component (`DTM+2.1.2`). Nothing is taken as equal in silence:
-the report lists every rule, whether it was on and how often it was used, and the JSON has each pair
-of values (`absorbed`), ignored ones included.
+`--no-rule` turns one off and `--rule` turns one on. `--ignore` leaves a place out: a segment
+(`FTX`, `FTX+AAI`), an element (`UNB.7`) or a component (`DTM+2.1.2`). Nothing is taken as equal in
+silence: the report lists every rule, whether it was on and how often it was used, and the JSON has
+each pair of values (`absorbed`), ignored ones included.
 
 The counts and references of each side's envelope (`UNT`, `UNE`, `UNZ`) are checked against its own
 file, and a wrong one is a difference.
@@ -443,18 +443,19 @@ left out. The exit status is the one of `libredi compare`, and 1 when nothing wa
 libredi pilot day <pilot.yaml> [--date <YYYY-MM-DD>] [--json]
 ```
 
-The daily comparison of the shadow pilot ([pilot exit criteria](../../docs/pilot-exit-criteria.md#every-day-libredi-pilot-day)).
-For each flow of the pilot file, the files of the day from both sides are copied into
-`<reports>/<date>/<flow>/`, compared with the rules of the flow, by `libredi compare` (a flow with
-its `flow`, for ERP files) or `libredi compare-edifact` (one with `edifact`, the types of its
-messages), and the day is summed up in `summary.json` and `summary.md`: the counts of each flow, the
-rules with their reasons, and the working days in a row without a difference. Without `--date`, the
-day before, in the time zone of the pilot file. A flow with nothing to compare on either
-side is `empty`, never identical: the working day is not clean until the pilot file says why (#669).
-The status is 0 when every flow is identical or empty as expected, 1 when one differs or is empty
-without a reason, 2 on a usage error, 3 when the pilot file cannot be read or a
-flow could not be compared, 4 when the reports cannot be written or another run compares the same
-day (`<reports>/.run-<date>/`). What the folder of a day holds and is not a file is not compared, and counted in the summary.
+The daily comparison of the shadow pilot ([pilot exit
+criteria](../../docs/pilot-exit-criteria.md#every-day-libredi-pilot-day)). For each flow of the
+pilot file, the files of the day from both sides are copied into `<reports>/<date>/<flow>/`,
+compared with the rules of the flow, by `libredi compare` (a flow with its `flow`, for ERP files) or
+`libredi compare-edifact` (one with `edifact`, the types of its messages), and the day is summed up
+in `summary.json` and `summary.md`: the counts of each flow, the rules with their reasons, and the
+working days in a row without a difference. Without `--date`, the day before, in the time zone of
+the pilot file. A flow with nothing to compare on either side is `empty`, never identical: the
+working day is not clean until the pilot file says why (#669). The status is 0 when every flow is
+identical or empty as expected, 1 when one differs or is empty without a reason, 2 on a usage error,
+3 when the pilot file cannot be read or a flow could not be compared, 4 when the reports cannot be
+written or another run compares the same day (`<reports>/.run-<date>/`). What the folder of a day
+holds and is not a file is not compared, and counted in the summary.
 
 ## `libredi flow import`
 
@@ -463,9 +464,10 @@ libredi flow import <flow.yaml> --api <url> --partner <name> --destination <endp
   [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json]
 ```
 
-The worker runs the flows the api stores, never files ([#452](https://github.com/imapanda/libredi/issues/452)).
-This command writes a flow file there, through the api, with the admin token in
-`LIBREDI_API_TOKEN`. The file is checked first as `libredi convert` checks it. Then:
+The worker runs the flows the api stores, never files
+([#452](https://github.com/imapanda/libredi/issues/452)). This command writes a flow file there,
+through the api, with the admin token in `LIBREDI_API_TOKEN`. The file is checked first as `libredi
+convert` checks it. Then:
 
 - each mapping is found by its name, or created, and its document becomes a new draft version,
   unless a version has the same document, which is used instead;
@@ -486,8 +488,8 @@ a usage error, 3 when the flow cannot be read, 4 on another failure.
 
 - every valid and invalid sample of the [sample corpus](../../samples/edifact/README.md) through
   `inspect`: the exit status, the JSON against the `.expected.json` of the sample (interchange,
-  messages, every segment and value, the offsets, what a CONTRL says), the expected issues with their
-  positions, with and without the hand-written registries of the corpus written to a folder as
+  messages, every segment and value, the offsets, what a CONTRL says), the expected issues with
+  their positions, with and without the hand-written registries of the corpus written to a folder as
   `libredi registry build` would;
 - the command line (each usage error, a file that cannot be read, each way a registry can be
   unusable, relative paths), the text and JSON layouts, a file cut off, an empty file, values that

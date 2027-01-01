@@ -130,12 +130,12 @@ Each morning, cron compares the day before, with the cron lines of
 - **What could not be compared** (a subfolder, a hidden file, a link to nothing in the files of the
   day) does not change the result: the summary counts it, each day, until it is moved.
 - **The exit status** is 0 when every flow is identical, or has nothing to compare as expected, 1
-  when one differs or has nothing to compare without a reason, 3 when the pilot file cannot be read or a flow could not
-  be compared (its folders are missing, its flow is not valid):
-  `summary.json` says why; 4 when the reports cannot be written, or another run compares the same
-  day (it holds `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The
-  command prints the summary of the day: counts and rules only, so the reason, which can name a
-  file, stays in `summary.json` (`--json` prints that, reasons included).
+  when one differs or has nothing to compare without a reason, 3 when the pilot file cannot be read
+  or a flow could not be compared (its folders are missing, its flow is not valid): `summary.json`
+  says why; 4 when the reports cannot be written, or another run compares the same day (it holds
+  `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The command prints
+  the summary of the day: counts and rules only, so the reason, which can name a file, stays in
+  `summary.json` (`--json` prints that, reasons included).
 - **A day is compared again** with `--date 2030-10-15`, once a late file has come in or a fix is
   made (the category *Timing*, or *Libredi is wrong*): its reports are replaced. The days after keep
   the count they were given when they were compared: compare the latest day again to bring its
