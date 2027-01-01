@@ -143,7 +143,9 @@ export class Scale {
    */
   #inside(value: readonly unknown[]): { list: readonly unknown[]; at: number } | undefined {
     let found: { list: readonly unknown[]; at: number } | undefined;
-    for (const list of this.#lists) {
+    // The newest first, which is the longest of a list that grows: the others are then not compared.
+    for (let i = this.#lists.length - 1; i >= 0; i--) {
+      const list = this.#lists[i] as readonly unknown[];
       if (list.length > value.length || list.length <= (found?.list.length ?? 0)) continue;
       const end = value.length - list.length;
       if (isAt(value, list, 0)) found = { list, at: 0 };
