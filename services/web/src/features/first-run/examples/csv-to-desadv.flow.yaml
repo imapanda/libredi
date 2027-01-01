@@ -1,0 +1,28 @@
+# A reference flow: the despatches the ERP exports, as CSV, to the DESADV messages a fictitious
+# distributor receives before the goods arrive. Run it with
+#   libredi convert examples/flows/csv-to-desadv/fixtures/des-0001.csv \
+#     --flow examples/flows/csv-to-desadv/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000901
+formatVersion: 1
+name: ERP despatches to the distributor
+description: >-
+  Reads the despatch file of the ERP, turns each despatch into a canonical despatch advice (an ERP
+  mapping), then into a DESADV D.96A message (the distributor's mapping), in one interchange.
+mappings:
+  - despatch.mapping.yaml
+  - desadv.mapping.yaml
+format: despatch.csv.yaml
+message:
+  associationCode: EAN007
+envelope:
+  syntax: { identifier: UNOC, version: 3 }
+  sender: { id: "9520000000035", qualifier: "14" }
+  recipient: { id: "9520000000011", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: one pallet of two lines, one with a batch number
+    input:
+      despatch.csv: fixtures/des-0001.csv
+    reference: IC000901
+    preparedAt: "2030-10-20T08:30"
+    expected: fixtures/des-0001.edi
