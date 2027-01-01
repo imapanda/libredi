@@ -483,13 +483,15 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const counted = new Map<string, number>();
     for (const interchange of interchanges) {
       if (interchange.sender === null) continue;
-      const [id = "", qualifier = ""] = interchange.sender;
-      const known = identifiers.some(
-        (identifier) =>
-          identifier.value === id &&
-          (identifier.qualifier === "" || identifier.qualifier === qualifier),
-      );
-      if (!known) {
+      const [id, qualifier = ""] = interchange.sender;
+      if (
+        id === undefined ||
+        !identifiers.some(
+          (identifier) =>
+            identifier.value === id &&
+            (identifier.qualifier === "" || identifier.qualifier === qualifier),
+        )
+      ) {
         return notPartner(
           `The sender of interchange ${interchange.index + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`,
         );

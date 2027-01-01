@@ -444,36 +444,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         )
       )["id"],
     );
-    // Through the test partner's endpoint, and through the other's: either could own the sender.
-    const mine = await receive("test", ids["test flow"] as string);
-    const theirs = await receive("test", ids["test flow"] as string, other);
-    for (const id of [mine, theirs]) {
-      const { state, error } = await until(id, ["failed", "mapped", "delivered"]);
-      expect([state, error?.code], id).toEqual(["failed", "SENDER_AMBIGUOUS"]);
-      // Neither partner is named: the reason is for the operator, who has both.
-      expect(JSON.stringify(error)).not.toMatch(/Retail|9520000000011/);
-    }
-    expect(
-      (
-        await owner.query(
-          "SELECT action, details ->> 'code' AS code FROM api.audit_log WHERE entity_id = $1",
-          [mine],
-        )
-      ).rows,
-    ).toEqual([{ action: "message.sender-refused", code: "SENDER_AMBIGUOUS" }]);
-    // One partner only can own it again: its file goes through, with a qualifier or without.
-    await owner.query("DELETE FROM api.partner_identifiers WHERE id = $1", [unqualified]);
-    expect(
-      (await until(await receive("test", ids["test flow"] as string), ["mapped", "delivered"]))
-        .state,
-    ).not.toBe("failed");
-    await owner.query("UPDATE api.partner_identifiers SET qualifier = '' WHERE partner_id = $1", [
-      ids["test partner"],
-    ]);
     try {
+      // Through the test partner's endpoint, and through the other's: either could own the sender.
+      const mine = await receive("test", ids["test flow"] as string);
+      const theirs = await receive("test", ids["test flow"] as string, other);
+      for (const id of [mine, theirs]) {
+        const { state, error } = await until(id, ["failed", "mapped", "delivered"]);
+        expect([state, error?.code], id).toEqual(["failed", "SENDER_AMBIGUOUS"]);
+        // Neither partner is named: the reason is for the operator, who has both.
+        expect(JSON.stringify(error)).not.toMatch(/Retail|9520000000011/);
+      }
+      expect(
+        (
+          await owner.query(
+            "SELECT action, details ->> 'code' AS code FROM api.audit_log WHERE entity_id = $1",
+            [mine],
+          )
+        ).rows,
+      ).toEqual([{ action: "message.sender-refused", code: "SENDER_AMBIGUOUS" }]);
+      // One partner only can own it again: its file goes through, with a qualifier or without.
+      await owner.query("DELETE FROM api.partner_identifiers WHERE id = $1", [unqualified]);
+      expect(
+        (await until(await receive("test", ids["test flow"] as string), ["mapped", "delivered"]))
+          .state,
+      ).not.toBe("failed");
+      await owner.query("UPDATE api.partner_identifiers SET qualifier = '' WHERE partner_id = $1", [
+        ids["test partner"],
+      ]);
       const alone = await receive("test", ids["test flow"] as string);
       expect((await until(alone, ["mapped", "delivered", "failed"])).state).not.toBe("failed");
     } finally {
+      // The later tests find the test partner as it was, whatever failed above.
+      await owner.query("DELETE FROM api.partner_identifiers WHERE id = $1", [unqualified]);
       await owner.query(
         "UPDATE api.partner_identifiers SET qualifier = '14' WHERE partner_id = $1",
         [ids["test partner"]],
