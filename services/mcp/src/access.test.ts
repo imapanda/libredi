@@ -246,8 +246,8 @@ const TOKENS = ROLES.flatMap((role) =>
 describe("what each tool lets a token do", () => {
   it.each(TOKENS)("is what the api lets a $role of $environments do", async (token) => {
     const secret = await instance.api.token(token.role, token.environments);
+    const assistant = await instance.connect(secret);
     for (const tool of TOOLS) {
-      const assistant = await instance.connect(secret);
       for (const environment of ["test", "production"] as const) {
         const enough = rank(token.role) >= rank(roleOf(tool));
         // A record asked by its id, or a shared one, names no environment: the record's counts.

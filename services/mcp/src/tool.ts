@@ -296,7 +296,7 @@ type Handler = (
 ) => unknown;
 
 /** What a person does, by the words its name would have. */
-const PERSONS = /promot|deploy|token|secret|password|credential/i;
+const PERSONS = /promote|promotion|deploy|token|secret|password|credential/i;
 
 const unknownTool = (name: string): ToolResult =>
   PERSONS.test(name)
