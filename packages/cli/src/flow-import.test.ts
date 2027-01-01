@@ -126,7 +126,9 @@ describe("the test indicator of a flow file (#604)", () => {
       );
       const path = join(folder, "flow.yaml");
       const file = await readFile(path, "utf8");
-      await writeFile(path, file.replace("envelope:\n", "envelope:\n  test: true\n"));
+      const marked = file.replace("envelope:\n", "envelope:\n  test: true\n");
+      expect(marked).not.toBe(file);
+      await writeFile(path, marked);
       const flow = await readFlowImport(path);
       expect(flow.settings["envelope"]).toHaveProperty("sender");
       expect(flow.settings["envelope"]).not.toHaveProperty("test");

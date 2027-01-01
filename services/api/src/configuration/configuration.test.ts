@@ -381,6 +381,52 @@ export function describeConfigurationService(
       expect(updated.settings).toEqual({ envelope });
     });
 
+    it("refuses a way to name files that the worker does not know (#608)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service); // inbound
+      const outbound = {
+        partnerId: flow.partnerId,
+        name: "Invoices",
+        direction: "outbound" as const,
+        messageType: "INVOIC",
+        messageVersion: "D.96A",
+        mappings: flow.mappings,
+      };
+      const refused = (message: string) => ({
+        statusCode: 400,
+        message: expect.stringContaining(message),
+      });
+      // An inbound flow names the files of the ERP, and apart, the CONTRLs it sends back.
+      for (const fileNames of ["per-message", "as-configured"]) {
+        const settings = {
+          fileNames,
+          acknowledgements: { endpoint: "x", fileNames: "per-message" },
+        };
+        expect((await service.updateFlow("test", flow.id, { settings })).settings).toEqual(
+          settings,
+        );
+      }
+      await expect(
+        service.updateFlow("test", flow.id, { settings: { fileNames: "per_message" } }),
+      ).rejects.toMatchObject(refused("settings.fileNames is per-message or as-configured"));
+      await expect(
+        service.updateFlow("test", flow.id, {
+          settings: { acknowledgements: { endpoint: "x", fileNames: "as-configured" } },
+        }),
+      ).rejects.toMatchObject(refused("settings.acknowledgements.fileNames is per-message"));
+      // An outbound flow names its interchanges by their reference, or per message.
+      for (const fileNames of ["as-configured", true]) {
+        await expect(
+          service.createFlow("test", { ...outbound, settings: { fileNames } }),
+        ).rejects.toMatchObject(refused("settings.fileNames is per-message"));
+      }
+      const created = await service.createFlow("test", {
+        ...outbound,
+        settings: { fileNames: "per-message" },
+      });
+      expect(created.settings).toEqual({ fileNames: "per-message" });
+    });
+
     it("keeps the expected parties of a flow by environment, and refuses a list the worker cannot check", async () => {
       const service = await makeService();
       const { flow } = await testFlow(service);

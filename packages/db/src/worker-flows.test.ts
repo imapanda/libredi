@@ -360,6 +360,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flows of the worker", () => {
       }
       await heardAll(2);
       expect(heard.sort()).toEqual(["endpoints", "mappings"]);
+      // A counter's prefix decides the names of what goes to partners (#608). A number taken, which
+      // every interchange does, says nothing.
+      heard.length = 0;
+      for (let i = 0; i < 2; i++) {
+        await pool.query("SELECT api.allocate_reference($1, $2, 'interchange')", [
+          ids["test"],
+          ids["partner"],
+        ]);
+      }
+      await settle();
+      expect(heard).toEqual([]);
+      await pool.query("UPDATE api.reference_counters SET prefix = 'IC' WHERE partner_id = $1", [
+        ids["partner"],
+      ]);
+      await heardAll(1);
+      expect(heard).toEqual(["reference_counters"]);
     } finally {
       await listener.end();
     }

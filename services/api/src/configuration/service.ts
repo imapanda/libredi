@@ -105,6 +105,34 @@ function checkEnvelope(settings: Readonly<Record<string, unknown>> | undefined):
   }
 }
 
+/**
+ * Refuses a `fileNames` the worker does not know (#608): it would name the files as if the setting
+ * were absent, and a typing mistake would show only once two files meet (`CONFLICT`).
+ */
+function checkFileNames(
+  direction: Flow["direction"],
+  settings: Readonly<Record<string, unknown>> | undefined,
+): void {
+  const check = (at: string, value: unknown, allowed: readonly string[], otherwise: string) => {
+    if (value === undefined || allowed.includes(value as string)) return;
+    throw new ConfigurationError(400, `${at} is ${allowed.join(" or ")}, or absent: ${otherwise}.`);
+  };
+  check(
+    "settings.fileNames",
+    settings?.["fileNames"],
+    direction === "inbound" ? ["per-message", "as-configured"] : ["per-message"],
+    direction === "inbound" ? "per-message" : "the interchanges are named by their reference",
+  );
+  const acknowledgements = settings?.["acknowledgements"];
+  if (!isObject(acknowledgements)) return;
+  check(
+    "settings.acknowledgements.fileNames",
+    acknowledgements["fileNames"],
+    ["per-message"],
+    "the CONTRLs are named by their reference",
+  );
+}
+
 /** The settings of a flow without the test indicator that an earlier version let in. */
 function withoutTestIndicator(
   settings: Readonly<Record<string, unknown>>,
@@ -567,6 +595,7 @@ export class ConfigurationService {
   async createFlow(environment: string, input: NewFlowInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkFileNames(input.direction, input.settings);
     return this.#repository.transaction(async () => {
       const now = this.#now();
       const flow: Flow = {
@@ -601,6 +630,7 @@ export class ConfigurationService {
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
+      checkFileNames(flow.direction, input.settings);
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
       await this.#checkFlow(updated);
       await this.#repository.saveFlow(updated);

@@ -79,3 +79,9 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION api.worker_flow(bigint, bigint[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.worker_flow(bigint, bigint[]) TO libredi_worker;
+
+-- A change of a counter's prefix reaches the workers at once, as the rest of the configuration
+-- (0020). Not a number taken, which changes the counter at every interchange, nor a new counter: a
+-- partner without one counts as having no prefix, whose numbers may meet any other's.
+CREATE TRIGGER notify_configuration AFTER UPDATE OF prefix ON api.reference_counters
+  FOR EACH STATEMENT EXECUTE FUNCTION api.notify_configuration();
