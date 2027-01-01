@@ -263,15 +263,23 @@ func TestHookGivesBackTheSlotOfWhatItRefuses(t *testing.T) {
 // of them free at the end.
 func TestTurnsUnderLoad(t *testing.T) {
 	const slots = 4
-	turns := newTurns(slots, 50, 400)
+	turns := newTurns(slots, 1000, 5000)
 	var mu sync.Mutex
 	inside, most, served := 0, 0, 0
 	var wg sync.WaitGroup
 	for i := range 2000 {
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Duration(rand.IntN(2000))*time.Microsecond)
-			defer cancel()
-			if turns.take(ctx, fmt.Sprint("user-", i%40), time.Duration(rand.IntN(2000))*time.Microsecond) != nil {
+			// Half of them wait as long as it takes; the others go, their caller or their wait over.
+			ctx, wait := t.Context(), time.Minute
+			if i%2 == 1 {
+				gone, cancel := context.WithTimeout(ctx, time.Duration(rand.IntN(2000))*time.Microsecond)
+				defer cancel()
+				ctx, wait = gone, time.Duration(rand.IntN(2000))*time.Microsecond
+			}
+			if err := turns.take(ctx, fmt.Sprint("user-", i%40), wait); err != nil {
+				if i%2 == 0 {
+					t.Errorf("one that waits got no turn: %v", err)
+				}
 				return
 			}
 			mu.Lock()
@@ -290,7 +298,7 @@ func TestTurnsUnderLoad(t *testing.T) {
 	if most > slots || turns.free != slots || turns.depth() != 0 || len(turns.waiting) != 0 || len(turns.order) != 0 {
 		t.Errorf("%d at once; left: %+v", most, turns)
 	}
-	if served < 100 || most < 2 {
-		t.Errorf("%d served, %d at once at most: the test proves nothing", served, most)
+	if served < 1000 {
+		t.Errorf("%d served, want at least the 1,000 that wait", served)
 	}
 }

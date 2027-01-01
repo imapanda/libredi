@@ -592,10 +592,9 @@ describe("scripts/check-go-live.sh", () => {
       "note     the sweeper looks at wholesale, which is no active user of the gateway",
     );
     expect(noAccount.out).not.toContain("let the sweeper send again");
+  });
 
-    writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n", {
-      mode: 0o600,
-    });
+  it("names what is wrong with the sweeper's account, its users' folders and its last sweep", () => {
     const wide = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||", "/srv/sftpgo|*|")}`;
     expect(problems(check({ STUB_SFTP_USERS: wide }).out)).toEqual([
       "the sweeper's account libredi-sweeper may *, which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)",
