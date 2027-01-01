@@ -155,6 +155,26 @@ export function describeConfigurationService(
       expect(keys(response.json().document)).toEqual(written);
     });
 
+    it("gives two versions whose fields only moved the same sha256, each with its own order (review)", async () => {
+      const service = await makeService();
+      const mapping = await service.createMapping({ name: "moved" });
+      const document = mappingDocument();
+      const moved = {
+        ...document,
+        fields: { lines: document.fields.lines, number: document.fields.number },
+      };
+      const first = await service.createVersion(mapping.id, document);
+      const second = await service.createVersion(mapping.id, moved);
+      // The hash is of the document with its keys sorted: it names the content, not its order.
+      expect(second.sha256).toBe(first.sha256);
+      expect(
+        Object.keys((await service.getVersion(mapping.id, 1)).document["fields"] as object),
+      ).toEqual(["number", "lines"]);
+      expect(
+        Object.keys((await service.getVersion(mapping.id, 2)).document["fields"] as object),
+      ).toEqual(["lines", "number"]);
+    });
+
     it("refuses an identifier that already names another partner", async () => {
       const service = await makeService();
       const identifiers = [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }];

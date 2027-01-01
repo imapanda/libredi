@@ -136,7 +136,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("mapping documents as written", () => 
     expect(after["written_document"]).toEqual(changed);
   });
 
-  it("refuses to keep a text that is not the document", async () => {
+  it("keeps the document when the text given is another document", async () => {
     const other = await id(
       `INSERT INTO api.mapping_versions
           (mapping_id, version, document, written_document, sha256)

@@ -156,6 +156,11 @@ over. The migration waits 5 seconds at most for the lock of `api.mapping_version
 workers read at every step: if it times out, it has changed nothing, and the upgrade can be run
 again.
 
+Upgrade the api before using `libredi flow import` of this version against it: an api of an
+earlier version gives the versions in jsonb's order, so the command, which compares them as
+written, makes a new version at every import until then. The `sha256` of a version stays that of
+its document with the keys sorted: two versions whose fields only moved have the same one.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous
