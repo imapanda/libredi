@@ -77,9 +77,12 @@ also share 25 s. The request body is limited to 1 MiB.
 ## What a document cannot do
 
 A mapping is written by a user or an assistant, and a file comes from a partner. Whatever they hold,
-a document that goes past a limit **fails alone**: the other calls of the replica are answered, its
-memory does not grow, its place in the pool is free again, and its caller is told which limit it
-was, in a 422 that says not to send it again.
+a document that goes past a limit **fails alone**: the other calls of the replica are answered, the
+service holds the bytes of its file and nothing of what they say, its place in the pool is free
+again, and its caller is told which limit it was, in a 422 that says not to send it again. This is
+what workers in processes give, on Linux as in the image; with `TRANSLATOR_ISOLATION=thread`, a
+worker shares the memory of the service, whose own is then the only limit on what lives outside the
+heap.
 
 | The document | What stops it | Answer |
 | --- | --- | --- |
