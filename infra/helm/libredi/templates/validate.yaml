@@ -3,6 +3,7 @@
 {{- if not .Values.existingSecret }}{{ fail (printf "existingSecret is empty: name the Secret of the passwords, %s" $doc) }}{{ end -}}
 {{- if not .Values.database.host }}{{ fail (printf "database.host is empty: the chart installs no PostgreSQL, %s" $doc) }}{{ end -}}
 {{- if not .Values.proxy.hosts }}{{ fail (printf "proxy.hosts is empty: the proxy answers to the host names of this list only, %s" $doc) }}{{ end -}}
+{{- if and (or .Values.ingress.enabled .Values.networkPolicy.proxy (not .Values.networkPolicy.enabled)) (not .Values.proxy.trustedProxies) }}{{ fail (printf "proxy.trustedProxies is empty: name the addresses of what is in front of the proxy, or every client counts as one, %s" $doc) }}{{ end -}}
 {{- if .Values.networkPolicy.enabled -}}
 {{- if not .Values.networkPolicy.database }}{{ fail (printf "networkPolicy.database is empty: say where PostgreSQL is, or no service can reach it, %s" $doc) }}{{ end -}}
 {{- if and .Values.ingress.enabled (not .Values.networkPolicy.proxy) }}{{ fail (printf "networkPolicy.proxy is empty: say where the ingress controller is, or it cannot reach the proxy, %s" $doc) }}{{ end -}}
@@ -36,7 +37,7 @@ workers because jobs wait is how one gets there.
       (ternary 5 0 .Values.sftpGateway.enabled)
       (ternary 1 0 .Values.worker.autoscaling.enabled)
       (ternary 1 0 .Values.connectors.autoscaling.enabled) -}}
-{{- $free := sub (int .Values.database.maxConnections) 3 -}}
+{{- $free := sub (int .Values.database.maxConnections) (int .Values.database.reservedConnections) -}}
 {{- if gt (int $needed) (int $free) -}}
-{{- fail (printf "at their most replicas, the services take %d connections and PostgreSQL has %d for them (database.maxConnections, less 3): fewer replicas, or raise max_connections of the server and database.maxConnections, see docs/kubernetes.md" (int $needed) (int $free)) -}}
+{{- fail (printf "at their most replicas, the services take %d connections and PostgreSQL has %d for them (database.maxConnections, less database.reservedConnections): fewer replicas, or raise max_connections of the server and database.maxConnections, see docs/kubernetes.md" (int $needed) (int $free)) -}}
 {{- end -}}

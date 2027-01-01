@@ -172,6 +172,7 @@ The Deployment of a service, and its disruption budget. dict:
   config                  what the pod reads at start and must restart for, as text
   port, liveness, readiness, hostHeader
   single                  one replica only, stopped before the next one starts
+  forwards                another service believes what its pods say of the client
 */}}
 {{- define "libredi.deployment" -}}
 {{- $values := index .root.Values (default .name .values) -}}
@@ -196,6 +197,12 @@ spec:
     rollingUpdate:
       maxSurge: 1
       maxUnavailable: 0
+  {{- end }}
+  {{- if .forwards }}
+  # The api believes the addresses of this service's pods (LIBREDI_TRUSTED_FORWARDERS), which the DNS
+  # of the cluster may give it 30 s late. Until then it counts the clients of a new pod as one: an
+  # update waits that long, so that only one pod at a time is in that case.
+  minReadySeconds: 30
   {{- end }}
   selector:
     matchLabels:

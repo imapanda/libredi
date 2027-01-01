@@ -464,6 +464,9 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
       expect(inCompose.length, secret).toBeGreaterThan(0);
       expect(holders(secret), secret).toEqual(inCompose);
     }
+    // KEDA's login is no service of Compose: the job that creates it has its password, and no other.
+    expect(holders("LIBREDI_AUTOSCALER_DB_PASSWORD")).toEqual(["migrate"]);
+    secrets.push("LIBREDI_AUTOSCALER_DB_PASSWORD");
     // And every key that is read is one of those, so that the list stays whole.
     const read = workloads(objects("full"))
       .flatMap(({ pod }) => containersOf(pod).flatMap((c) => c.env ?? []))
@@ -583,21 +586,24 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
   });
 
   it("restarts the pods that read a file when it changes, and only those", () => {
-    const annotations = (values: object) =>
+    const templates = (values: object) =>
       Object.fromEntries(
         ofKind(template(["minimal.yaml"], values), "Deployment").map((d) => [
           d.metadata.labels?.["app.kubernetes.io/component"],
           JSON.stringify(d.spec.template),
         ]),
       );
-    const before = annotations({});
-    const after = annotations({
-      connectors: {
-        config: { endpoints: [{ name: "a", kind: "folder", folder: { dir: "/srv/a" } }] },
-      },
-    });
-    const changed = Object.keys(before).filter((name) => before[name] !== after[name]);
-    expect(changed).toEqual(["connectors"]);
+    const before = templates({});
+    const restarted = (values: object) => {
+      const after = templates(values);
+      return Object.keys(before).filter((name) => before[name] !== after[name]);
+    };
+    const endpoints = [{ name: "a", kind: "folder", folder: { dir: "/srv/a" } }];
+    expect(restarted({ connectors: { config: { endpoints } } })).toEqual(["connectors"]);
+    expect(restarted({ worker: { retention: { schemaVersion: 1, environments: {} } } })).toEqual([
+      "worker",
+    ]);
+    expect(restarted({ proxy: { hosts: ["other.example.org"] } })).toEqual(["proxy"]);
   });
 
   it("names, as forwarders, the pods of the proxy and of the MCP server", () => {
@@ -616,6 +622,13 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
         );
     expect(forwarders("api")).toEqual(["proxy", "mcp"]);
     expect(forwarders("mcp")).toEqual(["proxy"]);
+  });
+
+  it("believes nobody about the client until something is named in front of the proxy", () => {
+    const trusted = (name: (typeof names)[number]) =>
+      env(name, "proxy").find((v) => v.name === "LIBREDI_TRUSTED_PROXIES")?.value;
+    expect(trusted("minimal")).toBe("127.0.0.1/32");
+    expect(trusted("full")).toBe("10.42.0.0/16");
   });
 
   /* ------------------------------------------------------------------------- the migrations --- */
@@ -789,20 +802,31 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
       // At most what the most replicas ask for, however long the queue.
       const { maxReplicaCount, minReplicaCount, triggers } = s.spec;
       const target = Number(triggers[0].metadata.targetQueryValue);
-      expect(query).toMatch(new RegExp(` LIMIT ${maxReplicaCount * target}\\) AS waiting$`));
+      // By the index on vt, in its order (packages/db/src/autoscaler.test.ts looks at the plan).
+      const counted = [...query.matchAll(/pgmq\.q_(\w+)/g)].map((m) => m[1]);
+      const each = counted.map(
+        (queue) =>
+          `(SELECT vt FROM pgmq.q_${queue} WHERE vt <= statement_timestamp() ORDER BY vt LIMIT ${maxReplicaCount * target})`,
+      );
+      expect(query).toBe(`SELECT count(*) FROM (${each.join(" UNION ALL ")}) AS waiting`);
       expect(minReplicaCount).toBeGreaterThanOrEqual(1);
-      return [...query.matchAll(/pgmq\.q_(\w+)/g)].map((m) => m[1]);
+      return counted;
     });
     expect(queues).toEqual([["messages", "worker_events"], ["connectors_deliver"]]);
-    // The role may read each of them, and when its jobs are visible only.
-    const role = readFileSync(join(root, "infra/helm/autoscaler-role.sql"), "utf8");
-    const granted = /^GRANT SELECT \(vt\) ON ([\s\S]*?)\s+TO libredi_autoscaler;/m.exec(role)?.[1];
-    expect(granted?.split(/,\s*/).sort()).toEqual(
-      queues
-        .flat()
-        .map((queue) => `pgmq.q_${queue}`)
-        .sort(),
+    // The login that the migration job creates may read each of them (packages/db).
+    const login = readFileSync(join(root, "packages/db/src/autoscaler.ts"), "utf8");
+    expect(login).toContain('AUTOSCALER_ROLE = "libredi_autoscaler"');
+    expect(scaled[0]?.spec.triggers[0].metadata.userName).toBe("libredi_autoscaler");
+    const readable = /AUTOSCALER_QUEUES = \[([^\]]*)\]/.exec(login)?.[1] ?? "";
+    expect([...readable.matchAll(/"(\w+)"/g)].map((m) => m[1]).sort()).toEqual(
+      queues.flat().sort(),
     );
+  });
+
+  it("gives the migration job the password of that login only when something counts with it", () => {
+    const given = (name: (typeof names)[number]) =>
+      env(name, "migrate").some((v) => v.name === "LIBREDI_AUTOSCALER_DB_PASSWORD");
+    expect([given("minimal"), given("full"), given("existing")]).toEqual([false, true, true]);
   });
 
   it("leaves the number of replicas to the autoscaler when there is one", () => {
@@ -816,6 +840,43 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     expect(ofKind(objects("minimal"), "ScaledObject")).toEqual([]);
     expect(ofKind(objects("minimal"), "HorizontalPodAutoscaler")).toEqual([]);
     expect(ofKind(objects("existing"), "TriggerAuthentication")).toHaveLength(1);
+  });
+
+  it("adds a replica before its CPU is at its limit, and takes them away slowly", () => {
+    const scalers = ofKind(objects("full"), "HorizontalPodAutoscaler");
+    expect(scalers.map((s) => s.metadata.name)).toEqual(["libredi-api", "libredi-translator"]);
+    for (const scaler of scalers) {
+      const component = scaler.metadata.labels?.["app.kubernetes.io/component"];
+      const limit = workloads(objects("full")).find((w) => w.component === component)?.pod
+        .containers[0]?.resources?.limits.cpu;
+      // A value and not a share of the request, which an ordinary burst is many times over.
+      const target = scaler.spec.metrics[0].resource.target;
+      expect(target.type).toBe("AverageValue");
+      expect(cpus(target.averageValue)).toBeLessThan(cpus(limit));
+      expect(cpus(target.averageValue)).toBeGreaterThanOrEqual(cpus(limit) / 2);
+    }
+    const behaviors = scalers
+      .map((s) => s.spec.behavior)
+      .concat(
+        ofKind(objects("full"), "ScaledObject").map(
+          (s) => s.spec.advanced.horizontalPodAutoscalerConfig.behavior,
+        ),
+      );
+    expect(behaviors).toHaveLength(4);
+    for (const behavior of behaviors) {
+      expect(behavior.scaleDown.policies).toEqual([{ type: "Pods", value: 1, periodSeconds: 60 }]);
+    }
+  });
+
+  it("counts the connections as docs/operations.md does", () => {
+    const operations = readFileSync(join(root, "docs/operations.md"), "utf8");
+    expect(operations).toContain("`LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default");
+    expect(operations).toContain("2 fewer with `LIBREDI_WORKER_NOTIFY=off`");
+    expect(operations).toContain("| An api replica | Up to 10,");
+    expect(operations).toContain("The deliver concurrency + 4 (8 by default,");
+    expect(operations).toContain(
+      "2 for the stored secrets; and one for each endpoint being polled",
+    );
   });
 
   it("refuses more replicas than PostgreSQL has connections for", () => {
@@ -853,12 +914,21 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     [
       "an Ingress that no controller is named for",
       /networkPolicy\.proxy is empty/,
-      { ingress: { enabled: true, tlsSecret: "tls" } },
+      { ingress: { enabled: true, tlsSecret: "tls" }, proxy: { trustedProxies: "10.0.0.0/8" } },
     ],
     [
       "an Ingress without TLS",
       /ingress\.tlsSecret is empty/,
-      { ingress: { enabled: true }, networkPolicy: { proxy: [{ podSelector: {} }] } },
+      {
+        ingress: { enabled: true },
+        networkPolicy: { proxy: [{ podSelector: {} }] },
+        proxy: { trustedProxies: "10.0.0.0/8" },
+      },
+    ],
+    [
+      "someone in front of the proxy whose word on the client is not settled",
+      /proxy\.trustedProxies is empty/,
+      { networkPolicy: { proxy: [{ podSelector: {} }] } },
     ],
     ["metrics for nobody", /networkPolicy\.metrics is empty/, { metrics: { enabled: true } }],
     [

@@ -17,8 +17,9 @@ pod, so that Caddy balances between the pods and sets aside the one that does no
 # `localhost` is the name that the probes use.
 - name: LIBREDI_HOSTS
   value: {{ printf "localhost %s" (join " " .Values.proxy.hosts) | quote }}
+# Nobody in front but `kubectl port-forward`: nobody to believe.
 - name: LIBREDI_TRUSTED_PROXIES
-  value: {{ .Values.proxy.trustedProxies | quote }}
+  value: {{ default "127.0.0.1/32" .Values.proxy.trustedProxies | quote }}
 {{- include "libredi.extraEnv" .Values.proxy.env }}
 {{- end -}}
 
@@ -58,7 +59,7 @@ data:
     {{- include "libredi.proxy.routes" . | nindent 4 }}
 ---
 {{ include "libredi.deployment" (dict
-  "root" . "name" "proxy" "user" 65532 "port" 80 "hostHeader" "localhost"
+  "root" . "name" "proxy" "forwards" true "user" 65532 "port" 80 "hostHeader" "localhost"
   "sysctls" (list (dict "name" "net.ipv4.ip_unprivileged_port_start" "value" "0"))
   "config" (printf "%s%s%s" $caddyfile $server (include "libredi.proxy.routes" .))
   "env" (include "libredi.proxy.env" .)

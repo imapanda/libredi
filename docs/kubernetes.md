@@ -46,6 +46,10 @@ of its own, from your provider or an operator such as CloudNativePG. Libredi ask
   ```
 
   No other extension is needed.
+- **One installation on a server**, or several with the same owner: the roles of Libredi belong to the
+  server, and only the role that created them may use them. The migrations also take the right to
+  connect to the database from everyone else: give it back to what watches it
+  (`GRANT CONNECT ON DATABASE libredi TO <role>`).
 - **Direct connections.** The workers listen for notifications and the connectors hold session locks:
   a pooler in transaction mode (PgBouncer, the pooler of a provider) breaks both.
 - **TLS**, with a certificate that names the host you give. `database.ca.configMap` names a ConfigMap
@@ -76,7 +80,7 @@ of its own, from your provider or an operator such as CloudNativePG. Libredi ask
    | `CONNECTORS_API_SECRET` | The connection tests of the endpoints; absent, they are off |
    | `LIBREDI_SEAL_PRIVATE_KEYS`, `LIBREDI_SEAL_PUBLIC_KEY` | The [stored secrets](connectors.md#stored-secrets) of the endpoints; absent, none can be stored |
    | `SFTPGO_DB_PASSWORD` | The SFTP gateway |
-   | `LIBREDI_AUTOSCALER_DB_PASSWORD` | KEDA ([autoscaling](#autoscaling)) |
+   | `LIBREDI_AUTOSCALER_DB_PASSWORD` | The login of KEDA, which the migration job creates ([autoscaling](#autoscaling)) |
 
    ```bash
    kubectl --namespace libredi create secret generic libredi --from-env-file=libredi.env
@@ -105,7 +109,9 @@ of its own, from your provider or an operator such as CloudNativePG. Libredi ask
      storageClassName: nfs
    proxy:
      hosts: [edi.example.org]
-     # The addresses of the pods of your ingress controller: whose X-Forwarded-For is believed.
+     # The addresses of the pods of your ingress controller, and of a load balancer before them that
+     # hides the client's: whose X-Forwarded-For is believed. The limits of requests are counted by
+     # the address found there.
      trustedProxies: 10.42.0.0/16
    ingress:
      enabled: true
@@ -190,7 +196,8 @@ Every pod of the release refuses everything both ways; then:
 The translator and the console open no connection at all, not even to the DNS. The connectors reach
 no private network unless told: a partner or an ERP on one goes into both
 `networkPolicy.connectorsInternal` and the `egress.allow` of `connectors.config`, which is the
-service's own guard ([outbound destinations](connectors.md#outbound-destinations)).
+service's own guard ([outbound destinations](connectors.md#outbound-destinations)). In a cluster whose
+pods or machines have public addresses, those count as the Internet.
 
 A cluster whose network plugin ignores NetworkPolicies accepts them without a word. Check, from the
 console, which may reach nothing:
@@ -210,8 +217,8 @@ machine, for example), name it in `networkPolicy.dns`.
 
 Each service has two replicas, on two machines when there are two, and a budget that lets one go at
 a time, so a machine can be drained. An update adds a new pod, waits until it is ready, then stops an
-old one, which finishes its requests and its jobs first. A worker or a connector that disappears
-loses nothing: its jobs come back when their lease ends ([queues](operations.md#a-queue-that-does-not-drain)).
+old one, which has 10 seconds for the requests and the jobs in hand. A job that is not done then, or
+whose worker disappears, is not lost: it comes back when its lease ends ([queues](operations.md#a-queue-that-does-not-drain)).
 
 The SFTP gateway has one replica: several need storage and host keys they share
 ([several replicas](sftp-gateway.md#several-replicas)). It stops before the new one starts, and
@@ -225,8 +232,8 @@ through up to twice as much.
 Each replica holds connections to PostgreSQL ([how many](operations.md#connections)). Workers that
 are added because jobs wait, until the server refuses the next one, would turn a slow hour into an
 outage. So the chart counts: every service at its most replicas, one more each for an update under
-way. Over `database.maxConnections`, less the 3 that PostgreSQL keeps for a superuser, `helm`
-refuses the values and says both figures. Keep `database.maxConnections` true.
+way. Over `database.maxConnections` less `database.reservedConnections`, `helm` refuses the values and
+says both figures. Keep both true: a provider often reserves more than the 3 of PostgreSQL.
 
 ## Autoscaling
 
@@ -238,7 +245,8 @@ Off by default.
   taken, and asks for a replica per `jobsPerReplica` of them.
 - **The api and the translator, on the CPU.** `api.autoscaling.enabled` and
   `translator.autoscaling.enabled` create a HorizontalPodAutoscaler, for which metrics-server is
-  enough: the translator computes and has no queue of its own.
+  enough: the translator computes and has no queue of its own. `targetCPU` is the CPU that a replica
+  uses, on average, when one more is added.
 
 Why KEDA and not the Prometheus adapter: it needs the least. KEDA counts in PostgreSQL itself, so it
 is the one thing to install. The adapter needs Prometheus as well, scraping each replica, and reads
@@ -248,22 +256,21 @@ should call for one is gone.
 To turn it on:
 
 1. Install [KEDA](https://keda.sh/docs/latest/deploy/), 2.21 or later. A cluster has one.
-2. Create its login, with the password that the key `LIBREDI_AUTOSCALER_DB_PASSWORD` of the Secret
-   has. It can read when the jobs of three queues are due, and nothing of what they hold:
-
-   ```bash
-   psql "$OWNER_URL" --set=password="$LIBREDI_AUTOSCALER_DB_PASSWORD" --file=infra/helm/autoscaler-role.sql
-   ```
-
+2. Put a password in the key `LIBREDI_AUTOSCALER_DB_PASSWORD` of the Secret. The migration job gives
+   it to the login `libredi_autoscaler`, which can read when the jobs of three queues are due, and
+   nothing of what they hold.
 3. Let the KEDA operator reach PostgreSQL, from its own namespace. When it does not know the
    authority of the server's certificate, set `queueScaling.sslMode: require`: encrypted, the server
    not checked, for a login that reads only counts.
-4. Set `enabled`, and a `maxReplicas` the connections allow.
+4. Set `enabled`, and a `maxReplicas` the connections allow. Then look at
+   `kubectl get scaledobject`: until `READY` is `True`, nothing scales, and a new installation has one
+   replica.
 
-KEDA counts every 30 seconds, and stops at what the most replicas would ask for: on a queue of a
-million jobs, the count of up to 400 reads 47 pages of the table, and 62,500 without that stop. Replicas go away after five minutes without
-need, and never below `minReplicas`, 1 at least: the worker also runs the alerts and the retention.
-When PostgreSQL does not answer KEDA, the number of replicas stays as it is.
+KEDA counts every 30 seconds, by the index of each queue, and stops at what the most replicas would
+ask for: a queue of a million jobs costs no more to look at than a short one. Workers that keep up
+leave nothing waiting, which reads as no need of them, so they go slowly: one a minute, after five
+minutes without need, and never below `minReplicas`, 1 at least, as the worker also runs the alerts
+and the retention. When PostgreSQL does not answer KEDA, the number of replicas stays as it is.
 
 Adding workers helps while they are what is slow. When PostgreSQL is, it does not
 ([performance](performance.md)).
@@ -297,7 +304,8 @@ this order so that no message refers to a file that the backup lacks:
 3. the Secret, kept apart from both: without the sealing keys, the secrets of the endpoints cannot
    be opened.
 
-`helm uninstall` leaves the claims of the archive and of the SFTP gateway, and the Secret. A claim
+`helm uninstall` leaves the claims of the archive and of the SFTP gateway, and the Secret: installed
+again under the same name in the same namespace, the chart takes them back. A claim
 deleted by hand takes its volume with it, unless the storage class says `Retain`: make it say so.
 
 ## Check the chart

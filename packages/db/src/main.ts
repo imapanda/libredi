@@ -4,12 +4,14 @@
  * schemas and roles (the owner of the database), creates the environments `test` and
  * `production` when they are missing (src/environments.ts), then gives each service whose
  * password is set its login role (src/logins.ts): LIBREDI_API_DB_PASSWORD,
- * LIBREDI_WORKER_DB_PASSWORD, LIBREDI_CONNECTORS_DB_PASSWORD.
+ * LIBREDI_WORKER_DB_PASSWORD, LIBREDI_CONNECTORS_DB_PASSWORD. An autoscaler gets one too when
+ * LIBREDI_AUTOSCALER_DB_PASSWORD is set (src/autoscaler.ts).
  *
  *   LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter @libredi/db migrate
  *
  * compose.yaml runs it as its `migrate` service, from the image of the api, before the services.
  */
+import { AUTOSCALER_ROLE, autoscalerPasswordFromEnv, ensureAutoscaler } from "./autoscaler.ts";
 import { ensureEnvironments } from "./environments.ts";
 import { ensureLogins, LoginError, loginsFromEnv } from "./logins.ts";
 import { MigrationError, migrate } from "./migrate.ts";
@@ -20,8 +22,10 @@ if (url === undefined || url === "") {
   process.exit(2);
 }
 let logins: ReturnType<typeof loginsFromEnv>;
+let autoscaler: string | undefined;
 try {
   logins = loginsFromEnv(process.env);
+  autoscaler = autoscalerPasswordFromEnv(process.env);
 } catch (error) {
   process.stderr.write(
     `libredi-migrate: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -47,6 +51,10 @@ try {
   }
   await ensureLogins(url, logins);
   for (const login of logins) process.stdout.write(`login role ${login.role} ready\n`);
+  if (autoscaler !== undefined) {
+    await ensureAutoscaler(url, autoscaler);
+    process.stdout.write(`login role ${AUTOSCALER_ROLE} ready\n`);
+  }
 } catch (error) {
   process.stderr.write(
     `libredi-migrate: ${error instanceof Error ? error.message : String(error)}\n`,

@@ -8,7 +8,7 @@
 {{- end -}}
 
 {{ include "libredi.deployment" (dict
-  "root" . "name" "mcp" "metrics" true "user" 1000
+  "root" . "name" "mcp" "metrics" true "forwards" true "user" 1000
   "env" (include "libredi.mcp.env" .)
   "mounts" (include "libredi.tmpMount" .)
   "volumes" (include "libredi.memoryVolume" (dict "name" "tmp" "size" "64Mi"))) }}

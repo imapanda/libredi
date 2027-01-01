@@ -39,6 +39,9 @@ database:
   # max_connections of the server. The chart refuses more replicas than it has connections for
   # (docs/operations.md, "Connections").
   maxConnections: 200
+  # Those that are not for the services: superuser_reserved_connections and reserved_connections of
+  # the server, and what else connects to it (backups, the agents of a provider).
+  reservedConnections: 3
 
 # One Secret that exists already, with the variables of .env.example as its keys:
 #   POSTGRES_PASSWORD, LIBREDI_API_DB_PASSWORD, LIBREDI_WORKER_DB_PASSWORD,
@@ -46,6 +49,7 @@ database:
 #   LIBREDI_ADMIN_TOKEN, CONNECTORS_API_SECRET, LIBREDI_SEAL_PRIVATE_KEYS,
 #   LIBREDI_SEAL_PUBLIC_KEY                                                         optional
 #   SFTPGO_DB_PASSWORD                                                              with sftpGateway
+#   LIBREDI_AUTOSCALER_DB_PASSWORD                   with the autoscaling of the worker or connectors
 # Each container is given the keys it needs, and no other. POSTGRES_PASSWORD is the migration job's.
 existingSecret: ""
 
@@ -65,9 +69,11 @@ proxy:
   replicas: 2
   # Required: the host names that it answers to. Any other Host header gets 421.
   hosts: []
-  # Whose X-Forwarded-For it believes: addresses and networks, or private_ranges. Name the address
-  # range of the pods of your ingress controller when you know it.
-  trustedProxies: private_ranges
+  # Required once something is in front: whose X-Forwarded-For it believes, as addresses and networks
+  # separated by spaces: the pods of the ingress controller, and each hop before them that hides the
+  # address of the client, such as a load balancer. Anything else in the list could choose the
+  # address it is counted by. `private_ranges` is every private network.
+  trustedProxies: ""
   # LIBREDI_PROXY_* of .env.example, for example LIBREDI_PROXY_RATE_EVENTS: "200". The limits of
   # requests are counted by each replica.
   env: {}
@@ -84,7 +90,8 @@ api:
     enabled: false
     minReplicas: 2
     maxReplicas: 4
-    targetCPU: 70
+    # CPU that a replica uses, on average, when one more is added. The limit is below.
+    targetCPU: 700m
   resources:
     requests: { cpu: 100m, memory: 192Mi }
     limits: { cpu: "1", memory: 512Mi }
@@ -121,7 +128,7 @@ translator:
     enabled: false
     minReplicas: 2
     maxReplicas: 6
-    targetCPU: 70
+    targetCPU: 1400m
   resources:
     requests: { cpu: 250m, memory: 256Mi }
     limits: { cpu: "2", memory: 768Mi }
@@ -240,11 +247,9 @@ networkPolicy:
 metrics:
   enabled: false
 
-# What the autoscaling on the queues needs: KEDA, and a login that reads how many jobs wait
+# What the autoscaling on the queues needs: KEDA, which connects to PostgreSQL by itself
 # (docs/kubernetes.md, "Autoscaling").
 queueScaling:
-  # The login role, whose password is the key LIBREDI_AUTOSCALER_DB_PASSWORD of existingSecret.
-  role: libredi_autoscaler
   # Empty: database.sslMode. `require` (TLS, the server not checked) when the KEDA operator does not
   # know the authority of the server.
   sslMode: ""

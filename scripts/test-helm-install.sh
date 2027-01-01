@@ -7,6 +7,7 @@
 #
 #   scripts/test-helm-install.sh                          the images of `edge` (the last of main)
 #   scripts/test-helm-install.sh 1.0.0                    those of a version
+#   BUILD="api" scripts/test-helm-install.sh              the api of this checkout, the others of edge
 #   KEEP=1 scripts/test-helm-install.sh                   leaves the cluster, to look at it
 #
 # It takes about ten minutes, Docker, 4 CPUs, 6 GB of memory and openssl, jq and curl; the tools are
@@ -61,6 +62,24 @@ random() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 say "a cluster of one machine, whose network plugin applies NetworkPolicies"
 "$kind" create cluster --name "$cluster" --image "$node" --wait 180s --quiet
 [ -z "${NODE_CPUS:-}" ] || docker update --cpus "$NODE_CPUS" "$cluster-control-plane" >/dev/null
+
+for service in ${BUILD:-}; do
+  say "the image of $service, built from this checkout"
+  case "$service" in
+    connectors) docker build --quiet --tag "libredi-helm-test/$service" "$root/services/connectors" >/dev/null ;;
+    proxy) docker build --quiet --tag "libredi-helm-test/$service" "$root/infra/caddy" >/dev/null ;;
+    *) docker build --quiet --tag "libredi-helm-test/$service" --file "$root/services/$service/Dockerfile" "$root" >/dev/null ;;
+  esac
+  # In the store of the machine under its digest, as if it had been pulled: the chart takes no tag.
+  docker save "libredi-helm-test/$service" | docker exec --interactive "$cluster-control-plane" \
+    ctr --namespace k8s.io images import --digests --base-name "ghcr.io/imapanda/libredi-$service" - >/dev/null
+  docker image rm "libredi-helm-test/$service" >/dev/null
+  digest=$(docker exec "$cluster-control-plane" ctr --namespace k8s.io images list --quiet |
+    sed -n "s#^ghcr.io/imapanda/libredi-$service@##p" | head -n 1)
+  [ -n "$digest" ] || fail "the image of $service is not on the machine"
+  sed "s/^    $service: .*/    $service: $digest/" "$work/images.yaml" >"$work/images.new"
+  mv "$work/images.new" "$work/images.yaml"
+done
 
 say "PostgreSQL with TLS, and an owner of the database that is no superuser"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test authority" \
@@ -142,7 +161,7 @@ database:
   host: postgres.postgres.svc.cluster.local
   ca: { configMap: postgres-ca }
 archive: { storageClassName: shared, size: 1Gi }
-proxy: { hosts: [edi.example.org] }
+proxy: { hosts: [edi.example.org], trustedProxies: 10.244.0.0/16 }
 networkPolicy:
   database:
     - { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: postgres } } }
@@ -261,14 +280,13 @@ curl --fail --silent --show-error --location --max-time 120 --output "$work/keda
 echo "$keda_sha256  $work/keda.yaml" | sha256sum --check --quiet || fail "the checksum of KEDA's manifest"
 k apply --server-side --filename "$work/keda.yaml" >/dev/null
 k --namespace keda wait deployment --all --for=condition=Available --timeout=300s >/dev/null
-sql --username libredi --dbname libredi --set=password="$scaler" <"$root/infra/helm/autoscaler-role.sql" >/dev/null
-k --namespace postgres exec --stdin postgres -- env PGPASSWORD="$scaler" \
-  psql --host 127.0.0.1 --username libredi_autoscaler --dbname libredi \
-  --command 'SELECT message FROM pgmq.q_messages' >/dev/null 2>&1 && fail "the login of KEDA reads the jobs"
 # `require`: the KEDA operator does not know the authority of this server.
 apply --set worker.autoscaling.enabled=true --set worker.autoscaling.maxReplicas=4 \
   --set worker.autoscaling.jobsPerReplica=10 --set queueScaling.sslMode=require
 edi wait scaledobject/libredi-worker --for=condition=Ready --timeout=120s >/dev/null
+k --namespace postgres exec --stdin postgres -- env PGPASSWORD="$scaler" \
+  psql --host 127.0.0.1 --username libredi_autoscaler --dbname libredi \
+  --command 'SELECT message FROM pgmq.q_messages' >/dev/null 2>&1 && fail "the login of KEDA reads the jobs"
 workers() { edi get deployment libredi-worker --output jsonpath='{.spec.replicas}'; }
 # Forty jobs that wait for real: this session holds their rows, and the workers skip what is locked.
 sql --username postgres --dbname libredi >/dev/null <<'SQL' &
@@ -290,7 +308,11 @@ done
 echo "40 jobs waiting, 10 for a worker: $(workers) workers"
 kill "$holder" 2>/dev/null || true
 
-say "helm uninstall leaves the archive"
+say "helm uninstall leaves the archive, and a second installation takes it again"
 "$helm" uninstall libredi --namespace edi --wait >/dev/null 2>&1
-edi get persistentvolumeclaim libredi-archive >/dev/null || fail "the claim of the archive is gone"
+volume=$(edi get persistentvolumeclaim libredi-archive --output jsonpath='{.metadata.uid}') ||
+  fail "the claim of the archive is gone"
+apply
+[ "$(edi get persistentvolumeclaim libredi-archive --output jsonpath='{.metadata.uid}')" = "$volume" ] ||
+  fail "the second installation made another archive"
 echo "The chart installs, serves, upgrades and scales on $node."

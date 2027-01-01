@@ -38,6 +38,10 @@ spec:
             {{- range list "LIBREDI_API_DB_PASSWORD" "LIBREDI_WORKER_DB_PASSWORD" "LIBREDI_CONNECTORS_DB_PASSWORD" }}
             {{- include "libredi.secretEnv" (dict "root" $ "name" .) | nindent 12 }}
             {{- end }}
+            {{- if or .Values.worker.autoscaling.enabled .Values.connectors.autoscaling.enabled }}
+            # The login that KEDA counts the waiting jobs with.
+            {{- include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_AUTOSCALER_DB_PASSWORD") | nindent 12 }}
+            {{- end }}
           resources:
             {{- toYaml .Values.migrate.resources | nindent 12 }}
           volumeMounts:

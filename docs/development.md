@@ -220,7 +220,7 @@ against the partner's identifiers. So (#480):
 | `pnpm verify` | `check`, `typecheck` and `test`. Run it before every push. |
 | `pnpm --filter @libredi/contracts generate` | Regenerate the TypeScript types after changing a contract in `contracts/`. The tests fail when they are out of date. |
 | `scripts/check-helm.sh` | Lint, render and validate the [Helm chart](kubernetes.md#check-the-chart), and compare it with `compose.yaml` (downloads Helm and kubeconform; after `pnpm install`). |
-| `scripts/test-helm-install.sh` | Install the Helm chart on a cluster in containers (kind), with published images: migrations, a message, the network rules, an upgrade under requests, KEDA (needs Docker, `openssl`, `jq`, `curl`; ten minutes). |
+| `scripts/test-helm-install.sh` | Install the Helm chart on a cluster in containers (kind), with published images, or some of this checkout: migrations, a message, the network rules, an upgrade under requests, KEDA (needs Docker, `openssl`, `jq`, `curl`; ten minutes). |
 | `scripts/generate-go.sh` | Regenerate the Go code of `services/connectors/internal/generated` from the contracts. The Go job of the CI fails when it is out of date. |
 | `pnpm --filter @libredi/api dev` | Run a service from source with `node --watch`. |
 | `LIBREDI_DATABASE_URL=... pnpm --filter @libredi/db migrate` | Apply the migrations to a database: see the [README](../packages/db/README.md#migrations). |

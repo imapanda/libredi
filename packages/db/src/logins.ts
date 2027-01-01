@@ -42,7 +42,7 @@ export class LoginError extends Error {
  * to the characters a URL needs no escape for, and are long enough to be random.
  * scripts/init-env.sh generates 48 hexadecimal digits.
  */
-const PASSWORD = /^[A-Za-z0-9._~-]{16,128}$/;
+export const PASSWORD = /^[A-Za-z0-9._~-]{16,128}$/;
 
 /**
  * The logins whose password variable is set (`LIBREDI_API_DB_PASSWORD`...). A service whose
@@ -103,10 +103,17 @@ const SUPERUSER_ATTRIBUTES = {
 /** SQLSTATEs of a role created by another session at the same time. */
 const ROLE_EXISTS = new Set(["42710", "23505"]);
 
-/** Creates the role, or updates it when it exists, with the SCRAM verifier of its password. */
-async function createOrAlter(client: pg.Client, name: string, verifier: string): Promise<void> {
+/**
+ * Creates a login role, or updates it when it exists, with the SCRAM verifier of its password, in the
+ * transaction of `client`.
+ */
+export async function createOrAlter(
+  client: pg.Client,
+  name: string,
+  plainPassword: string,
+): Promise<void> {
   const role = pg.escapeIdentifier(name);
-  const password = pg.escapeLiteral(verifier);
+  const password = pg.escapeLiteral(scramVerifier(plainPassword));
   const runner = await client.query<{ superuser: boolean }>(
     "SELECT rolsuper AS superuser FROM pg_roles WHERE rolname = current_user",
   );
@@ -173,7 +180,7 @@ export async function ensureLogins(
           `the group role ${login.group} does not exist: apply the migrations first`,
         );
       }
-      await createOrAlter(client, login.role, scramVerifier(login.password));
+      await createOrAlter(client, login.role, login.password);
       await client.query(
         `GRANT ${pg.escapeIdentifier(login.group)} TO ${pg.escapeIdentifier(login.role)}`,
       );
