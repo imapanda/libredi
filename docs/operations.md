@@ -269,8 +269,9 @@ docker compose logs -f worker connectors            # follow several
 ```
 
 - **`healthz`** says the process answers; **`readyz`** says it can work (its database ran a
-  statement for it within 2 seconds). The proxy routes only `/api`, `/mcp` and the console: the other services are
-  checked by Compose itself, which runs each one's health check (`docker compose ps`).
+  statement for it within 2 seconds). The proxy routes only `/api`, `/mcp` and the console: the
+  other services are checked by Compose itself, which runs each one's health check
+  (`docker compose ps`).
 - **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
   every request. Errors are at `level: "error"`. To find the lines of one request or message:
 

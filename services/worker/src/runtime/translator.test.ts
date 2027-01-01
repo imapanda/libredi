@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Mapping } from "@libredi/mapping";
 import { PermanentError, UnavailableError } from "@libredi/queue";
+import { Registry } from "@libredi/service-kit";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MappingFailed, MappingInputUnreadable } from "../pipeline/ports.ts";
 import { HttpTranslator, TranslatorUnavailable } from "./translator.ts";
@@ -131,6 +132,39 @@ describe("the translator client", () => {
         AbortSignal.abort(reason),
       ),
     ).rejects.toBe(reason);
+  });
+});
+
+describe("the circuit of the translator", () => {
+  it("is not opened by jobs that stop while the translator works on their documents", async () => {
+    // Accepts the call and takes its time; its health check answers.
+    let calls = 0;
+    const slow = createServer((request, response) => {
+      if (request.method === "GET") response.end();
+      else calls += 1;
+    });
+    await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+    const states: string[] = [];
+    const translator = new HttpTranslator(
+      `http://127.0.0.1:${(slow.address() as AddressInfo).port}`,
+      5_000,
+      { onChange: (state) => states.push(state), registry: new Registry() },
+    );
+    try {
+      for (let job = 1; job <= 8; job++) {
+        const lease = new AbortController();
+        const reason = new Error("the lease was lost");
+        const call = translator.runMapping({} as Mapping, "a".repeat(64), lease.signal);
+        const ended = expect(call).rejects.toBe(reason);
+        while (calls < job) await new Promise((resolve) => setTimeout(resolve, 2));
+        lease.abort(reason);
+        await ended;
+      }
+      expect(states).toEqual([]);
+    } finally {
+      slow.closeAllConnections();
+      await new Promise<void>((resolve) => slow.close(() => resolve()));
+    }
   });
 });
 
