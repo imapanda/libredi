@@ -22,9 +22,17 @@ const LAYERS: readonly (readonly [ValidationLayer, string, string])[] = [
     "Envelopes",
     "The segments that wrap the data: ISA and IEA around an interchange, GS and GE around a group, ST and SE around a transaction set. Checked without a schema.",
   ],
-  ["structure", "Transaction set structure", "Segment order, loops and how often each may occur."],
-  ["element", "Elements", "The values: mandatory data and types."],
-  ["code", "Codes", "Coded values."],
+  [
+    "structure",
+    "Structure of a transaction set",
+    "The order of its segments and loops, and how often each may occur, as the schema you supply says it.",
+  ],
+  [
+    "element",
+    "Elements",
+    "The values: which are mandatory, their types and lengths, and which go together, as the schema says it.",
+  ],
+  ["code", "Codes", "Coded values, against the lists of the schema."],
 ];
 
 const WIDTH = 98;
@@ -45,7 +53,7 @@ function wrap(text: string): string {
 const INTRO = `# X12 validation errors
 
 What the validator tells you when an ANSI X12 file is wrong, and how to read it. The validator is
-\`validate(bytes)\` in [\`@libredi/x12\`](../packages/x12/README.md). Its issues have the fields of the
+\`validate(bytes, { schemas })\` in [\`@libredi/x12\`](../packages/x12/README.md). Its issues have the fields of the
 [EDIFACT ones](validation-errors.md): \`code\`, \`message\`, \`position\`, \`line\`, \`column\`, \`expected\`,
 \`found\`, \`hint\`, \`severity\` and \`layer\`.
 

@@ -1,4 +1,3 @@
-import { checkCharacters } from "./characters.ts";
 import { EnvelopeChecker, type IssueSink } from "./envelope.ts";
 import { X12ReadError } from "./errors.ts";
 import {
@@ -9,11 +8,25 @@ import {
   type ValidationIssue,
 } from "./issues.ts";
 import type { LineColumn } from "./line-index.ts";
+import type { X12Schema } from "./schema.ts";
 import { type Interchange, type ReadOptions, readSegments } from "./segments.ts";
+import { TransactionSetChecker } from "./set-checker.ts";
+import { type InterchangeSummary, Summaries } from "./summary.ts";
 
 export interface ValidateOptions extends ReadOptions {
   /** Most issues to keep (all are counted). Default 1000. */
   readonly maxIssues?: number;
+  /**
+   * What the transaction sets hold, from `loadSchema` of `@libredi/x12/schema`. Each is checked against the
+   * first schema that lists the version of its group and the transaction set; one that none describes gets
+   * a warning. Without schemas only the file and its envelopes are checked, and nothing is said.
+   */
+  readonly schemas?: readonly X12Schema[];
+  /**
+   * Keep what was found for each interchange, group and transaction set, in `report.interchanges`: what an
+   * acknowledgement needs. Costs a small record for each. Default false.
+   */
+  readonly summary?: boolean;
 }
 
 export interface ValidationReport {
@@ -34,6 +47,8 @@ export interface ValidationReport {
   readonly interchangeCount: number;
   readonly groupCount: number;
   readonly transactionSetCount: number;
+  /** With `summary: true`, one record for each interchange; empty otherwise. */
+  readonly interchanges: readonly InterchangeSummary[];
 }
 
 const DEFAULT_MAX_ISSUES = 1000;
@@ -44,15 +59,20 @@ const DEFAULT_MAX_ISSUES = 1000;
  */
 class Collector implements IssueSink {
   readonly #max: number;
+  readonly #summaries: Summaries | null;
   readonly kept: ValidationIssue[] = [];
   errors = 0;
   warnings = 0;
 
-  constructor(max: number) {
+  constructor(max: number, summaries: Summaries | null) {
     this.#max = max;
+    this.#summaries = summaries;
   }
 
   add(draft: IssueDraft, interchange: Interchange): void {
+    if (ISSUE_CATALOGUE[draft.code].severity === "error") {
+      this.#summaries?.note(draft);
+    }
     this.#note(draft, (offset) => interchange.locate(offset));
   }
 
@@ -61,6 +81,7 @@ class Collector implements IssueSink {
     if (!isIssueCode(error.code)) {
       throw error;
     }
+    this.#summaries?.stop(error.code);
     this.#note(
       {
         code: error.code,
@@ -99,8 +120,9 @@ class Collector implements IssueSink {
 /**
  * Checks a file and reports what is wrong with it, in plain language: the file itself (the ISA that
  * opens it, the tags, the characters, a file that is cut off) and its envelopes (the data they must
- * have, their control numbers and their counts). The file is read once, a segment at a time, so the
- * memory used does not depend on its size.
+ * have, their control numbers and their counts) and, against the schemas it is given, the structure and the
+ * values of its transaction sets. The file is read once, a segment at a time, so the memory used does not
+ * depend on its size.
  *
  * It never throws for a problem in the file: one that stops the reader ends the check with an issue
  * (`complete` is then false), and everything before it has been checked. It throws for a call that is not
@@ -111,8 +133,14 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
   if (!Number.isInteger(maxIssues) || maxIssues < 0) {
     throw new RangeError(`maxIssues must be a whole number, not ${maxIssues}`);
   }
-  const collector = new Collector(maxIssues);
-  const envelope = new EnvelopeChecker(collector);
+  const schemas = options.schemas ?? [];
+  const summaries = options.summary === true ? new Summaries() : null;
+  const collector = new Collector(maxIssues, summaries);
+  // The summaries come last: what the schema says about the end of a transaction set is still about it.
+  const envelope = new EnvelopeChecker(collector, [
+    ...(schemas.length > 0 ? [new TransactionSetChecker(schemas, collector)] : []),
+    ...(summaries === null ? [] : [summaries]),
+  ]);
   const counts = { ISA: 0, GS: 0, ST: 0 };
   let complete = true;
   const segments = readSegments(bytes, options);
@@ -123,7 +151,6 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
         counts[tag]++;
       }
       envelope.feed(segment);
-      checkCharacters(segment, collector);
     }
   } catch (error) {
     if (!(error instanceof X12ReadError)) {
@@ -144,5 +171,6 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     interchangeCount: counts.ISA,
     groupCount: counts.GS,
     transactionSetCount: counts.ST,
+    interchanges: summaries?.list ?? [],
   };
 }

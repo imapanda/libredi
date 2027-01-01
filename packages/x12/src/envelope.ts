@@ -1,9 +1,11 @@
+import { checkCharacters } from "./characters.ts";
 import { elementName, ISA_FIELDS } from "./delimiters.ts";
 import { type IssueCode, type IssueDraft, shown } from "./issues.ts";
 import { holdsDelimiter, type Interchange, type Segment } from "./segments.ts";
 
 /*
- * Envelope validation: the segments that wrap the data, checked without a schema. ISA and IEA wrap an
+ * Envelope validation: the segments that wrap the data, checked without a schema, and the characters of
+ * every segment. ISA and IEA wrap an
  * interchange, GS and GE a group, ST and SE a transaction set. Each closing segment repeats the control
  * number of the one that opened, and counts what is in between.
  *
@@ -14,6 +16,25 @@ import { holdsDelimiter, type Interchange, type Segment } from "./segments.ts";
 /** Where a checker puts what it finds. */
 export interface IssueSink {
   add(draft: IssueDraft, interchange: Interchange): void;
+}
+
+/**
+ * What the envelope checker tells of the file as it goes: what opens and what closes, and the segments in
+ * between. Everything that opens is closed, also when its closing segment is missing, except at the end
+ * of a file that could not be read to its end. What is wrong with an opening segment is reported after it
+ * is announced, and what is wrong with a closing one before, so that a listener knows at any time what an
+ * issue is about.
+ */
+export interface EnvelopeListener {
+  openInterchange?(isa: Segment): void;
+  /** Without `gs`, a transaction set came outside a group: one is taken to have opened there. */
+  openGroup?(gs: Segment | null): void;
+  openSet?(st: Segment, gs: Segment | null): void;
+  /** A segment of the open transaction set, ST and SE left out. */
+  data?(segment: Segment): void;
+  /** `next` is the segment that ends it: its SE, or the one found instead, null at the end of the file. */
+  closeSet?(se: Segment | null, next: Segment | null): void;
+  closeGroup?(ge: Segment | null): void;
 }
 
 /** An element of an envelope segment that must have a value, and what the value must look like. */
@@ -99,10 +120,12 @@ interface State {
 
 export class EnvelopeChecker {
   readonly #sink: IssueSink;
+  readonly #listeners: readonly EnvelopeListener[];
   #state: State | null = null;
 
-  constructor(sink: IssueSink) {
+  constructor(sink: IssueSink, listeners: readonly EnvelopeListener[] = []) {
     this.#sink = sink;
+    this.#listeners = listeners;
   }
 
   /** The next segment of the file. */
@@ -165,12 +188,14 @@ export class EnvelopeChecker {
       answers: false,
       last: isa,
     };
+    this.#tell((listener) => listener.openInterchange?.(isa));
     this.#fields(isa);
   }
 
   #openGroup(state: State, gs: Segment): void {
     state.groups++;
     state.group = { gs, sets: 0, numbers: new Set() };
+    this.#tell((listener) => listener.openGroup?.(gs));
     this.#fields(gs);
     this.#unique(state.groupNumbers, gs, 6, "The group control number", "interchange");
   }
@@ -178,13 +203,16 @@ export class EnvelopeChecker {
   #openSet(state: State, st: Segment): void {
     if (state.group === null) {
       // One issue for the group, not one for each of its transaction sets: it counts as open from here.
-      this.#missing(state, "GS", st);
       state.groups++;
       state.group = { gs: null, sets: 0, numbers: new Set() };
+      this.#tell((listener) => listener.openGroup?.(null));
+      this.#missing(state, "GS", st);
     }
+    const { gs } = state.group;
     state.group.sets++;
     state.st = st;
     state.setSegments = 1;
+    this.#tell((listener) => listener.openSet?.(st, gs));
     this.#fields(st);
     this.#unique(state.group.numbers, st, 2, "The transaction set control number", "group");
   }
@@ -202,6 +230,7 @@ export class EnvelopeChecker {
     this.#count(se, state.setSegments + 1, "SE_COUNT_MISMATCH");
     this.#controlNumber(se, state.st, 2, "SE_CONTROL_NUMBER_MISMATCH");
     state.st = null;
+    this.#tell((listener) => listener.closeSet?.(se, se));
   }
 
   #closeGroup(state: State, ge: Segment): void {
@@ -221,6 +250,7 @@ export class EnvelopeChecker {
       this.#add({ code: "EMPTY_GROUP", offset: ge.start }, ge);
     }
     state.group = null;
+    this.#tell((listener) => listener.closeGroup?.(ge));
   }
 
   #close(state: State, iea: Segment): void {
@@ -234,14 +264,16 @@ export class EnvelopeChecker {
   }
 
   /** What `next` finds open and cannot be inside: a transaction set, and with `group` a group too. */
-  #closeOpen(state: State, next: Segment, group: boolean): void {
+  #closeOpen(state: State, next: Segment | null, group: boolean): void {
     if (state.st !== null) {
       this.#missing(state, "SE", next);
       state.st = null;
+      this.#tell((listener) => listener.closeSet?.(null, next));
     }
     if (group && state.group !== null) {
       this.#missing(state, "GE", next);
       state.group = null;
+      this.#tell((listener) => listener.closeGroup?.(null));
     }
   }
 
@@ -251,21 +283,18 @@ export class EnvelopeChecker {
     if (state === null) {
       return;
     }
-    const open = [
-      ...(state.st === null ? [] : ["SE"]),
-      ...(state.group === null ? [] : ["GE"]),
-      "IEA",
-    ];
-    for (const expected of open) {
-      this.#missing(state, expected, null);
-    }
+    this.#closeOpen(state, null, true);
+    this.#missing(state, "IEA", null);
   }
 
   #data(state: State, segment: Segment): void {
     if (state.st !== null) {
       state.setSegments++;
+      checkCharacters(segment, this.#sink);
+      this.#tell((listener) => listener.data?.(segment));
     } else if (segment.tag === "TA1" && state.groups === 0) {
       state.answers = true;
+      checkCharacters(segment, this.#sink);
     } else {
       this.#unexpected(state, segment);
     }
@@ -273,8 +302,9 @@ export class EnvelopeChecker {
 
   // --- What is checked --------------------------------------------------------------------
 
-  /** The elements that must have a value have one, of the right form. */
+  /** The values of an envelope segment are text, and those that must be there are, in the right form. */
   #fields(segment: Segment): void {
+    checkCharacters(segment, this.#sink);
     for (const { element, name, pattern, expected } of FIELDS[segment.tag] ?? []) {
       if (segment.tag === "ISA" && holdsDelimiter(element, segment.interchange.delimiters)) {
         continue;
@@ -411,7 +441,14 @@ export class EnvelopeChecker {
     );
   }
 
+  #tell(event: (listener: EnvelopeListener) => void): void {
+    for (const listener of this.#listeners) {
+      event(listener);
+    }
+  }
+
   #unexpected(state: State, segment: Segment, message?: string): void {
+    checkCharacters(segment, this.#sink);
     this.#sink.add(
       {
         code: "UNEXPECTED_SEGMENT",

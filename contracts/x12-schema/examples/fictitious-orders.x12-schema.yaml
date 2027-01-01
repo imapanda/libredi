@@ -1,0 +1,154 @@
+# yaml-language-server: $schema=../x12-schema.schema.json
+#
+# INVENTED. This is not an X12 transaction set and nothing in it comes from the X12 standard, which is
+# copyrighted and may not be redistributed (ADR 7). It mimics the shape of an order, a header, parties,
+# lines, a total, with segments, elements and codes that exist nowhere, to show the format and to test
+# Libredi. Write your own schema from the documents you have a right to use, and keep it to yourself.
+formatVersion: 1
+name: Fictitious orders
+description: An invented order and its invented acknowledgement, in the version Q00100.
+versions: [Q00100]
+
+elements:
+  order-number: { name: order number, type: text, minLength: 1, maxLength: 20 }
+  order-date: { name: order date, type: date, minLength: 8, maxLength: 8 }
+  cut-off: { name: cut-off time, type: time, minLength: 4, maxLength: 8 }
+  role:
+    name: party role
+    type: text
+    minLength: 5
+    maxLength: 6
+    codes: { BUYER: who orders, SELLER: who delivers, PAYER: who pays }
+  party-name: { name: party name, type: text, minLength: 1, maxLength: 35 }
+  place: { type: text, minLength: 1, maxLength: 35 }
+  line-number: { name: line number, type: integer, minLength: 1, maxLength: 6 }
+  quantity: { type: decimal, minLength: 1, maxLength: 9 }
+  unit: { type: text, minLength: 4, maxLength: 4, codes: [EACH, CASE] }
+  price: { type: integer, impliedDecimals: 2, minLength: 1, maxLength: 9 }
+  item-number: { name: item number, type: text, minLength: 1, maxLength: 20 }
+  colour: { type: text, minLength: 1, maxLength: 10 }
+  size: { type: text, minLength: 1, maxLength: 5 }
+  note: { type: text, minLength: 1, maxLength: 40 }
+  count: { name: number of lines, type: integer, minLength: 1, maxLength: 6 }
+
+composites:
+  item:
+    components:
+      - { element: item-number, required: true }
+      - { element: colour }
+      - { element: size }
+    rules:
+      - { ifPresent: 3, thenAll: [2] } # a size is always the size of a colour
+
+segments:
+  QHD:
+    name: order header
+    elements:
+      - { element: order-number, required: true }
+      - { element: order-date, required: true }
+      - { element: cut-off }
+  QPT:
+    name: party
+    elements:
+      - { element: role, required: true }
+      - { element: party-name }
+      - { element: place }
+    rules:
+      - { atLeastOne: [2, 3] }
+  QLN:
+    name: order line
+    elements:
+      - { element: line-number, required: true }
+      - { element: quantity }
+      - { element: unit }
+      - { composite: item, required: true }
+      - { element: price }
+    rules:
+      - { allOrNone: [2, 3] }
+  QTX:
+    name: free text
+    elements:
+      - { element: note, required: true, maxRepeat: 5 }
+  QTL:
+    name: totals
+    elements:
+      - { element: count, required: true }
+
+transactionSets:
+  Q50:
+    name: fictitious order
+    group: QO
+    structure:
+      - { segment: QHD, required: true }
+      - { segment: QTX, max: 10 }
+      - loop: buyer
+        required: true
+        structure:
+          - { segment: QPT, when: { element: 1, is: [BUYER] } }
+          - { segment: QTX, max: 2 }
+      - loop: party
+        max: 5
+        structure:
+          - segment: QPT
+      - loop: line
+        required: true
+        max: unlimited
+        structure:
+          - segment: QLN
+          - { segment: QTX, max: 3 }
+      - { segment: QTL, required: true }
+
+acknowledgement:
+  transactionSet: Q97
+  group: QF
+  statuses:
+    transactionSet: { accepted: YES, rejected: "NO" }
+    group: { accepted: YES, partlyAccepted: SOME, rejected: "NO" }
+  errorCodes:
+    group: { GE_COUNT_MISMATCH: G1, GE_CONTROL_NUMBER_MISMATCH: G2, default: G9 }
+    transactionSet: { SE_COUNT_MISMATCH: T1, SE_CONTROL_NUMBER_MISMATCH: T2, default: T9 }
+    segment:
+      MISSING_MANDATORY_SEGMENT: S1
+      UNKNOWN_SEGMENT: S2
+      withElementErrors: S8
+      default: S9
+    element: { MISSING_MANDATORY_ELEMENT: E1, UNKNOWN_CODE: E2, default: E9 }
+  segments:
+    groupStart:
+      - tag: QAG
+        elements: [{ from: group.type }, { from: group.controlNumber }, { from: group.version }]
+    transactionSetStart:
+      - tag: QAT
+        elements: [{ from: transactionSet.type }, { from: transactionSet.controlNumber }]
+    segmentError:
+      - tag: QAS
+        elements:
+          [
+            { from: segment.tag },
+            { from: segment.position },
+            { from: segment.loop },
+            { from: segment.error },
+          ]
+    elementError:
+      - tag: QAE
+        elements:
+          - components:
+              - { from: element.position }
+              - { from: element.component }
+              - { from: element.repetition }
+          - { from: element.id }
+          - { from: element.error }
+    transactionSetEnd:
+      - tag: QAR
+        elements:
+          - { from: transactionSet.status }
+          - { from: transactionSet.error }
+          - { from: transactionSet.error, number: 2 }
+    groupEnd:
+      - tag: QAZ
+        elements:
+          - { from: group.status }
+          - { from: group.declaredCount }
+          - { from: group.receivedCount }
+          - { from: group.acceptedCount }
+          - { from: group.error }
