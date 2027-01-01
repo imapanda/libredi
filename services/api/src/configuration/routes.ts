@@ -29,6 +29,7 @@ import {
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
 import { type ConfigurationService, PromotionRefused } from "./service.ts";
+import { yamlBody } from "./yaml-body.ts";
 
 const iso = (date: Date) => date.toISOString();
 const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) => ({
@@ -63,6 +64,9 @@ const VersionParams = z.strictObject({
   id: z.string(),
   version: z.string().regex(/^[1-9][0-9]{0,8}$/),
 });
+
+/** A mapping version, with its fixtures, can be larger than an ordinary request. */
+const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
 
 /** Configuration: anyone signed in reads it, administrators change it. */
 export function registerConfigurationRoutes(
@@ -209,31 +213,47 @@ export function registerConfigurationRoutes(
     { config: read, schema: { params: IdParams, response: { 200: MappingVersionList } } },
     async (request) => ({ items: (await config.listVersions(request.params.id)).map(versionView) }),
   );
-  api.post(
-    "/mappings/:id/versions",
-    {
-      config: write,
-      // A mapping with its fixtures can be larger than an ordinary request.
-      bodyLimit: 5 * 1024 * 1024,
-      schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
-    },
-    async (request, reply) => {
-      const version = await config.createVersion(request.params.id, request.body.document);
-      request.log.info(
-        { mappingId: version.mappingId, version: version.version },
-        "mapping version created",
-      );
-      await audit(log, request, {
-        action: "mapping-version.create",
-        environment: null,
-        targetType: "mapping",
-        targetId: version.mappingId,
-        details: { version: version.version },
-      });
-      reply.code(201);
-      return versionView(version);
-    },
-  );
+  // Its own scope, for a parser of its own: a version is sent as JSON ({"document": ...}), or as
+  // the mapping file itself in YAML (application/yaml), from a machine without Node.js. Both are
+  // checked the same way (the schema, then the contract and the expressions).
+  void app.register((scope, _options, done) => {
+    scope.addContentTypeParser(
+      "application/yaml",
+      { parseAs: "string", bodyLimit: MAPPING_VERSION_BYTES },
+      (_request, body, parsed) => {
+        try {
+          parsed(null, { document: yamlBody(String(body)) });
+        } catch (error) {
+          parsed(error as Error, undefined);
+        }
+      },
+    );
+    scope.withTypeProvider<ZodTypeProvider>().post(
+      "/mappings/:id/versions",
+      {
+        config: write,
+        bodyLimit: MAPPING_VERSION_BYTES,
+        schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
+      },
+      async (request, reply) => {
+        const version = await config.createVersion(request.params.id, request.body.document);
+        request.log.info(
+          { mappingId: version.mappingId, version: version.version },
+          "mapping version created",
+        );
+        await audit(log, request, {
+          action: "mapping-version.create",
+          environment: null,
+          targetType: "mapping",
+          targetId: version.mappingId,
+          details: { version: version.version },
+        });
+        reply.code(201);
+        return versionView(version);
+      },
+    );
+    done();
+  });
   api.get(
     "/mappings/:id/versions/:version",
     { config: read, schema: { params: VersionParams, response: { 200: MappingVersion } } },
