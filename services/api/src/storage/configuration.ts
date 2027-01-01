@@ -38,6 +38,14 @@ export class EnvironmentMissing extends Error {
   }
 }
 
+/**
+ * Whether an id can be one of a bigint column: digits without a leading zero, at most 2^63 - 1.
+ * Another one names no row, and is answered without a query: a cast would fail (a 500), and "007"
+ * would name partner 7 under another string (#480).
+ */
+export const isRowId = (id: string): boolean =>
+  /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
+
 /** Throws EnvironmentMissing when a write that selects its environment wrote no row. */
 export function wroteRow(result: { rowCount: number | null }, environment: string): void {
   if (result.rowCount === 0) throw new EnvironmentMissing(environment);
@@ -111,7 +119,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async getPartner(environment: string, id: string) {
-    if (!/^\d+$/.test(id)) return undefined;
+    if (!isRowId(id)) return undefined;
     return (await this.#partners("WHERE e.key = $1 AND p.id = $2::bigint", [environment, id]))[0];
   }
 
@@ -184,7 +192,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async getEndpoint(environment: string, id: string) {
-    if (!/^\d+$/.test(id)) return undefined;
+    if (!isRowId(id)) return undefined;
     return (await this.#endpoints("WHERE e.key = $1 AND en.id = $2::bigint", [environment, id]))[0];
   }
 
@@ -241,7 +249,10 @@ export class PgConfigurationRepository implements ConfigurationRepository {
       created_at: Date;
       promoted_at: Date | null;
     }>(
-      `SELECT mapping_id::text AS mapping_id, version, status, sha256, document, created_at, promoted_at
+      // As written (migration 0033): the order of the fields is the order of the output, which
+      // the jsonb of `document` does not keep.
+      `SELECT mapping_id::text AS mapping_id, version, status, sha256,
+          written_document AS document, created_at, promoted_at
         FROM api.mapping_versions ${where} ORDER BY version DESC`,
       values,
     );
@@ -257,12 +268,12 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async listVersions(mappingId: string) {
-    if (!/^\d+$/.test(mappingId)) return [];
+    if (!isRowId(mappingId)) return [];
     return this.#versions("WHERE mapping_id = $1::bigint", [mappingId]);
   }
 
   async getVersion(mappingId: string, version: number) {
-    if (!/^\d+$/.test(mappingId)) return undefined;
+    if (!isRowId(mappingId)) return undefined;
     return (
       await this.#versions("WHERE mapping_id = $1::bigint AND version = $2", [mappingId, version])
     )[0];
@@ -270,11 +281,14 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   async saveVersion(version: MappingVersion) {
     // A promoted or retired version is frozen by a trigger (0002): only its status may change.
+    // The document as written goes in as text, cast to json, which keeps it (migration 0033): a
+    // parameter takes the type of its first use, and a jsonb one would come in jsonb's order.
     await this.#db().query(
-      `INSERT INTO api.mapping_versions (mapping_id, version, document, sha256, status, created_at, promoted_at)
-        VALUES ($1::bigint, $2, $3::jsonb, decode($4, 'hex'), $5, $6, $7)
+      `INSERT INTO api.mapping_versions (mapping_id, version, document, written_document, sha256, status, created_at, promoted_at)
+        VALUES ($1::bigint, $2, $3::text::jsonb, $3::text::json, decode($4, 'hex'), $5, $6, $7)
         ON CONFLICT (mapping_id, version) DO UPDATE SET status = $5, promoted_at = $7,
-          document = CASE WHEN api.mapping_versions.status = 'draft' THEN $3::jsonb ELSE api.mapping_versions.document END,
+          document = CASE WHEN api.mapping_versions.status = 'draft' THEN $3::text::jsonb ELSE api.mapping_versions.document END,
+          written_document = CASE WHEN api.mapping_versions.status = 'draft' THEN $3::text::json ELSE api.mapping_versions.written_document END,
           sha256 = CASE WHEN api.mapping_versions.status = 'draft' THEN decode($4, 'hex') ELSE api.mapping_versions.sha256 END`,
       [
         version.mappingId,
@@ -334,7 +348,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async getFlow(environment: string, id: string) {
-    if (!/^\d+$/.test(id)) return undefined;
+    if (!isRowId(id)) return undefined;
     return (await this.#flows("WHERE e.key = $1 AND f.id = $2::bigint", [environment, id]))[0];
   }
 
