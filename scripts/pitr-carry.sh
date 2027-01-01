@@ -127,10 +127,16 @@ WITH new AS (
         OR EXISTS (SELECT FROM interchanges_later o WHERE o.id = l.duplicate_of))
     ON CONFLICT DO NOTHING RETURNING id)
 INSERT INTO added SELECT id FROM new;
-INSERT INTO api.documents OVERRIDING SYSTEM VALUE SELECT l.* FROM documents_later l
+-- A document that was there gets what its message's steps wrote in it since.
+INSERT INTO api.documents AS d OVERRIDING SYSTEM VALUE SELECT l.* FROM documents_later l
   WHERE EXISTS (SELECT FROM api.messages m WHERE m.id = l.message_id)
     AND (l.interchange_id IS NULL OR EXISTS (SELECT FROM api.interchanges i WHERE i.id = l.interchange_id))
-  ON CONFLICT DO NOTHING;
+  ON CONFLICT (message_id, position) DO UPDATE SET interchange_id = coalesce(excluded.interchange_id, d.interchange_id),
+    reference = coalesce(excluded.reference, d.reference), message_type = coalesce(excluded.message_type, d.message_type),
+    message_version = coalesce(excluded.message_version, d.message_version),
+    edifact_sha256 = coalesce(excluded.edifact_sha256, d.edifact_sha256),
+    canonical_sha256 = coalesce(excluded.canonical_sha256, d.canonical_sha256)
+  WHERE d.message_id IN (SELECT id FROM moved);
 INSERT INTO api.message_files SELECT l.* FROM message_files_later l
   WHERE EXISTS (SELECT FROM api.messages m WHERE m.id = l.message_id) ON CONFLICT DO NOTHING;
 INSERT INTO api.outputs OVERRIDING SYSTEM VALUE SELECT l.* FROM outputs_later l
@@ -168,7 +174,11 @@ INSERT INTO api.alert_acknowledgements SELECT * FROM alert_acknowledgements_late
 INSERT INTO worker.alert_sends AS a SELECT * FROM alert_sends_later
   ON CONFLICT (key) DO UPDATE SET status = excluded.status, at = excluded.at,
     delivery_id = excluded.delivery_id, attempts = excluded.attempts, reason = excluded.reason;
-INSERT INTO connectors.file_failures SELECT * FROM file_failures_later ON CONFLICT DO NOTHING;
+-- A file of a partner that was set aside, or released, stays so.
+INSERT INTO connectors.file_failures SELECT * FROM file_failures_later
+  ON CONFLICT (endpoint, name, size, modified_at) DO UPDATE SET failures = excluded.failures,
+    last_code = excluded.last_code, last_failed_at = excluded.last_failed_at, quarantined_at = excluded.quarantined_at,
+    quarantined_to = excluded.quarantined_to, released_at = excluded.released_at;
 
 CREATE TEMPORARY TABLE since ON COMMIT DROP AS
   SELECT l.* FROM audit_log_later l WHERE NOT EXISTS (SELECT FROM api.audit_log a WHERE a.id = l.id);

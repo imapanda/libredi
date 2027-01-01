@@ -540,6 +540,7 @@ known() {
     || '|' || coalesce((SELECT string_agg(i.id || ':' || i.control_reference, ',' ORDER BY i.id) FROM api.interchanges i WHERE i.message_id = m.id), '-')
     || '|' || coalesce((SELECT string_agg(o.id || ':' || o.idempotency_key || ':' || f.file_name || f.delivered_at, ',' ORDER BY o.id) FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id WHERE o.message_id = m.id), '-')
     || '|' || coalesce((SELECT string_agg(j.msg_id || ':' || (j.message ->> 'type'), ',' ORDER BY j.msg_id) FROM pgmq.q_messages j WHERE j.message ->> 'messageId' = m.id::text), 'no job')
+    || '|' || coalesce((SELECT string_agg(d.id || encode(d.edifact_sha256, 'hex') || encode(d.canonical_sha256, 'hex'), ',' ORDER BY d.id) FROM api.documents d WHERE d.message_id = m.id), 'no document')
     FROM api.messages m WHERE m.file_name = ANY ('{$1}') ORDER BY m.file_name"
 }
 audit() { sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id) VALUES ('user', 'sample-operator', '$1', '$2', '$3')"; }
@@ -547,6 +548,11 @@ audit() { sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type
 receive sent-before
 send sent-before >/dev/null
 receive on-its-way
+# Its file is read: its document is known, and not yet its canonical form.
+documents() {
+  sql "SELECT api.worker_record_documents(m.id, '$1', jsonb_build_array(jsonb_build_object('sha256', encode(sha256('$2'), 'hex'), 'size', 1, 'messageType', 'DESADV'))) FROM api.messages m WHERE file_name = 'on-its-way'" >/dev/null
+}
+documents edifact read
 receive deleted-and-sent-again "Sample Retail" inbound
 receive deleted-after-its-step
 sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t1', 'sample-old-token', 'admin', repeat('a', 64), now())"
@@ -556,6 +562,7 @@ moment=$(clock)
 sleep 1
 before_moment=$(known sent-before)
 # Since: one message goes on, three arrive, of which one is sent; the partner Tomorrow is made.
+documents canonical understood
 went_on=$(send on-its-way)
 receive arrived-since
 receive arrived-and-sent
@@ -574,6 +581,7 @@ send deleted-after-its-step >/dev/null
 sql "DELETE FROM api.messages WHERE file_name = 'deleted-after-its-step'"
 sql "UPDATE api.messages SET state = 'failed', error = '{\"code\": \"BY_HAND\"}' WHERE file_name = 'sent-before'"
 after_moment=$(known on-its-way,arrived-since,arrived-and-sent)
+[ "$(echo "$after_moment" | grep -c 'no document$')" = 2 ] || die "the document of the test"
 next=$(counter)
 close_log
 # shellcheck disable=SC2086
