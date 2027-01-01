@@ -29,6 +29,8 @@ export interface PilotFlow {
   readonly theirs: string;
   readonly pairBy?: string;
   readonly rules: readonly PilotRule[];
+  /** EDIFACT: the types of messages of its folders that the pilot does not compare, and why. */
+  readonly notCompared: readonly { readonly type: string; readonly reason: string }[];
   /** Why a working day with nothing of this flow to compare is no surprise. */
   readonly mayBeEmpty?: string;
   /** The days with nothing to compare that a person looked at, each with what they found. */
@@ -87,9 +89,8 @@ function known(entry: Record<string, unknown>, keys: readonly string[], where: s
 /** Names a flow may not take: the files of the day's summary are named so. */
 const RESERVED = new Set(["summary"]);
 
-const FLOW_KEYS = "name flow edifact ours theirs pairBy sort ignore rules mayBeEmpty quiet".split(
-  " ",
-);
+const FLOW_KEYS =
+  "name flow edifact ours theirs pairBy sort ignore rules notCompared mayBeEmpty quiet".split(" ");
 
 /** The place of an EDIFACT value, as `compare-edifact` takes it. */
 function place(value: unknown, where: string): string {
@@ -142,6 +143,19 @@ function erpRules(flow: Record<string, unknown>, where: string): PilotRule[] {
       return { rule: `ignore ${column}`, option: `--ignore=${column}`, reason };
     }),
   ];
+}
+
+const isType = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Z]{6}$/.test(value);
+
+/** The types an EDIFACT flow leaves out: never one that it compares. */
+function notCompared(value: unknown, where: string, compared: readonly string[]) {
+  return reasoned(value, where, ["type"]).map(({ entry, where, reason }) => {
+    const { type } = entry;
+    if (!isType(type)) throw new PilotError(`${where}.type is a message type, such as APERAK`);
+    if (compared.includes(type)) throw new PilotError(`${where}.type ${type} is compared`);
+    return { type, reason };
+  });
 }
 
 const quietDays = (value: unknown, where: string) =>
@@ -211,13 +225,12 @@ export async function readPilot(path: string): Promise<Pilot> {
       }
       if (
         types !== undefined &&
-        !(
-          Array.isArray(types) &&
-          types.length > 0 &&
-          types.every((type) => typeof type === "string" && /^[A-Z]{6}$/.test(type))
-        )
+        !(Array.isArray(types) && types.length > 0 && types.every(isType))
       ) {
         throw new PilotError(`${where}.edifact is a list of message types, such as [INVOIC]`);
+      }
+      if (types === undefined && flow["notCompared"] !== undefined) {
+        throw new PilotError(`${where}.notCompared is for EDIFACT messages`);
       }
       const pairBy = flow["pairBy"];
       return {
@@ -237,6 +250,11 @@ export async function readPilot(path: string): Promise<Pilot> {
                   : place(pairBy, `${where}.pairBy`),
             }),
         rules: types === undefined ? erpRules(flow, where) : edifactRules(flow, where),
+        notCompared: notCompared(
+          flow["notCompared"],
+          `${where}.notCompared`,
+          (types as string[] | undefined) ?? [],
+        ),
         ...(flow["mayBeEmpty"] === undefined
           ? {}
           : { mayBeEmpty: text(flow["mayBeEmpty"], `${where}.mayBeEmpty`) }),

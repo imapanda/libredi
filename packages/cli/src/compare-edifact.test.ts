@@ -76,6 +76,8 @@ interface Json {
     theirs: { file: string; message: string; parties: string } | null;
     problem?: string;
     differences?: Record<string, unknown>[];
+    aligned?: boolean;
+    otherErrors?: Record<"ours" | "theirs", Record<string, number>>;
     absorbed?: { rule: string; segment?: string; ours: string; theirs: string }[];
   }[];
   unreadable: { side: string; file: string; message: string }[];
@@ -457,6 +459,85 @@ describe("libredi compare-edifact", () => {
     expect(moved.status).toBe(1);
     expect(differences(moved.report)).toEqual([
       expect.objectContaining({ kind: "moved", segment: "RFF" }),
+    ]);
+  });
+
+  /** A message with many segments in an order of its own, each once. */
+  const long = (segments: readonly string[]) => [
+    ...invoice.slice(0, 3),
+    ...segments,
+    `UNT+${segments.length + 3}+1'`,
+    "UNZ+1+IC000950'",
+  ];
+  const line = (n: number) => [`LIN+${n}++9520000010010:EN'`, `QTY+47:${n}:PCE'`, "PRI+AAA:1.00'"];
+
+  it("sees the order of messages too different to align, however long they are", async () => {
+    const numbers = Array.from({ length: 1200 }, (_, i) => i + 1);
+    const ours = long(numbers.flatMap(line));
+    const theirs = long([...numbers].reverse().flatMap(line));
+    const { status, report } = await compare(text(ours), text(theirs));
+    expect(status).toBe(1);
+    expect(report.messages[0]).toMatchObject({ result: "different", aligned: false });
+    expect(new Set(differences(report).map(({ kind }) => kind))).toEqual(new Set(["moved"]));
+    // In the same order, the same length is nothing to report.
+    expect((await compare(text(ours), text(ours))).status).toBe(0);
+  });
+
+  it("does not take two texts that cannot be read for the same", async () => {
+    const unreadable = (byte: string) =>
+      text(
+        changed(invoice, {
+          "UNB+UNOA:3+9520000000035:14+9520000000011:14+301030:1000+IC000950'":
+            "UNB+UNOW:4+9520000000035:14+9520000000011:14+20301030:1000+IC000950'",
+          "FTX+AAI+++SAMPLE TEXT'": `FTX+AAI+++SAMPLE ${byte}A'`,
+        }),
+      );
+    // No character of UTF-8, either of them: both show as the replacement character.
+    const { status, report } = await compare(unreadable("\xff"), unreadable("\xfe"));
+    expect(status).toBe(1);
+    expect(differences(report)).toEqual([
+      expect.objectContaining({
+        segment: "FTX",
+        reason: expect.stringContaining("no character of its character set"),
+      }),
+    ]);
+    expect((await compare(unreadable("\xff"), unreadable("\xff"))).status).toBe(0);
+  });
+
+  it.each([
+    ["UNB+UNOA:3+9520000000035:14+9520000000011:14+301030:1000+IC000950'", "301030"],
+    ["DTM+137:20301025:102'", "20301025"],
+    ["MOA+203:12.00'", "12.00"],
+  ])(
+    "does not take a text of a file for what a rule makes of another: %s",
+    async (segment, value) => {
+      for (const forged of ["\0time", "~time", "~reference", "\x0020301025", "@20301025", "#12"]) {
+        const theirs = changed(invoice, { [segment]: segment.replace(value, forged) });
+        const { status } = await compare(text(invoice), text(theirs), ...everyRule);
+        expect(status, JSON.stringify(forged)).toBe(1);
+      }
+    },
+  );
+
+  it("says which errors it does not judge, and gives those of an envelope to what is compared", async () => {
+    const lower = { "FTX+AAI+++SAMPLE TEXT'": "FTX+AAI+++sample text'" };
+    const both = text(changed(invoice, lower));
+    const { status, report } = await compare(both, both);
+    expect(status).toBe(0);
+    expect(report.messages[0]).toMatchObject({
+      otherErrors: { ours: { INVALID_CHARACTER: 1 }, theirs: { INVALID_CHARACTER: 1 } },
+    });
+    // The wrong count of the interchange is said, though its last message is of another type.
+    const answer = [
+      "UNH+2+CONTRL:D:3:UN'",
+      "UCI+IC9+9520000000011:14+9520000000035:14+8'",
+      "UNT+3+2'",
+    ];
+    const mixed = (count: number) =>
+      text([...invoice.slice(0, -1), ...answer, `UNZ+${count}+IC000950'`]);
+    const wrong = await compare(mixed(2), mixed(3), "--type", "INVOIC");
+    expect(differences(wrong.report)).toEqual([
+      expect.objectContaining({ kind: "envelope", side: "theirs", code: "UNZ_COUNT_MISMATCH" }),
     ]);
   });
 

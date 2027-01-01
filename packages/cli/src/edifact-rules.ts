@@ -143,20 +143,20 @@ export const GROUPED =
   "written with the other decimal mark than the one the interchange declares, which may also be a thousands separator: not read as a number";
 
 /**
- * A number without the zeros that do not count, with a point as decimal mark; what is not a number
- * as it is. Both marks are decimal marks in EDIFACT, and a thousands separator is never allowed: a
+ * A number without the zeros that do not count, with a point as decimal mark; undefined for what is
+ * not a number. Both marks are decimal marks in EDIFACT, and a thousands separator is never allowed: a
  * mark that the interchange does not declare, before exactly three digits (1,500 where the mark is
- * a point), may be one written by mistake. It is then kept as written, with the reason, as
+ * a point), may be one written by mistake. It is then not read as a number, with the reason, as
  * `libredi compare` does (#536).
  */
 export function canonicalNumber(
   text: string,
   decimalMark: string,
-): { readonly value: string; readonly reason?: string } {
+): { readonly value: string } | { readonly reason: string } | undefined {
   const match = /^(-?)([0-9]*)(?:([.,])([0-9]*))?$/.exec(text);
   const whole = match?.[2] ?? "";
   const decimals = match?.[4] ?? "";
-  if (!match || (whole === "" && decimals === "")) return { value: text };
+  if (!match || (whole === "" && decimals === "")) return undefined;
   if (
     match[3] !== undefined &&
     match[3] !== decimalMark &&
@@ -165,7 +165,7 @@ export function canonicalNumber(
     whole.length <= 3 &&
     whole[0] !== "0"
   ) {
-    return { value: text, reason: GROUPED };
+    return { reason: GROUPED };
   }
   // By hand: no pattern here can backtrack on a long value.
   let first = 0;

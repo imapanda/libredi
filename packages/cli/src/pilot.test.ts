@@ -211,7 +211,7 @@ describe("libredi pilot day", () => {
       () => new Date("2030-10-16T05:30:00Z"),
     );
     expect(status).toBe(1); // nothing on a Tuesday, and nobody said why
-    expect((await summaryOf("2030-10-15")).result).toBe("empty");
+    expect((await summaryOf("2030-10-15")).result).toBe("unconfirmed");
     expect(dayOf(new Date("2030-10-15T22:30:00Z"), "Europe/Paris")).toBe("2030-10-16");
   });
 
@@ -272,7 +272,7 @@ describe("libredi pilot day", () => {
     await expect(readFile(join(root, "reports/2030-10-15/orders.json"))).rejects.toThrow();
   });
 
-  it("neither counts nor ends the clean days with a day that has no file", async () => {
+  it("neither counts nor ends the clean days with a day that has no file, once it is said why", async () => {
     const day = async (date: string, files: boolean) => {
       await mkdir(join(root, `libredi/orders/${date}`), { recursive: true });
       await mkdir(join(root, `provider/orders/${date}`), { recursive: true });
@@ -285,10 +285,14 @@ describe("libredi pilot day", () => {
     expect(await day("2030-10-14", true)).toBe(0);
     expect(await day("2030-10-15", false)).toBe(1);
     expect(await summaryOf("2030-10-15")).toMatchObject({
-      result: "empty",
+      result: "unconfirmed",
       files: 0,
-      cleanWorkingDays: 1,
+      cleanWorkingDays: 0,
     });
+    const quiet = "quiet: [{ date: 2030-10-15, reason: a public holiday }]\n";
+    await writeFile(join(root, "pilot.yaml"), `${quiet}${PILOT}`);
+    expect(await day("2030-10-15", false)).toBe(0);
+    expect(await summaryOf("2030-10-15")).toMatchObject({ result: "empty", cleanWorkingDays: 1 });
     expect(await readFile(join(root, "reports/2030-10-15/summary.md"), "utf8")).toContain(
       "No flow has anything to compare",
     );
@@ -365,9 +369,10 @@ describe("libredi pilot day, from the review of 2027-01-01", () => {
       await order("PO-3"),
       "2030-10-15T09:00:00Z",
     );
-    expect(await pilotCommand(day, context())).toBe(0);
-    const [flow] = (await summaryOf("2030-10-15")).flows;
-    expect(flow?.skipped).toEqual({ ours: 0, theirs: 2 });
+    expect(await pilotCommand(day, context())).toBe(1);
+    const { result, flows } = await summaryOf("2030-10-15");
+    expect([result, flows[0]?.result]).toEqual(["unconfirmed", "identical"]);
+    expect(flows[0]?.skipped).toEqual({ ours: 0, theirs: 2 });
     expect(await readFile(join(root, "reports/2030-10-15/summary.md"), "utf8")).toContain(
       "Not compared, in the files of the day: orders (0 ours, 2 theirs)",
     );
@@ -452,7 +457,7 @@ describe("libredi pilot day, a flow with nothing to compare", () => {
     await pilot();
     await day("2030-12-24", "orders", "confirmations");
     const unsaid = await day("2030-12-25");
-    expect([unsaid.status, unsaid.summary.result]).toEqual([1, "empty"]);
+    expect([unsaid.status, unsaid.summary.result]).toEqual([1, "unconfirmed"]);
     await pilot("", "quiet: [{ date: 2030-12-25, reason: a public holiday }]\n");
     const said = await day("2030-12-25");
     expect([said.status, said.summary.result, said.summary.cleanWorkingDays]).toEqual([
@@ -550,11 +555,18 @@ flows:
     await writeFile(join(root, "pilot.yaml"), PILOT_EDIFACT);
     const odd = contrl("R-78").replace("CONTRL", "|SAMPLE|");
     await write("provider", "3.edi", interchange("77003", odd));
-    expect(await run()).toBe(0);
-    expect((await summaryOf("2030-10-15")).flows[0]?.uncompared).toEqual({ CONTRL: 2, other: 1 });
+    expect(await run()).toBe(1);
+    const summary = await summaryOf("2030-10-15");
+    expect(summary.result).toBe("unconfirmed");
+    expect(summary.flows[0]?.uncompared).toEqual({ CONTRL: 2, other: 1 });
     expect(out.join("")).toContain(
       "Messages that no flow compares: CONTRL 2, other 1 in the folders of invoices.",
     );
+    // Left out on purpose, with the reason.
+    await rm(join(root, "provider/retail/2030-10-15/3.edi"));
+    const why = "    notCompared: [{ type: CONTRL, reason: compared by hand this week }]\n";
+    await writeFile(join(root, "pilot.yaml"), PILOT_EDIFACT + why);
+    expect(await run()).toBe(0);
   });
 
   it("does not take a flow for identical when its folders hold messages of other types only", async () => {
@@ -588,6 +600,11 @@ flows:
       "    ignore:",
       "    quiet: [{ date: 2030-02-31, reason: closed }]\n    ignore:",
       "flows[0].quiet[0].date is a day",
+    ],
+    [
+      "    ignore:",
+      "    notCompared: [{ type: INVOIC, reason: no }]\n    ignore:",
+      "flows[0].notCompared[0].type INVOIC is compared",
     ],
   ])("refuses a pilot file with %s written %s", async (from, to, message) => {
     await writeFile(join(root, "pilot.yaml"), PILOT_EDIFACT.replace(from, to));

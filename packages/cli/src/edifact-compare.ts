@@ -31,7 +31,11 @@ interface Cell {
   readonly repetition: number;
   readonly component: number;
   readonly raw: string;
-  /** What is compared: two cells are equal when their values are. Empty for an ignored one. */
+  /**
+   * What is compared: two cells are equal when their values are. Its first character says what it
+   * is (see VALUE), so that no text of a file is ever taken for what a rule makes of another one.
+   * Empty for a cell that is left out, as for one that is not there.
+   */
   readonly value: string;
   /** The rule that made `value` something else than `raw`. */
   readonly rule?: RuleName | IgnoreName;
@@ -174,8 +178,19 @@ export interface MessageComparison {
   readonly aligned: boolean;
 }
 
-/** Before what stands for any value a rule takes as equal: no value of a file starts so. */
-const MARK = "\u0000";
+/** The kinds of values, by their first character. */
+const VALUE = {
+  /** The text, as the file has it. */
+  text: "=",
+  /** The text and the bytes, where some are no character of the character set. */
+  bytes: "!",
+  /** A number, canonical. */
+  number: "#",
+  /** A day. */
+  day: "@",
+  /** Anything that a rule takes as equal to anything else of its kind. */
+  any: "~",
+} as const;
 
 const matches = (target: Target, tag: string, qualifier: string | undefined) =>
   target.tag === tag && (target.qualifier === undefined || target.qualifier === qualifier);
@@ -215,14 +230,27 @@ interface Context {
   readonly dateFormat: string | undefined;
 }
 
-/** The value of a cell under the rules. */
-function compared(
+/**
+ * A text as it is. What could not be decoded shows as U+FFFD, whatever its bytes were: they are
+ * then part of the value, or two different texts would be equal.
+ */
+function textValue(raw: string, bytes: () => Uint8Array): Pick<Cell, "value" | "reason"> {
+  if (!raw.includes("\ufffd")) return { value: `${VALUE.text}${raw}` };
+  const hex = Buffer.from(bytes()).toString("hex");
+  return {
+    value: `${VALUE.bytes}${hex}`,
+    reason: `holds bytes that are no character of its character set: ${hex} in hexadecimal`,
+  };
+}
+
+/** The value of a cell under the rules; undefined when none has a say, and the text counts. */
+function byRule(
   { tag, qualifier, decimalMark, dateFormat }: Context,
   element: number,
   component: number,
   raw: string,
   { rules, ignore }: EdifactOptions,
-): Pick<Cell, "value" | "rule" | "reason"> {
+): Pick<Cell, "value" | "rule" | "reason"> | undefined {
   const ignored = ignore.find(
     (target) =>
       target.element === element &&
@@ -235,33 +263,34 @@ function compared(
   // reference that is too long, or a time that is none, still shows. So does one that is missing.
   if (place === "UNB.5.1" || place === "UNG.5.1") {
     return rules["interchange-reference"] && isReference(raw)
-      ? { value: `${MARK}reference`, rule: "interchange-reference" }
-      : { value: raw };
+      ? { value: `${VALUE.any}reference`, rule: "interchange-reference" }
+      : undefined;
   }
   if (place === "UNH.1.1" || place === "UNT.2.1") {
     return rules["message-reference"] && isReference(raw)
-      ? { value: `${MARK}reference`, rule: "message-reference" }
-      : { value: raw };
+      ? { value: `${VALUE.any}reference`, rule: "message-reference" }
+      : undefined;
   }
   if ((tag === "UNB" || tag === "UNG") && element === 4) {
     return rules["preparation-time"] && isPreparationTime(component, raw)
-      ? { value: `${MARK}time`, rule: "preparation-time" }
-      : { value: raw };
+      ? { value: `${VALUE.any}time`, rule: "preparation-time" }
+      : undefined;
   }
   if (rules["document-time"] && tag === "DTM" && qualifier === "137" && element === 1) {
     if (component === 2 && isDay(raw, dateFormat)) {
-      return { value: `${MARK}${raw.slice(0, 8)}`, rule: "document-time" };
+      return { value: `${VALUE.day}${raw.slice(0, 8)}`, rule: "document-time" };
     }
     if (component === 3 && isDayFormat(raw)) {
-      return { value: `${MARK}day`, rule: "document-time" };
+      return { value: `${VALUE.any}day`, rule: "document-time" };
     }
   }
   if (rules.numbers && NUMBERS.has(place)) {
     const number = canonicalNumber(raw, decimalMark);
-    if (number.reason !== undefined) return { value: `${MARK}${raw}`, reason: number.reason };
-    return number.value === raw ? { value: raw } : { value: number.value, rule: "numbers" };
+    if (number === undefined) return undefined;
+    if ("reason" in number) return { value: `${VALUE.text}${raw}`, reason: number.reason };
+    return { value: `${VALUE.number}${number.value}`, rule: "numbers" };
   }
-  return { value: raw };
+  return undefined;
 }
 
 /** The segments of a message with its envelope, as compared. */
@@ -293,7 +322,8 @@ function linesOf({ message }: MessageSide, options: EdifactOptions): Line[] {
           cells.set(`${e + 1}.${r + 1}.${c + 1}`, {
             ...place,
             raw,
-            ...compared(context, place.element, place.component, raw, options),
+            ...(byRule(context, place.element, place.component, raw, options) ??
+              textValue(raw, () => component.bytes())),
           });
         }
       }
@@ -372,6 +402,35 @@ const placeOf = (line: Pick<Line, "tag" | "within"> & { qualifier?: string | und
   ...(line.within === undefined ? {} : { within: line.within }),
 });
 
+const moved = (ours: Line, theirs: Line): EdifactDifference => ({
+  kind: "moved",
+  ...placeOf(ours),
+  ours: { number: ours.number },
+  theirs: { number: theirs.number },
+  text: ours.text,
+});
+
+/** The indexes of a longest run of these numbers that only goes up, whatever is between them. */
+function increasing(numbers: readonly number[]): Set<number> {
+  // For each length, the index of the smallest number that ends such a run (patience sorting).
+  const ends: number[] = [];
+  const before: number[] = [];
+  for (const [i, number] of numbers.entries()) {
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((numbers[ends[middle] as number] as number) < number) low = middle + 1;
+      else high = middle;
+    }
+    before[i] = low === 0 ? -1 : (ends[low - 1] as number);
+    ends[low] = i;
+  }
+  const result = new Set<number>();
+  for (let i = ends.at(-1) ?? -1; i >= 0; i = before[i] as number) result.add(i);
+  return result;
+}
+
 /**
  * Between two segments that both messages have: pairs those that stand for each other, so that a
  * changed value shows as one element and not as a segment removed and another added. First the
@@ -412,6 +471,14 @@ function pairUp(ours: Line[], theirs: Line[]) {
   }
   return { pairs, ours: left, theirs: right };
 }
+
+/** What the rules see of a message: the same for two that they take as equal. */
+export const fingerprint = (side: MessageSide, options: EdifactOptions): string =>
+  JSON.stringify(
+    sortRuns(linesOf(side, options), options.rules["qualified-order"])
+      .lines.filter((line) => line.ignored === undefined)
+      .map((line) => line.signature),
+  );
 
 const serviceCharacters = (separators: Separators) =>
   [
@@ -486,9 +553,9 @@ export function compareMessages(
       const [raw, otherRaw] = [mine?.raw ?? "", other?.raw ?? ""];
       if (raw === otherRaw && mine?.value === other?.value) continue;
       const where = { ...placeOf(x), element: at.element, component: at.component };
-      if ((mine?.value ?? "") === (other?.value ?? "")) {
-        // Equal and not the same text: a rule of one of the two made it so.
-        const rule = (mine?.rule ?? other?.rule) as RuleName | IgnoreName;
+      const rule = mine?.rule ?? other?.rule;
+      // Equal and not the same text: only when a rule made it so.
+      if ((mine?.value ?? "") === (other?.value ?? "") && rule !== undefined) {
         absorbed.push({ rule, ...where, ours: raw, theirs: otherRaw });
         continue;
       }
@@ -515,11 +582,18 @@ export function compareMessages(
     left.map((line) => line.signature),
     right.map((line) => line.signature),
   );
+  const orderOf = new Map(right.map((line, i) => [line, i]));
   let gap: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
   const alone: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
   const flush = () => {
     const found = pairUp(gap.ours, gap.theirs);
     for (const [x, y] of found.pairs) pair(x, y);
+    // They are paired by what they are, not by where: the order is a difference of its own.
+    const places = found.pairs.map(([, y]) => orderOf.get(y) as number);
+    const inOrder = increasing(places);
+    for (const [i, [x, y]] of found.pairs.entries()) {
+      if (!inOrder.has(i)) inside.push(moved(x, y));
+    }
     alone.ours.push(...found.ours);
     alone.theirs.push(...found.theirs);
     gap = { ours: [], theirs: [] };
@@ -531,6 +605,7 @@ export function compareMessages(
       pair(left[step.ours] as Line, right[step.theirs] as Line);
     } else if (step.kind === "ours") gap.ours.push(left[step.index] as Line);
     else if (step.kind === "theirs") gap.theirs.push(right[step.index] as Line);
+    else throw new Error(`a step of the alignment that is not handled: ${step.kind}`);
   }
   flush();
   // The same segment alone on both sides is one that moved, not one lost and another made up.
@@ -541,13 +616,7 @@ export function compareMessages(
       continue;
     }
     const [other] = alone.theirs.splice(at, 1) as [Line];
-    inside.push({
-      kind: "moved",
-      ...placeOf(line),
-      ours: { number: line.number },
-      theirs: { number: other.number },
-      text: line.text,
-    });
+    inside.push(moved(line, other));
   }
   for (const line of alone.theirs) {
     inside.push({ kind: "onlyTheirs", ...placeOf(line), number: line.number, text: line.text });

@@ -1,12 +1,13 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { type Message, parseInterchanges, validate } from "@libredi/edifact";
+import { type Message, parseInterchanges, type ValidationIssue, validate } from "@libredi/edifact";
 import { type CliContext, EXIT } from "./context.ts";
 import {
   compareMessages,
   type EdifactDifference,
   type EdifactOptions,
+  fingerprint,
   type MessageComparison,
   type MessageSide,
   parseTarget,
@@ -166,6 +167,11 @@ type SideName = "ours" | "theirs";
 
 /** A message of a file, and what it is paired by. */
 interface Found extends MessageSide {
+  readonly problems: { code: string; message: string }[];
+  /** The errors that are no difference by themselves, by code: see ENVELOPE. */
+  readonly otherErrors: Record<string, number>;
+  /** Whether it is of a type that is compared. */
+  compared?: boolean;
   readonly file: string;
   readonly type: string;
   readonly document: string;
@@ -214,7 +220,11 @@ async function filesOf(path: string, shown: string, side: SideName) {
   return { files: files.sort(byPath), skipped };
 }
 
-/** What makes an envelope wrong: not what is in the values, which the comparison sees. */
+/**
+ * What makes an envelope wrong, which is a difference. The other errors are in the values, which the
+ * comparison sees (a character that UNOA does not have), or are of the syntax both may share: they
+ * are listed with their message, and judged by nobody here.
+ */
 const ENVELOPE = /_(COUNT|REFERENCE)_MISMATCH$|^MISSING_|^UNEXPECTED_|^EMPTY_|^INVALID_DATA_TYPE$/;
 
 /** The first value at a place of a message. */
@@ -230,13 +240,21 @@ function valueAt(message: Message, target: Target): string | undefined {
 const DOCUMENT_NUMBER = parseTarget("BGM.2.1");
 const ANSWERED_INTERCHANGE = parseTarget("UCI.1.1");
 
-/** The messages of a file, each with its interchange, or why it cannot be read. */
-function messagesOf(bytes: Uint8Array, file: string, pairBy: Target | undefined): Found[] | string {
-  const report = validate(bytes);
-  const fatal = report.issues.find((issue) => issue.severity === "error");
+/** Most errors read of a file. One with more says so: what comes after them is not known. */
+const MAX_ERRORS = 10_000;
+
+/** The errors of a file, and its messages, each with its interchange; or why it cannot be read. */
+function messagesOf(
+  bytes: Uint8Array,
+  file: string,
+  pairBy: Target | undefined,
+): { found: Found[]; errors: ValidationIssue[]; more: number } | string {
+  const report = validate(bytes, { maxIssues: MAX_ERRORS });
+  const errors = report.issues.filter((issue) => issue.severity === "error");
+  const [fatal] = errors;
   if (!report.complete) return fatal?.message ?? "cannot be read to its end";
   const { interchanges } = parseInterchanges(bytes);
-  const found: (Found & { readonly problems: { code: string; message: string }[] })[] = [];
+  const found: Found[] = [];
   for (const interchange of interchanges) {
     const messages = interchange.items.flatMap((item) =>
       item.kind === "message"
@@ -262,18 +280,48 @@ function messagesOf(bytes: Uint8Array, file: string, pairBy: Target | undefined)
         messagesInInterchange: messages.length,
         lineBreak: gap === "" || gap === undefined ? "nothing" : JSON.stringify(gap),
         problems: [],
+        otherErrors: {},
       });
     }
   }
   if (found.length === 0) return fatal?.message ?? "holds no message";
-  for (const issue of report.issues) {
-    if (issue.severity !== "error" || !ENVELOPE.test(issue.code)) continue;
-    // With the message it is in, or the last one before it: the counts of UNZ, of the last one.
-    const at = issue.offset ?? 0;
-    const of = found.findLast(({ message }) => message.start <= at) ?? found[0];
-    of?.problems.push({ code: issue.code, message: issue.message });
+  return { found, errors, more: report.issueCount - report.issues.length };
+}
+
+/**
+ * Gives each error of a file to the message it is in. One between two messages (the count of UNZ)
+ * goes to the last one before it among those compared, or to the first: a file whose last message
+ * is of another type still says that its envelope is wrong.
+ */
+function giveErrors(
+  { found, errors, more }: { found: Found[]; errors: ValidationIssue[]; more: number },
+  compared: readonly Found[],
+): void {
+  const [first] = compared;
+  if (first === undefined) return;
+  if (more > 0) {
+    const message = `the file has ${more} more errors than the ${MAX_ERRORS} that are read`;
+    first.problems.push({ code: "TOO_MANY_ERRORS", message });
   }
-  return found;
+  // Both are in the order of the file: one pass.
+  let next = 0;
+  let inside: Found | undefined;
+  let last = first;
+  for (const { offset, code, message } of errors.toSorted(
+    (a, b) => (a.offset ?? 0) - (b.offset ?? 0),
+  )) {
+    const at = offset ?? 0;
+    for (; next < found.length && (found[next] as Found).message.start <= at; next++) {
+      inside = found[next] as Found;
+      if (inside.compared) last = inside;
+    }
+    const within = inside !== undefined && at < inside.message.end;
+    // In a message of a type that is not compared: for the flow that compares it.
+    if (within && !inside?.compared) continue;
+    const of = within ? (inside as Found) : last;
+    if (ENVELOPE.test(code)) of.problems.push({ code, message });
+    else of.otherErrors[code] = (of.otherErrors[code] ?? 0) + 1;
+  }
 }
 
 /** A file of a side, by the name the report gives it. */
@@ -285,16 +333,19 @@ export interface NamedFile {
 function sideOf(files: readonly NamedFile[], name: SideName, scope: Scope): Side {
   const side: Side = { messages: [], unreadable: [], others: {} };
   for (const file of files) {
-    const found = messagesOf(file.bytes, file.name, scope.pairBy);
-    if (typeof found === "string") {
-      side.unreadable.push({ side: name, file: file.name, message: found });
+    const read = messagesOf(file.bytes, file.name, scope.pairBy);
+    if (typeof read === "string") {
+      side.unreadable.push({ side: name, file: file.name, message: read });
       continue;
     }
-    for (const message of found) {
-      if (scope.types.length === 0 || scope.types.includes(message.type)) {
-        side.messages.push(message);
-      } else side.others[message.type] = (side.others[message.type] ?? 0) + 1;
+    const compared: Found[] = [];
+    for (const message of read.found) {
+      message.compared = scope.types.length === 0 || scope.types.includes(message.type);
+      if (message.compared) compared.push(message);
+      else side.others[message.type] = (side.others[message.type] ?? 0) + 1;
     }
+    giveErrors(read, compared);
+    side.messages.push(...compared);
   }
   return side;
 }
@@ -341,17 +392,15 @@ function pairDocument(ours: Found[], theirs: Found[], options: EdifactOptions): 
   const aloneOurs: Found[] = [];
   const aloneTheirs: Found[] = [];
   for (const parties of new Set([...left.keys(), ...right.keys()])) {
-    const others = [...(right.get(parties) ?? [])];
+    const same = groupBy(right.get(parties) ?? [], (message) => fingerprint(message, options));
     const waiting: Found[] = [];
     for (const message of left.get(parties) ?? []) {
-      const pairs = others.map((other) => entry(message, other));
-      const same = pairs.findIndex((pair) => pair.comparison?.result === "identical");
-      if (same < 0) waiting.push(message);
-      else {
-        entries.push(pairs[same] as Entry);
-        others.splice(same, 1);
-      }
+      const other = same.get(fingerprint(message, options))?.shift();
+      if (other === undefined) waiting.push(message);
+      else entries.push(entry(message, other));
     }
+    const remaining = new Set([...same.values()].flat());
+    const others = (right.get(parties) ?? []).filter((message) => remaining.has(message));
     for (const message of waiting) {
       const other = others.shift();
       if (other === undefined) aloneOurs.push(message);
@@ -433,6 +482,13 @@ const where = (found: Found | undefined) =>
     ? null
     : { file: found.file, message: found.message.unh.text(1, 1) ?? "", parties: found.parties };
 
+/** The errors of a document that are no difference by themselves, when there are some. */
+function errorsOf({ ours, theirs }: Entry) {
+  const errors = { ours: ours?.otherErrors ?? {}, theirs: theirs?.otherErrors ?? {} };
+  const none = Object.keys(errors.ours).length + Object.keys(errors.theirs).length === 0;
+  return none ? {} : { otherErrors: errors };
+}
+
 /** Compares the messages of two sets of files: the report of the command, as JSON. */
 export function compareInterchanges(
   files: Readonly<Record<SideName, readonly NamedFile[]>>,
@@ -453,6 +509,7 @@ export function compareInterchanges(
       document: entry.document,
       ours: where(entry.ours),
       theirs: where(entry.theirs),
+      ...errorsOf(entry),
       ...(entry.problem === undefined ? {} : { problem: entry.problem }),
       ...comparison,
     };
@@ -522,8 +579,12 @@ function* textReport(report: EdifactReport, limit: number): Generator<string> {
     else if (message.result === "onlyTheirs") yield `${label}: only in theirs\n`;
     else {
       const { differences = [], segments } = message;
+      const errors = Object.entries(message.otherErrors ?? {}).flatMap(([side, codes]) =>
+        Object.entries(codes).map(([code, count]) => `${side} ${code} (${count})`),
+      );
+      const judged = errors.length === 0 ? "" : `  not judged here: ${errors.join(", ")}\n`;
       if (differences.length === 0) {
-        yield `${label}: identical (${segments?.ours} segments)\n`;
+        yield `${label}: identical (${segments?.ours} segments)\n${judged}`;
         continue;
       }
       yield `${label}: ${differences.length} difference${differences.length === 1 ? "" : "s"}\n`;
@@ -532,6 +593,7 @@ function* textReport(report: EdifactReport, limit: number): Generator<string> {
       if (shown.length < differences.length) {
         yield `  and ${differences.length - shown.length} more (--limit 0, or --json)\n`;
       }
+      if (judged !== "") yield judged;
     }
   }
   for (const { file, message } of report.unreadable) {

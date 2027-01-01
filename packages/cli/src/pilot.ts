@@ -30,9 +30,10 @@ pilot file. What the folder of a day holds and is not a file (a subfolder, a hid
 compared, and counted in the summary. Run it again for a day to compare it again: its reports are
 replaced; the days after keep their count until they are compared again.
 
-A flow with nothing to compare on either side (no file, or no message of its types) is not
-identical: the summary names it, and a working day is not clean until the pilot file says why, for
-that day (quiet) or for the flow (mayBeEmpty).
+What was not compared is never identical. A working day is not clean while a flow has nothing to
+compare on either side (no file, or no message of its types) and the pilot file does not say why,
+for that day (quiet) or for the flow (mayBeEmpty); while an entry of the day is no file to compare;
+and while a folder holds messages of a type that no flow compares (notCompared says why not).
 
 Options:
   --date <YYYY-MM-DD>   The day. Default: yesterday, in the time zone of the pilot file.
@@ -68,9 +69,11 @@ The pilot file (YAML; paths are relative to it):
         - { rule: batching, on: false, reason: the partner wants one invoice per interchange }
       ignore:
         - { place: UNB.7, reason: an application reference that the partner does not read }
+      notCompared:              # optional: types of messages of these folders that no flow compares
+        - { type: APERAK, reason: the provider sends them for itself }
 
 Exit status: 0 when every flow is identical, or has nothing to compare as expected, 1 when one
-differs, or has nothing to compare and nobody said why, 2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared (its summary says why), 4 when the
+differs, or when something was not compared and nobody said why, 2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared (its summary says why), 4 when the
 reports cannot be written or another run compares the same day (<reports>/.run-<date>/, which a
 killed run leaves behind: remove it).
 `;

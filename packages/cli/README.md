@@ -417,7 +417,11 @@ silence: the report lists every rule, whether it was on and how often it was use
 each pair of values (`absorbed`), ignored ones included.
 
 The counts and references of each side's envelope (`UNT`, `UNE`, `UNZ`) are checked against its own
-file, and a wrong one is a difference.
+file, and a wrong one is a difference. The other errors of a message (a character that its character
+set does not have) are listed with it, by code (`otherErrors`), and are no difference when both
+sides have the same value; a text that cannot be decoded is compared by its bytes. Two messages that
+need more than 2,000 edits to align are paired by what their segments are, and the segments that are
+in another order are differences like the others.
 
 ```text
 INVOIC INV-2030-0101 (out.edi / 77001.edi): 3 differences
@@ -450,9 +454,11 @@ compared with the rules of the flow, by `libredi compare` (a flow with its `flow
 `libredi compare-edifact` (one with `edifact`, the types of its messages), and the day is summed up
 in `summary.json` and `summary.md`: the counts of each flow, the rules with their reasons, and the
 working days in a row without a difference. Without `--date`, the day before, in the time zone of
-the pilot file. A flow with nothing to compare on either side is `empty`, never identical: the
-working day is not clean until the pilot file says why (#669). The status is 0 when every flow is
-identical or empty as expected, 1 when one differs or is empty without a reason, 2 on a usage error,
+the pilot file. What was not compared is never identical: a working day with
+a flow that has nothing to compare, an entry that is no file, or messages of a type that no flow
+compares is not clean until the pilot file says why (#669). The status is 0 when every flow is
+identical or has nothing to compare as expected, 1 when one differs or something was not compared
+without a reason, 2 on a usage error,
 3 when the pilot file cannot be read or a flow could not be compared, 4 when the reports cannot be
 written or another run compares the same day (`<reports>/.run-<date>/`). What the folder of a day
 holds and is not a file is not compared, and counted in the summary.

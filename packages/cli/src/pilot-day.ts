@@ -91,8 +91,8 @@ export interface FlowSummary {
   /** EDIFACT: how often each rule took two values as equal; the report has the values. */
   readonly absorbed?: Readonly<Record<string, number>>;
   /**
-   * EDIFACT: messages in these folders of types that no flow of the pilot compares there; `other`
-   * counts those whose type is none, as it is a value of the file.
+   * EDIFACT: messages in these folders of types that no flow of the pilot compares there, unless the
+   * pilot file says why; `other` counts those whose type is none, as it is a value of the file.
    */
   readonly uncompared?: Readonly<Record<string, number>>;
 }
@@ -100,9 +100,9 @@ export interface FlowSummary {
 export interface DaySummary {
   readonly date: string;
   /**
-   * `empty`: every flow is (a holiday, nothing delivered). It proves nothing: the day neither counts
-   * as clean nor ends the run of clean days. `unconfirmed`: some are, where others are identical,
-   * and nobody said why: the day is not clean.
+   * `empty`: every flow is, as expected (a holiday). It proves nothing: the day neither counts as
+   * clean nor ends the run of clean days. `unconfirmed`: nothing differs, and something was not
+   * compared that nobody explained (see isSettled): the day is not clean.
    */
   readonly result: FlowResult | "unconfirmed";
   readonly flows: readonly FlowSummary[];
@@ -157,8 +157,9 @@ function detailsOf(report: Record<string, unknown>, pilot: Pilot, flow: PilotFlo
           "edifact" in other.files &&
           other.files.edifact.includes(type),
       );
+      if (compared || flow.notCompared.some((other) => other.type === type)) continue;
       const name = /^[A-Z]{6}$/.test(type) ? type : "other";
-      if (!compared) uncompared[name] = (uncompared[name] ?? 0) + count;
+      uncompared[name] = (uncompared[name] ?? 0) + count;
     }
   }
   return {
@@ -247,6 +248,15 @@ async function compareFlow(
   }
 }
 
+/**
+ * Whether everything of a flow was compared, or what was not is explained: nothing to compare has
+ * its reason, no entry of the day was left aside, and no message is of a type that no flow compares.
+ */
+const isSettled = (flow: FlowSummary) =>
+  (flow.result !== "empty" || flow.emptyBecause !== undefined) &&
+  flow.skipped.ours + flow.skipped.theirs === 0 &&
+  flow.uncompared === undefined;
+
 /** Why a flow may have nothing to compare this day, as far as the pilot file says. */
 function emptyBecause(flow: PilotFlow, day: string): string | undefined {
   const quiet = flow.quiet.find(({ date }) => date === day);
@@ -309,7 +319,7 @@ function* notes(summary: DaySummary): Generator<string> {
   const empty = summary.flows.filter((flow) => flow.result === "empty");
   const unexplained = empty.filter((flow) => flow.emptyBecause === undefined);
   if (summary.result === "empty") {
-    yield "No flow has anything to compare: the day proves nothing and does not count. Check that both sides delivered.";
+    yield "No flow has anything to compare: the day proves nothing, and neither counts nor ends the clean days.";
   }
   if (unexplained.length > 0) {
     const names = unexplained.map(({ name, files }) =>
@@ -330,7 +340,7 @@ function* notes(summary: DaySummary): Generator<string> {
             .map(([type, n]) => `${type} ${n}`)
             .join(", ")} in the folders of ${flow.name}`,
       )
-      .join("; ")}. Add a flow for them, or their type to one.`;
+      .join("; ")}. Add a flow for them, or say why they are left out (\`notCompared\`).`;
   }
 }
 
@@ -353,7 +363,7 @@ export function summaryText(summary: DaySummary): string {
   if (withSkipped.length > 0) {
     lines.push(
       "",
-      `Not compared, in the files of the day: ${withSkipped.map((f) => `${f.name} (${f.skipped.ours} ours, ${f.skipped.theirs} theirs)`).join(", ")}: a subfolder, a hidden file or a link to no file. Move what belongs to the day into its folder.`,
+      `Not compared, in the files of the day: ${withSkipped.map((f) => `${f.name} (${f.skipped.ours} ours, ${f.skipped.theirs} theirs)`).join(", ")}: a subfolder, a hidden file or a link to no file. Move what belongs to the day into its folder, and the rest out of it, then compare the day again.`,
     );
   }
   // Why is in summary.json: an error can name a file, and a file name can hold a reference.
@@ -396,12 +406,9 @@ export function summaryText(summary: DaySummary): string {
 }
 
 /** The exit status of a day: 0 when nobody has to look at it. */
-export function exitOf({ result, flows }: DaySummary): number {
+export function exitOf({ result }: DaySummary): number {
   if (result === "failed") return EXIT.unreadable;
-  const settled = flows.every(
-    (flow) => flow.result === "identical" || flow.emptyBecause !== undefined,
-  );
-  return settled ? EXIT.ok : EXIT.invalid;
+  return result === "identical" || result === "empty" ? EXIT.ok : EXIT.invalid;
 }
 
 /** Another run compares the same day: the two would replace each other's files. */
@@ -458,11 +465,11 @@ async function compareDayAlone(
     ? "failed"
     : some("different")
       ? "different"
-      : !some("identical")
-        ? "empty"
-        : flows.some((flow) => flow.result === "empty" && flow.emptyBecause === undefined)
-          ? "unconfirmed"
-          : "identical";
+      : !flows.every(isSettled)
+        ? "unconfirmed"
+        : some("identical")
+          ? "identical"
+          : "empty";
   const summary: DaySummary = {
     date: day,
     result,

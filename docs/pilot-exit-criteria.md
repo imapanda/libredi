@@ -118,24 +118,27 @@ Each morning, cron compares the day before, with the cron lines of
   this one included, which criterion 5 needs to reach 10. Saturdays and Sundays do not count and
   are not read: a difference found on one is dealt with like any other, without ending the run. A
   working day with no summary ends the run, and so does a run that stopped half-way, which leaves
-  none; a day without any file on either side (a public holiday, or nothing delivered) proves
-  nothing: it neither counts nor ends the run, and its summary says to check that both sides
-  delivered.
-- **A flow with nothing to compare on either side** (no file, or no message of its types) is never
-  identical (#669): two feeds that stopped, or two folders that are not the right ones, look so. On
-  a working day where other flows have something, the day is *not confirmed*, which ends the run of
-  clean days. Look at both sides, say what you found in the pilot file, and compare the day again:
-  `quiet: [{ date: 2030-10-15, reason: … }]` for that day, in the flow, or at the top of the file
-  for every flow (a public holiday); `mayBeEmpty: <reason>` for a flow that often has nothing.
-- **What could not be compared** (a subfolder, a hidden file, a link to nothing in the files of the
-  day) does not change the result: the summary counts it, each day, until it is moved.
+  none; a day on which every flow has nothing to compare, as the pilot file says (a public holiday),
+  proves nothing: it neither counts nor ends the run.
+- **What was not compared is never identical** (#669): a working day is *not confirmed*, which ends
+  the run of clean days, while something of it was left aside and nobody said why. Look at it, say
+  what you found in the pilot file, and compare the day again:
+  - a flow with nothing to compare on either side (no file, or no message of its types): two feeds
+    that stopped, or two folders that are not the right ones, look so.
+    `quiet: [{ date: 2030-10-15, reason: … }]` in the flow explains that day, and at the top of the
+    file it does for every flow (a public holiday); `mayBeEmpty: <reason>` is for a flow that often
+    has nothing;
+  - an entry of the day that is no file to compare (a subfolder, a hidden file, a link to nothing):
+    move it;
+  - messages of a type that no flow compares: add a flow, or say why not with
+    `notCompared: [{ type: APERAK, reason: … }]`.
 - **The exit status** is 0 when every flow is identical, or has nothing to compare as expected, 1
-  when one differs or has nothing to compare without a reason, 3 when the pilot file cannot be read
-  or a flow could not be compared (its folders are missing, its flow is not valid): `summary.json`
-  says why; 4 when the reports cannot be written, or another run compares the same day (it holds
-  `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The command prints
-  the summary of the day: counts and rules only, so the reason, which can name a file, stays in
-  `summary.json` (`--json` prints that, reasons included).
+  when one differs or something was not compared without a reason, 3 when the pilot file cannot be
+  read or a flow could not be compared (its folders are missing, its flow is not valid):
+  `summary.json` says why; 4 when the reports cannot be written, or another run compares the same
+  day (it holds `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The
+  command prints the summary of the day: counts and rules only, so the reason, which can name a
+  file, stays in `summary.json` (`--json` prints that, reasons included).
 - **A day is compared again** with `--date 2030-10-15`, once a late file has come in or a fix is
   made (the category *Timing*, or *Libredi is wrong*): its reports are replaced. The days after keep
   the count they were given when they were compared: compare the latest day again to bring its
