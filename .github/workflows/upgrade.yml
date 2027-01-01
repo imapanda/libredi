@@ -16,6 +16,8 @@ on:
     paths:
       - ".github/workflows/upgrade.yml"
       - "packages/db/migrations/**"
+      - "scripts/check-upgrade.sh"
+      - "scripts/upgrade-checks/**"
       - "scripts/upgrade-drill.sh"
   schedule:
     - cron: "41 3 * * 0"

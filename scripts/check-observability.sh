@@ -3,108 +3,52 @@
 # templates of the annotations), their unit tests (alerts.test.yml), and the scrape configuration,
 # with the rule files it loads; and the example configuration of Alertmanager and its routes with
 # amtool. Nothing is started and nothing is reached: the DNS names of the scrape configuration are not resolved.
-# Used by CI when infra/observability changes (.github/workflows/ci.yml), and by developers:
+# Used by CI when infra/observability or an image changes (.github/workflows/ci.yml), and by developers:
 #
 #   scripts/check-observability.sh
 #
-# promtool and amtool come in the releases of Prometheus and Alertmanager, downloaded here at the
-# versions and with the checksums that are pinned below (those of compose.monitoring.yaml); it needs
-# `curl` and `tar`. To update one, change its version and its four checksums, taken from the
-# sha256sums.txt of the release. PROMTOOL_BIN and AMTOOL_BIN name tools to use instead, with no
-# download and no check of their checksums.
+# promtool and amtool are those of the images of Prometheus and Alertmanager that
+# compose.monitoring.yaml pins by digest, so an update of an image (Dependabot) is checked with the
+# version it brings, and there is no second pin to keep. It needs Docker, which pulls the two images.
 set -eu
 
-PROMETHEUS_VERSION=3.17.0
-PROMETHEUS_SHA256_LINUX_AMD64=9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
-PROMETHEUS_SHA256_LINUX_ARM64=149efa3659ecb9b656f49ed1c3f6527e5d069730a0f7f54e072afa8f2377ae04
-PROMETHEUS_SHA256_DARWIN_AMD64=4828ff9547ed628178fb21aa53f7325669cb131eeca77fda502e38b806578948
-PROMETHEUS_SHA256_DARWIN_ARM64=9b104a44c145964e774e03a846a81a7021afc2647410a8d486119ca72e8523df
-ALERTMANAGER_VERSION=0.35.1
-ALERTMANAGER_SHA256_LINUX_AMD64=626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069
-ALERTMANAGER_SHA256_LINUX_ARM64=780c75de6941bcb31f2663679d190c9b62a714f5de5fb1e449213b4240e1279c
-ALERTMANAGER_SHA256_DARWIN_AMD64=cf13ed90ced6bbde4d5d4ada0dfe43a71a6c12eff4065755492826468b0d396a
-ALERTMANAGER_SHA256_DARWIN_ARM64=c4d75dabccde271a4cb9d1df07386776070c0c60bc4e3e9888278067bba43455
-
 root=$(cd "$(dirname "$0")/.." && pwd)
-config=$root/infra/observability/prometheus/prometheus.yml
-rules=$root/infra/observability/prometheus/alerts.yml
-tests=$root/infra/observability/prometheus/alerts.test.yml
-alertmanager=$root/infra/observability/alertmanager/alertmanager.example.yml
+overlay=$root/compose.monitoring.yaml
+# Paths in the containers, where infra/observability is /observability, read-only.
+config=/observability/prometheus/prometheus.yml
+rules=/observability/prometheus/alerts.yml
+tests=/observability/prometheus/alerts.test.yml
+alertmanager=/observability/alertmanager/alertmanager.example.yml
 
-platform="" prometheus_sha256="" alertmanager_sha256=""
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64)
-    platform=linux-amd64
-    prometheus_sha256=$PROMETHEUS_SHA256_LINUX_AMD64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_LINUX_AMD64
-    ;;
-  Linux-aarch64 | Linux-arm64)
-    platform=linux-arm64
-    prometheus_sha256=$PROMETHEUS_SHA256_LINUX_ARM64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_LINUX_ARM64
-    ;;
-  Darwin-x86_64)
-    platform=darwin-amd64
-    prometheus_sha256=$PROMETHEUS_SHA256_DARWIN_AMD64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_DARWIN_AMD64
-    ;;
-  Darwin-arm64)
-    platform=darwin-arm64
-    prometheus_sha256=$PROMETHEUS_SHA256_DARWIN_ARM64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_DARWIN_ARM64
-    ;;
-esac
-
-# tool <project> <name> <version> <checksum>: the path of a tool of a release, downloaded once.
-tool() {
-  if [ -z "$platform" ] || [ -z "$4" ]; then
-    echo "check-observability: no $1 $3 is pinned for $(uname -s) $(uname -m); set PROMTOOL_BIN and AMTOOL_BIN" >&2
-    exit 2
-  fi
-  for needed in curl tar; do
-    command -v "$needed" >/dev/null 2>&1 || {
-      echo "check-observability: $needed is needed" >&2
-      exit 2
-    }
-  done
-  name=$1-$3.$platform
-  # A folder of the user's (not a name in a shared /tmp, which another user could fill first).
-  work=${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}/libredi/tools/$name
-  if [ ! -x "$work/$name/$2" ]; then
-    mkdir -p "$work"
-    curl --fail --silent --show-error --location --retry 3 --output "$work/$name.tar.gz" \
-      "https://github.com/prometheus/$1/releases/download/v$3/$name.tar.gz" >&2
-    actual=$( (sha256sum "$work/$name.tar.gz" 2>/dev/null || shasum -a 256 "$work/$name.tar.gz") | cut -d ' ' -f 1)
-    if [ "$actual" != "$4" ]; then
-      echo "check-observability: $name.tar.gz has the checksum $actual, expected $4" >&2
-      rm -f "$work/$name.tar.gz"
-      exit 1
-    fi
-    tar -xzf "$work/$name.tar.gz" -C "$work" "$name/$2"
-    rm -f "$work/$name.tar.gz"
-  fi
-  echo "$work/$name/$2"
+# image <name>: the image of prom/<name> in compose.monitoring.yaml, with its digest.
+image() {
+  found=$(sed -n "s#^ *image: \(prom/$1:v[0-9.]*@sha256:[0-9a-f]\{64\}\)\$#\1#p" "$overlay")
+  [ "$(printf '%s\n' "$found" | grep -c .)" -eq 1 ] || {
+    echo "check-observability: expected one image prom/$1, pinned by digest, in $overlay" >&2
+    exit 1
+  }
+  echo "$found"
 }
+prometheus_image=$(image prometheus)
+alertmanager_image=$(image alertmanager)
 
-if [ -n "${PROMTOOL_BIN:-}" ]; then
-  promtool=$PROMTOOL_BIN
-else
-  promtool=$(tool prometheus promtool "$PROMETHEUS_VERSION" "$prometheus_sha256")
-fi
-if [ -n "${AMTOOL_BIN:-}" ]; then
-  amtool=$AMTOOL_BIN
-else
-  amtool=$(tool alertmanager amtool "$ALERTMANAGER_VERSION" "$alertmanager_sha256")
-fi
+# run <image> <program> [<argument>...]: no network, nothing written, as the user of this script, who
+# can read the repository.
+run() {
+  from=$1 program=$2
+  shift 2
+  docker run --rm --interactive --network none --read-only --tmpfs /tmp --cap-drop ALL \
+    --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+    --volume "$root/infra/observability:/observability:ro" --entrypoint "$program" "$from" "$@"
+}
+promtool() { run "$prometheus_image" promtool "$@"; }
 
-"$promtool" check rules "$rules"
+promtool check rules "$rules"
 # The queries of the Grafana dashboards, as recording rules of a file of their own: promtool checks
 # their PromQL as it checks the rules. The variable $environment of the dashboards becomes `.+`,
 # and Grafana's intervals ($__rate_interval, $__interval) 5m. A query must be on one line.
-dashboards=$(mktemp)
-trap 'rm -f "$dashboards"' EXIT
 # shellcheck disable=SC2016 # $environment is the variable of the dashboards, not of the shell
-{
+dashboards=$(
   echo "groups:"
   echo "  - name: dashboards"
   echo "    rules:"
@@ -118,24 +62,34 @@ trap 'rm -f "$dashboards"' EXIT
       echo "        expr: |-"
       printf '          %s\n' "$query"
     done
-} >"$dashboards"
-grep -q 'libredi_dashboard_query_1$' "$dashboards" || { echo "check-observability: no query found in the dashboards" >&2; exit 1; }
+)
+case "$dashboards" in
+  *libredi_dashboard_query_1*) ;;
+  *) echo "check-observability: no query found in the dashboards" >&2; exit 1 ;;
+esac
 echo "The queries of the dashboards:"
-"$promtool" check rules "$dashboards"
-"$promtool" test rules "$tests"
+printf '%s\n' "$dashboards" | promtool check rules
+promtool test rules "$tests"
 # Also loads and checks the rule files that the configuration names.
-"$promtool" check config "$config"
-"$amtool" check-config "$alertmanager"
+promtool check config "$config"
+run "$alertmanager_image" amtool check-config "$alertmanager"
 # Its routes: the watchdog goes to the heartbeat only, and every other alert of alerts.yml to the
 # operator. A route that sends an alert nowhere, or the watchdog to a person, fails here.
-"$amtool" config routes test --config.file="$alertmanager" --verify.receivers=heartbeat \
-  alertname=LibrediWatchdog severity=none >/dev/null
-routed=$(sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" | grep -c .)
+alerts=$(sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$root/infra/observability/prometheus/alerts.yml")
+routed=$(printf '%s\n' "$alerts" | grep -c .)
 [ "$routed" -gt 10 ] || { echo "check-observability: found $routed alerts in $rules" >&2; exit 1; }
-sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" | grep -v '^LibrediWatchdog$' |
-  while read -r alert; do
-    "$amtool" config routes test --config.file="$alertmanager" --verify.receivers=operator \
-      alertname="$alert" severity=warning service=api >/dev/null ||
+# One container for all of them. shellcheck does not see that the shell of the container expands $1.
+# shellcheck disable=SC2016,SC2086 # $alerts is one word per alert
+run "$alertmanager_image" sh -eu -c '
+  config=$1
+  shift
+  route() { amtool config routes test --config.file="$config" --verify.receivers="$@" >/dev/null; }
+  route heartbeat alertname=LibrediWatchdog severity=none ||
+    { echo "check-observability: the watchdog does not go to the heartbeat" >&2; exit 1; }
+  for alert; do
+    [ "$alert" != LibrediWatchdog ] || continue
+    route operator alertname="$alert" severity=warning service=api ||
       { echo "check-observability: $alert does not go to the operator" >&2; exit 1; }
   done
+' sh "$alertmanager" $alerts
 echo "Routes of $alertmanager: the watchdog to the heartbeat, every other alert to the operator"
