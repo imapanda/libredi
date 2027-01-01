@@ -162,6 +162,22 @@ of their own, and to send both again.
 What to do: Ask the partner, or its network, to send the acknowledgements in files of their own, and
 to send both again. A replay fails the same way.
 
+### \`CONTRL_NOT_UNDERSTOOD\`
+
+**The partner's acknowledgement (CONTRL) does not say what it answers.** Severity: error.
+
+An acknowledgement gives an action (0083) for each interchange it answers, and for the messages of
+it: 7 accepted, 4 rejected, 8 received. The worker applies none of a CONTRL that gives another one,
+or none, or that says something of no interchange (a UCM before any UCI): it could be a rejection.
+The interchanges you sent still wait for their acknowledgement.
+
+Message: The CONTRL cannot be understood: the action it gives for interchange IC000900, or for a
+message of it, is not accepted (7), rejected (4) or received (8). Nothing of it is applied. Ask the
+partner what its answer is.
+
+What to do: Read the CONTRL (\`libredi inspect\`), and ask the partner whether it accepted the
+interchange and to send a CONTRL that says so.
+
 ### \`TOO_MANY_SENDERS\`
 
 **The interchanges of the file name more senders than one partner has.** Severity: error.

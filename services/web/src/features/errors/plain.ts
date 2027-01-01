@@ -39,6 +39,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
+    CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
     CONTRL_MIXED: "The file mixes acknowledgements (CONTRL) and other messages",
   },
   fr: WORKER_TITLES_FR,
@@ -75,7 +76,8 @@ export function isFileProblem(code: string): boolean {
     code === "INVALID" ||
     code === "TOO_MANY_MESSAGES" ||
     code === "TOO_MANY_SENDERS" ||
-    code === "CONTRL_MIXED"
+    code === "CONTRL_MIXED" ||
+    code === "CONTRL_NOT_UNDERSTOOD"
   );
 }
 

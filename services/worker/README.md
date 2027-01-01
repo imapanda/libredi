@@ -210,7 +210,10 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
   order, fails with `CONTRL_MIXED`: no acknowledgement is applied, and the other interchanges are
   rejected to the partner when they ask for a CONTRL. One damaged or cut fails with the place of the
   damage, and applies nothing either: what is left of it may accept an interchange and no longer
-  name the message of it that it rejects;
+  name the message of it that it rejects. That includes a control count or reference (UNT, UNZ) that
+  does not match, as for any file. One whose action is not 4, 7 or 8 fails with
+  `CONTRL_NOT_UNDERSTOOD`, and an interchange only received (8) with a message rejected is a
+  rejection;
 - the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
   `failed` when it is not a CONTRL or names an interchange that was not sent and delivered
   (nothing else is touched).

@@ -151,9 +151,13 @@ const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20
  */
 function mixed(start: Survey): { code: string; message: string } | undefined {
   if (start.contrl === null || start.business === null) return undefined;
+  const where =
+    start.contrl === start.business
+      ? `interchange ${start.contrl + 1} of the file holds both`
+      : `interchange ${start.contrl + 1} of the file is an acknowledgement (CONTRL) and interchange ${start.business + 1} is not`;
   return {
     code: "CONTRL_MIXED",
-    message: `The file holds acknowledgements and other messages: interchange ${start.contrl + 1} of the file is an acknowledgement (CONTRL) and interchange ${start.business + 1} is not. None of it is processed: no acknowledgement is applied, and its other messages are rejected. Ask the partner to send its acknowledgements in files of their own, and to send both again.`,
+    message: `The file holds acknowledgements and other messages: ${where}. None of it is processed: no acknowledgement is applied, and its other messages are rejected. Ask the partner to send its acknowledgements in files of their own, and to send both again.`,
   };
 }
 
@@ -1142,7 +1146,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
     const bytes = await archive.get(contrlMessage.fileSha256);
-    const mixture = mixed(read ?? survey(bytes, mostMessages));
+    const start = read ?? survey(bytes, mostMessages);
+    if (start.tooMany) return tooManyMessages(client, contrlMessage);
+    const mixture = mixed(start);
     if (mixture !== undefined) {
       await moved(client, contrlMessage.id, "received", "failed", { component, error: mixture });
       return;
@@ -1153,8 +1159,15 @@ export function createPipeline(dependencies: PipelineDependencies) {
       (issue) =>
         issue.severity === "error" && (issue.layer === "tokenizer" || issue.layer === "envelope"),
     );
+    if (damage.length > 0) {
+      await moved(client, contrlMessage.id, "received", "failed", {
+        component,
+        error: validationError(damage, damage.length),
+      });
+      return;
+    }
     const reading = readContrl(bytes);
-    if (reading.acknowledgements.length === 0) {
+    if (start.contrl === null) {
       await moved(client, contrlMessage.id, "received", "failed", {
         component,
         error: {
@@ -1164,10 +1177,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return;
     }
-    if (damage.length > 0) {
+    // Applied whole or not at all: what is not understood could be a rejection.
+    const unclear = reading.acknowledgements.filter(({ outcome }) => outcome === "unknown");
+    if (unclear.length > 0 || !reading.complete) {
+      const which = unclear.slice(0, 5).map(({ reference }) => quoted(reference));
       await moved(client, contrlMessage.id, "received", "failed", {
         component,
-        error: validationError(damage, damage.length),
+        error: {
+          code: "CONTRL_NOT_UNDERSTOOD",
+          message: `The CONTRL cannot be understood: ${
+            unclear.length === 0
+              ? "a part of it names no interchange it answers (UCI)"
+              : `the action it gives for interchange ${which.join(", ")}${unclear.length > 5 ? "..." : ""}, or for a message of it, is not accepted (7), rejected (4) or received (8)`
+          }. Nothing of it is applied. Ask the partner what its answer is.`,
+        },
       });
       return;
     }
