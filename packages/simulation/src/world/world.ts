@@ -5,6 +5,7 @@ import {
   MESSAGES_QUEUE,
   type Translator,
 } from "@libredi/worker/pipeline";
+import type { FaultKind } from "../core/faults.ts";
 import { HarnessError, type SimProcess, type Simulation } from "../core/simulation.ts";
 import { createDatabase } from "../postgres/client.ts";
 import type { Change, Database } from "../postgres/engine.ts";
@@ -25,7 +26,7 @@ import {
 import { type IntakeAnswer, runApi, type SimApi } from "./api.ts";
 import { SimArchive } from "./archive.ts";
 import { type Connectors, runConnectors } from "./connectors.ts";
-import { confirmationsFlow, mappingVersions, ordersFlow } from "./files.ts";
+import { confirmationsFlow, mappingVersions, ordersFlow, secondOrdersVersion } from "./files.ts";
 import { type FileIn, IncomingFolder, OutgoingFolder } from "./outside.ts";
 import { SimTranslator } from "./translator.ts";
 import { runWorker } from "./worker.ts";
@@ -53,6 +54,8 @@ export interface Partner {
   readonly drop: IncomingFolder;
   readonly dropEndpoint: string;
 }
+
+const OF_THE_NETWORK: readonly FaultKind[] = ["lost-call", "lost-answer", "slow"];
 
 const GLNS = ["9520000000011", "9520000000042"];
 
@@ -154,6 +157,22 @@ export class World {
     }
   }
 
+  /** When the second version of the orders' mapping was promoted, if it was, in ms of the run. */
+  promotedAt: number | undefined;
+
+  /** The api promotes a version: the flows of the orders run it, and the workers are told. */
+  async promoteOrders(): Promise<void> {
+    await this.database.transact("promotion", async (tx) => {
+      tx.put(versions, secondOrdersVersion.id, secondOrdersVersion);
+      for (const flow of tx.all(flows).filter((row) => row.messageType === "ORDERS")) {
+        await tx.lock(flows, flow.id, "no key update");
+        tx.put(flows, flow.id, { ...flow, versionIds: [secondOrdersVersion.id] });
+      }
+      tx.notifications.push("libredi_configuration");
+    });
+    this.promotedAt = this.simulation.now;
+  }
+
   /** Starts the services. */
   start(): void {
     const { simulation, options } = this;
@@ -208,6 +227,7 @@ export class World {
     what: string,
     replicas: ReadonlyMap<SimProcess, Server>,
     run: (server: Server) => Promise<T>,
+    faults: readonly FaultKind[] = [...OF_THE_NETWORK, "crash", "crash-after", "pause", "stop"],
   ): Promise<T> {
     const running = [...replicas.keys()];
     const turn = `${to} ${what} ${this.simulation.now} ${this.simulation.current.name}`;
@@ -215,7 +235,7 @@ export class World {
     return this.simulation.call({
       to,
       what,
-      faults: ["crash", "crash-after", "lost-call", "lost-answer", "slow", "pause", "stop"],
+      faults,
       timeoutMs: 60_000,
       lost: () => new Error("connect ECONNREFUSED"),
       server: () => chosen,
@@ -229,6 +249,14 @@ export class World {
 
   askApi(what: string, run: (api: SimApi) => Promise<IntakeAnswer>): Promise<IntakeAnswer> {
     return this.#ask("api", what, this.#apis, run);
+  }
+
+  /** A request to the api from outside: who asks neither dies nor pauses. */
+  askApiFromOutside(
+    what: string,
+    run: (api: SimApi) => Promise<IntakeAnswer>,
+  ): Promise<IntakeAnswer> {
+    return this.#ask("api", what, this.#apis, run, OF_THE_NETWORK);
   }
 
   /**

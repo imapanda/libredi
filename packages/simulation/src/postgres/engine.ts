@@ -312,6 +312,13 @@ export class Database {
     }
   }
 
+  /** A transaction of the simulation itself: what a service that is not in the model commits. */
+  async transact(name: string, work: (tx: Transaction) => Promise<void>): Promise<void> {
+    const tx = new Transaction(this, ++this.#transactions);
+    await work(tx);
+    this.#commit(tx, name);
+  }
+
   async execute(session: Session, text: string, values: readonly unknown[] = []): Promise<Result> {
     if (session.closed) throw new DatabaseError("57P01", "the connection is closed");
     const control = await this.#control(session, text.trim());
@@ -407,9 +414,9 @@ export class Database {
       if (tx !== undefined) tx.lockTimeoutMs = Number(timeout[1] ?? 0) * 1000;
       return NO_ROWS;
     }
-    const listen = /^LISTEN "([^"]+)"$/.exec(text);
+    const listen = /^LISTEN (?:"([^"]+)"|(\w+))$/.exec(text);
     if (listen !== null) {
-      session.channels.add(listen[1] as string);
+      session.channels.add((listen[1] ?? listen[2]) as string);
       return NO_ROWS;
     }
     return undefined;

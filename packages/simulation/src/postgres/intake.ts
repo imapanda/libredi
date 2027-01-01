@@ -8,6 +8,7 @@ import {
   messages,
   partners,
   UNIQUE,
+  versions,
 } from "./schema.ts";
 
 /*
@@ -224,6 +225,20 @@ const STATEMENTS: readonly Statement[] = [
       const found = original(tx, text(environment), towards, of, text(sha256));
       return rows(
         found === undefined || (checking && found.id === values[4]) ? [] : [{ id: found.id }],
+      );
+    },
+  },
+  {
+    // The versions of a replay, by their mapping and their number: null for one that is not there.
+    is: (text) => text.includes("FROM unnest($1::text[], $2::int[])"),
+    async run(tx, [mappings, numbers]) {
+      const all = tx.all(versions);
+      return rows(
+        (mappings as string[]).map((mapping, i) => {
+          const number = (numbers as number[])[i];
+          const found = all.find((row) => row.mappingId === mapping && row.version === number);
+          return { id: found?.id ?? null };
+        }),
       );
     },
   },
