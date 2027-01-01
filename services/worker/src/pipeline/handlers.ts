@@ -896,6 +896,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
         });
       }
     } catch (error) {
+      if (error instanceof DocumentError) {
+        // Valid with the partner's rules, and the tree of the directory has no place for it: a rule
+        // that only lowers a severity hides what would be lost.
+        await moved(client, message.id, "parsed", "failed", {
+          component,
+          error: {
+            code: "MESSAGE_NOT_READ",
+            message: `The file is valid with the partner's rules, but a message of it has what the directory gives no place to: ${error.message}. Change the rules of the flow (settings.overrides) to allow it, rather than to hide the error.`,
+          },
+        });
+        return "failed";
+      }
       // The validation read the file whole, so this is a limit of the reading, not of the file.
       if (!cannotBeRead(error)) throw error;
       await moved(client, message.id, "parsed", "failed", {

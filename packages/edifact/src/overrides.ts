@@ -330,9 +330,17 @@ export function readingRegistry(
 }
 
 /**
+ * Whether a partner's rule may change the severity of a code: not of a file that cannot be read, nor
+ * of one that misses a segment of its envelope, which is how a file cut short between two segments
+ * looks. What came after the cut would be lost, and no one told.
+ */
+const canChangeSeverity = (code: IssueCode): boolean =>
+  ISSUE_CATALOGUE[code].layer !== "tokenizer" && code !== "MISSING_ENVELOPE_SEGMENT";
+
+/**
  * The severities of the documents, in order, the last winning. A code the catalogue does not know,
- * and one of a file that cannot be read (layer `tokenizer`), is left out: a partner's rule cannot
- * make a broken file acceptable.
+ * and one of a file that cannot be read or was cut ({@link canChangeSeverity}), is left out: a
+ * partner's rule cannot make a broken file acceptable.
  */
 export function severityRules(
   overrides: readonly OverridesView[],
@@ -340,7 +348,7 @@ export function severityRules(
   const rules = new Map<IssueCode, SeverityRule>();
   for (const document of overrides) {
     for (const [code, rule] of Object.entries(document.severity ?? {})) {
-      if (isIssueCode(code) && ISSUE_CATALOGUE[code].layer !== "tokenizer") {
+      if (isIssueCode(code) && canChangeSeverity(code)) {
         rules.set(code, rule);
       }
     }

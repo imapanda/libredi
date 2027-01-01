@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   applyOverrides,
+  DocumentError,
   ISSUE_CATALOGUE,
   type OverridesView,
   parseMessages,
@@ -538,12 +539,12 @@ describe("the files of contracts/overrides", () => {
   const example = read("overrides/examples/fictitious-retailer.overrides.json") as OverridesView;
   const fictitious = read("registry/examples/fictitious-registry.json") as RegistryView;
 
-  it("let a partner change the severity of every code of the catalogue but those of a file that cannot be read", () => {
+  it("let a partner change the severity of every code of the catalogue but those of a file that cannot be read, or was cut", () => {
     const schema = read("overrides/overrides.schema.json") as {
       properties: { severity: { propertyNames: { enum: string[] } } };
     };
     const allowed = Object.entries(ISSUE_CATALOGUE)
-      .filter(([, info]) => info.layer !== "tokenizer")
+      .filter(([code, info]) => info.layer !== "tokenizer" && code !== "MISSING_ENVELOPE_SEGMENT")
       .map(([code]) => code)
       .sort();
     expect(schema.properties.severity.propertyNames.enum).toEqual(allowed);
@@ -667,5 +668,64 @@ describe("the trees of a partner's messages (#711)", () => {
   it("are read with one registry for the same rules, so that what is made of it is kept", () => {
     const document = rule({ BGM: { maxOccurs: 2 } });
     expect(readingRegistry(registry96, [document])).toBe(readingRegistry(registry96, [document]));
+  });
+
+  it("hold all that a message says, or the message is not read, whatever severities are lowered", () => {
+    const codes = Object.keys(ISSUE_CATALOGUE).map((code) => [code, "off"]);
+    const lenient: OverridesView = { directory, severity: Object.fromEntries(codes) };
+    const segments = order.split(/(?<=')\s*/).filter((segment) => segment !== "");
+    const from = segments.findIndex((segment) => segment.startsWith("UNH")) + 1;
+    const to = segments.findIndex((segment) => segment.startsWith("UNT"));
+    const changed: [string, string[]][] = [["as it is", segments]];
+    for (let i = from; i < to; i++) {
+      const segment = segments[i] as string;
+      const tag = segment.slice(0, 3);
+      const before = segments.slice(0, i);
+      const after = segments.slice(i + 1);
+      const longer = (more: string) => segment.replace(/'$/, `${more}'`);
+      changed.push(
+        [`${tag} twice`, [...before, segment, segment, ...after]],
+        [`${tag} a hundred and twenty times`, [...before, ...Array(120).fill(segment), ...after]],
+        [
+          `${tag} first`,
+          [...segments.slice(0, from), segment, ...segments.slice(from, i), ...after],
+        ],
+        [`${tag} last`, [...before, ...segments.slice(i + 1, to), segment, ...segments.slice(to)]],
+        [`${tag} with more elements`, [...before, longer("+X+Y+Z+W+V"), ...after]],
+        [`${tag} with more components`, [...before, longer(":X:Y:Z:W:V:U"), ...after]],
+      );
+    }
+    const values = (value: unknown): string[] =>
+      typeof value === "string"
+        ? [value].filter((text) => text !== "")
+        : Object.values(value ?? {}).flatMap(values);
+    let read = 0;
+    let refused = 0;
+    for (const [name, text] of changed) {
+      const bytes = bytesOf(text.join(""));
+      const report = validate(bytes, { registries: [registry96], overrides: [lenient] });
+      expect(report.valid, name).toBe(true);
+      const [message] = [...parseMessages(bytes)];
+      const said = (message?.segments ?? [])
+        .filter((segment) => segment.tag !== "UNH" && segment.tag !== "UNT")
+        .flatMap((segment) => segment.elements)
+        .flatMap((element) => element.repetitions.flat())
+        .map((component) => component.text())
+        .filter((value) => value !== "");
+      let tree: Record<string, unknown>;
+      try {
+        tree = treeOf(text.join(""), lenient);
+      } catch (error) {
+        expect(error, name).toBeInstanceOf(DocumentError);
+        refused++;
+        continue;
+      }
+      const { interchange: _unb, message: _unh, ...body } = tree;
+      expect(values(body).sort(), name).toEqual(said.sort());
+      read++;
+    }
+    // Both happen: lists past the most the directory allows are read, what has no place is not.
+    expect(read).toBeGreaterThan(5);
+    expect(refused).toBeGreaterThan(5);
   });
 });

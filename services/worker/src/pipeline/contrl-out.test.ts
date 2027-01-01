@@ -262,6 +262,45 @@ describe("the CONTRL the worker sends back", () => {
     ]);
   });
 
+  it("reads all that a partner's rules let it send, or fails the file at once (#711)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const bgm = /BGM\+[^']*'\s*/.exec(text)?.[0] as string;
+    const second = bgm.replace(/(BGM\+[^+]*\+)[^+']+/, "$1SECOND");
+    const twice = text
+      .replace(bgm, `${bgm}${second}`)
+      .replace(/UNT\+(\d+)/, (_all, n) => `UNT+${Number(n) + 1}`);
+    const received = (reference: string, overrides: NonNullable<InboundFlow["overrides"]>) =>
+      receive(
+        new TextEncoder().encode(twice.replaceAll("IC000112", reference)),
+        true,
+        "01B",
+        "production",
+        { overrides },
+      );
+    // A rule that lets it come twice: both are in the tree the mappings read.
+    const listed = await received("IC1", [
+      { directory, messages: { ORDERS: { nodes: { BGM: { maxOccurs: 2 } } } } },
+    ]);
+    const sha256 = store.documents.get(listed)?.[0]?.edifact as string;
+    const tree = JSON.parse(new TextDecoder().decode(await archive.get(sha256)));
+    expect(JSON.stringify(tree.BGM)).toContain("SECOND");
+    expect(tree.BGM).toHaveLength(2);
+    // One that only hides the error: the tree has room for one, and the other would be lost.
+    const hidden = await received("IC2", [
+      { directory, severity: { TOO_MANY_REPETITIONS: "off" } },
+    ]);
+    const last = store.transitions.get(hidden)?.at(-1);
+    expect([last?.from, last?.to, last?.error?.code]).toEqual([
+      "parsed",
+      "failed",
+      "MESSAGE_NOT_READ",
+    ]);
+    expect(last?.error?.message).toContain("maxOccurs");
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => a.outcome)).toEqual(["accepted", "rejected"]);
+  });
+
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
     const damaged = new TextDecoder()
       .decode(await read(ASKS))
