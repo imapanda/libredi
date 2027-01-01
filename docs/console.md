@@ -96,10 +96,10 @@ read-only users do not see the guide.
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
 Everyone sees it.
 
-- **Filters**: the environment (test or production), the state, the partner, a period, or a file
-  name or message id; *Show* applies them, and *Show more* loads the next page. The days of the
-  period are those of your browser's time zone: *Received from* starts at your midnight, and
-  *Received before* stops at the midnight that starts its day.
+- **Filters**: the environment (test or production), the state, the partner, a period, or a part
+  of a file name or the start of a message id; *Show* applies them, and *Show more* loads the next
+  page. The days of the period are those of your browser's time zone: *Received from* starts at
+  your midnight, and *Received before* stops at the midnight that starts its day.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
   *Delivered*, *Acknowledged*, or *Failed*.

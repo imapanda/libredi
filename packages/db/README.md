@@ -412,8 +412,8 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
 
 - `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment,
   for a partner, for the failed messages and for the duplicates; and one of the groups of three
-  letters of the file names (`pg_trgm`, in the schema `extensions`), for a search of any part of
-  them.
+  letters of the file names (`pg_trgm`, in the schema `extensions` unless the database had it
+  already), for a search of any part of them.
 - `api.messages_in_progress` has the messages between their reception and the end of their processing
   (`received`, `parsed`, `validated`, `mapped`): a few rows, for a list, a gauge or a sweep that looks
   for them without reading `api.messages`. Triggers of `api.messages` write it, whoever makes the move.

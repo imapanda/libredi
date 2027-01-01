@@ -8,16 +8,26 @@
 -- the migrations run (docs/upgrades.md); each time below is the one of that year, on the limits of
 -- compose.yaml.
 
--- Words of a file name are found by their groups of three letters. As the role that runs the
--- migrations, which may create an extension; its objects are in a schema of their own, where no
--- service creates anything.
+-- GET /messages?q=: a part of a file name, found by its groups of three letters. As the role that
+-- runs the migrations, which may create an extension; its objects are in a schema of their own,
+-- where no service creates anything. An administrator may have created either: an extension that is
+-- there already stays in its schema, which that role may use and the owner of `api` perhaps not.
 -- lint: allow unchecked-sql: a schema for the objects of an extension, which the owner creates
-CREATE SCHEMA extensions AUTHORIZATION libredi_owner;
+CREATE SCHEMA IF NOT EXISTS extensions AUTHORIZATION libredi_owner;
 -- lint: allow unchecked-sql: the trigram operators of the index messages_file_name
-CREATE EXTENSION pg_trgm WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
+SELECT set_config('search_path', n.nspname, true)
+FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'pg_trgm';
+SET LOCAL lock_timeout = '5s';
+-- Each new message writes its entries at once (fastupdate = off): kept for later, they would all be
+-- written by one unlucky file, for seconds.
+-- lint: allow large-index: 9 s on 2081612 rows of api.messages, services stopped
+CREATE INDEX messages_file_name ON api.messages
+  USING gin (file_name gin_trgm_ops) WITH (fastupdate = off);
+SET LOCAL search_path TO DEFAULT;
 
 SET LOCAL ROLE libredi_owner;
-SET LOCAL lock_timeout = '5s';
 
 -- GET /messages, newest first by reception: those of an environment, those of one of its partners.
 -- The first also does all that the index it replaces did, which stopped at the time.
@@ -95,12 +105,6 @@ CREATE TRIGGER leaves_progress AFTER UPDATE OF state ON api.messages
 -- lint: allow large-data-change: 0.4 s on 2081612 rows of api.messages, services stopped
 INSERT INTO api.messages_in_progress (message_id)
 SELECT m.id FROM api.messages m WHERE m.state IN ('received', 'parsed', 'validated', 'mapped');
-
--- GET /messages?q=: a part of a file name. Each new message writes its entries at once
--- (fastupdate = off): kept for later, they would all be written by one unlucky file, for seconds.
--- lint: allow large-index: 9 s on 2081612 rows of api.messages, services stopped
-CREATE INDEX messages_file_name ON api.messages
-  USING gin (file_name extensions.gin_trgm_ops) WITH (fastupdate = off);
 
 -- GET /audit, newest first: by action, by token, of one environment, by channel.
 -- lint: allow large-index: 7 s on 2494853 rows of api.audit_log, services stopped

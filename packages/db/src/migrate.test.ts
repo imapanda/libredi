@@ -102,6 +102,26 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     ]);
   });
 
+  it.each([
+    ["in public", "CREATE EXTENSION pg_trgm"],
+    [
+      "in the schema the migrations use",
+      "CREATE SCHEMA extensions; CREATE EXTENSION pg_trgm SCHEMA extensions",
+    ],
+  ])(
+    "takes the extension an administrator had created, %s",
+    async (_, sql) => {
+      database = await freshDatabase();
+      await withClient(database.url, (client) => client.query(sql));
+      await migrate({ connection: database.url });
+      const { rows } = await withClient(database.url, (client) =>
+        client.query("SELECT pg_get_indexdef('api.messages_file_name'::regclass) AS definition"),
+      );
+      expect(rows[0]?.definition).toContain("gin_trgm_ops");
+    },
+    30_000,
+  );
+
   it("applies each migration once when replicas start at the same moment", {
     timeout: 30_000,
   }, async () => {
