@@ -12,11 +12,11 @@ import {
   deadLetterQueue,
   PermanentError,
   processJobs,
-  redrive,
   retryDelaySeconds,
   type SqlClient,
   sendJob,
 } from "./queue.ts";
+import { redrive } from "./redrive.ts";
 import { databaseWithPgmq } from "./testing.ts";
 
 const PARSE = {

@@ -1,0 +1,164 @@
+-- Dead letters by the thousand: counted by cause, sent again at a pace, and removed once nobody
+-- needs them. One statement per letter, copied from the operations guide, does for 3 letters, not
+-- for the 100,000 that a server down for a weekend leaves.
+--
+-- Functions for the operator (scripts/dead-letters.sh), as the owner of the database: no service
+-- calls them. What may be done with a letter is decided in one place, api.letter_fate.
+
+SET LOCAL ROLE libredi_owner;
+
+-- What may be done with the letter of a job, from the message it is about:
+--   waits       the job was not done: it can be sent again, and the letter is kept until then
+--   alert       an alert that was not sent: it can be sent again
+--   replay      a step of the worker: its message is failed, and is replayed instead, since a step
+--               starts only from the state it expects; the letter keeps the whole error until then
+--   replayed    the message was replayed: sending the job too would deliver its file twice
+--   done        nothing is left to do: the message was delivered or acknowledged, is a duplicate, or
+--               is past its retention
+--   unreadable  the job names no message: who sent it is to be found first
+CREATE FUNCTION api.letter_fate(p_queue text, p_job jsonb) RETURNS text
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  message_id text := p_job ->> 'messageId';
+  message_state text;
+  replayed boolean;
+BEGIN
+  IF message_id IS NULL OR message_id !~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' THEN
+    RETURN 'unreadable';
+  END IF;
+  SELECT m.state, EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+    INTO message_state, replayed
+    FROM api.messages m WHERE m.id = message_id::uuid;
+  IF NOT FOUND THEN
+    -- The id of an alert is a UUID of version 8, made of its event (services/worker, alerts.ts);
+    -- those of messages are of version 7.
+    RETURN CASE WHEN substr(message_id, 15, 1) = '8' THEN 'alert' ELSE 'done' END;
+  ELSIF replayed THEN
+    RETURN 'replayed';
+  ELSIF message_state IN ('delivered', 'acknowledged', 'duplicate') THEN
+    RETURN 'done';
+  ELSIF p_queue = 'messages' THEN
+    RETURN 'replay';
+  END IF;
+  RETURN 'waits';
+END
+$$;
+REVOKE ALL ON FUNCTION api.letter_fate FROM PUBLIC;
+
+-- The table of the dead letters of a queue.
+CREATE FUNCTION api.letters_of(p_queue text) RETURNS regclass
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  letters regclass;
+BEGIN
+  SELECT format('pgmq.%I', 'q_' || m.queue_name)::regclass INTO letters
+    FROM pgmq.meta m WHERE m.queue_name = p_queue || '_dlq';
+  IF letters IS NULL THEN
+    RAISE EXCEPTION 'there is no queue % with dead letters', p_queue USING ERRCODE = 'undefined_table';
+  END IF;
+  RETURN letters;
+END
+$$;
+REVOKE ALL ON FUNCTION api.letters_of FROM PUBLIC;
+
+-- The letters of a queue by what may be done with them, whose they are and their cause: the kind of
+-- the error, without its text, which can quote a partner's document (ADR 14).
+CREATE FUNCTION api.dead_letters(p_queue text)
+RETURNS TABLE (fate text, whose text, cause text, letters bigint, first timestamptz, last timestamptz)
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  RETURN QUERY EXECUTE format($sql$
+    SELECT api.letter_fate($1, l.message -> 'message'), coalesce(l.headers ->> 'x-pgmq-group', ''),
+        left(split_part(l.message ->> 'reason', ':', 1), 60), count(*), min(l.enqueued_at), max(l.enqueued_at)
+      FROM %s l GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3$sql$, api.letters_of(p_queue))
+    USING p_queue;
+END
+$$;
+REVOKE ALL ON FUNCTION api.dead_letters FROM PUBLIC;
+
+-- Sends letters back to their queue, as new jobs, in one transaction: each is back or still dead.
+-- Only those that can be (waits, alert), p_limit at most, after the letter p_after, and of one
+-- group when p_group is given. With p_per_minute, they become ready at that pace, p_already jobs of
+-- the same run having been placed before these. Returns how many, and where to go on.
+CREATE FUNCTION api.redrive_letters(
+  p_queue text,
+  p_limit integer DEFAULT 100,
+  p_after bigint DEFAULT 0,
+  p_group text DEFAULT NULL,
+  p_per_minute integer DEFAULT NULL,
+  p_already bigint DEFAULT 0
+) RETURNS TABLE (moved bigint, last_id bigint)
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_queue = 'messages' THEN
+    RAISE EXCEPTION 'the steps of the worker are not sent again: replay their messages'
+      USING ERRCODE = 'invalid_parameter_value';
+  ELSIF p_limit NOT BETWEEN 1 AND 10000 OR p_per_minute < 1 THEN
+    RAISE EXCEPTION 'from 1 to 10000 letters at a time, at least one a minute'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY EXECUTE format($sql$
+    WITH chosen AS (
+      SELECT l.msg_id FROM %1$s l
+        WHERE l.msg_id > $3 AND ($4 IS NULL OR coalesce(l.headers ->> 'x-pgmq-group', '') = $4)
+          AND api.letter_fate($1, l.message -> 'message') IN ('waits', 'alert')
+        ORDER BY l.msg_id LIMIT $2 FOR UPDATE SKIP LOCKED
+    ), gone AS (
+      DELETE FROM %1$s l USING chosen WHERE l.msg_id = chosen.msg_id
+        RETURNING l.msg_id, l.message, l.headers
+    ), placed AS (
+      SELECT gone.*, row_number() OVER (ORDER BY gone.msg_id) - 1 AS place FROM gone
+    ), sent AS (
+      INSERT INTO pgmq.%2$I (vt, headers, message)
+        SELECT clock_timestamp() + make_interval(secs => coalesce(($6 + place) * 60.0 / $5, 0)),
+            headers, message -> 'message'
+          FROM placed ORDER BY place
+    )
+    SELECT count(*), max(msg_id) FROM placed$sql$, api.letters_of(p_queue), 'q_' || p_queue)
+    USING p_queue, p_limit, p_after, p_group, p_per_minute, p_already;
+END
+$$;
+REVOKE ALL ON FUNCTION api.redrive_letters FROM PUBLIC;
+
+-- Removes the letters nobody needs, written more than p_older_than ago: done or replayed, and the
+-- alerts and the jobs that name no message, which are only a trace by then. Never one whose job is
+-- still to be done (waits), nor the error of a message that is still failed (replay).
+CREATE FUNCTION api.purge_letters(
+  p_queue text,
+  p_older_than interval,
+  p_limit integer DEFAULT 1000,
+  p_after bigint DEFAULT 0
+) RETURNS TABLE (removed bigint, last_id bigint)
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_limit NOT BETWEEN 1 AND 10000 OR p_older_than IS NULL OR p_older_than < interval '1 day' THEN
+    RAISE EXCEPTION 'from 1 to 10000 letters at a time, of a day or more'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY EXECUTE format($sql$
+    WITH chosen AS (
+      SELECT l.msg_id FROM %1$s l
+        WHERE l.msg_id > $3 AND l.enqueued_at < now() - $4
+          AND api.letter_fate($1, l.message -> 'message') NOT IN ('waits', 'replay')
+        ORDER BY l.msg_id LIMIT $2 FOR UPDATE SKIP LOCKED
+    ), gone AS (
+      DELETE FROM %1$s l USING chosen WHERE l.msg_id = chosen.msg_id RETURNING l.msg_id
+    )
+    SELECT count(*), max(msg_id) FROM gone$sql$, api.letters_of(p_queue))
+    USING p_queue, p_limit, p_after, p_older_than;
+END
+$$;
+REVOKE ALL ON FUNCTION api.purge_letters FROM PUBLIC;

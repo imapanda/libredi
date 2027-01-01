@@ -9,10 +9,10 @@ import {
   MAX_TIMEOUTS,
   PermanentError,
   processJobs,
-  redrive,
   type SqlClient,
   sendJob,
 } from "./queue.ts";
+import { redrive } from "./redrive.ts";
 import { buffersOfClaim, databaseWithPgmq } from "./testing.ts";
 
 const types = new JobTypes([
