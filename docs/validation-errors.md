@@ -641,6 +641,22 @@ What to do: In *Partners*, find the partners with an identifier of that value: g
 qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
 the message.
 
+### `TOO_MANY_SENDERS`
+
+**The interchanges of the file name more senders than one partner has.** Severity: error.
+
+A file comes from one partner, which sends under one identifier, or a few. The worker takes at most
+50 distinct senders (UNB, identification and qualifier) in a file, a CONTRL or any other, and
+refuses a file of more before it asks which partners own them. It sends no acknowledgement (CONTRL)
+for the file.
+
+Message: The interchanges of the file name more than 50 senders (UNB), the most one partner may send
+under in one file: it is not processed, and gets no acknowledgement. Ask the partner to send each of
+its senders' interchanges in files of their own.
+
+What to do: Look at the senders of the file (`libredi inspect`). A file that gathers the
+interchanges of several companies has to come as one file for each, through the endpoint of each.
+
 ### `TOO_MANY_MESSAGES`
 
 **The file holds more messages than the worker processes in one file.** Severity: error.
@@ -648,9 +664,9 @@ the message.
 The worker processes at most 10,000 interchanges, groups and messages together in a file: each
 message is a document that the jobs of the file map, render and record within their time limit,
 and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
-and refuses a file with more before it checks or summarises it; the senders of its interchanges
-are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement (CONTRL) for the
-file. The size of a file of fewer does not matter, up to what the intake takes.
+and refuses a file with more before it checks or summarises it; the senders of the interchanges
+it read until then are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement
+(CONTRL) for the file. The size of a file of fewer does not matter, up to what the intake takes.
 
 Message: The file holds more than 10000 interchanges, groups and messages together, the most the
 worker processes in one file: it is not processed, and gets no acknowledgement. Ask the partner to
