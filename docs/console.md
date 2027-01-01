@@ -275,8 +275,18 @@ acknowledgement, its source and destination endpoints, and its chain of mappings
 version. Everyone sees them; an administrator creates them, **in test only**.
 
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
-  CONTRL), the endpoints, then the mapping and its version.
+  such as `ORDERS`) and its directory (`D.96A`), validation strict or lenient, the acknowledgement
+  (none or CONTRL, with the endpoint the CONTRLs go to) and the source and destination endpoints.
+  Then what the worker runs (#734):
+  - **the chain of mappings**, each at a version, in the order they run: one for a file of a
+    partner, two for a file of the ERP;
+  - **the ERP format**, the layout of the ERP's file, typed or taken from the format file of a
+    flow's folder ([`contracts/erp-formats`](../contracts/erp-formats/README.md));
+  - **the envelope** of an outbound flow: your identifier, the partner's, the character set.
+- *Change*, on a row, changes all of it but the partner, the direction and the message.
+- **What a flow still needs** is said in the form and in the list: a flow may be saved before it has
+  everything, and the worker fails the messages of a flow it cannot run
+  (`FLOW_NOT_CONFIGURED`).
 - *Disable* stops a flow of test, after a question: its messages fail until it is enabled again,
   then are replayed. The list shows which flows are disabled.
 - **In production, flows are never edited**: they arrive by promotion from test. To stop what a
