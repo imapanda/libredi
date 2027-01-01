@@ -155,16 +155,15 @@ export interface MessageStore {
   /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
   partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
   /**
-   * How many partners of the environment could own a sender: those with an identifier of its value
-   * whose qualifier is the same or empty (which takes any). More than one: the sender is
-   * ambiguous. A count, never who they are.
+   * How many partners of the environment could own each of these senders, in their order: those
+   * with an identifier of its value whose qualifier is the same or empty (which takes any). More
+   * than one: the sender is ambiguous. Counts, never who they are, in one query.
    */
   senderPartners(
     client: SqlClient,
     environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number>;
+    senders: readonly PartnerIdentifier[],
+  ): Promise<number[]>;
 }
 
 /** How another message of the same file as a replay left `received`. */
@@ -277,7 +276,7 @@ export interface OutboundFlow {
   /**
    * How the interchanges are named: by their control reference, `<reference>.edi`, unless
    * `per-message`, which adds the id of the message. References are numbered per partner, so two
-   * partners whose interchanges go to one folder would write the same names (#608).
+   * partners whose interchanges go to one folder write the same names without it (#608).
    */
   readonly fileNames?: "per-message";
   /** The parties each message it writes must name (NAD), for this environment. */

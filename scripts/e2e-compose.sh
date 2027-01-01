@@ -49,7 +49,9 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
-    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway >&2 || true
+    # GreenMail logs its command line, the mail password of the run included: masked.
+    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink 2>&1 |
+      sed "s/${E2E_MAIL_PASSWORD:-no mail password yet}/[mail password]/g" >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
     # The images built for this run go too (they are named after the project): only the pulled
@@ -112,6 +114,9 @@ node --input-type=module -e "
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
   corpusRegistries.forEach((registry, i) => writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registry)));
 "
+# Mail in, a webhook and mail out (e2e/mail.sh): its certificate, secrets and flow.
+. ./e2e/mail.sh
+mail_prepare
 chmod -R a+rwX "$work"
 
 # What a run killed before its cleanup left under this name (the compose file needs the variables
@@ -155,6 +160,19 @@ INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
 -- inserted here).
 SELECT setval('api.configuration_ids', greatest(
   (SELECT max(id) FROM api.partners), (SELECT max(id) FROM api.endpoints), 1)) \gset
+SQL
+mail_database
+# The rows above have the ids of their identity columns; the api names the partners, endpoints,
+# mappings and flows it creates from api.configuration_ids (migration 0014), which must start past
+# them, as the migration makes it do for the rows that existed before it.
+compose exec -T postgres psql --quiet --output=/dev/null --username=libredi --dbname=libredi \
+  --set ON_ERROR_STOP=1 <<SQL
+SELECT setval('api.configuration_ids', greatest(
+  (SELECT last_value FROM api.configuration_ids),
+  (SELECT coalesce(max(id), 0) FROM api.partners),
+  (SELECT coalesce(max(id), 0) FROM api.endpoints),
+  (SELECT coalesce(max(id), 0) FROM api.mappings),
+  (SELECT coalesce(max(id), 0) FROM api.flows)));
 SQL
 
 compose up --detach --wait sftp-gateway
@@ -394,6 +412,8 @@ grep -q '^libredi_probe_success 1$' "$work/metrics/libredi_probe.prom" ||
 # Its CSV leaves the ERP's folder, where the measurements and the chaos test count theirs.
 as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
 echo "OK: the synthetic probe was delivered, and its figures are written."
+
+mail_check
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo

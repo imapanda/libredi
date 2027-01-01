@@ -173,13 +173,12 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   (UNB 0035) of its interchange or CONTRL: always in test, never in production, whatever the flow's
   settings say, since flows reach production with the settings they had in test. The CONTRL of an
   interchange marked as a test is one too, in production as well.
-- **Named so that no two files meet** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with
-  `.test` after the reference in the test environment, whose endpoint may be the folder of
-  production's. Where another partner's files go to the same endpoint, whose references are numbered
-  apart, the id of the message follows the reference: `12-<message id>.edi`. `api.worker_flow` says
-  it (`destination_shared`, `acknowledgements_shared`, migration 0035), and the setting `fileNames`
-  asks for it ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)).
-  Without it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
+- **Named after its reference** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with `.test`
+  after the reference in the test environment, whose endpoint may be the folder of production's.
+  References are numbered per partner, so where several partners' files go to one folder, the
+  setting `fileNames` adds the id of the message: `12-<message id>.edi`
+  ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Without
+  it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
 
 ## Results of deliveries
 
@@ -206,8 +205,10 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
   partner's identifiers (with their qualifier, when they have one), or it fails with
   `CONTRL_SENDER_NOT_PARTNER`, and no other partner of the environment may own it too, or it fails
   with `CONTRL_SENDER_AMBIGUOUS`, as an inbound file fails with `SENDER_AMBIGUOUS`
-  (`api.worker_sender_partners`, migration 0034); a CONTRL with no partner fails with
-  `CONTRL_NO_PARTNER`. In all these cases nothing else is touched. A partner that sends under an
+  (`api.worker_sender_partners`, migration 0034). That is asked once for all the senders of a file,
+  of which there are at most 50: a file of more, a CONTRL or any other, fails with
+  `TOO_MANY_SENDERS`. A CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In all these cases
+  nothing else is touched. A partner that sends under an
   identifier it does not have yet gets it added, then its CONTRL replayed;
 - it is matched only with the delivered messages sent to that partner that wait for one
   ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
