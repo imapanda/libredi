@@ -32,10 +32,12 @@ export {
 } from "./stores/duplicates.ts";
 export {
   type DocumentRecord,
+  type InterchangeKey,
   type MessageState,
   type OutputFileRecord,
   PgMessageStore,
   PgReferences,
+  type RepeatedInterchange,
   type SentInterchangeRecord,
   type TransitionRecord,
   type WorkerMessage,

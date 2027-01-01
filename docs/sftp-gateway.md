@@ -7,15 +7,15 @@ records the design of the `sftp-gateway` service and the licence terms that come
 
 Status: the Compose service and its database exist, behind the `sftp` profile (below), and the
 connectors serve its upload hook (#105, below). The configuration names below were checked
-against SFTPGo v2.7.6.
+against SFTPGo v2.7.6, and the gateway's end-to-end test passes on v2.8.0.
 
 Outbound transfers to a partner's own SFTP server are not the gateway's job: the
 `connectors` service pushes and polls those (`services/connectors/internal/remote`).
 
 ## Attribution and source
 
-SFTPGo is licensed under the [GNU AGPL v3.0](https://github.com/drakkan/sftpgo/blob/v2.7.6/LICENSE)
-with [additional terms](https://github.com/drakkan/sftpgo/blob/v2.7.6/NOTICE) under its
+SFTPGo is licensed under the [GNU AGPL v3.0](https://github.com/drakkan/sftpgo/blob/v2.8.0/LICENSE)
+with [additional terms](https://github.com/drakkan/sftpgo/blob/v2.8.0/NOTICE) under its
 sections 7.3(b) and 13.1. When SFTPGo is offered through a network and configured through
 another product's frontend, which is how Libredi uses it, the product must:
 
@@ -29,7 +29,7 @@ Libredi honours these terms as follows:
 - **Attribution text**, used wherever SFTPGo is mentioned to users: "File transfers over
   SFTP and FTPS are served by SFTPGo, by Nicola Murino and contributors, licensed under the
   GNU AGPL v3.0. Libredi is not affiliated with or endorsed by the SFTPGo project. Source
-  code of the SFTPGo version in use: <https://github.com/drakkan/sftpgo/tree/v2.7.6>."
+  code of the SFTPGo version in use: <https://github.com/drakkan/sftpgo/tree/v2.8.0>."
 - **Documentation**: this page and the "Third-party components" section of the
   [README](../README.md).
 - **Console**: every page, the sign-in page included, ends with a footer that gives the
@@ -49,7 +49,7 @@ Libredi honours these terms as follows:
 
 ## Image
 
-`drakkan/sftpgo:v2.7.6-alpine@sha256:484f430b2115ec8e015644b1a5e54a5f5b8568f883cb5146e9043885f691d8f7`
+`drakkan/sftpgo:v2.8.0-alpine@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd`
 (multi-platform index digest). It runs as user 1000, reads `/etc/sftpgo/sftpgo.json`, and
 takes any setting from an environment variable named `SFTPGO_<SECTION>__<KEY>`, for
 example `SFTPGO_DATA_PROVIDER__DRIVER`. Libredi configures it through environment
@@ -88,8 +88,9 @@ handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 ## Users, folders and storage
 
 - **One SFTPGo user per partner, and one for the ERP**, each with an `in/` folder (files to
-  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or a
-  password when they cannot; passwords and keys never live in the repository.
+  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or with a
+  password only when `LIBREDI_SFTP_PASSWORD_LOGIN=true`; passwords and keys never live in the
+  repository.
 - **One api endpoint per SFTPGo user** (#546): the connectors' `sftpGateway.endpoints` maps
   each user to the endpoint its uploads are recorded through. The api takes the direction and
   the partner of a file from its endpoint: a partner's endpoint makes inbound files of that
@@ -127,6 +128,54 @@ SFTPGO_DATA_PROVIDER__SSLMODE=<0 disable on the internal network; 3 verify-full 
 SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN=false
 ```
 
+## Against password guessing and floods
+
+Partners reach the gateway from the Internet, where SFTP does not go through the reverse proxy and
+its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
+
+- **Keys only.** Password and keyboard-interactive logins are off: there is no password to guess.
+  For a partner that cannot use a key, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in `.env` turns password
+  logins back on, for users that have a password; give it a long one, and its addresses.
+- **The defender bans an address whose logins fail.** A refused key of a known user scores 1, an
+  unknown user name 3, a connection refused for the rate or the connections of an address 1; an
+  address that reaches 10 within 10 minutes (10 refused keys, 4 unknown names, 10 refused
+  connections) is refused for 30 minutes, longer each time it comes back. Refused connections
+  count toward a ban too: an address that keeps going over its caps is banned, one burst over them
+  is not. Partners with fixed addresses can go on SFTPGo's safe list, which the defender never
+  scores or bans: an entry of the IP list type `defender` in mode `allow`, added with the REST API
+  (`POST /api/v2/iplists/2`, `ipornet` and `mode: 1`). `LIBREDI_SFTP_BAN_SCORE` and `LIBREDI_SFTP_BAN_MINUTES`
+  change them. A client offers every key of its SSH agent: tell partners to name theirs
+  (`IdentitiesOnly=yes` and `-i`), or a partner with many keys bans itself.
+- **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
+  in all (`LIBREDI_SFTP_CONNECTIONS`); an address opens at most 10 SFTP connections a second
+  (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
+  within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
+  handshake timeout, not configurable in v2.7.6) and counts toward the total cap meanwhile. The
+  total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
+  unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
+  front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no limit.
+- **Each user to its addresses**, when the partner has fixed ones, and keys only, with these
+  filters of the user ([install](install.md#first-partner-over-sftp) creates it so):
+
+  ```json
+  "filters": {
+    "denied_login_methods": ["password", "keyboard-interactive"],
+    "allowed_ip": ["198.51.100.10/32"]
+  }
+  ```
+
+- **A banned address**: `docker compose restart sftp-gateway` lifts every ban (the driver is
+  `memory`). To lift one, SFTPGo's REST API lists them (`GET /api/v2/defender/hosts`) and removes
+  one by the `id` of the list (`DELETE /api/v2/defender/hosts/{id}`), with an admin token. A wrong
+  admin password counts too, for the address the REST API is called from.
+- **Which address is banned**: Docker keeps the partner's address when the port is published on a
+  public IPv4 address: set `LIBREDI_SFTP_BIND` to that address rather than `0.0.0.0`. Published on
+  `127.0.0.1`, or reached over IPv6 without Docker's own IPv6 routing, every client shares the
+  address of the Compose network's gateway, and one ban stops them all: put a TCP proxy that keeps
+  the address (PROXY protocol, below) in front instead. A ban is per address: if the
+  gateway is ever published on IPv6, a client that rotates addresses in its prefix is not stopped
+  by it. `scripts/smoke-compose.sh` checks that an address is banned after four unknown names.
+
 ## Several replicas
 
 Like every Libredi service, the gateway scales to N replicas
@@ -135,7 +184,8 @@ Like every Libredi service, the gateway scales to N replicas
 - A **TCP load balancer** (not the HTTP proxy) spreads SFTP connections on port 2022, and
   FTPS control and passive ports if FTPS is enabled. With the PROXY protocol
   (`SFTPGO_COMMON__PROXY_PROTOCOL`), SFTPGo sees the partner's real address for its
-  allow-lists and its defender.
+  allow-lists and its defender. With several replicas, the defender shares its bans through
+  PostgreSQL: `SFTPGO_COMMON__DEFENDER__DRIVER=provider`.
 - **Every replica presents the same SSH host keys**, mounted read-only from a secret
   (`SFTPGO_SFTPD__HOST_KEYS`). Otherwise a partner that pinned the key would see a
   mismatch on half of its connections.

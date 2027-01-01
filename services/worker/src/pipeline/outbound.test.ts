@@ -128,6 +128,7 @@ describe("the outbound pipeline of the worker", () => {
   it.each([
     ["csv-to-ordrsp", "ORDRSP"],
     ["csv-to-desadv", "DESADV"],
+    ["csv-to-invoic", "INVOIC"],
   ])(
     "writes the EDIFACT of the reference flow %s, byte for byte, numbered and handed to the connectors",
     async (name, type) => {

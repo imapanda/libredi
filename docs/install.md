@@ -99,7 +99,10 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
 
 It can run again: it keeps `.env`, the data and the token, and changes only the settings its options
 name. A run that failed is taken up where it stopped. Every `docker compose` command you run later
-in that folder uses the same images and profiles, from `.env`.
+in that folder uses the same images and profiles, from `.env`. A folder that holds only the `.env`
+and `config/` of an earlier installation (and its `compose.override.yaml` or `tls-extra.caddy`) is
+installed with them, without a new admin token: that is how a lost machine is rebuilt
+([disaster recovery](disaster-recovery.md)). Any other folder that is not empty is refused.
 
 | Option | What it does |
 | --- | --- |
@@ -352,8 +355,11 @@ applies to the sweeper's API key too), and uploads into `in/`, made for it above
 sessions at once at most (`max_sessions`). It may do nothing outside `in/`, not even create a
 folder; inside, the sweeper acts as it (`allow_api_key_auth`), and reads (`download`) and moves
 (`rename`) a file left there. To limit it further, SFTPGo's user has `filters.allowed_ip` (the
-partner's addresses). Before real traffic, the [go-live checklist](go-live-checklist.md) checks
-every user: keys only, a session limit, and the sweeper's access.
+partner's addresses). The gateway takes keys only, bans an address whose logins fail, and caps
+connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to
+name its key (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins.
+Before real traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a
+session limit, and the sweeper's access.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
@@ -408,7 +414,8 @@ post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' |
 ```
 
 Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
-has three to start from) into test with the command line, on a workstation with Node.js and a
+has seven to start from, listed in [starting flows](starting-flows.md)) into test with the
+command line, on a workstation with Node.js and a
 checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
 versions, and the flow of the partner, with the endpoint its files come through and the one it
 delivers to ([partner onboarding](partner-onboarding.md), step 7):
@@ -616,7 +623,10 @@ What runs, and how it is protected:
   and 443; with `sftp`, the gateway publishes its port. They route `/api` to the api, `/mcp` to the
   MCP server and the rest to the console.
 - **The services** (`api`, `worker`, `translator`, `connectors`, `mcp`, `web`) run read-only,
-  without capabilities, as your user, with limits on memory, CPU and processes. Only the
+  without capabilities, as your user (or the user of their image), with limits on memory, CPU and
+  processes. So do PostgreSQL (as `postgres`), the SFTP gateway (as `sftpgo`) and the proxy (as
+  65532, which opens port 80 without a capability); the `tls` proxy runs as root, without any
+  capability either ([operations](operations.md#how-the-containers-run)). Only the
   connectors reach the Internet; the translator cannot reach the database. The `api` and the
   `connectors` share the internal `db` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).

@@ -80,7 +80,8 @@ Each queue has a dead-letter queue, where a job goes after its last attempt or w
 read, with the reason and the attempts, for a person to inspect and redrive. Its name is
 `<queue>_dlq`, in the Go connectors (#300) and in `@libredi/queue` (#312); #319 (in review) creates
 `messages_dlq`, `worker_events_dlq` and `connectors_deliver_dlq` with the queues, granting each to
-its producer and its consumer.
+its producer and its consumer. A producer that does not consume a queue may only send to it, and
+its dead-letter queue is the consumer's (#558).
 
 Every job is an envelope of [`contracts/jobs`](../contracts/jobs) (type, version, message id,
 environment, trace context) around a payload checked against the schema of its type. Consumers
