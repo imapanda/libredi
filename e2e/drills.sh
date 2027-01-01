@@ -172,13 +172,24 @@ drill_network() {
   echo "  It is back after 45 s"
 }
 # The whole stack down, as for an upgrade, the partners' servers with it; then up again.
-drill_services="postgres api worker translator connectors sftp-gateway mcp web proxy mail webhook-sink partner-sftp partner-ftp"
 drill_down() {
   compose down >/dev/null 2>&1
   echo "  docker compose down"
-  # shellcheck disable=SC2086 # a list of services
-  compose up --detach --wait $drill_services >/dev/null 2>&1 || drill_bad "the stack did not start again"
+  drill_up || drill_bad "the stack did not start again"
   echo "  docker compose up"
+}
+# Every service started, the partners' servers first: the network is a new one after a
+# `docker compose down`, and its range, which the connectors allow, can have changed.
+drill_up() {
+  compose up --detach partner-sftp partner-ftp mail webhook-sink >/dev/null 2>&1 || return 1
+  RANGE=$(docker network inspect "${project}_egress" --format '{{(index .IPAM.Config 0).Subnet}}') node -e "
+    const { readFileSync, writeFileSync } = require('node:fs');
+    const file = '$config/connectors/connectors.json';
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    config.egress.allow = [...config.egress.allow.filter((a) => !a.includes('/')), process.env.RANGE];
+    writeFileSync(file, JSON.stringify(config, null, 2));
+  " || return 1
+  compose up --detach --wait postgres api worker translator connectors sftp-gateway mcp web proxy >/dev/null 2>&1
 }
 
 # --- The counts ---------------------------------------------------------------------------------
@@ -397,7 +408,7 @@ drill_archive() {
   drill_counts
   drill_checks
   # Back to the archive of the run, with what was written meanwhile.
-  docker exec "$drill_holder" cp -rn /a/objects /archive/ || drill_bad "the small archive was not copied back"
+  docker exec "$drill_holder" cp -an /a/objects /archive/ || drill_bad "the small archive was not copied back"
   compose up --detach --wait --no-deps api worker translator connectors >/dev/null 2>&1
   docker rm --force "$drill_holder" >/dev/null
   docker volume rm "${project}_small-archive" >/dev/null
@@ -437,8 +448,7 @@ drill_restore() {
   compose stop sftp-gateway >/dev/null 2>&1
   COMPOSE_PROJECT_NAME="$project" scripts/restore.sh "$work/drills/backup" --signer "$work/drills/keys/sign.pub" \
     --identity "$work/drills/keys/identity.txt" --archive "$work/archive" --no-config --advance-numbering 1000 --yes >/dev/null
-  # shellcheck disable=SC2086 # a list of services
-  compose up --detach --wait $drill_services >/dev/null 2>&1 || drill_bad "the restored stack did not start"
+  drill_up || drill_bad "the restored stack did not start"
   [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")" = 0 ] ||
     drill_bad "the backup holds messages that came after it"
   echo "  The backup is restored; the partners and the ERP send the day's files again"
