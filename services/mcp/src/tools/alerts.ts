@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import { changesOf, given, json, result, type Toolbox, untrusted } from "../tool.ts";
@@ -7,14 +8,16 @@ type Settings = Parameters<LibrediApi["saveAlertSettings"]>[0]["body"];
 
 /**
  * The address of a webhook as an assistant reads it: where it goes, without its path, which is
- * often its credential. The api gives the whole address to an admin, who types it in the console;
- * an assistant reads for its model too (ADR 8).
+ * often its credential, and a short digest of the whole, which tells two addresses of one host
+ * apart. The api gives the whole address to an admin, who types it in the console; an assistant
+ * reads for its model too (ADR 8).
  */
 export function maskedUrl(url: string): string {
+  const digest = createHash("sha256").update(url).digest("hex").slice(0, 12);
   try {
-    return `${new URL(url).origin}/…`;
+    return `${new URL(url).origin}/…#${digest}`;
   } catch {
-    return "…";
+    return `…#${digest}`;
   }
 }
 
@@ -32,17 +35,13 @@ function merged(current: Saved, patch: Partial<Settings>): Settings {
   return {
     ...settings,
     ...given(patch),
-    // A webhook given back as it was read keeps its address.
+    // A webhook given back as it was read keeps its address, its own: each is read differently.
     channels: (channels ?? settings.channels).map((channel) => {
-      const same =
-        channel.type === "webhook" &&
-        settings.channels.find(
-          (now) =>
-            now.type === "webhook" &&
-            now.endpoint === channel.endpoint &&
-            maskedUrl(now.url) === channel.url,
-        );
-      return same ? same : channel;
+      if (channel.type !== "webhook") return channel;
+      const same = settings.channels.find(
+        (now) => now.type === "webhook" && maskedUrl(now.url) === channel.url,
+      );
+      return same?.type === "webhook" ? { ...channel, url: same.url } : channel;
     }),
   } as unknown as Settings;
 }
@@ -53,7 +52,7 @@ const unknownUrls = (settings: Settings) =>
     (channel) => channel.type === "webhook" && channel.url.includes("…"),
   );
 const UNKNOWN_URL =
-  "a webhook has a masked address (…) that no saved channel of its endpoint has: give the whole address, or leave the channel to a person";
+  "a webhook has a masked address (…) that is none of the saved ones: give the whole address, or leave the channel to a person";
 
 // The alerts belong to the two environments of an instance, by name.
 const environment = z

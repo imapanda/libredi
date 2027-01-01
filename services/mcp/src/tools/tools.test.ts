@@ -482,7 +482,9 @@ describe("alerts, usage and the audit log", () => {
       await ok(admin, "get_alert_settings", { environment: "test" }),
     ];
     const read = dataOf(texts[2] as string) as { channels: object[] };
-    expect(read.channels).toEqual([{ ...webhook, url: "https://hooks.example.com/…" }]);
+    expect(read.channels).toEqual([
+      { ...webhook, url: expect.stringMatching(/^https:\/\/hooks\.example\.com\/…#[0-9a-f]{12}$/) },
+    ]);
     // Another setting, the channels as they were read, and the channels left out.
     texts.push(await ok(admin, "save_alert_settings", { ...pick(read), stuckAfterMinutes: 20 }));
     texts.push(await ok(admin, "save_alert_settings", { stuckAfterMinutes: 25 }));
@@ -496,13 +498,41 @@ describe("alerts, usage and the audit log", () => {
     const saved = await person.getAlertSettings({ params: { environment: "test" } });
     expect(saved).toMatchObject({ stuckAfterMinutes: 25, channels: [webhook] });
     // A masked address that is no saved one would go nowhere.
-    const other = { ...webhook, url: "https://other.example.com/…" };
+    const other = { ...webhook, url: "https://other.example.com/…#0123456789ab" };
     for (const dry_run of [true, false]) {
       expect(await refused(admin, "save_alert_settings", { channels: [other], dry_run })).toMatch(
         /a webhook has a masked address/,
       );
     }
     expect(await refused(admin, "save_alert_settings")).toMatch(/^Nothing to change/);
+  });
+
+  it("keeps the address of each webhook, two of one host and one endpoint included", async () => {
+    const hook = (path: string, endpoint = "alerts-hook") => ({
+      type: "webhook",
+      url: `https://hooks.example.com/services/${path}`,
+      endpoint,
+    });
+    const person = createApiClient({
+      baseUrl: instance.api.base,
+      token: await instance.api.token("admin"),
+    });
+    const saved = async () =>
+      (await person.getAlertSettings({ params: { environment: "test" } })).channels;
+    await ok(admin, "save_alert_settings", { channels: [hook("one"), hook("two")] });
+    const read = dataOf(await ok(admin, "get_alert_settings", { environment: "test" })) as {
+      channels: [{ url: string }, { url: string }];
+    };
+    expect(read.channels[0].url).not.toBe(read.channels[1].url);
+    // Both as they were read, with another setting.
+    await ok(admin, "save_alert_settings", { ...pick(read), stuckAfterMinutes: 33 });
+    expect(await saved()).toEqual([hook("one"), hook("two")]);
+    // The first removed, and the second sent by another endpoint: it keeps its own address.
+    const [, second] = read.channels;
+    const left = [{ ...second, endpoint: "other-hook" }];
+    await ok(admin, "save_alert_settings", { channels: left, dry_run: true });
+    await ok(admin, "save_alert_settings", { channels: left });
+    expect(await saved()).toEqual([hook("two", "other-hook")]);
   });
 
   it("gives the counters per day, and the changes made", async () => {
