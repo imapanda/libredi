@@ -43,7 +43,15 @@ function git(gitArgs, input) {
 // object of its content in the index, which is what is committed, whatever the folder has.
 const files = [];
 if (staged) {
-  const fields = git(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=ACMT"])
+  const fields = git([
+    "diff",
+    "--cached",
+    "--raw",
+    "-z",
+    "--no-renames",
+    "--no-abbrev",
+    "--diff-filter=ACMT",
+  ])
     .toString("latin1")
     .split("\0");
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -74,7 +82,8 @@ const CLOSED = /\.(7z|bz2|docx?|eml|gz|mbox|msg|ods|pcap|pdf|rar|tar|tgz|xlsx?|x
 /** The elements of a segment that hold a party: by their place after the tag. */
 const PARTY = { UNB: [1, 2], UNG: [1, 2], UCI: [1, 2], NAD: undefined };
 /** A number for examples, or a date (20301015, with the hour or not). */
-const HARMLESS = /^(0{0,2}952|3952|0000000|20[0-9]{2}(0[1-9]|1[0-2])([0-2][0-9]|3[01])([0-2][0-9][0-5][0-9])?$)/;
+const HARMLESS =
+  /^(0{0,2}952|3952|0000000|20[0-9]{2}(0[1-9]|1[0-2])([0-2][0-9]|3[01])([0-2][0-9][0-5][0-9])?$)/;
 
 /** Whether a text names a party by a number that is not fictitious: in a segment, or as a GLN. */
 function namesParty(text) {
@@ -130,7 +139,9 @@ if (contents.size > 0) {
 if (found.length > 0) {
   // A name can hold what acts on a terminal or on the log of CI.
   const shown = found.map(({ name }) =>
-    Buffer.from(name, "latin1").toString().replaceAll(/[\p{C}\p{Zl}\p{Zp}]/gu, "?"),
+    Buffer.from(name, "latin1")
+      .toString()
+      .replaceAll(/[\p{C}\p{Zl}\p{Zp}]/gu, "?"),
   );
   process.stderr.write(
     `${[
@@ -144,4 +155,5 @@ if (found.length > 0) {
   );
   process.exit(1);
 }
-if (!staged) process.stdout.write("No file of a pilot and no real party in an EDIFACT segment is tracked.\n");
+if (!staged)
+  process.stdout.write("No file of a pilot and no real party in an EDIFACT segment is tracked.\n");

@@ -275,8 +275,9 @@ flows:
 
 `touch differences.yaml`, empty until the first difference. Paths are relative to the pilot file.
 
-Each flow delivers to an endpoint of its own: two flows that share one would have their files in
-one folder, and each file would be missing from the other flow's comparison.
+Each flow for the ERP delivers to an endpoint of its own: `libredi pilot` refuses two flows that read
+the same files. Several flows for a partner may share its folders, each with its own types of
+messages.
 
 ## Feeding the pilot
 

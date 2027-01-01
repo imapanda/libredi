@@ -595,7 +595,11 @@ flows:
   it.each([
     ["differences.yaml", "ids: [d-000000000000]", "the log of differences is a list"],
     ["differences.yaml", "- { ids: [1] }", "ids is a list of ids such as"],
-    ["differences.yaml", "- { ids: [d-000000000000], category: ours }", "category is one of libredi, provider"],
+    [
+      "differences.yaml",
+      "- { ids: [d-000000000000], category: ours }",
+      "category is one of libredi, provider",
+    ],
     ["differences.yaml", "- { ids: [d-000000000000], agreed: B }", "has no agreed"],
     [
       "differences.yaml",
