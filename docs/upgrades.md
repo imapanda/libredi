@@ -332,6 +332,13 @@ steps above; in a rolling upgrade, the intake waits. From it, the files that cou
 partner may send in a day or a minute are those received after the upgrade
 ([what a partner may send](operations.md#what-a-partner-may-send)).
 
+### The log lines of the api (#714)
+
+From this version, the api writes its log lines as the other services do
+([logs](observability.md#logs)): the `level` is a word (`"level":"error"`, it was `"level":50`), the
+`time` is an ISO date (it was a number of milliseconds), and `service` replaces `pid` and `hostname`.
+Change what reads them: a search, a filter or an alert of your log collector.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous

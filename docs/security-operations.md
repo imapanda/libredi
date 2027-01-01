@@ -111,13 +111,14 @@ curl -s -H @.auth \
 
 ### A leaked API token
 
-1. **Revoke it**, or rotate it with no grace period when a program must go on with a new secret:
+1. **Revoke it**, or rotate it with no grace period when a program must go on with a new secret (the
+   new one lasts `expiresInDays`, 90 when it is not given; the connectors' own takes 365):
 
    ```bash
    curl -s -X DELETE -H @.auth \
      http://127.0.0.1:8080/api/tokens/<id>
    curl -s -H @.auth -H 'content-type: application/json' \
-     -d '{"graceHours":0}' http://127.0.0.1:8080/api/tokens/<id>/rotation
+     -d '{"graceHours":0,"expiresInDays":90}' http://127.0.0.1:8080/api/tokens/<id>/rotation
    ```
 
    The revocation takes effect at once on every api replica.

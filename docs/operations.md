@@ -287,8 +287,7 @@ docker compose logs -f worker connectors            # follow several
   quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
   10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
   the messages.
-  `LIBREDI_LOG_LEVEL=debug` in `.env`, then `docker compose up --detach --wait`, adds the text of
-  errors: turn it on to find a bug, and off after.
+  `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
 
 - Every line that a service writes for a message carries its `messageId` and the `traceId` that
   follows it across services: [following a message](observability.md#following-a-message).
@@ -948,16 +947,19 @@ api replica serves them.
 **Rotate a token** before it expires, or when its secret may have leaked, with one call (#149):
 a new token with the same name, role and environments, whose secret is in this answer only, and
 the old one keeps working for `graceHours` (24 by default, 0 to 168, 0 to cut it at once), so that
-its program takes the new secret without a gap. Then the old one answers 401; the console shows it
-*replaced* until then, and it can still be revoked sooner. **A secret that may have leaked** is
-cut at once: `"graceHours":0`, or revoke it. A revocation takes effect at once on every replica
+its program takes the new secret without a gap. The new token has an end of its own, `expiresInDays`
+from now, 90 days when it is not given, however long the old one was made for. Then the old one
+answers 401; the console shows it *replaced* until then, and it can still be revoked sooner.
+**A secret that may have leaked** is cut at once: `"graceHours":0`, or revoke it. A revocation takes
+effect at once on every replica
 (it is dated five minutes back); a grace period counts on the clocks of the servers, kept in time.
 
 ```bash
 # Your token, in a file only you can read: on a command line, every user of the machine sees it.
 (umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
 curl -s -H @.auth -H 'content-type: application/json' \
-  -d '{"graceHours":24}' http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
+  -d '{"graceHours":24,"expiresInDays":90}' \
+  http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
 # The tokens that expire within 30 days:
 curl -s -H @.auth http://127.0.0.1:8080/api/tokens |
   jq -r --arg until "$(date -u -d '+30 days' +%FT%TZ)" \

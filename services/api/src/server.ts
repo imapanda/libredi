@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import {
   errorFields,
   FORWARDERS_VARIABLE,
-  type LogLevel,
   readLogLevel,
   readMetricsPort,
   trustedForwarders,
@@ -86,9 +85,6 @@ const requestOfLog = (request: FastifyRequest) => ({
   remoteAddress: request.ip,
 });
 
-/** Pino's levels that the other services do not have, by the nearest one that they have. */
-const LEVELS: Readonly<Record<string, LogLevel>> = { trace: "debug", fatal: "error" };
-
 /**
  * How the api logs, unless a test says otherwise: the fields of every service
  * (docs/observability.md), so that one search finds the lines of all of them.
@@ -97,7 +93,7 @@ export const logOptions = (env: NodeJS.ProcessEnv) => ({
   level: readLogLevel(env),
   base: { service: SERVICE },
   timestamp: () => `,"time":"${new Date().toISOString()}"`,
-  formatters: { level: (label: string) => ({ level: LEVELS[label] ?? label }) },
+  formatters: { level: (label: string) => ({ level: label }) },
   // Never write a credential to the logs, whatever a serializer decides to include.
   redact: ["req.headers.authorization", "req.headers.cookie"],
   serializers: { req: requestOfLog },

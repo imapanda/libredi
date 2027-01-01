@@ -156,8 +156,6 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
-      # The least level written, the same for each of our services (docs/observability.md).
-      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       # Who may say the address of a client (X-Forwarded-For): the proxies, and the MCP server for
       # its clients. Nothing else of the private networks chooses the address a client is limited by.
       LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls,mcp
@@ -197,7 +195,6 @@ services:
       context: .
       dockerfile: services/worker/Dockerfile
     environment:
-      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${LIBREDI_WORKER_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       LIBREDI_TRANSLATOR_URL: http://translator:8080
       LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
@@ -248,7 +245,6 @@ services:
       context: .
       dockerfile: services/translator/Dockerfile
     environment:
-      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       ARCHIVE_DIR: /var/lib/libredi/archive
     volumes:
       - *archive
@@ -263,7 +259,6 @@ services:
       context: .
       dockerfile: services/mcp/Dockerfile
     environment:
-      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       # The api, reached directly on the edge network; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
       # Who may say the address of a client (X-Forwarded-For): the proxies only.
@@ -294,7 +289,6 @@ services:
     networks: [db, egress]
     build: ./services/connectors
     environment:
-      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.

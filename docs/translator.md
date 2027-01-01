@@ -42,8 +42,9 @@ limit, and cannot reach the network, the clock or the file system.
 | 503 | `overloaded`, `worker-failed`, `archive-unavailable`, `archive-not-configured` | Not now: `Retry-After` says when | Yes, on another replica if there is one |
 
 Nothing partial is written when a mapping fails. A failure of the replica itself (status 500 or
-503) is logged as one JSON line on the standard error, with the `traceparent` of the call when it
-sent a valid one; the answer never says more than the table does.
+503) is logged as one JSON line on the standard error, with the `traceId` of the call (its own when
+it sent no valid `traceparent`) and the `messageId` of its `baggage`; the answer never says more
+than the table does.
 
 ## Who calls it
 

@@ -9,7 +9,8 @@ work from service to service, so that one search finds everything that happened 
 
 The api gives each message its id, in its answer to the sender and in the console. From then on, in
 every service the message goes through, every log line written for it carries that `messageId`, and
-the `traceId` of the call that brought it. To list them in the order of time:
+the `traceId` of the call that brought it. To list them in the order of time (those of two services
+in the same millisecond may come in either order):
 
 ```bash
 docker compose logs --no-log-prefix api worker translator connectors |
@@ -18,7 +19,7 @@ docker compose logs --no-log-prefix api worker translator connectors |
 ```
 
 (`--no-log-prefix` leaves out the name of the container, which is not JSON, and `fromjson?` skips
-the lines that are not JSON either.) What a line says depends on `LIBREDI_LOG_LEVEL`
+the lines that are not JSON either.) What is written depends on `LOG_LEVEL`
 ([below](#logs)). At `info`, the api writes a line when it receives the message and the connectors
 one when they have delivered its file, while the worker and the translator write only what did not
 go well: a job tried again, given up or handed back, a call that failed. At `debug`, the worker
@@ -38,7 +39,8 @@ rm .auth
 ```
 
 The trace finds more than the message id: the lines of the request itself, which the api may have
-refused before there was a message, and the line of the connectors that fetched the file.
+refused before there was a message. A file that the connectors fetched has the trace they gave it,
+which their line `file received` names.
 
 ```bash
 docker compose logs --no-log-prefix api worker translator connectors |
@@ -77,11 +79,12 @@ One JSON object per line on the standard output, which the container runtime col
 ```
 
 `time`, `level`, `msg` and `service` come first, then the ids when the work has a context, then the
-fields of the call (the api writes the same fields in another order, with the id of the request in
-`reqId`). `LIBREDI_LOG_LEVEL` in `.env` (`debug`, `info`, `warn`, `error`; default `info`) sets the
-least level that our services write: Compose passes it to each as `LOG_LEVEL`. With another value,
-the connectors do not start, and the others write from `info`. A service writes with
+fields of the call; a field cannot replace a standard one. `LOG_LEVEL` (`debug`, `info`, `warn`,
+`error`; default `info`) sets the least level written. A service writes with
 `createLogger({ service })`; `errorFields(error)` gives the fields that say what went wrong.
+
+The api writes the same fields in another order, with the id of the request in `reqId`: the
+`x-request-id` of its answer.
 
 **What a log line says of an error is its kind, not its text.** The errors of the engine quote the
 values of the file they could not read (a price, a GLN, a name), so the text and the stack of an

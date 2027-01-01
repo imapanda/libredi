@@ -56,6 +56,11 @@ pnpm --filter @libredi/cli libredi inspect samples/po-0042.edi \
 Stop when every sample is valid and every remaining warning is understood. Each rule of the
 overrides should point to a line of the guide.
 
+**For checking only, today**: the worker and `libredi convert` do not read the overrides yet and
+validate against the directory alone
+([#711](https://github.com/imapanda/libredi/issues/711)). A file that is valid only with them fails
+in a flow, so a partner that needs one of them cannot go live yet.
+
 ## 4. Write the mapping
 
 A [mapping](../contracts/mapping/README.md) turns the partner's message into a canonical document
