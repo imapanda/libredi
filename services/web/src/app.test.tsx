@@ -275,10 +275,13 @@ describe("languages", () => {
       .type(screen.getByLabelText(fr["login.token"]), api.add("bureau", "viewer"));
     await userEvent.setup().click(screen.getByRole("button", { name: fr["login.submit"] }));
     expect(
-      await screen.findByText(fr["dashboard.notReady"].replace("{checks}", "database"), {
-        // Keep the non-breaking space before the colon as it is.
-        normalizer: getDefaultNormalizer({ collapseWhitespace: false }),
-      }),
+      await screen.findByText(
+        fr["dashboard.notReady"].replace("{checks}", fr["dashboard.check.database"]),
+        {
+          // Keep the non-breaking space before the colon as it is.
+          normalizer: getDefaultNormalizer({ collapseWhitespace: false }),
+        },
+      ),
     ).toBeTruthy();
   });
 });
@@ -399,11 +402,11 @@ describe("messages page", () => {
     for (let n = 0; n < 60; n++) api.addMessage();
     renderApp(api, "/messages");
     const user = await signIn(api.add("reader", "viewer"));
-    expect(await screen.findByText("50 messages shown.")).toBeTruthy();
+    expect(await screen.findByText("Messages shown: 50.")).toBeTruthy();
     const rows = within(screen.getByRole("table")).getAllByRole("row");
     expect(rows[1]?.textContent).toContain("file-60.edi");
     await user.click(screen.getByRole("button", { name: "Show more" }));
-    expect(await screen.findByText("60 messages shown.")).toBeTruthy();
+    expect(await screen.findByText("Messages shown: 60.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
@@ -414,11 +417,11 @@ describe("messages page", () => {
     api.addMessage({ fileName: "prod.edi", environment: "production" });
     renderApp(api, "/messages");
     const user = await signIn(api.add("reader", "viewer"));
-    await screen.findByText("2 messages shown.");
+    await screen.findByText("Messages shown: 2.");
 
     await user.selectOptions(screen.getByLabelText("State"), "duplicate");
     await user.click(screen.getByRole("button", { name: "Show" }));
-    expect(await screen.findByText("1 messages shown.")).toBeTruthy();
+    expect(await screen.findByText("Messages shown: 1.")).toBeTruthy();
     expect(screen.getByRole("rowheader", { name: "again.edi" })).toBeTruthy();
     expect(within(screen.getByRole("table")).getByText("Duplicate")).toBeTruthy();
 
@@ -805,7 +808,7 @@ describe("alerts", () => {
         .map((definition) => definition.textContent),
     ).toEqual([
       "Does not alert",
-      "45 minutes",
+      "45 min",
       "Never",
       "Email to edi-team@example.org, night-desk@example.org, through the endpoint alerts-mail",
       "Webhook https://hooks.example.org/edi, through the endpoint alerts-hook",
@@ -1117,7 +1120,7 @@ describe("promotion screen", () => {
       "dateRemovedissueDatenot stated",
     ]);
     expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
-    expect(screen.getByText("2 differences with production.")).toBeTruthy();
+    expect(screen.getByText("Differences with production: 2.")).toBeTruthy();
     const table = screen.getByRole("table", { name: "Differences between test and production" });
     const row = (field: string) =>
       within(table).getByRole("rowheader", { name: field }).closest("tr");
@@ -1222,7 +1225,7 @@ describe("validate a sample (#141)", () => {
 
     expect(
       await screen.findByText(
-        /“orders\.edi” is not valid \(1 messages\): see the problems below\./,
+        /“orders\.edi” is not valid \(messages: 1\): see the problems below\./,
       ),
     ).toBeTruthy();
     expect(api.config.samples).toEqual([
@@ -1312,8 +1315,8 @@ describe("usage (#177)", () => {
     const rows = within(table).getAllByRole("row");
     expect(rows.map((row) => row.textContent)).toEqual([
       "DayEnvironmentDirectionReceivedDuplicatesDeliveredFailedArchivedTranslation",
-      "2026-11-30ProductionInbound40002 MB0.8 sec",
-      "2026-12-01TestOutbound10000.5 MB0.2 sec",
+      "Nov 30, 2026ProductionInbound40002 MB0.8 sec",
+      "Dec 1, 2026TestOutbound10000.5 MB0.2 sec",
       "Total50002.5 MB1 sec",
     ]);
     await user.clear(screen.getByLabelText("From"));

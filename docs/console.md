@@ -168,8 +168,9 @@ Four tabs follow; the arrow keys, Home and End move between them.
     move to *Failed* as it was then;
   - each output written and each file delivered;
   - each replay, linked.
-- **File as received**, segment by segment, with the byte where each starts, and *Download the
-  file*. Only the first 2,000 segments are shown. **Problems** (#335) explains each problem in
+- **File as received**, segment by segment, with the byte of the file where each starts, whatever
+  its character set, and *Download the file*. Only the first 2,000 segments are shown.
+  **Problems** (#335) explains each problem in
   plain language: what is wrong, a link to its segment (the row is marked), what was expected
   and found, and what to do, from the catalogue of [validation errors](validation-errors.md):
   - once the worker has validated the file with the rules of its flow, the first ten problems it
@@ -286,6 +287,8 @@ fixtures run as you change it. Everyone can open it: it works on a file of your 
 nothing on the server.
 
 - *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
+  While there are changes that were not downloaded, the console asks before another mapping is
+  opened, another page is shown or you sign out, and the browser asks before the tab is closed.
   The editor does not save to the API: the API stores mappings and their versions (`/mappings`),
   and `libredi flow import` creates them from a flow's folder
   ([partner onboarding](partner-onboarding.md)), so put the downloaded file in the flow's folder

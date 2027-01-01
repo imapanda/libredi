@@ -2,6 +2,7 @@ import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { BusyButton } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -159,7 +160,7 @@ export function PromotionPage() {
           ? t("promotion.newInProduction")
           : changes === 0
             ? t("promotion.noChange")
-            : t("promotion.changes", { count: String(changes) })}
+            : t("promotion.changes", { count: changes })}
       </p>
       {partnerCopied && (
         <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
@@ -275,21 +276,21 @@ export function PromotionPage() {
           ) : check.data !== undefined ? (
             <PromotionRefusal report={check.data} title="promotion.checkFailed" />
           ) : null}
-          <button type="button" disabled={check.isFetching} onClick={() => void check.refetch()}>
+          <BusyButton busy={check.isFetching} onClick={() => void check.refetch()}>
             {t("promotion.checkAgain")}
-          </button>
+          </BusyButton>
         </div>
       )}
       {admin && (
-        <button
-          type="button"
-          disabled={promote.isPending || check.data?.passed !== true}
+        <BusyButton
+          busy={promote.isPending}
+          disabled={check.data?.passed !== true}
           onClick={() => {
             if (globalThis.confirm(t("promotion.confirm", { name: flow.name }))) promote.mutate();
           }}
         >
           {t("flows.promote")}
-        </button>
+        </BusyButton>
       )}
       <div aria-live="polite">
         {promote.isPending && <p role="status">{t("promotion.promoting")}</p>}

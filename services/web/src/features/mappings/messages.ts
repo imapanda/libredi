@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { format, type Language, useI18n } from "../../i18n/i18n.tsx";
+import { format, type Language, useI18n, type Values } from "../../i18n/i18n.tsx";
 import { mappingsFr } from "./messages.fr.ts";
 
 /*
@@ -17,12 +17,14 @@ export const mappingsEn = {
   "mappings.file.download": "Download",
   "mappings.file.name": "File: {name}",
   "mappings.file.unsaved": "Changed since it was opened",
+  "mappings.file.discard":
+    "The mapping has changes that were not downloaded. Leave them? They will be lost.",
   "mappings.file.storage":
-    "Mappings are not stored by the API yet: open a file from this device, and download it when it is done.",
+    "This editor works on a file of this device: open it, and download it when it is done. Import the file with its flow (libredi flow import) to store it.",
   "mappings.file.notYaml": "This file is not valid YAML: {message}",
   "mappings.file.unreadable": "This file could not be read.",
   "mappings.empty": "No mapping is open.",
-  "mappings.summary": "{name}, version {version}: {fields} fields, {low} with low confidence.",
+  "mappings.summary": "{name}, version {version}. Fields: {fields}. With low confidence: {low}.",
   "mappings.valid": "The mapping follows the contract.",
   "mappings.invalid": "The mapping does not follow the contract:",
   "mappings.problem": "{where}: {message}",
@@ -91,10 +93,13 @@ export const MAPPINGS_MESSAGES: Record<Language, MappingsMessages> = {
   fr: mappingsFr,
 };
 
-export type MappingsTranslate = (key: MappingsKey, values?: Record<string, string>) => string;
+export type MappingsTranslate = (key: MappingsKey, values?: Values) => string;
 
 /** The texts of the feature, in the language of the console. */
 export function useMappingsText(): MappingsTranslate {
   const { language } = useI18n();
-  return useCallback((key, values) => format(MAPPINGS_MESSAGES[language][key], values), [language]);
+  return useCallback(
+    (key, values) => format(MAPPINGS_MESSAGES[language][key], values, language),
+    [language],
+  );
 }

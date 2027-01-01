@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { format, type Language, useI18n } from "../../i18n/i18n.tsx";
+import { format, type Language, useI18n, type Values } from "../../i18n/i18n.tsx";
 import { detailFr } from "./messages.fr.ts";
 
 /*
@@ -92,10 +92,13 @@ export type DetailMessages = Record<DetailKey, string>;
 
 export const DETAIL_MESSAGES: Record<Language, DetailMessages> = { en: detailEn, fr: detailFr };
 
-export type DetailTranslate = (key: DetailKey, values?: Record<string, string>) => string;
+export type DetailTranslate = (key: DetailKey, values?: Values) => string;
 
 /** The texts of the page, in the language of the console. */
 export function useDetailText(): DetailTranslate {
   const { language } = useI18n();
-  return useCallback((key, values) => format(DETAIL_MESSAGES[language][key], values), [language]);
+  return useCallback(
+    (key, values) => format(DETAIL_MESSAGES[language][key], values, language),
+    [language],
+  );
 }

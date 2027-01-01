@@ -43,6 +43,12 @@ Two more tests cover what axe cannot see in jsdom:
   on the message list and on each tab of a message, that no `tabindex` is positive and no control
   is out of the tab order, but the roving tabs and the rows and headings that take the focus by
   script. Every control takes the focus.
+- `focus.test.tsx` checks where the focus goes within a page (WCAG 2.4.3, #593): to the heading of a
+  form or a panel that opens, back to the button that opened it, and to what an action says it did
+  when its own button goes (saved, removed, replayed, acknowledged, the last page of a list).
+  `focus.tsx` has what does it. An action that removes the button that has the focus always says
+  where it goes next, with `useFocusNext`; a button whose action runs is a `BusyButton`, which
+  ignores clicks and is not `disabled`, because a browser takes the focus from a disabled button.
 
 ## Checked by a person
 

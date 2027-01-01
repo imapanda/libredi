@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
+import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -37,7 +38,11 @@ function TokensAdmin() {
   const { api } = useSession();
   const queryClient = useQueryClient();
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.listTokens() });
-  const [created, setCreated] = useState<{ name: string; secret: string } | undefined>();
+  const [created, setCreated] = useState<
+    { id: string; name: string; secret: string } | undefined
+  >();
+  const rowId = useId();
+  const focusNext = useFocusNext();
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
   const now = Date.now();
 
@@ -54,7 +59,13 @@ function TokensAdmin() {
         {created === undefined ? "" : t("tokens.created.announce", { name: created.name })}
       </p>
       {created !== undefined && (
-        <CreatedSecret secret={created.secret} onDismiss={() => setCreated(undefined)} />
+        <CreatedSecret
+          secret={created.secret}
+          onDismiss={() => {
+            setCreated(undefined);
+            focusNext(`${rowId}-${created.id}`, `${rowId}-list`);
+          }}
+        />
       )}
       <CreateTokenForm
         onCreated={(token) => {
@@ -88,7 +99,9 @@ function TokensAdmin() {
               const state = status(token, now);
               return (
                 <tr key={token.id}>
-                  <th scope="row">{token.name}</th>
+                  <th scope="row" id={`${rowId}-${token.id}`} tabIndex={-1}>
+                    {token.name}
+                  </th>
                   <td>{t(`role.${token.role}`)}</td>
                   <td>{token.environments.map((key) => t(`environment.${key}`)).join(", ")}</td>
                   <td>{dates.format(new Date(token.createdAt))}</td>
@@ -106,18 +119,20 @@ function TokensAdmin() {
                   </td>
                   <td>
                     {(state === "active" || state === "retiring") && (
-                      <button
-                        type="button"
+                      <BusyButton
                         aria-label={t("tokens.revokeLabel", { name: token.name })}
-                        disabled={revoke.isPending}
+                        busy={revoke.isPending}
                         onClick={() => {
                           if (globalThis.confirm(t("tokens.revokeConfirm", { name: token.name }))) {
-                            revoke.mutate(token.id);
+                            // The button goes with the token's life: the focus stays on its row.
+                            revoke.mutate(token.id, {
+                              onSuccess: () => focusNext(`${rowId}-${token.id}`),
+                            });
                           }
                         }}
                       >
                         {t("tokens.revoke")}
-                      </button>
+                      </BusyButton>
                     )}
                   </td>
                 </tr>
@@ -137,7 +152,7 @@ function TokensAdmin() {
 function CreateTokenForm({
   onCreated,
 }: {
-  onCreated: (created: { name: string; secret: string }) => void;
+  onCreated: (created: { id: string; name: string; secret: string }) => void;
 }) {
   const { t } = useI18n();
   const { api } = useSession();
@@ -162,7 +177,7 @@ function CreateTokenForm({
         },
       }),
     onSuccess: (created) => {
-      onCreated({ name: created.token.name, secret: created.secret });
+      onCreated({ id: created.token.id, name: created.token.name, secret: created.secret });
       setName("");
       setDays("");
       setEnvironments(["test"]);
@@ -243,11 +258,8 @@ function CreateTokenForm({
 function CreatedSecret({ secret, onDismiss }: { secret: string; onDismiss: () => void }) {
   const { t } = useI18n();
   const id = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const [copy, setCopy] = useState<"tokens.created.copied" | "tokens.created.copyFailed">();
-  useEffect(() => {
-    heading.current?.focus();
-  }, []);
 
   const copyToClipboard = async () => {
     try {

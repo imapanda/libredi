@@ -9,13 +9,15 @@ export const mappingsFr: MappingsMessages = {
   "mappings.file.download": "Télécharger",
   "mappings.file.name": "Fichier : {name}",
   "mappings.file.unsaved": "Modifié depuis l’ouverture",
+  "mappings.file.discard":
+    "Le mapping a des modifications qui n’ont pas été téléchargées. Les abandonner\u00A0? Elles seront perdues.",
   "mappings.file.storage":
-    "L’API n’enregistre pas encore les mappings : ouvrez un fichier de cet appareil, et téléchargez-le une fois terminé.",
+    "Cet éditeur travaille sur un fichier de cet appareil\u00A0: ouvrez-le, puis téléchargez-le une fois terminé. Importez le fichier avec son flux (libredi flow import) pour l’enregistrer.",
   "mappings.file.notYaml": "Ce fichier n’est pas du YAML valide : {message}",
   "mappings.file.unreadable": "Ce fichier n’a pas pu être lu.",
   "mappings.empty": "Aucun mapping n’est ouvert.",
   "mappings.summary":
-    "{name}, version {version} : {fields} champs, dont {low} avec une confiance faible.",
+    "{name}, version {version}. Champs\u00A0: {fields}. Avec une confiance faible\u00A0: {low}.",
   "mappings.valid": "Le mapping respecte le contrat.",
   "mappings.invalid": "Le mapping ne respecte pas le contrat :",
   "mappings.problem": "{where} : {message}",

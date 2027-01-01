@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { format, type Language, useI18n } from "../../i18n/i18n.tsx";
+import { format, type Language, useI18n, type Values } from "../../i18n/i18n.tsx";
 import { endpointsFr } from "./messages.fr.ts";
 
 /*
@@ -83,13 +83,13 @@ export const ENDPOINTS_MESSAGES: Record<Language, EndpointsMessages> = {
   fr: endpointsFr,
 };
 
-export type EndpointsTranslate = (key: EndpointsKey, values?: Record<string, string>) => string;
+export type EndpointsTranslate = (key: EndpointsKey, values?: Values) => string;
 
 /** The texts of the form of an endpoint, in the language of the console. */
 export function useEndpointsText(): EndpointsTranslate {
   const { language } = useI18n();
   return useCallback(
-    (key, values) => format(ENDPOINTS_MESSAGES[language][key], values),
+    (key, values) => format(ENDPOINTS_MESSAGES[language][key], values, language),
     [language],
   );
 }

@@ -5,6 +5,7 @@ import { LicenceFooter } from "./LicenceFooter.tsx";
 import { navigationFor } from "./navigation.ts";
 import { useMe, useSession } from "./session.tsx";
 import { THEMES, type Theme, useTheme } from "./theme.tsx";
+import { mayDiscard } from "./unsaved.ts";
 
 /** Header with the role-aware navigation and the settings, then the page and the licence footer. */
 export function Layout() {
@@ -47,7 +48,12 @@ export function Layout() {
               ))}
             </select>
           </label>
-          <button type="button" onClick={signOut}>
+          <button
+            type="button"
+            onClick={() => {
+              if (mayDiscard()) signOut();
+            }}
+          >
             {t("nav.signOut")}
           </button>
         </div>

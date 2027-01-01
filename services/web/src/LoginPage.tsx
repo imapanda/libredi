@@ -63,7 +63,7 @@ export function LoginPage() {
         <p id={`${id}-remember-hint`} className="hint">
           {t("login.rememberHint")}
         </p>
-        <button type="submit" disabled={pending}>
+        <button type="submit" aria-disabled={pending || undefined}>
           {pending ? t("login.submitting") : t("login.submit")}
         </button>
         {error !== undefined && <p role="alert">{t(error)}</p>}

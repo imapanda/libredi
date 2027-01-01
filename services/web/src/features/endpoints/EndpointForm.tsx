@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext, useFocusOnOpen } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { useSession } from "../../session.tsx";
@@ -335,7 +336,8 @@ export function EndpointForm({
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
+  // The form opens on its heading, so that a keyboard or screen reader user lands in it.
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const partners = useQuery({
     queryKey: ["partners", environment],
     queryFn: () => api.listPartners({ params: { environment } }),
@@ -354,7 +356,7 @@ export function EndpointForm({
   const [problem, setProblem] = useState<SettingsProblem | undefined>(undefined);
 
   const form = useRef<HTMLFormElement>(null);
-  const addButton = useRef<HTMLButtonElement>(null);
+  const focusNext = useFocusNext();
   // The focus goes to the control of the problem, which is read with it.
   useEffect(() => {
     if (problem !== undefined)
@@ -366,11 +368,6 @@ export function EndpointForm({
     if (added > 0)
       [...(form.current?.querySelectorAll<HTMLElement>("[data-row-name]") ?? [])].at(-1)?.focus();
   }, [added]);
-
-  // The form opens on its heading, so that a keyboard or screen reader user lands in it.
-  useEffect(() => {
-    heading.current?.focus();
-  }, []);
 
   const save = useMutation({
     mutationFn: (settings: Settings) =>
@@ -518,12 +515,12 @@ export function EndpointForm({
                 ...current,
                 others: current.others.filter((_, i) => i !== index),
               }));
-              addButton.current?.focus();
+              focusNext(`${id}-add`);
             }}
           />
         ))}
         <button
-          ref={addButton}
+          id={`${id}-add`}
           type="button"
           onClick={() => {
             setDraft((current) => ({ ...current, others: [...current.others, emptyRow()] }));
@@ -540,9 +537,9 @@ export function EndpointForm({
       )}
       {save.isError && <ProblemMessage error={save.error} message="endpoints.saveError" />}
       <div className="row">
-        <button type="submit" disabled={save.isPending}>
+        <BusyButton type="submit" busy={save.isPending}>
           {t("form.save")}
-        </button>
+        </BusyButton>
         <button type="button" onClick={onCancel}>
           {t("form.cancel")}
         </button>

@@ -82,7 +82,7 @@ function DocumentForm({
             <>
               <p className="hint">{dt("detail.documents.notJson")}</p>
               {read?.truncated === true && (
-                <p className="hint">{dt("detail.text.truncated", { count: String(MOST_TEXT) })}</p>
+                <p className="hint">{dt("detail.text.truncated", { count: MOST_TEXT })}</p>
               )}
               <pre className="file-text">{read?.text}</pre>
             </>

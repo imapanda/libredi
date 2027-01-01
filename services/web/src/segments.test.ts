@@ -1,9 +1,15 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { rowOf } from "./features/errors/check.ts";
 import { decodeFile, decodeStart, splitSegments } from "./segments.ts";
+
+const utf8 = (text: string) => new TextEncoder().encode(text);
+/** The bytes of a UNOC file: one per character. */
+const latin1 = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
 
 describe("splitSegments", () => {
   it("splits after each terminator and gives the byte offset of each segment", () => {
-    expect(splitSegments("UNB+UNOC:3+A+B'UNH+1+ORDERS:D:96A:UN'\nUNT+2+1'")).toEqual([
+    expect(splitSegments(utf8("UNB+UNOC:3+A+B'UNH+1+ORDERS:D:96A:UN'\nUNT+2+1'"))).toEqual([
       { text: "UNB+UNOC:3+A+B'", offset: 0 },
       { text: "UNH+1+ORDERS:D:96A:UN'", offset: 15 },
       { text: "UNT+2+1'", offset: 38 },
@@ -11,17 +17,58 @@ describe("splitSegments", () => {
   });
 
   it("follows the service characters of UNA, and the release character", () => {
-    const segments = splitSegments("UNA:+.? !UNB+A?!B+C!UNZ+1!");
+    const segments = splitSegments(utf8("UNA:+.? !UNB+A?!B+C!UNZ+1!"));
     expect(segments.map((segment) => segment.text)).toEqual(["UNA:+.? !", "UNB+A?!B+C!", "UNZ+1!"]);
   });
 
   it("counts offsets in bytes, keeps a last segment without terminator, and stops at the limit", () => {
-    const segments = splitSegments("NAD+BY+Été'FTX+AAI+x", 10);
+    const segments = splitSegments(utf8("NAD+BY+Été'FTX+AAI+x"), 10);
     expect(segments).toEqual([
       { text: "NAD+BY+Été'", offset: 0 },
       { text: "FTX+AAI+x", offset: 13 },
     ]);
-    expect(splitSegments("A'B'C'", 2)).toHaveLength(2);
+    expect(splitSegments(utf8("A'B'C'"), 2)).toHaveLength(2);
+  });
+
+  it("counts one byte for an accented character of a Latin-1 file (#588)", () => {
+    const bytes = latin1("UNB+UNOC:3+A+B'NAD+BY++SOCI\u00c9T\u00c9'UNT+2+1'");
+    const segments = splitSegments(bytes);
+    expect(segments).toEqual([
+      { text: "UNB+UNOC:3+A+B'", offset: 0 },
+      { text: "NAD+BY++SOCI\u00c9T\u00c9'", offset: 15 },
+      { text: "UNT+2+1'", offset: 31 },
+    ]);
+    // A problem at the first byte of UNT is on its row, not on the one of NAD.
+    const starts = segments.map((segment) => segment.offset);
+    expect(rowOf(starts, 31)).toBe(2);
+  });
+
+  it("counts the byte order mark and the line breaks that are not shown", () => {
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, ...utf8("UNB+A'\r\nUNZ+1")]);
+    expect(splitSegments(bytes)).toEqual([
+      { text: "UNB+A'", offset: 3 },
+      { text: "UNZ+1", offset: 11 },
+    ]);
+    expect(splitSegments(utf8("UNB+A'\r\n"))).toEqual([{ text: "UNB+A'", offset: 0 }]);
+  });
+
+  it("gives offsets where the bytes of the file are the segment, in either character set", () => {
+    const text = fc
+      .array(fc.constantFrom("A", "+", "?", "'", "\n", "\r", "\u00e9", "\u00c9", "\u00fc"))
+      .map((chars) => chars.join(""));
+    const file = fc.oneof(
+      text.map((value) => ({ encode: utf8, value })),
+      text.map((value) => ({ encode: latin1, value: `${value}\u00e9'` })),
+    );
+    fc.assert(
+      fc.property(file, ({ encode, value }) => {
+        const bytes = encode(value);
+        for (const segment of splitSegments(bytes)) {
+          const own = encode(segment.text);
+          expect(bytes.subarray(segment.offset, segment.offset + own.length)).toEqual(own);
+        }
+      }),
+    );
   });
 });
 

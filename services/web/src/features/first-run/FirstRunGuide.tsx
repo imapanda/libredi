@@ -404,7 +404,7 @@ function PartnerStep({
       <p>{t("firstRun.partner.text")}</p>
       {state === "done" && (
         <p>
-          {t("firstRun.partner.done", { count: String(count) })}{" "}
+          {t("firstRun.partner.done", { count })}{" "}
           <Link to="/partners">{t("firstRun.partner.link")}</Link>
         </p>
       )}
@@ -592,7 +592,7 @@ function FlowStep({
       <p>{t("firstRun.flow.text")}</p>
       {state === "done" && (
         <p>
-          {t("firstRun.flow.done", { count: String(flowCount) })}{" "}
+          {t("firstRun.flow.done", { count: flowCount })}{" "}
           <Link to="/flows">{t("firstRun.flow.link")}</Link>
         </p>
       )}
