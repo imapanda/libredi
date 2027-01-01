@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type { UsageMeter } from "../usage/meter.ts";
 import {
   type DuplicateCheck,
@@ -200,6 +201,12 @@ interface LimitedFile {
   readonly partnerId: string;
   readonly endpointId?: string | undefined;
   readonly maxFileBytes?: number | undefined;
+}
+
+/** A file of the archive, opened to be sent: its body closes it when it ends or is destroyed. */
+export interface OpenFile {
+  readonly size: number;
+  readonly body: Readable;
 }
 
 /** What #record writes: the archived bytes and where they came from. */
@@ -675,9 +682,44 @@ export class IntakeService {
     };
   }
 
-  /** The bytes of a message, from the archive: read only for a message the caller may see. */
-  content(message: StoredMessage): Promise<Uint8Array> {
-    return this.#archive.get(message.fileSha256);
+  /** The file of a message, from the archive: read only for a message the caller may see. */
+  content(message: StoredMessage): Promise<OpenFile> {
+    return this.#open(message.fileSha256);
+  }
+
+  /**
+   * A file of the archive, to send as it is read. Its first part is read here: a file that is
+   * missing, or damaged and small, is an error before the answer starts. A larger one that is
+   * damaged never reads to its end: its answer is cut, short of its length.
+   */
+  async #open(sha256: string): Promise<OpenFile> {
+    const parts = this.#archive.read(sha256)[Symbol.asyncIterator]();
+    let first: IteratorResult<Uint8Array> | undefined = await parts.next();
+    try {
+      const object = await this.#archive.stat(sha256);
+      // Removed by retention since its first part was read: as missing as a moment before.
+      if (object === undefined) throw new Error(`object ${sha256} left the archive as it was read`);
+      return {
+        size: object.size,
+        // An iterator of its own, not a generator: one never started would not close the file.
+        body: Readable.from({
+          [Symbol.asyncIterator]: () => ({
+            next: () => {
+              const part = first ?? parts.next();
+              first = undefined;
+              return Promise.resolve(part);
+            },
+            return: async () => {
+              await parts.return?.();
+              return { done: true as const, value: undefined };
+            },
+          }),
+        }),
+      };
+    } catch (error) {
+      await parts.return?.();
+      throw error;
+    }
   }
 
   get(id: string): Promise<StoredMessage | undefined> {
@@ -702,13 +744,13 @@ export class IntakeService {
   async file(
     id: string,
     sha256: string,
-  ): Promise<{ message: StoredMessage; name: string; bytes: Uint8Array } | undefined> {
+  ): Promise<({ message: StoredMessage; name: string } & OpenFile) | undefined> {
     const message = await this.#messages.findById(id);
     const history = message === undefined ? undefined : await this.#messages.history(id);
     if (message === undefined || history === undefined) return undefined;
     const name = fileNameIn(history, id, sha256);
     if (name === undefined) return undefined;
-    return { message, name, bytes: await this.#archive.get(sha256) };
+    return { message, name, ...(await this.#open(sha256)) };
   }
 
   #replay(earlier: StoredMessage, sha256: string): IntakeResult {

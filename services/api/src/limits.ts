@@ -38,6 +38,11 @@ export interface ApiLimits {
    * longest a PostgreSQL statement of the api may run.
    */
   readonly routeTimeoutMs: number;
+  /**
+   * Sending a file once its answer starts, which `routeTimeoutMs` does not bound: as long as the
+   * proxy lets an answer last (LIBREDI_PROXY_WRITE_TIMEOUT), then the connection is cut.
+   */
+  readonly downloadTimeoutMs: number;
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -48,6 +53,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   requestTimeoutMs: 30_000,
   keepAliveTimeoutMs: 5_000,
   routeTimeoutMs: 30_000,
+  downloadTimeoutMs: 180_000,
 };
 
 /** Routes that run fixtures in the translator, a few seconds each, with retries. */

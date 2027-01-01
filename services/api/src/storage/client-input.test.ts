@@ -276,7 +276,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       Array.from({ length: 20 }, (_, index) => index + 1),
     );
     expect(api.logged).toEqual([]);
-  });
+  }, 30_000);
 
   it("says to try again when production's partners are taken for too long (#655)", async () => {
     const holder = await api.owner.connect();

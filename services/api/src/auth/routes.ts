@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audited } from "../audit/log.ts";
 import { sendProblem } from "../problem.ts";
@@ -33,6 +33,12 @@ export function tokenView(token: StoredToken, now: Date = new Date()): z.input<t
   };
 }
 
+/** The token of the caller, which decides what it may create, rotate or revoke: never absent. */
+function callerOf(request: FastifyRequest): StoredToken {
+  if (request.token === null) throw new Error("authenticated route without a token");
+  return request.token;
+}
+
 export function registerAuthRoutes(
   app: FastifyInstance,
   tokens: TokenService,
@@ -43,10 +49,7 @@ export function registerAuthRoutes(
   api.get(
     "/auth/me",
     { config: { access: "viewer" }, schema: { response: { 200: ApiToken } } },
-    (request) => {
-      if (request.token === null) throw new Error("authenticated route without a token");
-      return tokenView(request.token, tokens.now());
-    },
+    (request) => tokenView(callerOf(request), tokens.now()),
   );
 
   api.get(
@@ -70,7 +73,7 @@ export function registerAuthRoutes(
       const created = await audited(
         log,
         request,
-        () => tokens.create(request.body, request.token ?? undefined),
+        () => tokens.create(request.body, callerOf(request)),
         (created) => ({
           action: "token.create",
           environment: null,
@@ -108,7 +111,7 @@ export function registerAuthRoutes(
         log,
         request,
         () =>
-          tokens.rotate(request.params.id, request.token ?? undefined, {
+          tokens.rotate(request.params.id, callerOf(request), {
             graceHours: request.body.graceHours ?? 24,
             expiresInDays: request.body.expiresInDays,
           }),
@@ -156,7 +159,7 @@ export function registerAuthRoutes(
       const revoked = await audited(
         log,
         request,
-        () => tokens.revoke(request.params.id, request.token ?? undefined),
+        () => tokens.revoke(request.params.id, callerOf(request)),
         (revoked) =>
           // Revoked before: nothing is changed.
           revoked?.changed
