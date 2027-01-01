@@ -164,10 +164,6 @@ sql() {
 }
 : >"$work/counters"
 if [ -n "$(in_use postgres)" ] && current=$(sql "SELECT system_identifier FROM pg_control_system()" 2>/dev/null); then
-  if [ -n "$keep_numbering" ]; then
-    sql "COPY (SELECT environment_id, partner_id, kind, next_value, prefix, width FROM api.reference_counters ORDER BY 1, 2, 3) TO STDOUT" >"$work/counters" ||
-      fail "cannot read the counters of the database in use: give --advance-numbering <n> instead"
-  fi
   closed=$(sql "SELECT pg_current_xact_id()" >/dev/null && sql "SELECT pg_walfile_name(pg_switch_wal())") || closed=""
   tries=0
   until [ -n "$closed" ] && [ -e "$repository/$current/wal/$closed.zst.age" ]; do
@@ -210,6 +206,14 @@ fi
 # cover both files, and nothing else is read. The newest that passes and ended before the time asked
 # for is the one; one that does not pass is said, and the one before it is taken: more log to replay.
 # The large file is checked last, for the one chosen only.
+# The counters of the database in use, when it is the one that is recovered: another one (that of a new
+# machine, empty or restored from last night) did not give the last references.
+if [ -n "$keep_numbering" ]; then
+  [ "$current" = "$system" ] ||
+    fail "the database in use ($current) is not the one that is recovered ($system): it does not know the last references that partners were given. Give --advance-numbering <n> instead of --keep-numbering"
+  sql "COPY (SELECT c.environment_id, c.partner_id, c.kind, c.next_value, c.prefix, c.width, p.name FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id ORDER BY 1, 2, 3) TO STDOUT" >"$work/counters" ||
+    fail "cannot read the counters of the database in use: give --advance-numbering <n> instead"
+fi
 field() { sed -n "s/^$1=//p" "$work/bases/$2/base.txt" | head -n 1; }
 sound() {
   kept="$work/bases/$1"
@@ -430,15 +434,19 @@ sql() { psql --username=libredi --dbname=libredi --quiet --tuples-only --no-alig
 # The numbering, before anything can number. All in one transaction, and before the change of place.
 case "$numbering" in
   keep)
-    { echo "CREATE TEMPORARY TABLE kept (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint);"
+    { echo "CREATE TEMPORARY TABLE kept (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint, name text);"
       echo "COPY kept FROM STDIN;"; cat /tmp/counters; echo '\.'
       cat <<'SQL'
+SELECT format('pitr-restore: the counter of %s references of the partner %s (%s) is not kept: the partner was made after that time, and is gone. When you make it again, start it at %s%s',
+    k.kind, k.partner_id, k.name, k.prefix, lpad(k.next_value::text, greatest(k.width, length(k.next_value::text)), '0'))
+  FROM kept k WHERE NOT EXISTS (SELECT FROM api.partners p WHERE p.id = k.partner_id AND p.environment_id = k.environment_id)
+  ORDER BY k.environment_id, k.partner_id, k.kind;
 INSERT INTO api.reference_counters AS c (environment_id, partner_id, kind, next_value, prefix, width)
-SELECT k.* FROM kept k JOIN api.partners p ON p.id = k.partner_id AND p.environment_id = k.environment_id
+SELECT k.environment_id, k.partner_id, k.kind, k.next_value, k.prefix, k.width FROM kept k JOIN api.partners p ON p.id = k.partner_id AND p.environment_id = k.environment_id
 ON CONFLICT (environment_id, partner_id, kind)
 DO UPDATE SET next_value = greatest(c.next_value, excluded.next_value), updated_at = now();
 SQL
-    } | sql --single-transaction || fail "the counters could not be kept" ;;
+    } | sql --single-transaction >&2 || fail "the counters could not be kept" ;;
   none) ;;
   *) # And a partner that is sent interchanges and had no counter yet: it would start again at 1.
     sql --set=n="$numbering" --single-transaction <<'SQL' || fail "the counters could not be moved"
@@ -450,6 +458,11 @@ ON CONFLICT DO NOTHING;
 SQL
     ;;
 esac
+# One that is past its width, or past the 14 characters of a reference, refuses to number.
+full=$(sql --command="SELECT string_agg(format('%s of the partner %s in the environment %s', kind, partner_id, environment_id), ', ')
+  FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14") ||
+  fail "the counters cannot be read"
+[[ -z $full ]] || echo "pitr-restore: these counters are past their width, and refuse to number until they are widened: $full" >&2
 sql --command="CHECKPOINT"
 history=$(find "$new/pg_wal/archive_status" -name '*.history.ready')
 [[ -n $history ]] || fail "the history of the new timeline is not marked to be archived"
@@ -526,9 +539,10 @@ if [ -n "$archive" ]; then
     mkdir -p "$archive/objects"
     (cd "$staging/objects" && find . -type f) | while read -r file; do
       [ ! -e "$archive/objects/$file" ] || continue
-      mkdir -p "$(dirname "$archive/objects/$file")"
-      chmod 0440 "$staging/objects/$file"
-      mv "$staging/objects/$file" "$archive/objects/$file"
+      # `set -e` is off here, before an `||`.
+      mkdir -p "$(dirname "$archive/objects/$file")" || exit 1
+      chmod 0440 "$staging/objects/$file" || exit 1
+      mv "$staging/objects/$file" "$archive/objects/$file" || exit 1
       echo "$file"
     done >"$work/added" || fail "the database is recovered; the files of the archive are not all back: run again with --archive"
     added=$(wc -l <"$work/added" | tr -d ' ')

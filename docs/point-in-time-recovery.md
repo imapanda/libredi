@@ -217,7 +217,8 @@ that wrote the log, not on a new one, where what the old machine signed is all t
   asked for at most; further away, the script warns.
 - **The numbering.** The recovered database has forgotten the references it gave after that time, and
   a partner drops an interchange whose reference it has seen. So one of these is asked for:
-  `--keep-numbering` goes on from the database in use, when it still answers;
+  `--keep-numbering` goes on from the database in use, when it still answers and is the one that is
+  recovered (the script says which counters of partners made since it cannot keep);
   `--advance-numbering <n>` moves every counter past what any partner was sent since;
   `--no-advance` says that nothing was sent.
 - **The private key** is read once, and kept in the memory of the container that recovers, which has
@@ -289,6 +290,7 @@ the 2 processors of the stack: take them as what to expect at worst, and time yo
 | A base backup of a database of 976 MB | 12 s, 46 MB once compressed (its rows are repetitive) |
 | 420 MB of log, written by 41,000 transactions in a minute | 36 MB in the repository; the archiver kept up with it |
 | The check, and the signing of a minute | 1.0 s and 0.3 s |
+| Finding the new files of an archive of 524,288 files | 0.1 s: only its 65,536 folders are looked at, however many files they hold (1 s if each file were) |
 | The recovery of that database: 976 MB unpacked and checked, 420 MB of log replayed | 52 s |
 
 So a recovery takes seconds for each GB of database and of log, and the people take longer than it does.

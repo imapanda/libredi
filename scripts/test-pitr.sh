@@ -137,6 +137,8 @@ sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_
 sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Without Counter' FROM api.environments WHERE key = 'sample'"
 sql "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) SELECT environment_id, id, 'Invoices', 'outbound', 'INVOIC', 'D.96A' FROM api.partners WHERE name = 'Sample Without Counter'"
 [ "$(sql "SELECT count(*) FROM api.reference_counters")" = 1 ] || die "the counter of the test"
+# And one whose counter has two digits.
+narrow=$(sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Narrow' FROM api.environments WHERE key = 'sample' RETURNING id")
 mkdir -p "$dir/data/archive/objects"
 
 signer="--signer $work/keys/sign.pub"
@@ -162,6 +164,9 @@ before_mistake=$(clock)
 sleep 1
 write 101 200
 sql "UPDATE api.reference_counters SET next_value = 977"
+# A partner made since, which was sent interchanges: the recovery forgets it, and must say so.
+sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Later' FROM api.environments WHERE key = 'sample'"
+sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, id, 'interchange', 42, 'SL', 4 FROM api.partners WHERE name = 'Sample Later'"
 sql "DELETE FROM probe WHERE id <= 50"
 sleep 1
 after_mistake=$(clock)
@@ -198,7 +203,10 @@ ok "nothing in the repository can be read without the private key"
   ok "and leaves no history behind, which the next recovery would follow"
   must scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --keep-numbering --yes
 }
+cp "$work/out" "$work/said"
 expect_rows "100 1 100" "recovered to the second before the mistake"
+grep -q "(Sample Later) is not kept.*start it at SL0042" "$work/said" || { cat "$work/said" >&2; die "the counter that is lost is not said"; }
+ok "the counter of a partner made since is said, with the reference to start again from"
 [ "$(counter)" = 977 ] || die "the counter is at $(counter), not at 977, where partners know it"
 ok "the numbering goes on from what was sent (977), not from the time recovered (950)"
 [ "$(sql "SELECT timeline_id FROM pg_control_checkpoint()")" = 2 ] || die "a new timeline"
@@ -249,6 +257,8 @@ expect_rows "130 1 340" "recovered while the database in use hung"
 [ "$(in_dir docker compose ps --quiet postgres | wc -l)" = 1 ] || die "one server, and one only"
 
 # --- The volume lost: everything but the last seconds -------------------------------------------------
+sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, width) SELECT environment_id, id, 'interchange', 90, 2 FROM api.partners WHERE id = $narrow"
+close_log
 : >"$work/committed"
 (
   n=1000
@@ -272,7 +282,12 @@ must docker compose down --volumes
 up
 [ "$(system)" != "$first_system" ] || die "a new database has an identifier of its own"
 # shellcheck disable=SC2086
+refused "is not the one that is recovered" scripts/pitr-restore.sh --latest $signer $sign $identity --keep-numbering --yes
+ok "the counters of another database are not taken for those of the one that is recovered"
+# shellcheck disable=SC2086
 must scripts/pitr-restore.sh --latest $signer $sign $identity --advance-numbering 50 --yes
+grep -q "these counters are past their width.*interchange of the partner $narrow" "$work/out" || { cat "$work/out" >&2; die "a counter past its width is not said"; }
+ok "a counter that the advance puts past its width is said"
 found=$(sql "SELECT max(id) FROM probe")
 last=$(grep -E '^[0-9]+ [0-9.]+$' "$work/committed" | tail -n 1 | cut -d' ' -f1)
 [ "$(sql "SELECT count(*) FROM probe WHERE id > 1000")" = $((found - 1000)) ] || {
@@ -317,7 +332,18 @@ object "a fictitious order"
 refused "the copy to the bucket failed" scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
 ok "a bucket that refuses the copy is said"
 docker exec "$s3" mkdir /data/pitr
+# The run every minute opens the folders that changed, and no other, however large the archive is: one
+# that cannot be opened, and did not change since, is not in its way.
+closed=$(dirname "$(find "$dir/data/archive/objects" -type f)")
+chmod 000 "$closed"
+sleep 1
+touch "$repository/lists/.archived"
+sleep 1
 object "another fictitious order"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
+chmod 750 "$closed"
+ok "the run every minute opens only the folders of the archive that changed"
 # shellcheck disable=SC2086
 must scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
 chmod 644 "$work/bucket.env"
@@ -356,8 +382,13 @@ rm -rf "$dir/data/archive/objects"
 mkdir -p "$dir/data/archive/objects"
 sed -i "s|^LIBREDI_PITR_PATH=.*|LIBREDI_PITR_PATH=$shm/fetched|" "$dir/.env"
 up
+chmod 0500 "$dir/data/archive/objects"
 # shellcheck disable=SC2086
-must scripts/pitr-restore.sh --latest $signer $identity --advance-numbering 50 --archive ./data/archive --yes
+refused "the files of the archive are not all back" scripts/pitr-restore.sh --latest $signer $identity --advance-numbering 50 --archive ./data/archive --yes
+chmod 0750 "$dir/data/archive/objects"
+ok "files that cannot be put back in the archive fail the recovery, which says so"
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --latest $signer $sign $identity --advance-numbering 50 --archive ./data/archive --yes
 expect_rows "$expected" "recovered from the bucket, on a machine that has nothing else"
 [ "$(find "$dir/data/archive/objects" -type f | wc -l)" = 2 ] || die "the two files of the archive"
 ok "the files archived since the last backup came back with it"
