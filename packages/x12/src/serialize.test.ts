@@ -182,13 +182,13 @@ describe("readInterchanges", () => {
   });
 
   it("does not give text that would be written as other bytes", () => {
-    const bytes = bytesOf(interchange(["TA1*OK*A:CAF\u00c9"], 0), "latin1");
+    const bytes = bytesOf(interchange(["TA1*OK*A:ZO\u00c9"], 0), "latin1");
     expect(thrown(() => readInterchanges(bytes))).toMatchObject({
       code: "NOT_TEXT",
       segment: 2,
       tag: "TA1",
       element: 2,
-      offset: 106 + "TA1*OK*A:CAF".length,
+      offset: 106 + "TA1*OK*A:ZO".length,
     });
     expect(readInterchanges(bytes, { encoding: "iso-8859-1" })).toHaveLength(1);
     // U+FFFD itself is text, and a control character is too.
