@@ -582,6 +582,7 @@ tests:
             exp_annotations:
               summary: "The server of endpoint acme-sftp (production) is refused: its host key or its certificate"
               description: "Its transfers are refused until the partner or a person fixes it: a changed host key stops them for good. See docs/operations.md#a-certificate-or-a-host-key."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointuntrusted"
       - eval_time: 3m
         alertname: LibrediEndpointUntrusted
         exp_alerts: []
@@ -635,3 +636,4 @@ tests:
             exp_annotations:
               summary: "Interchanges received already in test, files in the last hour: 2"
               description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediinterchangesreceivedagain"

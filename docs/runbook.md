@@ -74,6 +74,17 @@ needs someone now, even at night; `warning` the same day.
   time: report it with the request id).
 - **Resolved when**: errors fall under 5 %.
 
+### LibrediEndpointUntrusted
+
+- **Means**: the connectors refuse the server of an endpoint: its certificate is not trusted, or
+  its SFTP host key is not the pinned one. Its transfers are refused until it is fixed.
+- **Confirm**: the in-app alert of that endpoint (certificate-untrusted, host-key-changed), or
+  `libredi_connector_endpoint_untrusted{endpoint="<id>"}` in Prometheus.
+- **Do**: [a certificate or a host key](operations.md#a-certificate-or-a-host-key): check with the
+  partner, by another channel, before trusting a new certificate or host key.
+- **Resolved when**: the endpoint is trusted again (checked every 10 minutes, or at a restart of
+  the connectors).
+
 ## Messages
 
 ### LibrediMessagesFailed
@@ -136,6 +147,17 @@ needs someone now, even at night; `warning` the same day.
 - **Do**: run it by hand with `--metrics`; fix its cron line, its token
   (`LIBREDI_PROBE_TOKEN_FILE`) or the folder it writes in.
 - **Resolved when**: it runs again every 15 minutes.
+
+### LibrediInterchangesReceivedAgain
+
+- **Means**: in the last hour, files were not processed because their interchanges (sender,
+  recipient, control reference) were received already; each was answered with a CONTRL that
+  rejects it as a duplicate (26). From `check-postgres.sh`.
+- **Confirm**: the console, *Messages*, state `duplicate`, each with its original.
+- **Do**: [interchanges received again](operations.md#interchanges-received-again): nothing for a
+  partner that sent a file again; replay once each message that is new, when a partner's control
+  references started again, and ask the partner to number on from where it was.
+- **Resolved when**: no file is recorded as a duplicate for an hour.
 
 ## In-app alerts
 
