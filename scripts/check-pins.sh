@@ -55,7 +55,7 @@ done
 expect "Node.js image in scripts/build-registries.sh" \
   "$(grep -ho 'node:[0-9.]*-alpine@sha256:[0-9a-f]*' services/worker/Dockerfile | sort -u)" \
   "$(grep -o 'node:[0-9.]*-alpine@sha256:[0-9a-f]*' scripts/build-registries.sh | sort -u)"
-for dockerfile in services/connectors infra/caddy; do
+for dockerfile in services/connectors infra/caddy infra/postgres; do
   expect "Go image in $dockerfile/Dockerfile" "golang:$go-alpine" \
     "$(grep -o 'golang:[0-9.]*-alpine' "$dockerfile/Dockerfile" | sort -u)"
 done

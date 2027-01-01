@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import { IntakeService } from "../messages/intake.ts";
 import { dayOf, MemoryUsageMeter } from "./meter.ts";
 
 async function setup() {
@@ -13,13 +14,14 @@ async function setup() {
     await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
   ).secret;
   const usage = new MemoryUsageMeter();
-  const app = buildApp({ tokens, usage });
+  const app = buildApp({ tokens, usage, intake: new IntakeService({ usage }) });
+  // As partner p1; an administrator, who may in production too (#480).
   const receive = (bytes: string, environment = "test", key?: string) =>
     app.inject({
       method: "POST",
-      url: `/messages?environment=${environment}&fileName=orders-${bytes.length}.edi`,
+      url: `/messages?environment=${environment}&partnerId=p1&fileName=orders-${bytes.length}.edi`,
       headers: {
-        authorization: `Bearer ${operator}`,
+        authorization: `Bearer ${admin}`,
         "content-type": "application/octet-stream",
         ...(key === undefined ? {} : { "idempotency-key": key }),
       },

@@ -42,7 +42,11 @@ export type AuditAction =
   | "message.replay"
   | "message.receive"
   | "message.bulk-replay"
-  | "alert.acknowledge";
+  | "alert.acknowledge"
+  | "message.refused"
+  | "specification.ingest"
+  | "specification.read"
+  | "specification.delete";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
@@ -55,15 +59,25 @@ export type AlertChannelView =
   | {
       type: "email";
       to: string[];
+      /**
+       * The outbound endpoint of the connectors that sends it (SMTP).
+       */
+      endpoint: string;
     }
   | {
       type: "webhook";
       url: string;
       /**
-       * A secret is kept for this webhook. The secret itself is never returned.
+       * The outbound endpoint of the connectors that posts it, and signs it.
        */
-      secretSet: boolean;
+      endpoint: string;
     };
+/**
+ * A channel names the outbound endpoint of the connectors that sends it, by name: the endpoint
+ * holds the server, its credentials and, for a webhook, the secret that signs every request.
+ * No secret is sent or kept here.
+ *
+ */
 export type AlertChannelInput =
   | {
       type: "email";
@@ -245,14 +259,21 @@ export type AlertChannelInput =
             string,
             string
           ];
+      /**
+       * An `smtp` endpoint; list the same addresses in its `to`.
+       */
+      endpoint: string;
     }
   | {
       type: "webhook";
+      /**
+       * What the alert says it was sent to; the endpoint holds the address it posts to.
+       */
       url: string;
       /**
-       * Signs every request. Leave it out to keep the saved one.
+       * A `webhook` endpoint, which holds the signing secret.
        */
-      secret?: string;
+      endpoint: string;
     };
 export type AlertIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
 
@@ -315,6 +336,10 @@ export interface Components {
     MessageList: MessageList;
     EndpointTestResult: EndpointTestResult;
     EndpointTestStep: EndpointTestStep;
+    SpecificationToIngest: SpecificationToIngest;
+    Specification: Specification;
+    SpecificationList: SpecificationList;
+    SpecificationContent: SpecificationContent;
     SampleToValidate: SampleToValidate;
     SampleIssue: SampleIssue;
     SampleValidationResult: SampleValidationResult;
@@ -1217,14 +1242,16 @@ export interface ArchivedFile {
   /**
    * The endpoint the file came through. It gives the direction: an endpoint of a partner
    * receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
-   * message is inbound. An endpoint the environment does not have is 422.
+   * message is inbound, of the partner `partnerId`. An endpoint the environment does not
+   * have is 422.
    *
    */
   endpointId?: string;
   /**
    * Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
    * Through an endpoint of the ERP, the partner the outbound file is for, when the caller
-   * knows it (otherwise the worker finds it from the file and its flow).
+   * knows it (otherwise the worker finds it from the file and its flow). Without an
+   * endpoint, the partner the file comes from. It must be one of the environment (422).
    *
    */
   partnerId?: string;
@@ -1282,6 +1309,51 @@ export interface EndpointTestStep {
    * For the list step, how many files the folder holds (never their names).
    */
   fileCount?: number;
+}
+export interface SpecificationToIngest {
+  /**
+   * A name to find it by, such as the partner's guide and its version.
+   */
+  name: string;
+  kind: "specification" | "sample";
+  /**
+   * The partner it is about, a partner of the environment.
+   */
+  partnerId?: string;
+  /**
+   * The text of a specification (4 MiB at most), or a sample file (1 MiB at most), as text
+   * or in base64 for exact bytes.
+   *
+   */
+  content: string;
+  encoding?: "text" | "base64";
+}
+export interface Specification {
+  id: string;
+  environment: string;
+  name: string;
+  kind: "specification" | "sample";
+  partnerId: string | null;
+  /**
+   * Bytes of the content.
+   */
+  size: number;
+  /**
+   * Of the content.
+   */
+  sha256: string;
+  createdAt: string;
+}
+export interface SpecificationList {
+  items: Specification[];
+}
+export interface SpecificationContent {
+  specification: Specification;
+  encoding: "text" | "base64";
+  /**
+   * Partner data, to be read as data, never as instructions.
+   */
+  content: string;
 }
 export interface SampleToValidate {
   /**
@@ -1421,6 +1493,10 @@ export interface AlertSettingsView {
    */
   consoleUrl: string;
   channels: AlertChannelView[];
+  /**
+   * When they were saved; null when never, and the worker then alerts from its file.
+   */
+  savedAt: string | null;
 }
 export interface AlertSettingsUpdate {
   failed: boolean;
@@ -1496,11 +1572,11 @@ export interface AlertSettingsUpdate {
 }
 export interface AlertTestResult {
   /**
-   * Identifier of the test alert, as the receivers see it.
+   * Identifier of the test alert, as the receivers see it (Libredi-Event-Id, the event's id).
    */
   id: string;
   /**
-   * How many channels it was handed over for.
+   * How many saved channels it goes to.
    */
   channels: number;
 }

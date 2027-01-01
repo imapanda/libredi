@@ -258,10 +258,11 @@ key=$(echo '{"name":"libredi-sweep","scope":2}' | call apikeys | jq -er .key) &&
 ```
 
 The intake token expires in a year: note the date, and rotate it before
-([operations](operations.md#api-tokens)). Production needs a token of its own, with
-`"environments":["production"]`, when the flow is promoted. The sweeper's key does not expire: it
-acts as every user that allows it, so keep it with the connectors' secrets and change it with them
-([security operations](security-operations.md#when-to-change-what)).
+([operations](operations.md#api-tokens)). The connectors record each file in the environment of
+its endpoint, with this one token: once endpoints serve production too, the token must be allowed
+both, `"environments":["test","production"]` (a new token, then the old one revoked). The sweeper's
+key does not expire: it acts as every user that allows it, so keep it with the connectors' secrets
+and change it with them ([security operations](security-operations.md#when-to-change-what)).
 
 Then `config/connectors/connectors.json` says which partner each SFTPGo user is, and where the
 results go ([connectors](connectors.md)):
@@ -286,9 +287,15 @@ results go ([connectors](connectors.md)):
       "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" }
     }
   },
-  "endpoints": [{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }]
+  "endpoints": [{ "name": "erp-orders", "environment": "test", "kind": "folder",
+                  "folder": { "dir": "/srv/erp/in" } }]
 }
 ```
+
+Each endpoint serves one environment, `test` or `production` (`intake.environment` when it names
+none, with a warning at start): a production endpoint is a second entry, with
+`"environment": "production"`, which may share the name of the test one
+([environments](connectors.md#environments)).
 
 `endpoints` maps the SFTPGo user (`retail`) to the api endpoint its uploads are recorded through,
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
@@ -630,7 +637,7 @@ To run it from a clone instead, for development: `scripts/init-env.sh`, then
 
 ## Command line
 
-Requirements: Git, [Node.js 26.14.0](https://nodejs.org/) and pnpm 12.15.0
+Requirements: Git, [Node.js 26.15.1](https://nodejs.org/) and pnpm 12.15.0
 (`npm install --global pnpm@12.15.0`), on Linux, macOS or Windows. The versions are pinned:
 pnpm refuses another major version of Node.js.
 
