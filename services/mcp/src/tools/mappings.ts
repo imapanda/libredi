@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import { TOPICS } from "../reference.ts";
@@ -156,7 +157,7 @@ export function registerMappingTools(tools: Toolbox): void {
     name: "list_mapping_versions",
     title: "List the versions of a mapping",
     description:
-      "Lists the versions of a mapping, newest first, a page at a time: number, status (`draft`, which runs in test only; `promoted`, frozen and run in production; `retired`, kept for replays), when each was created and promoted, and how many fields, fields of low confidence and fixtures it has. Use it to choose the version a flow runs; it does not give the documents, get_mapping_version does.",
+      "Lists the versions of a mapping, newest first, a page at a time: number, status (`draft`, which runs in test only; `promoted`, frozen and run in production; `retired`, kept for replays), when each was created and promoted. Use it to choose the version a flow runs; it does not give the documents, get_mapping_version does.",
     input: { mappingId: itemId("The id of the mapping, from list_mappings."), ...pageInput },
     run: async (input, api) => {
       const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
@@ -164,15 +165,13 @@ export function registerMappingTools(tools: Toolbox): void {
         items,
         input,
         say`versions, newest first`,
-        ({ document, mappingId: _, ...version }) => {
-          const fields = [...fieldsOf(document as Document).values()];
-          return {
-            ...version,
-            fields: fields.length,
-            lowConfidence: fields.filter((f) => f.confidence === "low").length,
-            fixtures: fixturesOf(document as Document),
-          };
-        },
+        ({ version, status, sha256, createdAt, promotedAt }) => ({
+          version,
+          status,
+          sha256,
+          createdAt,
+          promotedAt,
+        }),
       );
       return result(page.said, { items: page.items });
     },
@@ -256,9 +255,11 @@ export function registerMappingTools(tools: Toolbox): void {
     idempotent: true,
     plan: async (input, api) => {
       const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
-      const same = versionWith(items, input.document);
+      const same = await versionWith(api, items, input.document);
       const problems =
-        same === undefined ? draftProblems(input.document, items.map(documentOf)) : [];
+        same === undefined
+          ? draftProblems(input.document, await documentsBefore(api, items, input.document))
+          : [];
       const fields = [...fieldsOf(input.document).values()];
       const low = fields.filter((f) => f.confidence === "low").length;
       return {
@@ -274,13 +275,16 @@ export function registerMappingTools(tools: Toolbox): void {
     run: async (input, api) => {
       const params = { id: input.mappingId };
       const { items } = await api.listMappingVersions({ params });
-      const same = versionWith(items, input.document);
+      const same = await versionWith(api, items, input.document);
       if (same !== undefined) {
         return result(
           say`Version ${same.version} (${same.status}) of mapping ${input.mappingId} has this document: nothing was changed.`,
         );
       }
-      const problems = draftProblems(input.document, items.map(documentOf));
+      const problems = draftProblems(
+        input.document,
+        await documentsBefore(api, items, input.document),
+      );
       if (problems.length > 0) {
         return refusal(
           "DRAFT_REFUSED",
@@ -366,15 +370,63 @@ export function registerMappingTools(tools: Toolbox): void {
 const fixturesOf = (document: Document): number =>
   Array.isArray(document["fixtures"]) ? document["fixtures"].length : 0;
 
-type Version = Awaited<ReturnType<LibrediApi["listMappingVersions"]>>["items"][number];
+/** A version as the list gives it: what it has of its document is its SHA-256. */
+type Version = Pick<
+  Awaited<ReturnType<LibrediApi["listMappingVersions"]>>["items"][number],
+  "mappingId" | "version" | "status" | "sha256"
+>;
+type Reader = Pick<LibrediApi, "getMappingVersion">;
 
-const documentOf = (version: Version) => version.document as Document;
+/** A document can take 5 MiB: each is read on its own, when it is needed. */
+const documentOf = async (api: Reader, { mappingId, version }: Version): Promise<Document> => {
+  const params = { id: mappingId, version: String(version) };
+  return (await api.getMappingVersion({ params })).document as Document;
+};
+
+/** The text whose SHA-256 the api gives: JSON with sorted keys (services/api, canonicalJson). */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  const entries = Object.entries(value)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+}
 
 /**
  * The newest version with this document as written: the order of the fields is the order of the
- * output. A retired one is kept for replays, and not given back.
+ * output, which the SHA-256 leaves out. A retired one is kept for replays, and not given back.
  */
-const versionWith = (versions: readonly Version[], document: object): Version | undefined =>
-  versions
-    .filter((v) => v.status !== "retired")
-    .find((v) => JSON.stringify(v.document) === JSON.stringify(document));
+async function versionWith(
+  api: Reader,
+  versions: readonly Version[],
+  document: object,
+): Promise<Version | undefined> {
+  const sha256 = createHash("sha256").update(canonical(document), "utf8").digest("hex");
+  const written = JSON.stringify(document);
+  for (const version of versions) {
+    if (version.status === "retired" || version.sha256 !== sha256) continue;
+    if (JSON.stringify(await documentOf(api, version)) === written) return version;
+  }
+  return undefined;
+}
+
+/** How many versions back a field is looked for that the newest one does not have. */
+const LOOKED_BACK = 10;
+
+/** The documents a draft is compared with, newest first: as far back as its fields are found. */
+async function documentsBefore(
+  api: Reader,
+  versions: readonly Version[],
+  draft: Document,
+): Promise<Document[]> {
+  const unknown = new Set(fieldsOf(draft).keys());
+  const documents: Document[] = [];
+  for (const version of versions.slice(0, LOOKED_BACK)) {
+    const document = await documentOf(api, version);
+    documents.push(document);
+    for (const path of fieldsOf(document).keys()) unknown.delete(path);
+    if (unknown.size === 0) break;
+  }
+  return documents;
+}

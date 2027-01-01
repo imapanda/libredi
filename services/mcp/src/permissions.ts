@@ -39,7 +39,12 @@ export const TOOL_OPERATIONS = {
   list_mapping_versions: ["listMappingVersions"],
   get_mapping_version: ["getMappingVersion"],
   create_mapping: ["getCurrentToken", "listMappings", "createMapping"],
-  create_mapping_version: ["getCurrentToken", "listMappingVersions", "createMappingVersion"],
+  create_mapping_version: [
+    "getCurrentToken",
+    "listMappingVersions",
+    "getMappingVersion",
+    "createMappingVersion",
+  ],
   run_mapping: acting("getMappingVersion", "runMappingVersion"),
   list_flows: ["listFlows"],
   get_flow: ["listFlows"],

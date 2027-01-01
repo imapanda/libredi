@@ -169,7 +169,7 @@ calls, and the api records each call in its audit log under that token.
 | `list_mapping_versions` | `listMappingVersions` | viewer | None | No |
 | `get_mapping_version` | `getMappingVersion` | viewer | None | No |
 | `create_mapping` | `listMappings`, `createMapping` | admin | None | Creates a mapping without a version |
-| `create_mapping_version` | `listMappingVersions`, `createMappingVersion` | admin | None | Adds a draft version, which runs in test only until a person promotes it |
+| `create_mapping_version` | `listMappingVersions`, `getMappingVersion`, `createMappingVersion` | admin | None | Adds a draft version, which runs in test only until a person promotes it |
 | `run_mapping` | `getMappingVersion`, `runMappingVersion` | operator | The one the call names | Nothing kept: a try in a test environment |
 | `list_flows` | `listFlows` | viewer | The one the call names | No |
 | `get_flow` | `listFlows` | viewer | The one the call names | No |
@@ -220,7 +220,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `createMapping` | `create_mapping` | - |
 | `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` | - |
 | `createMappingVersion` | `create_mapping_version` | - |
-| `getMappingVersion` | `get_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
+| `getMappingVersion` | `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
 | `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` | - |
 | `createFlow` | `create_flow` | - |
 | `updateFlow` | `update_flow` | - |
