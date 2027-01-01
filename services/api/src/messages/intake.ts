@@ -11,9 +11,9 @@ import {
   MemoryIntakeArchive,
   MemoryIntakeUnitOfWork,
   MemoryProcessingQueue,
-  processingGroup,
   NO_ENDPOINTS,
   type ProcessingQueue,
+  processingGroup,
   sha256Of,
 } from "./ports.ts";
 import {
@@ -485,15 +485,19 @@ export class IntakeService {
     await file.ensureArchived?.();
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
-      await ports.queue.send(MESSAGES_QUEUE, {
-        type: "message.parse",
-        version: 1,
-        messageId: message.id,
-        environment: message.environment,
-        enqueuedAt: this.#now().toISOString(),
-        ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
-        payload: { fileSha256: message.fileSha256 },
-      }, processingGroup(message));
+      await ports.queue.send(
+        MESSAGES_QUEUE,
+        {
+          type: "message.parse",
+          version: 1,
+          messageId: message.id,
+          environment: message.environment,
+          enqueuedAt: this.#now().toISOString(),
+          ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
+          payload: { fileSha256: message.fileSha256 },
+        },
+        processingGroup(message),
+      );
     }
     return { message, replayed: false };
   }
@@ -573,15 +577,19 @@ export class IntakeService {
       });
       const { message } = result;
       if (!result.replayed && isJobEnvironment(message.environment)) {
-        await ports.queue.send(MESSAGES_QUEUE, {
-          type: "message.parse",
-          version: 1,
-          messageId: message.id,
-          environment: message.environment,
-          enqueuedAt: now.toISOString(),
-          ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
-          payload: { fileSha256: message.fileSha256 },
-        }, processingGroup(message));
+        await ports.queue.send(
+          MESSAGES_QUEUE,
+          {
+            type: "message.parse",
+            version: 1,
+            messageId: message.id,
+            environment: message.environment,
+            enqueuedAt: now.toISOString(),
+            ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
+            payload: { fileSha256: message.fileSha256 },
+          },
+          processingGroup(message),
+        );
       }
       return result;
     });

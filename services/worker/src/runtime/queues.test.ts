@@ -64,10 +64,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("watchQueues on PostgreSQL", () => {
         signal: stop.signal,
         log: (entry) => logs.push(entry),
         database: {
-          query: async <R>(text: string) => {
-            const result = await shared.query(text);
+          query: async <R>(text: string, values?: unknown[]) => {
+            const result = await shared.query(text, values);
             // One round of every queue is enough.
-            if (text.includes(`pgmq.q_${RETENTION_QUEUE}`)) stop.abort();
+            if (values?.[0] === RETENTION_QUEUE) stop.abort();
             return { rows: result.rows as R[] };
           },
         },

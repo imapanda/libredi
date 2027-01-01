@@ -44,7 +44,7 @@ BEGIN
   estimated := false;
   FOREACH kind IN ARRAY ARRAY['read_ct = 0', 'read_ct > 0'] LOOP
     EXECUTE format('SELECT count(*) FROM (SELECT FROM %s WHERE %s%s
-        AND vt <= (SELECT clock_timestamp()) LIMIT $1) AS some', q, kind, mine)
+        AND vt <= (SELECT clock_timestamp()) LIMIT $1) AS counted_jobs', q, kind, mine)
       INTO counted USING p_cap, p_group;
     ready := ready + counted;
     estimated := estimated OR counted = p_cap;

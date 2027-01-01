@@ -36,7 +36,9 @@ import {
   DELIVER_QUEUE,
   deliverJobs,
   deliveryNameProblem,
+  endpointGroup,
   MESSAGES_QUEUE,
+  partnerGroup,
   pipelineJobs,
 } from "./jobs.ts";
 import {

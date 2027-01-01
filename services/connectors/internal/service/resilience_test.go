@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,5 +147,35 @@ func TestAGivenBackJobWaitsLongerTheLongerItWaited(t *testing.T) {
 				t.Fatalf("base %v, waited %v: %v, want from %v to twice that", c.base, c.waited, got, c.from)
 			}
 		}
+	}
+}
+
+// The deliveries to an endpoint that has all it may take stay in the queue, until it is stuck: they
+// are then taken again and fail, so that a person sees it.
+func TestBusyEndpointsAreLeftOutUntilTheyAreStuck(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	s := &Service{perEndpoint: 2, now: func() time.Time { return now }, senders: map[string]sender{
+		"test/slow": nil, "test/quick": nil}}
+	running := map[string]int{"test/slow": 2, "test/quick": 1, "": 4, "test/unknown": 3}
+	busy := func() []string { return s.busyGroups(running) }
+	if got := busy(); !slices.Equal(got, []string{"test/slow"}) {
+		t.Fatalf("busy: %q", got)
+	}
+	now = now.Add(MaxBusyWait)
+	if got := busy(); !slices.Equal(got, []string{"test/slow"}) {
+		t.Fatalf("after %v: %q", MaxBusyWait, got)
+	}
+	now = now.Add(time.Second)
+	if got := busy(); len(got) != 0 {
+		t.Fatalf("stuck, and still left in the queue: %q", got)
+	}
+	// A delivery to it ends: it is busy again, not stuck.
+	release, _, ok := s.slot("test/slow")
+	if !ok {
+		t.Fatal("no slot")
+	}
+	release()
+	if got := busy(); !slices.Equal(got, []string{"test/slow"}) {
+		t.Fatalf("once a slot was freed: %q", got)
 	}
 }

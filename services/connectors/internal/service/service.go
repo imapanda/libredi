@@ -386,7 +386,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics,
+			Busy: s.busyGroups})
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -921,6 +922,33 @@ func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, 
 		s.busy[endpoint]--
 		delete(s.fullSince, endpoint)
 	}, 0, true
+}
+
+// busyGroups are the endpoints whose deliveries stay in the queue for now: those with as many
+// running as they may have at once (the worker names the group of a delivery as senderKey does).
+// One that has freed no slot for MaxBusyWait is stuck: its deliveries are taken again, to fail as
+// any other, so that a person sees it.
+func (s *Service) busyGroups(running map[string]int) []string {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	var busy []string
+	for group, n := range running {
+		if _, endpoint := s.senders[group]; !endpoint || n < cmp.Or(s.perEndpoint, DefaultPerEndpoint) {
+			continue
+		}
+		now := s.clock()
+		if s.fullSince == nil {
+			s.busy, s.fullSince = map[string]int{}, map[string]time.Time{}
+		}
+		since, full := s.fullSince[group]
+		if !full {
+			s.fullSince[group], since = now, now
+		}
+		if now.Sub(since) <= MaxBusyWait {
+			busy = append(busy, group)
+		}
+	}
+	return busy
 }
 
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
