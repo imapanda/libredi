@@ -196,6 +196,13 @@ export function loadCsvFormat(config: unknown): CsvFormat {
   if (format.separator === format.quote) {
     problems.push({ path: "/quote", message: "must differ from the separator" });
   }
+  if (format.formulaGuard !== "none" && FORMULA_CHARS.includes(format.quote)) {
+    problems.push({
+      path: "/quote",
+      message:
+        "starts a formula in front of every quoted value: use another, or formulaGuard: none",
+    });
+  }
   throwIfAny(problems);
   return format;
 }
