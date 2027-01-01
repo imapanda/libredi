@@ -35,6 +35,7 @@ import {
   DEFAULT_PARTNER_LIMITS,
   type PartnerLimits,
 } from "./partner-limits.ts";
+import { PartnerTurns } from "./turns.ts";
 import { uuidv7 } from "./uuid.ts";
 
 export interface IntakeRequest {
@@ -182,6 +183,13 @@ interface RecordedFile {
 }
 
 /**
+ * Whose job a message's is, for the queue to serve them in turn (#776): its partner, or the
+ * endpoint of a file of the ERP that names none.
+ */
+export const jobGroup = (message: StoredMessage): string =>
+  `${message.environment}/${message.partnerId ?? `endpoint-${message.endpointId ?? "none"}`}`;
+
+/**
  * Receives a file: archive first, then the record, then the answer (reliability rule 1). Every
  * step can be repeated safely: the archive is content-addressed, the idempotency key returns the
  * first record, and a file received again is recorded as a duplicate of the original.
@@ -195,6 +203,7 @@ export class IntakeService {
   readonly #usage: UsageMeter | undefined;
   readonly #limits: PartnerLimits;
   readonly #unit: IntakeUnitOfWork;
+  readonly #turns = new PartnerTurns();
   readonly #now: () => Date;
 
   constructor(dependencies: IntakeDependencies = {}) {
@@ -413,8 +422,19 @@ export class IntakeService {
     });
   }
 
-  /** Records the message of archived bytes, as an original or as a duplicate of one. */
-  async #recordOnce(file: RecordedFile): Promise<IntakeResult> {
+  /**
+   * Records the message of archived bytes, as an original or as a duplicate of one: one file of a
+   * partner at a time, those that wait holding no connection to the database (#776).
+   */
+  #recordOnce(file: RecordedFile): Promise<IntakeResult> {
+    return file.limited === undefined
+      ? this.#recordNow(file)
+      : this.#turns.run(`${file.environment}/${file.limited.partnerId}`, () =>
+          this.#recordNow(file),
+        );
+  }
+
+  async #recordNow(file: RecordedFile): Promise<IntakeResult> {
     const id = uuidv7(this.#now().getTime());
     try {
       return await this.#unit.run((ports) => this.#claimAndRecord(ports, id, file));
@@ -484,15 +504,19 @@ export class IntakeService {
     await file.ensureArchived?.();
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
-      await ports.queue.send(MESSAGES_QUEUE, {
-        type: "message.parse",
-        version: 1,
-        messageId: message.id,
-        environment: message.environment,
-        enqueuedAt: this.#now().toISOString(),
-        ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
-        payload: { fileSha256: message.fileSha256 },
-      });
+      await ports.queue.send(
+        MESSAGES_QUEUE,
+        {
+          type: "message.parse",
+          version: 1,
+          messageId: message.id,
+          environment: message.environment,
+          enqueuedAt: this.#now().toISOString(),
+          ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
+          payload: { fileSha256: message.fileSha256 },
+        },
+        jobGroup(message),
+      );
     }
     return { message, replayed: false };
   }
@@ -572,15 +596,19 @@ export class IntakeService {
       });
       const { message } = result;
       if (!result.replayed && isJobEnvironment(message.environment)) {
-        await ports.queue.send(MESSAGES_QUEUE, {
-          type: "message.parse",
-          version: 1,
-          messageId: message.id,
-          environment: message.environment,
-          enqueuedAt: now.toISOString(),
-          ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
-          payload: { fileSha256: message.fileSha256 },
-        });
+        await ports.queue.send(
+          MESSAGES_QUEUE,
+          {
+            type: "message.parse",
+            version: 1,
+            messageId: message.id,
+            environment: message.environment,
+            enqueuedAt: now.toISOString(),
+            ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
+            payload: { fileSha256: message.fileSha256 },
+          },
+          jobGroup(message),
+        );
       }
       return result;
     });

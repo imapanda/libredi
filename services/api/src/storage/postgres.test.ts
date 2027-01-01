@@ -1260,6 +1260,75 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       }
     });
 
+    it("records another partner's file while many of one partner wait for their turn (#776)", async () => {
+      const pool = new pg.Pool({
+        connectionString: database.url,
+        max: 4,
+        options: "-c role=libredi_api",
+      });
+      const elsewhere = await owner.connect();
+      try {
+        const newPartner = async (name: string) =>
+          String(
+            (
+              await owner.query(
+                "INSERT INTO api.partners (environment_id, name) SELECT id, $1 FROM api.environments WHERE key = 'test' RETURNING id",
+                [name],
+              )
+            ).rows[0].id,
+          );
+        const flooding = await newPartner("Flooding Retail");
+        const quiet = await newPartner("Quiet Retail");
+        const intake = new IntakeService({
+          archive: new MemoryIntakeArchive(),
+          messages: new PgMessageRepository(pool),
+          duplicates: new PgDuplicateCheck(pool),
+          queue: new PgProcessingQueue(pool),
+          unitOfWork: new PgIntakeUnitOfWork(pool),
+        });
+        const receive = (partnerId: string, n: number) =>
+          intake.receive({
+            environment: "test",
+            partnerId,
+            bytes: new TextEncoder().encode(`UNB+${partnerId}+${n}'`),
+          });
+        // Another replica records a file of the partner: its others wait for that one.
+        await elsewhere.query("BEGIN");
+        await elsewhere.query("SELECT pg_advisory_xact_lock(7230480, hashtext('test:' || $1))", [
+          flooding,
+        ]);
+        let recorded = 0;
+        const flood = Array.from({ length: 12 }, (_, n) =>
+          receive(flooding, n).then(() => void recorded++),
+        );
+        // More files than the pool has connections, and the other partner's goes through.
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        for (let n = 0; n < 3; n++) await receive(quiet, n);
+        expect(recorded).toBe(0);
+        await elsewhere.query("COMMIT");
+        await Promise.all(flood);
+        expect(recorded).toBe(12);
+        // Each job says whose it is, for the queue to serve the partners in turn.
+        const groups = await owner.query(
+          `SELECT headers ->> 'x-pgmq-group' AS "group", count(*)::int AS jobs FROM pgmq.q_messages
+            WHERE headers ->> 'x-pgmq-group' = ANY ($1) GROUP BY 1 ORDER BY 2`,
+          [[`test/${flooding}`, `test/${quiet}`]],
+        );
+        expect(groups.rows).toEqual([
+          { group: `test/${quiet}`, jobs: 3 },
+          { group: `test/${flooding}`, jobs: 12 },
+        ]);
+        await owner.query(
+          "DELETE FROM pgmq.q_messages WHERE headers ->> 'x-pgmq-group' = ANY ($1)",
+          [[`test/${flooding}`, `test/${quiet}`]],
+        );
+      } finally {
+        await elsewhere.query("ROLLBACK");
+        elsewhere.release();
+        await pool.end();
+      }
+    }, 20_000);
+
     it("answers PartnerBusy to a file that waited too long for its partner's lock (#480)", async () => {
       const holder = await owner.connect();
       try {

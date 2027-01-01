@@ -123,6 +123,8 @@ describe("replaying a message", () => {
     expect(queue.sent).toEqual([
       {
         queue: "messages",
+        // Whose turn it takes in the queue: its partner's (#776).
+        group: "test/partner-1",
         job: expect.objectContaining({
           type: "message.parse",
           messageId: replayed.id,

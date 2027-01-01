@@ -171,8 +171,8 @@ export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
           this.#ports.messages.partnerUsage(environment, partnerId, day, recent),
       },
       queue: {
-        send: async (queue, job) => {
-          await this.#ports.queue.send(queue, job);
+        send: async (queue, job, group) => {
+          await this.#ports.queue.send(queue, job, group);
           const sent = (this.#ports.queue as Partial<MemoryProcessingQueue>).sent;
           if (sent !== undefined) queued.push(sent.length - 1);
         },
@@ -200,14 +200,18 @@ export const MESSAGES_QUEUE = "messages";
  * triggers it); in memory, they are kept for the tests and a service without a database.
  */
 export interface ProcessingQueue {
-  send(queue: string, job: JobEnvelope): Promise<void>;
+  /**
+   * `group` says whose job it is: the groups of a queue are served in turn, so that one partner's
+   * thousand files do not hold back the one file of another (#776).
+   */
+  send(queue: string, job: JobEnvelope, group?: string): Promise<void>;
 }
 
 export class MemoryProcessingQueue implements ProcessingQueue {
-  readonly sent: { queue: string; job: JobEnvelope }[] = [];
+  readonly sent: { queue: string; job: JobEnvelope; group?: string }[] = [];
 
-  async send(queue: string, job: JobEnvelope): Promise<void> {
-    this.sent.push({ queue, job });
+  async send(queue: string, job: JobEnvelope, group?: string): Promise<void> {
+    this.sent.push({ queue, job, ...(group === undefined ? {} : { group }) });
   }
 }
 

@@ -997,8 +997,13 @@ export class PgProcessingQueue implements ProcessingQueue {
     this.#pool = pool;
   }
 
-  async send(queue: string, job: JobEnvelope): Promise<void> {
-    await this.#pool.query("SELECT pgmq.send($1, $2::jsonb)", [queue, JSON.stringify(job)]);
+  async send(queue: string, job: JobEnvelope, group?: string): Promise<void> {
+    await this.#pool.query("SELECT pgmq.send($1, $2::jsonb, $3::jsonb)", [
+      queue,
+      JSON.stringify(job),
+      // pgmq's own name for the group of a job, which @libredi/queue reads (#776).
+      group === undefined ? null : JSON.stringify({ "x-pgmq-group": group }),
+    ]);
   }
 }
 
