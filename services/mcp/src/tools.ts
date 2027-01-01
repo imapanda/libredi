@@ -114,7 +114,12 @@ export function createReadTools(
         environment,
         state: z.enum(states).optional().describe("Only messages in this state."),
         partnerId: z.string().min(1).max(64).optional(),
-        text: z.string().min(1).max(200).optional().describe("Found in the file name, or the start of an id (8 characters or more)."),
+        text: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Found in the file name, or the start of an id (8 characters or more)."),
         limit: z.int().min(1).max(100).optional().describe("Messages per page, 50 by default."),
         cursor: z.string().min(1).max(64).optional(),
       }),

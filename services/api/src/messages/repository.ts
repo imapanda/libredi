@@ -133,6 +133,13 @@ export function idsStartingWith(
   return { first: start + rest, last: start + rest.replaceAll("0", "f") };
 }
 
+/** The time in an id, when it was made: undefined when it is not a UUID of version 7. */
+export function timeOfId(id: string): Date | undefined {
+  return id[14] === "7"
+    ? new Date(Number.parseInt(id.replaceAll("-", "").slice(0, 12), 16))
+    : undefined;
+}
+
 /**
  * Where messages are recorded. In memory for now; the PostgreSQL implementation writes
  * api.messages of the data model (PR #237) and needs a unique idempotency key per environment.
@@ -435,10 +442,18 @@ export class MemoryMessageRepository implements MessageRepository {
   async list(filter: MessageFilter): Promise<StoredMessage[]> {
     const text = filter.text?.toLowerCase();
     const ids = filter.text === undefined ? undefined : idsStartingWith(filter.text);
-    const before = filter.before === undefined ? undefined : this.#messages.get(filter.before);
     /** Newest first by reception, then by id: negative when `a` comes before `b`. */
-    const order = (a: StoredMessage, b: StoredMessage) =>
+    const order = (
+      a: Pick<StoredMessage, "id" | "receivedAt">,
+      b: Pick<StoredMessage, "id" | "receivedAt">,
+    ) =>
       b.receivedAt.getTime() - a.receivedAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+    // As the one on PostgreSQL: the message of the cursor, or the time in its id.
+    const id = filter.before;
+    const reachedAt =
+      id === undefined ? undefined : (this.#messages.get(id)?.receivedAt ?? timeOfId(id));
+    const before =
+      id === undefined || reachedAt === undefined ? undefined : { id, receivedAt: reachedAt };
     return [...this.#messages.values()]
       .filter(
         (message) =>
@@ -447,8 +462,7 @@ export class MemoryMessageRepository implements MessageRepository {
           (filter.partnerId === undefined || message.partnerId === filter.partnerId) &&
           (filter.receivedFrom === undefined || message.receivedAt >= filter.receivedFrom) &&
           (filter.receivedTo === undefined || message.receivedAt < filter.receivedTo) &&
-          (filter.before === undefined ||
-            (before === undefined ? message.id < filter.before : order(before, message) < 0)) &&
+          (before === undefined || order(before, message) < 0) &&
           (text === undefined ||
             (ids !== undefined && message.id >= ids.first && message.id <= ids.last) ||
             (message.fileName?.toLowerCase().includes(text) ?? false)),

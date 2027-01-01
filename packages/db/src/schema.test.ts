@@ -315,15 +315,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as("libredi_worker", "SELECT * FROM api.messages_in_progress")).toBe("42501");
     });
 
-    it("refuses a failure without its error", async () => {
+    it("gives an error to a failure recorded without one, and to nothing else", async () => {
       const id = await message("failing without a word");
-      expect(
-        await as(
-          "libredi_owner",
-          "SELECT api.record_transition($1, 'received', 'failed', 'worker')",
-          [id],
-        ),
-      ).toBe("23514");
+      await client.query("SELECT api.record_transition($1, 'received', 'failed', 'worker')", [id]);
+      const { rows } = await client.query("SELECT error FROM api.messages WHERE id = $1", [id]);
+      expect(rows[0]?.error).toMatchObject({ code: "UNKNOWN" });
+      // The index of the failed messages relies on it.
+      for (const sql of [
+        "UPDATE api.messages SET error = NULL WHERE id = $1",
+        "UPDATE api.messages SET state = 'delivered' WHERE id = $1",
+      ]) {
+        expect(await as("libredi_owner", sql, [id])).toBe("23514");
+      }
     });
 
     it("refuses a move the lifecycle does not have, and a message no longer in the state given", async () => {

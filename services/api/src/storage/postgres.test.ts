@@ -756,6 +756,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         limit: 10,
       });
       expect(rest.map((value) => value.fileName)).toEqual(names.slice(1));
+      // An id without a time, which no message ever had: from the newest, rather than nothing.
+      const other = await messages.list({
+        environment: "test",
+        text: "late-",
+        before: "11111111-1111-4111-8111-111111111111",
+        limit: 10,
+      });
+      expect(other.map((value) => value.fileName)).toEqual(names);
     });
   });
 

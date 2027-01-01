@@ -65,6 +65,11 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **The lists at volume** (migration NNNN): it builds nine indexes on the messages and the audit log
+  while the services are stopped, about a minute and a half for two million messages. It needs the
+  extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
+  that runs the migrations must be able to create it. A message that failed without a recorded error
+  gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 

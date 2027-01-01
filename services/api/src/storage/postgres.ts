@@ -458,11 +458,13 @@ export class PgMessageRepository implements MessageRepository {
     }
     if (filter.before !== undefined) {
       // Where the page before stopped. Retention may have removed that message meanwhile: the time
-      // in its id, when the api recorded it, is then the closest there is.
+      // in its id, when the api recorded it, then stands for it. A file is never recorded before it
+      // is received, so nothing is skipped, and what came between the two is given again. An id
+      // that is no message's and has no time starts from the newest.
       const before = `${parameter(filter.before)}::uuid`;
       where.push(`(m.received_at, m.id) < (coalesce(
           (SELECT received_at FROM api.messages WHERE id = ${before}),
-          uuid_extract_timestamp(${before})), ${before})`);
+          uuid_extract_timestamp(${before}), 'infinity'), ${before})`);
     }
     const limit = parameter(filter.limit);
     const sql = `${SELECT} WHERE ${where.join(" AND ")}

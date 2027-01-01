@@ -384,6 +384,7 @@ Still proportional to the table, and why:
 
 - A list of the `delivered` or `acknowledged` messages where there are none reads them all: these are
   the states nearly every message ends in, and an index would cost each of them.
+- A search of one or two characters that no recent file name has: the index knows groups of three.
 - The gauges of the messages, counted by the api every minute, read 4.1 million pages (17 seconds):
   [#653](https://github.com/imapanda/libredi/issues/653).
 

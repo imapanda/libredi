@@ -883,11 +883,12 @@ about 300, give the postgres service more memory in an override file.
 
 ### Settings
 
-`compose.yaml` starts PostgreSQL with `random_page_cost=1.1` and `jit=off`, as the
-[measures on a year of messages](performance.md#the-database-at-a-year-of-production-2027-01-01) call
-for. They suppose a disk without a spindle (SSD, NVMe, the volumes of a cloud). On a hard disk, give the
-`command` of the service with `random_page_cost=4` in `compose.override.yaml`. An installation on a
-PostgreSQL of its own sets both there.
+`compose.yaml` starts PostgreSQL with `random_page_cost=1.1` and `jit=off`, as the [measures on a
+year of messages](performance.md#the-database-at-a-year-of-production-2027-01-01) call for. They
+suppose a disk without a spindle (SSD, NVMe, the volumes of a cloud). On a hard disk, give the
+`command` of the service with `random_page_cost=4` in `compose.override.yaml`. An installation on
+a PostgreSQL of its own sets both there, and lets the role that runs the migrations create the
+extension `pg_trgm`.
 
 ## Upgrades
 

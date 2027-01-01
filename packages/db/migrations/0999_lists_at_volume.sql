@@ -11,7 +11,9 @@
 -- Words of a file name are found by their groups of three letters. As the role that runs the
 -- migrations, which may create an extension; its objects are in a schema of their own, where no
 -- service creates anything.
+-- lint: allow unchecked-sql: a schema for the objects of an extension, which the owner creates
 CREATE SCHEMA extensions AUTHORIZATION libredi_owner;
+-- lint: allow unchecked-sql: the trigram operators of the index messages_file_name
 CREATE EXTENSION pg_trgm WITH SCHEMA extensions;
 
 SET LOCAL ROLE libredi_owner;
@@ -31,11 +33,24 @@ CREATE INDEX messages_partner ON api.messages (environment_id, partner_id, recei
 -- pages and new messages take it, every range has held them all.
 --
 -- Failed: a message has an error when it is failed, and only then (@libredi/lifecycle says so, and
--- now the database), which no other move changes.
-UPDATE api.messages
-  SET error = '{"code": "UNKNOWN", "message": "The message failed, and its error was not recorded."}'
-  WHERE state = 'failed' AND error IS NULL;
-UPDATE api.messages SET error = NULL WHERE state <> 'failed' AND error IS NOT NULL;
+-- now the database), which no other move changes. A move to failed that gives none, which
+-- api.record_transition takes, gets one that says so, and so do the messages failed that way before.
+CREATE FUNCTION api.failed_without_error() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  NEW.error := '{"code": "UNKNOWN", "message": "The message failed, and its error was not recorded."}';
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION api.failed_without_error() FROM PUBLIC;
+CREATE TRIGGER failed_without_error BEFORE UPDATE OF state ON api.messages
+  FOR EACH ROW WHEN (NEW.state = 'failed' AND NEW.error IS NULL)
+  EXECUTE FUNCTION api.failed_without_error();
+-- lint: allow large-data-change: 0.4 s on 2081612 rows of api.messages, services stopped
+UPDATE api.messages SET state = state WHERE state = 'failed' AND error IS NULL;
+-- lint: allow one-step-constraint: 0.3 s on 2081612 rows of api.messages, services stopped
 ALTER TABLE api.messages ADD CONSTRAINT messages_failed_error
   CHECK ((state = 'failed') = (error IS NOT NULL));
 -- lint: allow large-index: 1 s on 2081612 rows of api.messages, services stopped
@@ -77,6 +92,7 @@ CREATE TRIGGER leaves_progress AFTER UPDATE OF state ON api.messages
   FOR EACH ROW WHEN (OLD.state IN ('received', 'parsed', 'validated', 'mapped')
     AND NEW.state NOT IN ('received', 'parsed', 'validated', 'mapped'))
   EXECUTE FUNCTION api.track_message_in_progress();
+-- lint: allow large-data-change: 0.4 s on 2081612 rows of api.messages, services stopped
 INSERT INTO api.messages_in_progress (message_id)
 SELECT m.id FROM api.messages m WHERE m.state IN ('received', 'parsed', 'validated', 'mapped');
 
@@ -98,3 +114,7 @@ CREATE INDEX audit_log_via ON api.audit_log ((details->>'via'), id);
 -- Nearly every entry is the api's own: without this, PostgreSQL believes that one in two hundred is,
 -- and reads far more to fill a page.
 CREATE STATISTICS api.audit_log_recorded_by ON (details->>'recordedBy') FROM api.audit_log;
+
+-- What PostgreSQL knows of the new indexes' expressions, now: on tables this size, it would analyze
+-- them by itself only once one row in ten is new.
+ANALYZE api.messages, api.messages_in_progress, api.audit_log;

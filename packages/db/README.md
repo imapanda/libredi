@@ -410,14 +410,17 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 What `GET /messages` and `GET /audit` need to read a few pages of tables of millions of rows, whatever
 they look for ([the measures](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
 
-- `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment, for a
-  partner, for the failed messages and for the duplicates; and one of the groups of three letters of the
-  file names (`pg_trgm`, in the schema `extensions`), for a search of any part of them.
+- `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment,
+  for a partner, for the failed messages and for the duplicates; and one of the groups of three
+  letters of the file names (`pg_trgm`, in the schema `extensions`), for a search of any part of
+  them.
 - `api.messages_in_progress` has the messages between their reception and the end of their processing
   (`received`, `parsed`, `validated`, `mapped`): a few rows, for a list, a gauge or a sweep that looks
   for them without reading `api.messages`. Triggers of `api.messages` write it, whoever makes the move.
 - A failed message has an error, and only a failed one (`messages_failed_error`): the index of the
-  failed messages relies on it, since none may have `state` (below).
+  failed messages relies on it, since none may have `state` (below). A move to `failed` that gives no
+  error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
+  messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
 
 ## What the load test of PR #201 changed
