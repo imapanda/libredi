@@ -6,9 +6,10 @@
  *   LIBREDI_DATABASE_URL=postgres://... LIBREDI_ARCHIVE_DIR=... node dist/check-archive.js [options]
  *
  * scripts/check-archive.sh runs it in the stack, from the image of the api, with the archive mounted
- * read-only, and its --help says what the options are. Exit codes: 0, every file the database refers to is there; 3, some are missing or
- * damaged (not 1, which Node.js and docker compose give for failures of their own; the script gives
- * 1); 2, the check could not be made, or not to its end.
+ * read-only, and its --help says what the options are. Exit codes: 0, every file the database refers
+ * to is there; 3, some are missing or damaged, whether or not the check went to its end (not 1, which
+ * Node.js and docker compose give for failures of their own; the script gives 1); 2, the check could
+ * not be made to its end, and found nothing wrong before.
  */
 import { parseArgs } from "node:util";
 import {

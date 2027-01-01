@@ -105,14 +105,17 @@ export function addressesOfPart(k: number, n: number): { after?: Sha256; until?:
   };
 }
 
-/** Sleeps so that `bytes` read since `start` keep to a pace. */
+/**
+ * Sleeps so that what is read keeps to a pace, in any second: what a slow stretch did not use is not
+ * caught up afterwards.
+ */
 function pacer(bytesPerSecond: number | undefined, signal: AbortSignal | undefined) {
-  const start = performance.now();
-  let bytes = 0;
-  return async (more: number): Promise<void> => {
-    bytes += more;
+  /** When what was read so far is paid for. */
+  let due = performance.now();
+  return async (bytes: number): Promise<void> => {
     if (bytesPerSecond === undefined) return;
-    const wait = start + (bytes / bytesPerSecond) * 1000 - performance.now();
+    due = Math.max(due, performance.now() - 1000) + (bytes / bytesPerSecond) * 1000;
+    const wait = due - performance.now();
     if (wait < 5) return;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(done, wait);
