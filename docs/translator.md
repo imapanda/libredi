@@ -126,11 +126,11 @@ What it costs, measured on 2026-12-01 (Node.js 26.13.1, AMD EPYC 9R45, 4 workers
 | CSV rows to order response, 20 lines | 6,668 | 6,178 (−7 %) |
 | CSV rows to order response, 80 lines | 1,756 | 1,531 (−13 %) |
 
-(`pnpm --filter @libredi/mapping bench -- --seconds=3 --workers=4 --isolation=thread|process`. Two runs
-on a shared machine move by several per cent either way: read the throughput as "0 to 13 % less", and
-the memory as "about twice".) In ordinary use a replica takes about 100 MiB for each worker plus 85 MiB for the
-service: with 2 cores, as in `compose.yaml`, about 300 MiB. [Capacity](#capacity-and-overload) says
-what it takes at its worst.
+(`pnpm --filter @libredi/mapping bench -- --seconds=3 --workers=4 --isolation=thread|process`. Two
+runs on a shared machine move by several per cent either way: read the throughput as "0 to 13 %
+less", and the memory as "about twice".) In ordinary use a replica takes about 100 MiB for each
+worker plus 85 MiB for the service: with 2 cores, as in `compose.yaml`, about 300 MiB.
+[Capacity](#capacity-and-overload) says what it takes at its worst.
 
 **Idle workers are stopped.** A process held for nothing is memory held for nothing, and an idle
 replica is measured against the budget of 150 MiB (ADR 10). So a worker that has had nothing to do
@@ -185,10 +185,10 @@ the same through the service, with a flood, large files, callers that leave and 
 A replica keeps nothing between calls: the mapping comes with the request, the files are in the
 archive, and each replica compiles a mapping the first time it sees it and keeps it in the cache of
 its workers. Any replica gives the same answer for the same call
-(`services/translator/src/mappings.test.ts` checks it), so throughput grows with
-`docker compose up --scale translator=N` and a caller that is refused (503) tries another one. The measurement of throughput against the number of replicas is
-the work of the scaling and failure tests of milestone 3 and of the per-service budgets
-([#183](https://github.com/imapanda/libredi/issues/183)).
+(`services/translator/src/mappings.test.ts` checks it), so throughput grows with `docker compose up
+--scale translator=N` and a caller that is refused (503) tries another one. The measurement of
+throughput against the number of replicas is the work of the scaling and failure tests of milestone
+3 and of the per-service budgets ([#183](https://github.com/imapanda/libredi/issues/183)).
 
 ## What this is not yet
 

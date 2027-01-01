@@ -130,10 +130,10 @@ of lists once read.
 A worker starts when a document needs one, in a few tens of milliseconds; one that has not loaded
 its code after `startMs` (30 s) is given up and its document fails with `WORKER_FAILED`. The time of
 a document counts from the moment its worker has loaded. A worker that is stopped keeps its place in
-the pool until it has exited, so that there are never more than `size`, and `close()` waits for all. A worker that has had nothing to do for
-`idleMs` is stopped (30 s for processes, never for threads, 0 keeps them). A service bundled with
-esbuild gives the location of its bundled `worker-process.ts` as `processUrl`, or that of
-`worker.ts` as `workerUrl`. `heapUsed()` asks each worker for its heap.
+the pool until it has exited, so that there are never more than `size`, and `close()` waits for all.
+A worker that has had nothing to do for `idleMs` is stopped (30 s for processes, never for threads,
+0 keeps them). A service bundled with esbuild gives the location of its bundled `worker-process.ts`
+as `processUrl`, or that of `worker.ts` as `workerUrl`. `heapUsed()` asks each worker for its heap.
 
 ### What is refused before a run
 
