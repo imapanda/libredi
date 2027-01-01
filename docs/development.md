@@ -31,6 +31,11 @@ docker compose up --wait --scale worker=5 # five workers; --scale translator=2 w
 docker compose down                       # add --volumes to also delete the database
 ```
 
+With a stack that is up, stop the services (`docker compose stop api worker connectors`) before you
+start a branch that adds a migration: `migrate` refuses to change the database under them. It also
+refuses the database of a branch that had more migrations: go back to that branch, or start from an
+empty one (`docker compose down --volumes`).
+
 The proxy is the only container with a host port (`LIBREDI_PORT`, default `8080`, bound to
 `127.0.0.1`). Services have none, so any number of replicas can run. The proxy routes
 `/api/*` to `api` and `/mcp/*` to `mcp`, strips the prefix, and spreads requests over every
@@ -222,6 +227,7 @@ against the partner's identifiers. So (#480):
 | `scripts/generate-go.sh` | Regenerate the Go code of `services/connectors/internal/generated` from the contracts. The Go job of the CI fails when it is out of date. |
 | `pnpm --filter @libredi/api dev` | Run a service from source with `node --watch`. |
 | `LIBREDI_DATABASE_URL=... pnpm --filter @libredi/db migrate` | Apply the migrations to a database: see the [README](../packages/db/README.md#migrations). |
+| `pnpm --filter @libredi/db lint:migrations [file.sql]` | Check the migrations, and a new one before it has its number, for what would hurt an installation with data ([the rules](../packages/db/README.md#the-linter)). |
 | `LIBREDI_DATABASE_URL=... pnpm --filter @libredi/db seed` | Fill a scratch database with a year of invented traffic, 2 million messages by default, to measure queries on large tables: see the [README](../packages/db/README.md#a-database-of-a-year). |
 | `scripts/test-database.sh` | The tests of `packages/db` against the PostgreSQL image of `infra/postgres`, in a container removed afterwards. |
 | `scripts/test-restore.sh` | Restore and verify backups that are cut, forged, incomplete or encrypted for someone else, with the real PostgreSQL, age and ssh-keygen: each is refused with nothing changed, then a good one restores (needs `docker`, `ssh-keygen`): see [Backup and restore](backup.md#restore). |
