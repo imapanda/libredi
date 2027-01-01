@@ -13,6 +13,8 @@ import { example, exampleNames } from "./testing.ts";
  */
 
 const refused = vi.hoisted(() => ({ spawns: 0 }));
+/** How long a process takes to end once it is killed: it may have gigabytes to give back. */
+const dying = vi.hoisted(() => ({ ms: 0 }));
 /** The processes the pools started, by pid. */
 const started = vi.hoisted(() => [] as number[]);
 vi.mock("node:child_process", async (original) => {
@@ -24,6 +26,12 @@ vi.mock("node:child_process", async (original) => {
       if (refused.spawns === 0) {
         const child = real.fork(...given);
         started.push(child.pid ?? 0);
+        const kill = child.kill.bind(child);
+        child.kill = (signal) => {
+          if (dying.ms === 0) return kill(signal);
+          setTimeout(() => kill(signal), dying.ms);
+          return true;
+        };
         return child;
       }
       refused.spawns -= 1;
@@ -42,6 +50,7 @@ const folder = mkdtempSync(join(tmpdir(), "libredi-worker-"));
 const pools: MappingPool[] = [];
 afterEach(async () => {
   refused.spawns = 0;
+  dying.ms = 0;
   await Promise.all(pools.splice(0).map((pool) => pool.close()));
   started.length = 0;
 });
@@ -191,6 +200,7 @@ describe("the places of a pool", () => {
   it("are not taken again before the worker that had them has exited", {
     timeout: 30_000,
   }, async () => {
+    dying.ms = 100;
     const stuck = poolOf("for (;;);", { size: 1, limits: { timeoutMs: 50 } });
     let most = 0;
     const watch = setInterval(() => {
@@ -203,6 +213,7 @@ describe("the places of a pool", () => {
   });
 
   it("wait, when the pool closes, for a worker it has just stopped", async () => {
+    dying.ms = 100;
     const stuck = poolOf("for (;;);", { size: 1, limits: { timeoutMs: 50 } });
     await expect(stuck.run(one("1"), {})).rejects.toMatchObject({ code: "TIMEOUT" });
     await stuck.close();
