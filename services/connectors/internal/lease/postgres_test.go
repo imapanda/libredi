@@ -3,7 +3,9 @@ package lease
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,7 +51,7 @@ func TestPostgresLeaseIsExclusiveAcrossReplicas(t *testing.T) {
 	// The lease's session notices a dead peer in about a minute, not two hours.
 	for setting, want := range map[string]string{"tcp_keepalives_idle": "30", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"} {
 		var got string
-		if err := a.lease("a/1").conn.QueryRow(ctx, "select setting from pg_settings where name = $1", setting).Scan(&got); err != nil || got != want {
+		if err := a.lease("a/1").session.conn.QueryRow(ctx, "select setting from pg_settings where name = $1", setting).Scan(&got); err != nil || got != want {
 			t.Errorf("%s = %q, %v; want %s", setting, got, err, want)
 		}
 	}
@@ -80,7 +82,7 @@ func TestPostgresLeaseIsLostWithItsConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = admin.Close(ctx) }()
-	pid := a.lease("a/1").conn.PgConn().PID()
+	pid := a.lease("a/1").session.conn.PgConn().PID()
 	if _, err := admin.Exec(ctx, "select pg_terminate_backend($1)", pid); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,7 @@ func TestHoldOnPostgresStopsTheWorkWhenTheSessionDies(t *testing.T) {
 		p.mu.Lock()
 		var pid uint32
 		for _, l := range p.leases {
-			pid = l.conn.PgConn().PID()
+			pid = l.session.conn.PgConn().PID()
 		}
 		p.mu.Unlock()
 		if _, err := admin.Exec(ctx, "select pg_terminate_backend($1)", pid); err != nil {
@@ -131,5 +133,98 @@ func TestHoldOnPostgresStopsTheWorkWhenTheSessionDies(t *testing.T) {
 	})
 	if !errors.Is(err, ErrLost) {
 		t.Fatalf("got %v, want ErrLost", err)
+	}
+}
+
+// A replica with hundreds of endpoints holds their leases on one connection, each on its own: one
+// renewed, released or refused changes nothing for the others. Two holders in one replica exclude
+// each other, which PostgreSQL alone would not say of one session.
+func TestPostgresHoldsEveryLeaseOnOneConnection(t *testing.T) {
+	const endpoints = 300
+	cfg := testConfig(t)
+	cfg.RuntimeParams["application_name"] = "lease-test-" + t.Name()
+	a, b := &Postgres{Config: cfg}, &Postgres{Config: testConfig(t)}
+	defer a.Close()
+	defer b.Close()
+	ctx := t.Context()
+	key := func(i int) string { return fmt.Sprintf("test:%s:%d", t.Name(), i) }
+	token := func(i int) string { return fmt.Sprintf("a/%d", i) }
+	var wg sync.WaitGroup
+	for i := range endpoints {
+		wg.Go(func() {
+			if ok, err := a.Acquire(ctx, key(i), token(i), time.Minute); err != nil || !ok {
+				t.Errorf("lease %d: %v, %v", i, ok, err)
+			}
+		})
+	}
+	wg.Wait()
+	var connections int
+	admin, err := pgx.ConnectConfig(ctx, testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+	count := func() int {
+		t.Helper()
+		if err := admin.QueryRow(ctx, "select count(*) from pg_stat_activity where application_name = $1", cfg.RuntimeParams["application_name"]).Scan(&connections); err != nil {
+			t.Fatal(err)
+		}
+		return connections
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("%d connections for %d leases, want one", n, endpoints)
+	}
+	if ok, err := a.Acquire(ctx, key(7), "a/again", time.Minute); err != nil || ok {
+		t.Errorf("a second holder in the same replica: %v, %v", ok, err)
+	}
+	if ok, err := b.Acquire(ctx, key(7), "b/1", time.Minute); err != nil || ok {
+		t.Errorf("another replica: %v, %v", ok, err)
+	}
+	if err := a.Release(ctx, key(7), token(7)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := b.Acquire(ctx, key(7), "b/1", time.Minute); err != nil || !ok {
+		t.Errorf("another replica, once released: %v, %v", ok, err)
+	}
+	// A caller that gives up in the middle of its call takes no one's lease away.
+	for i := range 50 {
+		wg.Go(func() {
+			impatient, cancel := context.WithTimeout(ctx, time.Duration(i)*100*time.Microsecond)
+			defer cancel()
+			_, _ = a.Renew(impatient, key(i+100), token(i+100), time.Minute)
+		})
+	}
+	wg.Wait()
+	for i := range endpoints {
+		if ok, err := a.Renew(ctx, key(i), token(i), time.Minute); err != nil || ok != (i != 7) {
+			t.Fatalf("lease %d: renewed %v, %v", i, ok, err)
+		}
+	}
+	// A lease released by a caller that has no time left is released all the same.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := a.Release(gone, key(8), token(8)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := b.Acquire(ctx, key(8), "b/2", time.Minute); err != nil || !ok {
+		t.Errorf("another replica, after a release without time: %v, %v", ok, err)
+	}
+	// The session ends: every lease of it is lost, and the next ones are on a new connection.
+	if _, err := admin.Exec(ctx, "select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1", cfg.RuntimeParams["application_name"]); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{1, 2, 299} {
+		if ok, _ := a.Renew(ctx, key(i), token(i), time.Minute); ok {
+			t.Errorf("lease %d outlived its session", i)
+		}
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for ok := false; !ok; {
+		if ok, err = a.Acquire(ctx, key(1), "a/after", time.Minute); err != nil || time.Now().After(deadline) {
+			t.Fatalf("after the session ended: %v, %v", ok, err)
+		}
+	}
+	if n := count(); n != 1 {
+		t.Errorf("%d connections after the session ended, want one", n)
 	}
 }

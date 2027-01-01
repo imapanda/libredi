@@ -62,6 +62,9 @@ type Config struct {
 	// SFTPGateway serves the hook of SFTPGo's upload action at /hooks/sftpgo/upload
 	// (docs/sftp-gateway.md); it needs Intake.
 	SFTPGateway *SFTPGatewayConfig `json:"sftpGateway,omitempty"`
+	// PollConcurrency bounds the endpoints polled at once, per replica, DefaultPollConcurrency when
+	// zero: the others wait for their turn.
+	PollConcurrency int `json:"pollConcurrency,omitempty"`
 	// Egress opens exceptions to the destination guard (internal/egress): connections to
 	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
 	// unless a CIDR, an address or a host name of Allow covers them.
@@ -172,6 +175,14 @@ type DeliverConfig struct {
 
 // maxRetryFor is the longest RetryFor: a file that leaves a week late is a person's decision.
 const maxRetryFor = Duration(7 * 24 * time.Hour)
+
+// DefaultPollConcurrency is how many endpoints a replica polls at once. A download holds 1 to 2 MiB,
+// and a session an SSH or TLS handshake: with hundreds of endpoints at once, every start of the
+// service would take more than its memory (256 MiB in compose.yaml).
+const DefaultPollConcurrency = 32
+
+// maxPollConcurrency is the most a configuration may ask for.
+const maxPollConcurrency = 512
 
 // DefaultPerEndpoint is how many deliveries go to one endpoint at once, per replica.
 const DefaultPerEndpoint = 2
@@ -298,6 +309,9 @@ func (c *Config) Validate() error {
 		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
 			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
 		}
+	}
+	if c.PollConcurrency < 0 || c.PollConcurrency > maxPollConcurrency {
+		errs = append(errs, fmt.Errorf("pollConcurrency must be between 1 and %d", maxPollConcurrency))
 	}
 	if c.Deliver != nil && (c.Deliver.RetryFor < 0 || c.Deliver.RetryFor > maxRetryFor) {
 		errs = append(errs, errors.New("deliver.retryFor must be between 0 and 168h"))

@@ -80,6 +80,7 @@ type Service struct {
 	retryFor     time.Duration // how long a delivery that fails for what may pass is tried again
 	outages      outages
 	refusedPause time.Duration      // refusedPause when zero
+	polling      chan struct{}      // the endpoints polled now: see turn
 	checker      *certcheck.Checker // nil without endpoints to check
 	perEndpoint  int                // deliveries to one endpoint at once, per replica
 	slotsMu      sync.Mutex
@@ -247,7 +248,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		largest = max(largest, e.MaxFile())
 	}
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
-		metrics: newServiceMetrics(opt.Metrics)}
+		metrics: newServiceMetrics(opt.Metrics),
+		polling: make(chan struct{}, cmp.Or(cfg.PollConcurrency, DefaultPollConcurrency))}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -268,7 +270,9 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("database: %w", err)
 		}
-		leaser = &lease.Postgres{Config: pgcfg}
+		leases := &lease.Postgres{Config: pgcfg} // one connection, whatever the endpoints
+		s.closers = append(s.closers, leases.Close)
+		leaser = leases
 		// One pool for the files set aside (short statements) and, with deliveries, the deliver queue.
 		size := int32(quarantineConnections)
 		if cfg.Deliver != nil {
@@ -502,7 +506,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, receivedFile{r.RemotePath, writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
-			poller.Polled = s.source(e.Name, env, time.Duration(p.Interval))
+			poller.Polled, poller.Turn = s.source(e.Name, env, time.Duration(p.Interval)), s.turn
 			s.pollers = append(s.pollers, func(ctx context.Context) {
 				s.keepPolling(ctx, e.Name, env, func(ctx context.Context) error { return poller.Run(ctx, time.Duration(p.Interval), onError) })
 			})
@@ -560,7 +564,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 				"its From headers are taken as written", "endpoint", e.Name)
 		}
 		interval := time.Duration(e.Poll.Interval)
-		p.Polled = s.source(e.Name, env, interval)
+		p.Polled, p.Turn = s.source(e.Name, env, interval), s.turn
 		s.pollers = append(s.pollers, func(ctx context.Context) {
 			s.keepPolling(ctx, e.Name, env, func(ctx context.Context) error { return p.Run(ctx, interval, onError) })
 		})
@@ -649,6 +653,17 @@ func (s *Service) source(name, environment string, interval time.Duration) func(
 			// Not refused any more, or polled by another replica, which says how it goes.
 			s.metrics.disabled.Set(0, name, environment)
 		}
+	}
+}
+
+// turn waits until fewer than pollConcurrency endpoints are polled, and gives what ends the turn. A
+// server that hangs holds its turn until the limit of its poll at most.
+func (s *Service) turn(ctx context.Context) (func(), error) {
+	select {
+	case s.polling <- struct{}{}:
+		return func() { <-s.polling }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 

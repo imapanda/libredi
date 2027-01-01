@@ -136,6 +136,9 @@ type Poller struct {
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
 	// for a later poll.
 	Deliver func(ctx context.Context, r Received) error
+	// Turn, when set, is asked for before each poll of Run, and gives what ends the turn: the
+	// service bounds the endpoints it polls at once.
+	Turn func(ctx context.Context) (done func(), err error)
 	// Polled, when set, is told how each poll of Run ended: lease.ErrHeld when another replica
 	// polls the endpoint.
 	Polled func(err error)
@@ -678,6 +681,19 @@ func safeName(name string) string {
 	return name
 }
 
+// pollInTurn is PollOnce in the turn of the endpoint.
+func (p *Poller) pollInTurn(ctx context.Context) error {
+	if p.Turn != nil {
+		done, err := p.Turn(ctx)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
+	_, err := p.PollOnce(ctx)
+	return err
+}
+
 // Run polls every interval until ctx is done. Polls skipped because another replica holds
 // the lease are silent; other errors go to onError, which may be nil. A login refused for its
 // credentials stops Run after reporting it; after other login failures in a row, Run waits
@@ -685,7 +701,7 @@ func safeName(name string) string {
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
 	failedLogins := 0
 	for {
-		_, err := p.PollOnce(ctx)
+		err := p.pollInTurn(ctx)
 		if p.Polled != nil && ctx.Err() == nil {
 			p.Polled(err)
 		}
