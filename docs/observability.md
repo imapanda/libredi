@@ -22,8 +22,9 @@ docker compose logs --no-log-prefix api worker translator connectors |
 the lines that are not JSON either.) What is written depends on `LOG_LEVEL`
 ([below](#logs)). At `info`, the api writes a line when it receives the message and the connectors
 one when they have delivered its file, while the worker and the translator write only what did not
-go well: a job tried again, given up or handed back, a call that failed. At `debug`, the worker
-writes a line for each job. The steps of a message that met no trouble are in its history, in the
+go well: a job tried again or given up, a call that failed. At `debug`, the worker writes a line
+for each job. A job handed back because the worker stops had not started: its line names its number
+in the queue only (`msgId`). The steps of a message that met no trouble are in its history, in the
 console or from `GET /messages/:id/history`.
 
 A caller (an ERP, a gateway) can also send a trace of its own, here with a file posted to the api
@@ -75,7 +76,7 @@ queue and a `worker`, and checks that one trace and one message id are found in 
 One JSON object per line on the standard output, which the container runtime collects:
 
 ```json
-{"time":"2026-12-01T00:30:26.512Z","level":"info","msg":"job done","service":"worker","traceId":"4bf9…","spanId":"9c1d…","messageId":"0b6c…","queue":"parse","type":"message.parse","durationMs":14}
+{"time":"2026-12-01T00:30:26.512Z","level":"info","msg":"job done","service":"connectors","traceId":"4bf9…","spanId":"9c1d…","messageId":"0b6c…","queue":"connectors_deliver","jobId":"42","type":"transport.deliver","attempt":1,"durationMs":140,"completeTries":1}
 ```
 
 `time`, `level`, `msg` and `service` come first, then the ids when the work has a context, then the

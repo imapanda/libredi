@@ -232,8 +232,8 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
   configuration too: a larger file is then not even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
-  next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
-  SFTP gateway's `in/` folder, and send it again later.
+  next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in
+  `in/.waiting/` on the SFTP gateway, and send it again later.
 - **413 is for good**: the connectors set the file aside, code `REFUSED`, until a person releases
   it or it changes ([files that keep failing](connectors.md#files-that-keep-failing)); the SFTP
   gateway's upload goes to `in/.rejected/`. Tell the partner, or raise the limit of the endpoint,
@@ -324,6 +324,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
+| `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
+| `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |

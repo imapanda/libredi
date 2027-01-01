@@ -18,9 +18,9 @@ is another matter: [security operations](security-operations.md#when-something-l
 | [One message: find it, get its file, send it again](#one-message-find-it-get-its-file-send-it-again) | | Nothing |
 | [One file out of a backup](#one-file-out-of-a-backup) | | Nothing |
 
-Stopping the connectors loses nothing: a file a partner uploads meanwhile waits in `in/`, and
-their [sweeper](sftp-gateway.md#files-left-in-in) takes it, deliveries wait in their queue, and the
-polls go on from where they were.
+Stopping the connectors loses nothing: a file a partner uploads meanwhile waits in `in/.waiting/`,
+and their [sweeper](sftp-gateway.md#files-left-in-in) takes it, deliveries wait in their queue, and
+the polls go on from where they were.
 
 The commands run on the machine, in the folder of the installation, in one shell, with an admin
 token **of your own** ([sign in](install.md#sign-in)) read from a file, so that it is on no command
@@ -77,10 +77,10 @@ docker compose logs --tail 20 connectors
 has no `error` line; `get tokens` has the new end.
 
 **Expired or revoked**, a token cannot be rotated any more (the answer is a 409): make a new one with
-the name, the role and the environments of the last. Then look for the files that were set aside
-while the api refused the token: [a file that never became a
-message](troubleshooting.md#a-file-that-never-became-a-message) says where they are, and how to have
-them taken.
+the name, the role and the environments of the last. The files that came meanwhile wait where they
+are, on the gateway, the partner's server or in the mailbox, and are taken within minutes (the
+connectors of 1.0.0-rc.1 set them aside: [take them
+back](troubleshooting.md#a-file-that-never-became-a-message)).
 
 ```bash
 send POST tokens "$(get tokens | jq -ec '[.items[] | select(.name == "connectors intake")]

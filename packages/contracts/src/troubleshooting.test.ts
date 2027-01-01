@@ -40,12 +40,16 @@ const FAMILIES: Record<string, { section: string; raised: string[] }> = {
   },
   "files not taken": {
     section: "A file that never became a message",
-    raised: codes(
-      sources(`${connectors}/remote`) +
-        sources(`${connectors}/dropfolder`) +
-        sources(`${connectors}/email`),
-      /(?:\bcode(?:, \w+)? :?= |\bRefused\w+ += |Code\(\) string \{ return )"([A-Z_]+)"/g,
-    ),
+    raised: [
+      ...codes(
+        sources(`${connectors}/remote`) +
+          sources(`${connectors}/dropfolder`) +
+          sources(`${connectors}/email`),
+        /(?:\bcode(?:, \w+)? :?= |\bRefused\w+ += |Code\(\) string \{ return )"([A-Z_]+)"/g,
+      ),
+      // What the api answers the connectors, by its code in their log.
+      ...codes(sources(`${connectors}/intake`), /\breturn "([A-Z_]+)"/g),
+    ],
   },
   "connection tests": {
     section: "The connection test of an endpoint",

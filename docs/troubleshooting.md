@@ -88,6 +88,8 @@ not parse or calls an unavailable function; 4: anything else.
 | A service stays `unhealthy`, or restarts | It failed to start | [A service that does not start](#a-service-that-does-not-start) |
 | A promoted flow, or a new mapping version, takes up to a minute to run | The worker does not hear the database's notifications: `LIBREDI_DATABASE_URL` goes through a pooler in transaction mode, which drops `LISTEN` | Point the worker at PostgreSQL or a pooler in session mode ([worker](../services/worker/README.md#the-flows-it-runs)); until then a change runs within a minute |
 | A message fails with `FLOW_NOT_CONFIGURED` | Its flow cannot run as stored: the message says why (no ERP format or destination endpoint, a draft or retired version in production, a disabled flow) | Fix the flow in test (`libredi flow import`), promote it, then replay the message ([operations](operations.md#a-failed-message-and-replay)) |
+| The same file uploaded again after a fix gives a message in the state `duplicate`, and nothing runs | The api has its content already: a file received again is recorded, never processed twice | Replay the first message: its page in the console, or `POST /environments/<environment>/messages/<id>/replay` ([operations](operations.md#a-failed-message-and-replay)) |
+| Files wait at their source or in a partner's `in/`, and the connectors' log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED` | The api refuses the connectors: their token expired or was revoked, or `connectors.json` names an endpoint or a partner the api does not have | [LibrediIntakeRefused](runbook.md#librediintakerefused): the files are taken once it is fixed |
 | The database password was lost | `.env` was deleted after the first start | The data volume keeps the old password: restore `.env` from the copy kept apart (it is never in a backup, [backup](backup.md)), or start again with `docker compose down --volumes` (which deletes the data) |
 
 ## A service that does not start
@@ -162,9 +164,11 @@ The partner says it sent it, and *Messages* does not show it.
 
 | Where it is, or what the connectors log | Cause | Fix |
 | --- | --- | --- |
-| In the partner's `in/` on the SFTP gateway | The hook could not record it: the sweeper sends it again within minutes | If it stays: the `error` lines of the connectors. A name that ends in `.tmp`, `.part` or `.filepart` waits for its rename |
-| In `in/.rejected/` on the gateway | The api refused it for good: over what the partner may send, or the gateway's user has no endpoint | The audit log (`message.refused`), [what a partner may send](operations.md#what-a-partner-may-send), `sftpGateway.endpoints`; then move it back to `in/` |
-| `a file set aside`, code `REFUSED` | The same, for a server the connectors poll, or a drop folder | Fix it, then [release the file](connectors.md#files-that-keep-failing) |
+| In the partner's `in/.waiting/` on the SFTP gateway | The call to the connectors failed: their sweeper sends it again within minutes | If it stays: the `error` lines of the connectors, and the next row |
+| The codes `INTAKE_TOKEN_REFUSED`, `INTAKE_REFUSED` in the connectors' log | The api refuses the connectors, not the file: their token expired or was revoked, or it does not have the endpoint or the partner that `connectors.json` names. Every file waits where it is | [A new token](day-2.md#rotate-the-connectors-intake-token), or the right name. The files are then taken by themselves |
+| In the partner's `in/` on the gateway | A name that ends in `.tmp`, `.part` or `.filepart` waits for its rename. Another was left there by rules of an earlier version, and the sweeper takes it after 10 minutes | [Load the rules](sftp-gateway.md#files-left-in-in) of this version |
+| In `in/.rejected/` on the gateway | It is empty, over what the partner may send, or over 50 MiB | The audit log (`message.refused`), [what a partner may send](operations.md#what-a-partner-may-send); then [move it back](sftp-gateway.md#files-left-in-in) to `in/`, or ask for it in parts |
+| `a file set aside`, code `REFUSED` | Over what the partner may send, on a server the connectors poll or in a drop folder | Raise the limit or have it sent in parts, then [release the file](connectors.md#files-that-keep-failing) |
 | `a file set aside`, code `FAILED` | The file itself failed 5 times in a row: it cannot be read, or changes while it is read | Ask the partner for it again; or release it |
 | `a file set aside`, code `TOO_LARGE`, or `a file over the maximum of its endpoint` | Over `maxFileBytes` of the endpoint (50 MiB) | Raise it, or ask for smaller files |
 | `polling stopped: fix the endpoint's configuration and restart` | The server refused the login or the host key: the connectors stop rather than lock the account | Test the connection, correct it, `docker compose restart connectors` |
@@ -174,8 +178,7 @@ The partner says it sent it, and *Messages* does not show it.
 | A `duplicate` in *Messages* | The same file was received before | Nothing, or [replay the first one](operations.md#a-failed-message-and-replay) |
 
 An answer **429** or **503** of the intake is a wait, not a loss: the connectors keep the file and
-send it again. **401** is the connectors' own token, expired or revoked: it cannot be rotated any
-more, [make a new one](day-2.md#rotate-the-connectors-intake-token).
+send it again.
 
 ## The connection test of an endpoint
 

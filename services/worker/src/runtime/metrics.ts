@@ -67,6 +67,8 @@ export interface JobCounter {
   handler(handle: Handler): Handler;
   /** Counts what became of a job, and tells `told` of it in the trace of the job. */
   outcome(outcome: Outcome, told?: (outcome: Outcome) => void): void;
+  /** Runs `work` in the trace of a job whose handler ran, before its outcome is told. */
+  within<T>(msgId: string, work: () => T): T;
 }
 
 export function countJobs(queue: string, registry?: Registry): JobCounter {
@@ -74,6 +76,8 @@ export function countJobs(queue: string, registry?: Registry): JobCounter {
   // The type and the trace of each job whose handler ran, until its outcome is told: a few entries
   // at most, the jobs of one batch of one consumer.
   const ran = new Map<string, { type: string; context: TraceContext | undefined }>();
+  const inContext = <T>(context: TraceContext | undefined, work: () => T): T =>
+    context === undefined ? work() : runWithContext(context, work);
   return {
     handler: (handle) => async (job, client, delivery) => {
       // The type is one that the queue's JobTypes registered: a bounded label.
@@ -97,10 +101,9 @@ export function countJobs(queue: string, registry?: Registry): JobCounter {
       ran.delete(outcome.msgId);
       const counted = COUNTED[outcome.result];
       if (counted !== undefined) metrics.jobs.inc({ queue, type, outcome: counted });
-      if (told === undefined) return;
-      if (context === undefined) told(outcome);
-      else runWithContext(context, () => told(outcome));
+      if (told !== undefined) inContext(context, () => told(outcome));
     },
+    within: (msgId, work) => inContext(ran.get(msgId)?.context, work),
   };
 }
 
@@ -114,8 +117,15 @@ export function consumeCounted(
   registry?: Registry,
 ): Promise<void> {
   const counter = countJobs(queue, registry);
+  const { onDeadLetter } = options;
   return consume(client, types, queue, counter.handler(handler), {
     ...options,
+    ...(onDeadLetter === undefined
+      ? {}
+      : {
+          onDeadLetter: (client, letter) =>
+            counter.within(letter.id, () => onDeadLetter(client, letter)),
+        }),
     onOutcome: (outcome) => counter.outcome(outcome, options.onOutcome),
   });
 }

@@ -112,9 +112,12 @@ describe("countJobs", () => {
       delivery("7"),
     );
     expect(currentContext()).toBeUndefined();
+    // What is done with a job given up, before its outcome is told: the line that says so.
+    counter.within("7", () => seen.push(currentContext()));
     counter.outcome({ msgId: "7", result: "done" }, () => seen.push(currentContext()));
-    // The same span for both: the one of the job, a child of the one that sent it.
+    // The same span for all: the one of the job, a child of the one that sent it.
     expect(seen[1]).toBe(seen[0]);
+    expect(seen[2]).toBe(seen[0]);
     expect(seen[0]).toMatchObject({
       traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
       messageId: sent.messageId,
@@ -124,8 +127,9 @@ describe("countJobs", () => {
 
     // A job that no handler took is told too, without a trace.
     counter.outcome({ msgId: "8", result: "lost" }, () => seen.push(currentContext()));
-    expect(seen).toHaveLength(3);
-    expect(seen[2]).toBeUndefined();
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).toBeUndefined();
+    expect(counter.within("7", () => currentContext())).toBeUndefined();
   });
 
   it("registers the metrics as the job tracker of service-kit does, so both can share a registry", async () => {
