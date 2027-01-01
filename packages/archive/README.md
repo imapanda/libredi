@@ -43,8 +43,8 @@ An error thrown by the stream given to `put` is the caller's own and comes back 
 ## The filesystem backend
 
 `FilesystemArchive.open(root)` keeps each object in its own file,
-`objects/<first 2 hex>/<next 2 hex>/<64 hex>`, read-only (mode `0440`). The layout and the order of a
-write are a [contract](../../contracts/archive/README.md): the connectors implement it in Go on
+`objects/<first 2 hex>/<next 2 hex>/<64 hex>`, read-only (mode `0440`). The layout and the order
+of a write are a [contract](../../contracts/archive/README.md): the connectors implement it in Go on
 the same folder, and both are checked against the same test vectors.
 
 - **Atomic and write-once.** A write goes to a temporary file in `tmp/`, hashed as it is written,
