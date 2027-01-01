@@ -37,10 +37,6 @@ x-mendelson: &mendelson
   volumes:
     - ./run/certs:/certs:ro
     - ./run/files:/files:ro
-  healthcheck:
-    test: ["CMD-SHELL", "test -f .configured && curl -s -o /dev/null http://localhost:8080/as2/HttpReceiver"]
-    interval: 5s
-    retries: 60
 
 services:
   as2-gateway:

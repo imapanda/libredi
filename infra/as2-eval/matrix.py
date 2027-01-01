@@ -404,7 +404,11 @@ def main():
         bench.compose("build", timeout=1800)
     subprocess.run(["sh", "scripts/setup.sh"], cwd=HERE, check=True)
     try:
-        bench.compose("up", "--detach", "--wait", "--wait-timeout", "300")
+        try:
+            bench.compose("up", "--detach", "--wait", "--wait-timeout", "300")
+        except SystemExit:
+            print(bench.compose("logs", "--tail", "30", check=False))
+            raise
         for station in stations:
             interoperability(bench, station)
         for station in stations:
