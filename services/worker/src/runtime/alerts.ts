@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import {
   type AlertSettings,
   type AlertStore,
+  alertEmail,
   type Channel,
   channelKey,
   checkSettings,
@@ -10,7 +11,9 @@ import {
   type Incident,
   type MessageSnapshot,
   type MessageState,
+  type Senders,
   sendAlerts,
+  testAlertEvent,
 } from "@libredi/alerts";
 import { ArchiveError } from "@libredi/archive";
 import { parseInterchanges } from "@libredi/edifact";
@@ -24,7 +27,9 @@ import type { Archive } from "../pipeline/ports.ts";
  * Who is told when a message needs a person (#420): the sweep of each environment, a job of
  * worker.schedules every minute, finds the failed, stuck and unacknowledged messages with
  * @libredi/alerts and sends each alert once per incident and channel, as a transport.deliver job of
- * the connectors (pipeline/alerts.ts). The settings come from a file of the configuration folder.
+ * the connectors (pipeline/alerts.ts). The settings of an environment are those saved through the
+ * api (api.alert_settings, migration 0030), read at each sweep, or else its entry of a file of the
+ * configuration folder (#548).
  */
 
 export type Log = (entry: Record<string, unknown>) => void;
@@ -445,6 +450,7 @@ export function claimableNow(record: AlertRecord | undefined, now: Date): boolea
 }
 
 export interface AlertSweepOptions {
+  /** The settings of the file, for the environments that have none saved through the api. */
   readonly settings: AlertSettingsByEnvironment;
   readonly archive: Archive;
   readonly log: Log;
@@ -488,8 +494,45 @@ function alertMetrics(registry: Registry = defaultRegistry) {
 export const SWEEP_INCIDENTS = 100;
 
 /**
+ * The settings a sweep of `environment` uses: those saved through the api, read now so that a
+ * change applies within a minute without a restart, or else the environment's entry of the file.
+ * The api checks what it saves; settings it saved that this worker cannot use (a row edited by
+ * hand, or by a newer api) are logged, and the sweep falls back on the file.
+ */
+export async function sweepSettings(
+  client: SqlClient,
+  environment: Environment,
+  file: AlertSettingsByEnvironment,
+  log: Log,
+): Promise<{ readonly settings: AlertSettings; readonly saved: boolean } | undefined> {
+  const { rows } = await client.query<{ settings: unknown }>(
+    "SELECT api.worker_alert_settings($1) AS settings",
+    [environment],
+  );
+  const saved = rows[0]?.settings;
+  if (saved !== null && saved !== undefined) {
+    try {
+      const settings = parseAlertSettings({ environments: { [environment]: saved } }).get(
+        environment,
+      );
+      if (settings !== undefined) return { settings, saved: true };
+    } catch (error) {
+      log({
+        level: "error",
+        msg: "the alert settings saved through the api cannot be used: the sweep uses the file's",
+        environment,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const settings = file.get(environment);
+  return settings === undefined ? undefined : { settings, saved: false };
+}
+
+/**
  * The handler of `alerts.sweep`: the incidents of the job's environment, each sent once per channel
- * in the job's transaction. An environment without settings or channels sends nothing. One sweep
+ * in the job's transaction, with its settings ({@link sweepSettings}). An environment without
+ * settings or channels sends nothing. One sweep
  * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
  * running leaves it the work. Before the batch is cut, the incidents left out are those that no
  * channel can be sent now: sent, given up, or failed and not yet due for a retry. A long list of old
@@ -501,19 +544,24 @@ export function createAlertSweep(options: AlertSweepOptions) {
   const metrics = alertMetrics(options.registry);
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment as Environment;
-    const settings = options.settings.get(environment);
+    const found = await sweepSettings(client, environment, options.settings, options.log);
     // The environment is one of the envelope's two: a bounded label.
     const swept = () => metrics.swept.set({ environment }, Math.floor(Date.now() / 1000));
-    if (settings === undefined || settings.channels.length === 0) {
+    if (found === undefined || found.settings.channels.length === 0) {
       swept();
       return;
     }
+    const { settings } = found;
     const { rows: lock } = await client.query<{ locked: boolean }>(
       "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked",
       [`libredi.alerts.sweep.${environment}`],
     );
     if (lock[0]?.locked !== true) return;
     const now = options.now?.() ?? new Date();
+    const senders = alertSenders({ client, archive: options.archive, environment, now: () => now });
+    // Test alerts go to the channels saved through the api, which the api counted: a request
+    // waits while the file's settings are used.
+    if (found.saved) await sendTestAlerts(client, settings, senders, options.log);
     const { messages, unchecked, error } = await waitedForAcknowledgement(
       client,
       options.archive,
@@ -536,7 +584,7 @@ export function createAlertSweep(options: AlertSweepOptions) {
         unchecked,
       });
     }
-    const found = findIncidents(messages, settings, now);
+    const incidents = findIncidents(messages, settings, now);
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
     // What each alert of these incidents became: the store claims a key never tried, or one that
@@ -547,14 +595,14 @@ export function createAlertSweep(options: AlertSweepOptions) {
       attempts: number;
       at: Date;
     }>("SELECT key, status, attempts, at FROM worker.alert_sends WHERE key = ANY($1)", [
-      found.flatMap(keys),
+      incidents.flatMap(keys),
     ]);
     const recorded = new Map(records.map((row) => [row.key, row]));
     const claimable = (key: string) => claimableNow(recorded.get(key), now);
-    const pending = found.filter((incident) => keys(incident).some(claimable));
+    const pending = incidents.filter((incident) => keys(incident).some(claimable));
     const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
       store: new PgAlertStore(client),
-      senders: alertSenders({ client, archive: options.archive, environment, now: () => now }),
+      senders,
       now,
       retryAfterMs: ALERT_RETRY_MS,
     });
@@ -586,6 +634,67 @@ export function createAlertSweep(options: AlertSweepOptions) {
 }
 
 /**
+ * The test alerts asked for the environment (api.alert_tests, migration 0030), taken in the
+ * sweep's transaction and sent to each channel like any alert: an email or a webhook event of kind
+ * `test`, through the connectors. A sweep that rolls back leaves them for the next one.
+ */
+async function sendTestAlerts(
+  client: SqlClient,
+  settings: AlertSettings,
+  senders: Senders,
+  log: Log,
+): Promise<void> {
+  const { rows } = await client.query<{ id: string; requested_at: Date }>(
+    "SELECT id, requested_at FROM api.worker_take_alert_tests($1)",
+    [settings.environment],
+  );
+  for (const test of rows) {
+    const event = testAlertEvent({ id: test.id, requestedAt: test.requested_at }, settings);
+    let sent = 0;
+    for (const channel of settings.channels) {
+      // A savepoint per channel: a channel that cannot be sent is logged, and neither the other
+      // channels nor the sweep's incidents are held back by it. The request stays taken.
+      await client.query("SAVEPOINT test_alert");
+      try {
+        if (channel.type === "email") {
+          await senders.mail.send(alertEmail(event, channel.to), channel);
+        } else await senders.webhook(channel, event);
+        await client.query("RELEASE SAVEPOINT test_alert");
+        sent++;
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT test_alert");
+        log({
+          level: "error",
+          msg: "a test alert could not be sent to a channel",
+          environment: settings.environment,
+          alertId: test.id,
+          endpoint: channel.endpoint,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    // A test that reached no channel says so: the request is taken, and a new one is needed.
+    log(
+      sent === 0
+        ? {
+            level: "warn",
+            msg: "test alert not sent to any channel",
+            environment: settings.environment,
+            alertId: test.id,
+            channels: settings.channels.length,
+          }
+        : {
+            level: "info",
+            msg: "test alert sent",
+            environment: settings.environment,
+            alertId: test.id,
+            channels: sent,
+          },
+    );
+  }
+}
+
+/**
  * What the connectors say of the delivery of an alert: a failure makes it `failed`, and the next
  * sweep that still finds its incident sends it again, after the retry delay.
  */
@@ -602,6 +711,16 @@ export function alertResult(log: Log, registry?: Registry): AlertResult {
       "UPDATE worker.alert_sends SET status = 'failed', at = now(), reason = $2 WHERE delivery_id = $1 AND status = 'sent' RETURNING attempts",
       [deliveryId, reason.slice(0, 2000)],
     );
+    if (rows.length === 0) {
+      // A test alert (#548), which is not sent again, or an alert the sweeps no longer track.
+      log({
+        level: "warn",
+        msg: "an alert was not delivered, and is not sent again (a test alert, or one the sweeps no longer track): check the endpoint of its channel",
+        deliveryId,
+        error,
+      });
+      return;
+    }
     const attempts = rows[0]?.attempts ?? 0;
     log(
       attempts >= ALERT_ATTEMPTS
