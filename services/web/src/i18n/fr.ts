@@ -190,7 +190,7 @@ export const fr: Messages = {
   "flows.saveError": "Le flux n’a pas pu être enregistré.",
   "flows.choosePartner": "Choisir un partenaire",
   "flows.noEndpoint": "Aucun",
-  "flows.noMapping": "Aucune pour l’instant",
+  "flows.noMapping": "Aucun pour l’instant",
   "flows.field.direction": "Sens",
   "flows.field.messageType": "Type de message",
   "flows.field.messageTypeHint": "En majuscules, par exemple ORDERS ou INVOIC.",
