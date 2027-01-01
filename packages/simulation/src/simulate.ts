@@ -8,6 +8,7 @@ import {
 } from "./core/faults.ts";
 import {
   type Ending,
+  HarnessError,
   type Latency,
   Simulation,
   type TraceLine,
@@ -85,9 +86,11 @@ export interface RunOptions {
   readonly tracing?: boolean;
   /** Changes the world before the run starts: how the tests plant a bug to be found. */
   readonly plant?: (world: World) => void;
+  /** How long a run may last, in ms of the run. Default: a day. */
+  readonly limitMs?: number;
 }
 
-/** Plays a run. It throws when the simulation itself is at fault. */
+/** Plays a run. It throws a HarnessError, with the seed, when the simulation itself is at fault. */
 export async function simulate(plan: RunPlan, options: RunOptions = {}): Promise<RunResult> {
   const dice = new Dice(plan.seed);
   const simulation = new Simulation({
@@ -100,14 +103,18 @@ export async function simulate(plan: RunPlan, options: RunOptions = {}): Promise
   const workload = new Workload(world, simulation);
   const invariants = new Invariants(simulation, world, workload);
   options.plant?.(world);
-  const ending = await simulation.run({
-    setUp: () => {
-      world.start();
-      workload.start(plan.files, plan.withinMs);
-    },
-    settled: () => world.left().length === 0,
-    limitMs: LIMIT_MS,
-  });
+  const ending = await simulation
+    .run({
+      setUp: () => {
+        world.start();
+        workload.start(plan.files, plan.withinMs);
+      },
+      settled: () => world.left().length === 0,
+      limitMs: options.limitMs ?? LIMIT_MS,
+    })
+    .catch((error: unknown) => {
+      throw new HarnessError(`seed ${plan.seed}: ${String(error)}`, { cause: error });
+    });
   if (ending === "settled") invariants.atTheEnd();
   if (ending === "out of time") invariants.stuck(world.left());
   return {

@@ -1,4 +1,4 @@
-import { canMove, replay } from "@libredi/lifecycle";
+import { canMove, replay, type State } from "@libredi/lifecycle";
 import { deadLetterQueue, type Job } from "@libredi/queue";
 import { DELIVER_QUEUE, EVENTS_QUEUE, MESSAGES_QUEUE } from "@libredi/worker/pipeline";
 import type { Simulation } from "./core/simulation.ts";
@@ -13,7 +13,7 @@ import {
   transitions,
 } from "./postgres/schema.ts";
 import type { Business, Workload } from "./workload.ts";
-import { ordersOfCsv, type Received, readInterchange } from "./world/files.ts";
+import { DAMAGE, ordersOfCsv, type Received, readInterchange } from "./world/files.ts";
 import type { Arrival, OutgoingFolder } from "./world/outside.ts";
 import type { World } from "./world/world.ts";
 
@@ -40,8 +40,16 @@ export const INVARIANTS = [
   "no-dead-letter",
   "history-explains",
   "no-unexplained-repeat",
+  "no-unexpected-error",
 ] as const;
 export type Invariant = (typeof INVARIANTS)[number];
+
+/** What PostgreSQL may answer to two transactions that meet. */
+const OF_CONCURRENCY = /deadlock detected|due to lock timeout|current transaction is aborted/;
+/** A connection ends by a fault only: every statement after it says so. */
+const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
+/** What `@libredi/queue` says of a job that outlasted its lease or its time. */
+const OF_LEASES = /^(JobTimeoutError|LeaseLostError)\b/;
 
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);
@@ -56,36 +64,70 @@ export class Invariants {
     this.#world = world;
     this.#workload = workload;
     world.onCommit = (changes) => this.#atCommit(changes);
+    world.onError = (process, error) => this.#atError(process, error);
   }
 
   #violate(invariant: Invariant, message: string): void {
     this.#simulation.violate(invariant, message);
   }
 
+  /**
+   * An error a service met must come from the faults of the run, or from two transactions that met.
+   * Any other is a bug, even when a retry or a restart hides it.
+   */
+  #atError(process: string, error: string): void {
+    if (this.#simulation.injected(error)) return;
+    if ([OF_CONCURRENCY, OF_CONNECTIONS, OF_LEASES].some((known) => known.test(error))) return;
+    this.#violate("no-unexpected-error", `${process}: ${error}`);
+  }
+
   // At every commit.
 
   #atCommit(changes: readonly Change[]): void {
     const touched = new Set<string>();
+    const moves = changes
+      .filter((change) => change.table === transitions.name)
+      .map((change) => change.after as TransitionRow);
     for (const change of changes) {
-      if (change.table === messages.name) touched.add(change.key);
+      if (change.table === messages.name) {
+        touched.add(change.key);
+        const before = change.before as MessageRow | undefined;
+        this.#checkMoves(before?.state, change.after as MessageRow, moves);
+      }
       if (change.table.startsWith("pgmq.q_")) {
         const job = ((change.after ?? change.before) as JobRow).message as Partial<Job>;
         // A job read or put off is still there: only one that came or went counts.
         const moved = change.after === undefined || change.before === undefined;
         if (moved && job.messageId !== undefined) touched.add(job.messageId);
       }
-      if (change.table === transitions.name) this.#checkMove(change.after as TransitionRow);
+    }
+    for (const move of moves) {
+      if (canMove(move.from, move.to)) continue;
+      this.#violate("lifecycle", `message ${move.messageId} moved from ${move.from} to ${move.to}`);
     }
     for (const id of touched) this.#checkOrphan(id);
   }
 
-  #checkMove(move: TransitionRow): void {
-    if (!canMove(move.from, move.to)) {
-      this.#violate("lifecycle", `message ${move.messageId} moved from ${move.from} to ${move.to}`);
+  /** The state of a message changes by the moves recorded in the same commit, and no other way. */
+  #checkMoves(before: State | undefined, message: MessageRow, moves: TransitionRow[]): void {
+    const own = moves.filter((move) => move.messageId === message.id).sort((a, b) => a.id - b.id);
+    if (own.every((move) => canMove(move.from, move.to))) {
+      const start = before ?? (own.length === 0 ? message.state : "received");
+      const born = before !== undefined || start === "received" || start === "duplicate";
+      try {
+        if (!born) throw new Error("a new message is received, or a duplicate");
+        const ends = replay(start, own);
+        if (ends !== message.state) throw new Error(`the moves recorded end at ${ends}`);
+      } catch (error) {
+        const text = `message ${message.id} went from ${before ?? "nothing"} to ${message.state}`;
+        this.#violate("history-explains", `${text}: ${String(error)}`);
+      }
     }
-    if (move.to !== "delivered") return;
-    const message = this.#world.message(move.messageId);
-    const files = this.#world.database.committed(outputs).get(move.messageId)?.files ?? [];
+    if (message.state === "delivered" && before !== "delivered") this.#checkArrived(message);
+  }
+
+  #checkArrived(message: MessageRow): void {
+    const files = this.#world.database.committed(outputs).get(message.id)?.files ?? [];
     const folder = this.#destinationOf(message);
     const missing = files.filter(
       (file) =>
@@ -94,7 +136,7 @@ export class Invariants {
     if (files.length === 0 || missing.length > 0) {
       this.#violate(
         "delivered-means-arrived",
-        `message ${move.messageId} is delivered, and ${missing.length || "no"} file of it is not at ${folder.name}`,
+        `message ${message.id} is delivered, and ${missing.length || "no"} file of it is not at ${folder.name}`,
       );
     }
   }
@@ -266,6 +308,10 @@ export class Invariants {
     }[business.kind];
     for (const message of originals) {
       if (message.state !== ends) this.#violate("processed-once", say(`it must end ${ends}`));
+      // For its own fault, not for one of ours.
+      if (damaged && message.error?.code !== DAMAGE) {
+        this.#violate("processed-once", say(`it must fail with ${DAMAGE}`));
+      }
     }
     if (business.kind === "contrl") return;
     if (business.kind === "confirmation") this.#checkConfirmation(business, originals, say);
@@ -374,11 +420,15 @@ export class Invariants {
   }
 
   /**
-   * A file is sent a second time only after a fault, and only if its receiver had taken the first:
-   * then under the same name, with the same bytes, so that the receiver can tell. No transfer over
-   * SFTP can do better (services/connectors/internal/remote/push.go).
+   * A file is written a second time only once its receiver has taken the first, by the same
+   * delivery, tried again because a fault struck the connectors or the database: with the same name
+   * and the same bytes, so that the receiver can tell. No transfer over SFTP can do better
+   * (services/connectors/internal/remote/push.go). Two deliveries of one file are a bug.
    */
   #repeats(): void {
+    const excuse = this.#simulation.faults.struck.some(
+      (fault) => fault.at.startsWith("connectors-") || / database /.test(fault.at),
+    );
     for (const folder of this.#world.destinations.values()) {
       const first = new Map<string, Arrival>();
       for (const arrival of folder.arrivals) {
@@ -388,16 +438,17 @@ export class Invariants {
           continue;
         }
         this.#simulation.count("files that arrived twice");
-        if (before.sha256 !== arrival.sha256) {
-          this.#violate(
-            "no-unexplained-repeat",
-            `${folder.name} got two files named ${arrival.name}, which differ`,
-          );
-        } else if (this.#simulation.faults.struck.length === 0) {
-          this.#violate(
-            "no-unexplained-repeat",
-            `${folder.name} got ${arrival.name} twice, in a run without a fault`,
-          );
+        const wrong =
+          before.sha256 !== arrival.sha256
+            ? "with other bytes"
+            : before.delivery !== arrival.delivery
+              ? "by two deliveries"
+              : excuse
+                ? undefined
+                : "and no fault struck the connectors or the database";
+        if (wrong !== undefined) {
+          const text = `${folder.name} got ${arrival.name} twice, ${wrong}`;
+          this.#violate("no-unexplained-repeat", text);
         }
       }
     }

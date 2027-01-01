@@ -120,6 +120,9 @@ export interface SimulationOptions {
 /** How a run ended, before its last checks. */
 export type Ending = "settled" | "out of time" | "violation";
 
+/** How long after a fault its consequences may go on: the retries of a push, a lease, a restart. */
+const AFTERMATH_MS = 60_000;
+
 /** Events a run may have: far more than any needs, so that a loop without end is a failure. */
 const MOST_EVENTS = 2_000_000;
 
@@ -131,6 +134,8 @@ export class Simulation {
   /** Counted for the report of an exploration. */
   readonly counts = new Map<string, number>();
   violation: Violation | undefined;
+  /** Told of the error that ends a process. */
+  onExit: (process: string, error: unknown) => void = () => {};
   /** Milliseconds since the start of the run. */
   now = 0;
   readonly #tracing: boolean;
@@ -141,6 +146,10 @@ export class Simulation {
   /** Until when each of the other sides refuses everything. */
   readonly #outages = new Map<string, number>();
   readonly #random: () => number;
+  /** The errors the faults of the run gave to the code under test. */
+  readonly #injected = new Set<string>();
+  /** Until when a process may still be about something that a fault put off. */
+  #quietFrom = 0;
   #events: SimEvent[] = [];
   #order = 0;
   #broken: unknown;
@@ -171,6 +180,17 @@ export class Simulation {
   /** A line of the trace, written only when the run keeps one. */
   note(process: string, text: () => string): void {
     if (this.#tracing) this.trace.push({ at: this.now, process, text: text() });
+  }
+
+  /** An error that a fault gives to the code under test: known again when that code reports it. */
+  #inject(error: Error): Error {
+    this.#injected.add(error.message);
+    return error;
+  }
+
+  /** Whether an error, in the words the code under test reports it, is one the faults gave. */
+  injected(text: string): boolean {
+    return [...this.#injected].some((message) => text.includes(message));
   }
 
   /** The first broken promise ends the run. */
@@ -239,6 +259,7 @@ export class Simulation {
           (error: unknown) => {
             if (error instanceof HarnessError) this.break(error);
             this.note(name, () => `exits: ${String(error)}`);
+            this.onExit(name, error);
             process.kill();
           },
         );
@@ -288,6 +309,10 @@ export class Simulation {
     }
     if (fault?.kind === "clock") this.moveClock(caller.name, fault.ms);
     if (fault?.kind === "stop") this.stop(caller);
+    if (fault !== undefined) {
+      // What a fault puts off happens later, and has consequences of its own.
+      this.#quietFrom = Math.max(this.#quietFrom, this.now + Math.max(0, fault.ms) + AFTERMATH_MS);
+    }
     if (fault?.kind === "crash") {
       this.after(0, () => caller.kill());
       return new Promise<never>(() => {});
@@ -296,6 +321,7 @@ export class Simulation {
     const slow = fault?.kind === "slow" ? fault.ms : 0;
     const slowThere = slow > 0 && this.dice.chance(`slow there ${address}`, 0.5);
 
+    const lost = () => this.#inject(call.lost());
     return new Promise<T>((resolve, reject) => {
       let settled = false;
       const settle = (delay: number, act: () => void) => {
@@ -309,21 +335,27 @@ export class Simulation {
           () => {
             if (settled) return;
             settled = true;
-            reject(new Error(`${call.to}: no answer within ${call.timeoutMs} ms`));
+            reject(this.#inject(new Error(`${call.to}: no answer within ${call.timeoutMs} ms`)));
           },
           caller,
         );
       }
       if (fault?.kind === "lost-call") {
         call.onLost?.();
-        settle(there, () => reject(call.lost()));
+        settle(there, () => reject(lost()));
         return;
       }
-      this.after(there + (slowThere ? slow : 0), () => {
+      const arrive = () => {
+        const paused = (call.server?.()?.pausedUntil ?? 0) - this.now;
+        if (paused > 0) {
+          // Nobody reads it yet: it waits with the process it is for.
+          this.after(paused, arrive);
+          return;
+        }
         if (fault !== undefined) call.effects?.[fault.kind]?.(fault.ms);
         const server = call.server?.();
         if (call.server !== undefined && server?.alive !== true) {
-          settle(back, () => reject(call.lost()));
+          settle(back, () => reject(lost()));
           return;
         }
         if (fault?.kind === "outage") {
@@ -332,12 +364,12 @@ export class Simulation {
         }
         const out = (this.#outages.get(call.to) ?? 0) > this.now;
         if (call.refusal !== undefined && (fault?.kind === "refused" || out)) {
-          const error = call.refusal();
+          const error = this.#inject(call.refusal());
           call.onRefused?.();
           settle(back, () => reject(error));
           return;
         }
-        const unwatch = server?.onExit(() => settle(back, () => reject(call.lost())));
+        const unwatch = server?.onExit(() => settle(back, () => reject(lost())));
         const done = (act: () => void) => {
           unwatch?.();
           // The caller gave up, or lost who answers: it has its error, and no fault is added to it.
@@ -346,7 +378,7 @@ export class Simulation {
             this.after(0, () => caller.kill());
           } else if (fault?.kind === "lost-answer") {
             call.onLost?.();
-            settle(back, () => reject(call.lost()));
+            settle(back, () => reject(lost()));
           } else {
             settle(back + (slowThere ? 0 : slow), act);
           }
@@ -358,7 +390,8 @@ export class Simulation {
             done(() => reject(error));
           },
         );
-      });
+      };
+      this.after(there + (slowThere ? slow : 0), arrive);
     });
   }
 
@@ -373,8 +406,8 @@ export class Simulation {
   // The run.
 
   /**
-   * Runs the events until `settled` says that all is done, a promise is broken, or `limitMs` of
-   * the run have passed. `check` is called after each event.
+   * Runs the events until `settled` says that all is done and the last fault has had its
+   * consequences, a promise is broken, or `limitMs` of the run have passed.
    */
   async run(options: {
     readonly setUp: () => void;
@@ -394,7 +427,13 @@ export class Simulation {
     try {
       options.setUp();
       for (let n = 0; ; n++) {
-        if (n > MOST_EVENTS) throw new HarnessError(`more than ${MOST_EVENTS} events in a run`);
+        if (n > MOST_EVENTS) {
+          this.violate(
+            "settles",
+            `no end after ${MOST_EVENTS} events, at ${this.now} ms of the run`,
+          );
+          return "violation";
+        }
         const event = this.#pop();
         if (event === undefined) return options.settled() ? "settled" : "out of time";
         if (event.at > options.limitMs) return "out of time";
@@ -404,7 +443,7 @@ export class Simulation {
         await new Promise<void>((resolve) => realSetImmediate(() => resolve()));
         if (this.#broken !== undefined) throw this.#broken;
         if (this.violation !== undefined) return "violation";
-        if (options.settled()) return "settled";
+        if (this.now >= this.#quietFrom && options.settled()) return "settled";
       }
     } finally {
       remove();
@@ -423,6 +462,7 @@ export class Simulation {
     } catch (error) {
       if (error instanceof HarnessError) throw error;
       this.note(owner.name, () => `uncaught: ${String(error)}`);
+      this.onExit(owner.name, error);
       owner.kill();
     }
   }

@@ -129,7 +129,7 @@ const STATEMENTS: readonly Statement[] = [
         environment: inEnvironment,
         direction: towards,
         partnerId: optional(partner) ?? flow?.partnerId ?? null,
-        endpointId: optional(endpoint),
+        endpointId: tx.get(endpoints, text(endpoint)) === undefined ? null : optional(endpoint),
         flowId: flow?.id ?? (ofPartner.length === 1 ? (ofPartner[0]?.id ?? null) : null),
         fileSha256: text(sha256),
         fileName: optional(fileName),
@@ -142,8 +142,11 @@ const STATEMENTS: readonly Statement[] = [
         replayOf: null,
         replayVersions: null,
       };
-      if (message.duplicateOf === message.id) {
-        throw new DatabaseError("23514", "a message is not a duplicate of itself");
+      if (
+        message.duplicateOf === message.id ||
+        (message.state === "duplicate") !== (message.duplicateOf !== null)
+      ) {
+        throw new DatabaseError("23514", "a duplicate, and only a duplicate, names its original");
       }
       // The unique indexes, in the order they were made, then the foreign key of duplicate_of.
       if ((await tx.unique(UNIQUE.message, message.id, message.id, messages)) !== undefined) {

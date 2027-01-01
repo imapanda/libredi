@@ -51,6 +51,7 @@ the connection fails before it arrives or after it was done; it is refused, once
 longer than a lease; the whole process is paused, asked to stop (SIGTERM), or has its clock moved; the
 clock of the database jumps; the database restarts. `src/core/faults.ts` lists them. A run has a few kinds
 of fault and eight faults at most, all in its first 20 minutes: every message must then come to its end.
+The run goes on for a minute after the last fault has ended, for what a paused process still does.
 
 ### The promises
 
@@ -58,17 +59,23 @@ of fault and eight faults at most, all in its first 20 minutes: every message mu
 | --- | --- | --- |
 | `no-orphan` | A message in progress always has a job that moves it on | each commit |
 | `lifecycle` | A message makes only the moves of `@libredi/lifecycle` | each commit |
+| `history-explains` | The state of a message changes by the moves recorded with the change; at the end they lead from its receipt to its state, and a failure has its reason | each commit, end |
 | `delivered-means-arrived` | A message is `delivered` only once all its files are at their destination | each commit |
+| `no-unexpected-error` | Every error a service meets comes from a fault of the run, or from two transactions that met: no other is hidden by a retry or a restart | each error |
 | `settles` | Everything comes to an end: no file left, no job left | end |
 | `one-message-per-file` | Each file given to Libredi is one message, whatever its sender was answered | end |
-| `processed-once` | Of the copies of a file, and of an interchange, one is processed and the others are its duplicates; each ends as it must | end |
-| `erp-gets-each-order` | The ERP gets each order of a valid file, once, and nothing of the others | end |
+| `processed-once` | Of the copies of a file, and of an interchange, one is processed and the others are its duplicates; each ends as it must, and a damaged file fails for its damage | end |
+| `erp-gets-each-order` | The ERP gets each order of a valid file under one name, and nothing of the others | end |
 | `partner-gets-each-interchange` | The partner gets one interchange for each file of the ERP | end |
 | `numbering` | The references a partner receives follow each other, with no gap and no repeat | end |
 | `acknowledgements` | An interchange that asks for a CONTRL gets one, accepted if and only if its orders reach the ERP; its repeats are rejected | end |
-| `history-explains` | The moves recorded lead from the receipt to the state, and a failure has its reason | end |
 | `no-dead-letter` | No job is given up | end |
-| `no-unexplained-repeat` | A file is written twice at its destination only after a fault, once its receiver had taken the first, and with the same name and bytes, so that the receiver can tell | end |
+| `no-unexplained-repeat` | A file is written a second time at its destination only once its receiver has taken the first, by the same delivery tried again after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | end |
+
+The last one is the limit of "nothing sent twice": over SFTP, a delivery whose answer is lost is made
+again, and only the receiver can tell, by the name, that it has the file already
+(`services/connectors/internal/remote/push.go`). The other checks count such a file once, and the report
+of an exploration says how many there were (`files that arrived twice`).
 
 `src/planted.test.ts` plants a bug for each of them, and checks that the simulation finds it under that
 name.
@@ -83,11 +90,16 @@ name.
   ([#606](https://github.com/imapanda/libredi/issues/606)), or that is in a file with orders
   ([#651](https://github.com/imapanda/libredi/issues/651)); a file uploaded over another
   ([#661](https://github.com/imapanda/libredi/issues/661)) or sent again under the same name
-  ([#579](https://github.com/imapanda/libredi/issues/579)); e-mail, webhooks and AS2; production and its
-  rules; the limits of a partner.
+  ([#579](https://github.com/imapanda/libredi/issues/579)); production and its rules; the limits of a
+  partner.
+- **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename and
+  polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files of a drop
+  folder, or a file read while it is being written.
 - **Short outages of what a delivery needs.** A delivery is given up within half a minute
   ([#664](https://github.com/imapanda/libredi/issues/664)), so the archive is never out for longer than
-  half a second, and a partner's server fails one call at a time.
+  half a second, and a partner's server fails one call at a time. No fault strikes the reading of the
+  archive for a partner's server, which gives the delivery up at once
+  ([#808](https://github.com/imapanda/libredi/issues/808)).
 - **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or volume.
 - **The faults are those of the list.** A disk that loses what it said it wrote, a network that hides a
   dead peer for hours or a restored backup are not among them.

@@ -1,9 +1,11 @@
 import type { Mapping } from "@libredi/mapping";
+import { MappingFailed } from "@libredi/worker/pipeline";
 import { describe, expect, it } from "vitest";
 import { explore } from "./explore.ts";
 import type { Invariant } from "./invariants.ts";
 import { INVARIANTS } from "./invariants.ts";
 import type { Interpreter, Transaction } from "./postgres/engine.ts";
+import { send } from "./postgres/pgmq.ts";
 import { counters, type JobRow, jobsOf, transitions } from "./postgres/schema.ts";
 import { planOf, simulate } from "./simulate.ts";
 import type { OutgoingFolder } from "./world/outside.ts";
@@ -50,7 +52,12 @@ const forgetful = (orders: boolean) => (world: World) => {
   };
 };
 
-const BUGS: Record<Invariant, { readonly bug: string; readonly plant: (world: World) => void }> = {
+interface Bug {
+  readonly bug: string;
+  readonly plant: (world: World) => void;
+}
+
+const BUGS: Record<Invariant, Bug> = {
   "no-orphan": {
     bug: "a job is deleted when it is read, so that a worker that dies loses it",
     plant: (world) =>
@@ -173,6 +180,20 @@ const BUGS: Record<Invariant, { readonly bug: string; readonly plant: (world: Wo
         return result;
       }),
   },
+  "no-unexpected-error": {
+    bug: "the code reads what is not there, once, and a retry hides it",
+    plant: (world) => {
+      const usual = world.translator;
+      let failed = false;
+      world.translator = {
+        runMapping: async (mapping, input) => {
+          if (failed) return usual.runMapping(mapping, input);
+          failed = true;
+          throw new TypeError("Cannot read properties of undefined (reading 'sha256')");
+        },
+      };
+    },
+  },
   "no-unexplained-repeat": {
     bug: "a file that its receiver takes away at once is written again",
     plant: (world) => {
@@ -191,9 +212,48 @@ const BUGS: Record<Invariant, { readonly bug: string; readonly plant: (world: Wo
   },
 };
 
+/** Bugs of another shape, for a promise that could be kept by luck. */
+const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
+  {
+    invariant: "no-unexplained-repeat",
+    bug: "a file is handed to the connectors twice, the second time once it was taken",
+    plant: (world) =>
+      planted(world, /pgmq\.send/, async (usual, tx, [queue, job]) => {
+        const sent = await usual();
+        if (queue === "connectors_deliver") await send(tx, queue, JSON.parse(String(job)), 90);
+        return sent;
+      }),
+  },
+  {
+    invariant: "no-orphan",
+    bug: "the job of a step that failed is not sent",
+    plant: (world) =>
+      planted(world, /pgmq\.send/, async (usual, _tx, [queue, job]) => {
+        const type = (JSON.parse(String(job)) as { type: string }).type;
+        if (queue === "messages" && type === "message.render") return nothing;
+        return usual();
+      }),
+  },
+  {
+    invariant: "processed-once",
+    bug: "a valid file fails once in a while, and says why",
+    plant: (world) => {
+      const usual = world.translator;
+      let calls = 0;
+      world.translator = {
+        runMapping: async (mapping, input) => {
+          if (++calls % 7 === 0) throw new MappingFailed("NO_RESULT", null, "not this time");
+          return usual.runMapping(mapping, input);
+        },
+      };
+    },
+  },
+];
+
+const bugs = [...INVARIANTS.map((invariant) => ({ invariant, ...BUGS[invariant] })), ...MORE];
+
 describe("a bug planted for each promise", () => {
-  it.each(INVARIANTS)("%s", async (invariant) => {
-    const { plant } = BUGS[invariant];
+  it.each(bugs)("$invariant: $bug", async ({ invariant, plant }) => {
     const { failed, runs } = await explore({ from: 1, runs: MOST_RUNS, plant });
     const [found] = failed;
     expect(found, `found nothing in ${runs} runs`).toBeDefined();

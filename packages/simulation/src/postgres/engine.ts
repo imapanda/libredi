@@ -78,6 +78,7 @@ interface Savepoint {
   readonly writes: Map<string, Map<string, unknown>>;
   readonly locks: number;
   readonly notifications: number;
+  readonly lockTimeoutMs: number;
 }
 
 const copyOf = (writes: Map<string, Map<string, unknown>>) =>
@@ -364,6 +365,7 @@ export class Database {
           writes: copyOf(tx.writes),
           locks: tx.locks.length,
           notifications: tx.notifications.length,
+          lockTimeoutMs: tx.lockTimeoutMs,
         });
         return NO_ROWS;
       }
@@ -381,6 +383,7 @@ export class Database {
       tx.savepoints.length = at + 1;
       tx.writes = copyOf(point.writes);
       tx.notifications.length = point.notifications;
+      tx.lockTimeoutMs = point.lockTimeoutMs;
       tx.aborted = false;
       this.release(tx, point.locks);
       return NO_ROWS;
@@ -398,6 +401,7 @@ export class Database {
         else this.#rollback(tx);
         return NO_ROWS;
     }
+    if (tx?.aborted === true) throw inFailedTransaction();
     const timeout = /^SET LOCAL lock_timeout = (?:'(\d+)s'|DEFAULT)$/.exec(text);
     if (timeout !== null) {
       if (tx !== undefined) tx.lockTimeoutMs = Number(timeout[1] ?? 0) * 1000;
@@ -438,14 +442,16 @@ export class Database {
   #rollback(tx: Transaction): void {
     tx.aborted = true;
     tx.ended = true;
-    if (tx.waitsFor !== undefined) {
-      const waiting = this.#waiting.get(tx.waitsFor) ?? [];
-      const i = waiting.findIndex((other) => other.tx === tx);
-      if (i !== -1) {
-        const [own] = waiting.splice(i, 1);
-        tx.waitsFor = undefined;
-        own?.fail(new DatabaseError("57P01", "the connection is closed"));
-      }
+    const waitedFor = tx.waitsFor;
+    if (waitedFor !== undefined) {
+      const waiting = this.#waiting.get(waitedFor) ?? [];
+      const [own] = waiting.splice(
+        waiting.findIndex((other) => other.tx === tx),
+        1,
+      );
+      tx.waitsFor = undefined;
+      own?.fail(new DatabaseError("57P01", "the connection is closed"));
+      this.#wake(waitedFor);
     }
     this.release(tx, 0);
   }
@@ -483,10 +489,10 @@ export class Database {
 
   async lock(tx: Transaction, key: string, mode: LockMode): Promise<void> {
     if (tx.ended) throw new DatabaseError("57P01", "the connection is closed");
-    // Who came first is served first, unless the transaction holds the row already.
+    // A lock that conflicts with none that is held is given at once, even when others wait for a
+    // stronger one: those that wait are served in order.
+    if (this.tryLock(tx, key, mode)) return;
     const queue = this.#waiting.get(key) ?? [];
-    const holds = (this.#held.get(key) ?? []).some((held) => held.tx === tx);
-    if ((queue.length === 0 || holds) && this.tryLock(tx, key, mode)) return;
     this.simulation.count("lock waits");
     await new Promise<void>((resolve, reject) => {
       const waiting: Waiting = { tx, mode, grant: resolve, fail: reject, watch: () => {} };

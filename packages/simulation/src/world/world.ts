@@ -5,7 +5,7 @@ import {
   MESSAGES_QUEUE,
   type Translator,
 } from "@libredi/worker/pipeline";
-import type { SimProcess, Simulation } from "../core/simulation.ts";
+import { HarnessError, type SimProcess, type Simulation } from "../core/simulation.ts";
 import { createDatabase } from "../postgres/client.ts";
 import type { Change, Database } from "../postgres/engine.ts";
 import {
@@ -79,6 +79,8 @@ export class World {
   /** What is still to come from outside: files to send, files to read, answers to give. */
   pending = 0;
   onCommit: (changes: readonly Change[]) => void = () => {};
+  /** Told of each error a service met, as it reports it: one that stops it, or a job of it. */
+  onError: (process: string, error: string) => void = () => {};
   readonly #apis = new Map<SimProcess, SimApi>();
   readonly #leases = new Map<string, symbol>();
   readonly #jobWatchers = new Map<string, Set<() => void>>();
@@ -155,6 +157,7 @@ export class World {
   /** Starts the services. */
   start(): void {
     const { simulation, options } = this;
+    simulation.onExit = (process, error) => this.onError(process, String(error));
     const replicas = (count: number, name: string) =>
       Array.from({ length: count }, (_, i) => `${name}-${i + 1}`);
     for (const name of replicas(options.workers, "worker")) {
@@ -193,8 +196,9 @@ export class World {
         connectors.uploaded(folder, file.name, file.bytes),
       );
       if (status === 200) await folder.move(file.name, "processed");
-    } catch {
+    } catch (error) {
       // The rule stops there: the sweeper of the connectors finds the file.
+      if (error instanceof HarnessError) this.simulation.break(error);
     }
   }
 
@@ -264,7 +268,7 @@ export class World {
         }
       });
     } catch (error) {
-      if (error instanceof Error && error.name === "HarnessError") this.simulation.break(error);
+      if (error instanceof HarnessError) this.simulation.break(error);
       this.simulation.note(process.name, () => `${name}: ${String(error)}`);
     } finally {
       unwatch();

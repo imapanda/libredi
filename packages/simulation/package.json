@@ -19,12 +19,12 @@
     "@libredi/mapping": "workspace:*",
     "@libredi/queue": "workspace:*",
     "@libredi/worker": "workspace:*",
-    "pg": "catalog:",
     "yaml": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
+    "pg": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

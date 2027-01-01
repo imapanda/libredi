@@ -20,10 +20,13 @@ const CONNECTIONS = 4;
  */
 export class SimApi {
   readonly #intake: IntakeService;
-  readonly #note: (text: () => string) => void;
+  readonly #failed: (status: number, text: string) => void;
 
   constructor(world: World, process: SimProcess) {
-    this.#note = (text) => world.simulation.note(process.name, text);
+    this.#failed = (status, text) => {
+      world.simulation.note(process.name, () => text);
+      if (status === 500) world.onError(process.name, text);
+    };
     const pool = new SimPool(world.database, process, CONNECTIONS) as unknown as pg.Pool;
     const { archive } = world;
     this.#intake = new IntakeService({
@@ -52,7 +55,7 @@ export class SimApi {
       if (error instanceof HarnessError) throw error;
       const code = (error as { statusCode?: unknown }).statusCode;
       const status = typeof code === "number" ? code : 500;
-      this.#note(() => `answers ${status} for ${request.fileName}: ${String(error)}`);
+      this.#failed(status, `answers ${status} for ${request.fileName}: ${String(error)}`);
       return { status };
     }
   }

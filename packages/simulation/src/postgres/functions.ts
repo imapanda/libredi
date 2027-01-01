@@ -34,6 +34,15 @@ const optional = (value: unknown): string | null => (value == null ? null : Stri
 const json = <T>(value: unknown): T => JSON.parse(String(value)) as T;
 const nothing = { value: null };
 
+/** What api.messages.error and api.transitions.detail hold at most, as the text of a jsonb (0003). */
+const MOST_JSON_BYTES = 16_384;
+
+/** The bytes of a jsonb as text, which has a space after each colon and each comma. */
+const bytesOfJsonb = (value: unknown): number => {
+  const spaced = JSON.stringify(value, null, 1).replaceAll(/\n */g, " ");
+  return Buffer.byteLength(spaced.replaceAll(/([[{]) | ([\]}])/g, "$1$2"), "utf8");
+};
+
 /** Records that the archive holds a file: two transactions that store the same one wait. */
 export async function storeArchiveObject(tx: Transaction, sha256: string): Promise<void> {
   await tx.unique(UNIQUE.archiveObject, sha256, sha256);
@@ -69,14 +78,20 @@ function recordTransition(
   detail: Record<string, unknown>,
   more: { flowId?: string | null; error?: MessageRow["error"]; duplicateOf?: string | null } = {},
 ): void {
+  if (more.error != null && to !== "failed") {
+    throw new DatabaseError("22023", `an error goes with a move to failed, not to ${to}`);
+  }
+  if (bytesOfJsonb(more.error ?? {}) > MOST_JSON_BYTES || bytesOfJsonb(detail) > MOST_JSON_BYTES) {
+    throw new DatabaseError("23514", `the error or the detail is over ${MOST_JSON_BYTES} bytes`);
+  }
+  if (to === "duplicate" && more.duplicateOf == null) {
+    throw new DatabaseError("23514", "a duplicate names its original");
+  }
   if (!canMove(message.state, to)) {
     throw new DatabaseError(
       "23503",
       `insert on table "transitions" violates foreign key constraint: no move from ${message.state} to ${to}`,
     );
-  }
-  if (more.error != null && to !== "failed") {
-    throw new DatabaseError("22023", `an error goes with a move to failed, not to ${to}`);
   }
   tx.put(messages, message.id, {
     ...message,
@@ -96,6 +111,12 @@ function recordTransition(
     detail,
   });
 }
+
+/** ORDER BY several columns of text. */
+const order = (a: readonly string[], b: readonly string[]): number => {
+  const i = a.findIndex((value, at) => value !== b[at]);
+  return i === -1 ? 0 : (a[i] as string) < (b[i] as string) ? -1 : 1;
+};
 
 const interchangeKey = (row: Omit<InterchangeRow, "id" | "messageId" | "position" | "replay">) =>
   JSON.stringify([
@@ -191,8 +212,11 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     if (tx.get(outputs, text(id)) !== undefined) return { value: false };
     const given = json<{ sha256: string; fileName: string }[]>(files);
     for (const file of given) await storeArchiveObject(tx, file.sha256);
-    if (message === undefined) throw new DatabaseError("23503", `no message ${text(id)}`);
     if (given.length === 0) throw new DatabaseError("22023", "an output has files");
+    if (message === undefined) throw new DatabaseError("23503", `no message ${text(id)}`);
+    if (new Set(given.map((file) => file.fileName)).size < given.length) {
+      throw new DatabaseError("23505", "two files of an output have one name");
+    }
     tx.put(outputs, message.id, {
       messageId: message.id,
       versions: (mappingVersionIds as string[] | null) ?? [],
@@ -265,7 +289,12 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     await tx.lock(counters, key, "no key update");
     const counter = tx.get(counters, key) ?? { next: 1, prefix: "", width: 0 };
     tx.put(counters, key, { ...counter, next: counter.next + 1 });
-    return { value: `${counter.prefix}${String(counter.next).padStart(counter.width, "0")}` };
+    const { prefix, width } = counter;
+    const digits = String(counter.next);
+    if ((width > 0 && digits.length > width) || prefix.length + digits.length > 14) {
+      throw new DatabaseError("22003", `the counter of partner ${flow.partnerId} is full`);
+    }
+    return { value: `${prefix}${digits.padStart(width, "0")}` };
   },
 
   // 0015
@@ -303,7 +332,8 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     return tx
       .all(identifiers)
       .filter((row) => row.partnerId === text(partnerId))
-      .map(({ value, qualifier }) => ({ value, qualifier }));
+      .map(({ value, qualifier }) => ({ value, qualifier }))
+      .sort((a, b) => order([a.value, a.qualifier], [b.value, b.qualifier]));
   },
 
   // 0020
@@ -322,14 +352,14 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
         message_version: flow.messageVersion,
         association_code: flow.associationCode,
         acknowledgement: flow.acknowledgement,
-        settings: flow.settings,
+        settings: structuredClone(flow.settings),
         enabled: true,
         source_endpoint: tx.get(endpoints, flow.sourceEndpointId)?.name ?? null,
         destination_endpoint: tx.get(endpoints, flow.destinationEndpointId)?.name ?? null,
         mappings: ids.flatMap((versionId) => {
           const version = tx.get(versions, versionId);
           if (version === undefined) return [];
-          const { id: _, ...rest } = version;
+          const { id: _, ...rest } = structuredClone(version);
           return [{ versionId, ...rest }];
         }),
       },
@@ -352,7 +382,14 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       const row = { ...item, environment: message.environment, direction: "inbound" as Direction };
       return { row, position: i + 1, key: interchangeKey(row) };
     });
-    items.sort((a, b) => (a.key === b.key ? a.position - b.position : a.key < b.key ? -1 : 1));
+    const columns = ({ row }: (typeof items)[number]) => [
+      row.senderId,
+      row.senderQualifier,
+      row.recipientId,
+      row.recipientQualifier,
+      row.reference,
+    ];
+    items.sort((a, b) => order(columns(a), columns(b)) || a.position - b.position);
     const replay = message.replayOf !== null;
     const repeated: Rows = [];
     for (const { row, position, key } of items) {
@@ -389,7 +426,13 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     const original = text(duplicateOf);
     const claims = tx
       .all(interchanges)
-      .some((row) => row.messageId === original && row.direction === "inbound" && !row.replay);
+      .some(
+        (row) =>
+          row.messageId === original &&
+          row.environment === message.environment &&
+          row.direction === "inbound" &&
+          !row.replay,
+      );
     if (original === message.id || !claims) {
       throw new DatabaseError("22023", `message ${original} is not an original`);
     }

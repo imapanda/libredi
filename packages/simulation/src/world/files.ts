@@ -89,6 +89,9 @@ export const confirmationsFlow = (
   versionIds: ["2", "3"],
 });
 
+/** What the validation says of a damaged file: a segment count that is not the one received. */
+export const DAMAGE = "UNT_COUNT_MISMATCH";
+
 /** An interchange of ORDERS: one message per order number, one line each. */
 export function ordersFile(order: {
   readonly sender: string;

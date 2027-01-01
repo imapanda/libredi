@@ -13,7 +13,22 @@ import { scriptedFaults } from "../core/faults.ts";
 import { type SimProcess, Simulation } from "../core/simulation.ts";
 import { World } from "../world/world.ts";
 import { SimClient } from "./client.ts";
-import { endpoints, flows, identifiers, partners, throttles, versions } from "./schema.ts";
+import type { Database, Table } from "./engine.ts";
+import {
+  counters,
+  documents,
+  endpoints,
+  flows,
+  identifiers,
+  interchanges,
+  jobsOf,
+  messages,
+  outputs,
+  partners,
+  throttles,
+  transitions,
+  versions,
+} from "./schema.ts";
 
 /*
  * The model of PostgreSQL against PostgreSQL itself (scripts/test-database.sh). Stories drawn from
@@ -68,19 +83,20 @@ function storyOf(
     const pick = <T>(what: string, among: readonly T[]) => dice.pick(`${n} ${what}`, among);
     const draw = dice.roll(`${n} verb`);
     const { savepoints, failed } = situations.get(session) as Situation;
-    if (savepoints === undefined) {
+    if (savepoints === undefined && draw < 0.7) {
       return { session, says: "BEGIN", control: "begin", run: (client) => client.query("BEGIN") };
     }
-    if (failed && draw < 0.8) {
+    // Else a statement outside a transaction, one of its own.
+    if (savepoints !== undefined && failed && draw < 0.8) {
       const back = savepoints.at(-1);
       if (back !== undefined) return { session, ...statement(`ROLLBACK TO SAVEPOINT ${back}`) };
       return { session, says: "ROLLBACK", control: "end", run: (one) => one.query("ROLLBACK") };
     }
-    if (draw < 0.14) {
+    if (savepoints !== undefined && draw < 0.14) {
       const text = pick("ends", ["COMMIT", "COMMIT", "ROLLBACK"]);
       return { session, says: text, control: "end", run: (client) => client.query(text) };
     }
-    if (draw < 0.22) {
+    if (savepoints !== undefined && draw < 0.22) {
       const name = pick("savepoint", ["s", "t"]);
       const verbs = ["SAVEPOINT", "ROLLBACK TO SAVEPOINT", "RELEASE SAVEPOINT"];
       const known = savepoints.includes(name);
@@ -187,9 +203,13 @@ function storyOf(
         );
       },
       () =>
-        as(`outputs ${id} ${content}`, (client) =>
-          store.setOutputs(client, id, [{ name: "a", sha256: content, size: 1 }], ["1"]),
-        ),
+        as(`outputs ${id} ${content}`, (client) => {
+          const files = [
+            { name: "a", sha256: content, size: 1 },
+            { name: "b", sha256: sha256("w"), size: 1 },
+          ];
+          return store.setOutputs(client, id, files.slice(0, pick("files", [1, 2])), ["1"]);
+        }),
       () => as(`delivered ${id} ${content}`, (client) => store.markDelivered(client, id, content)),
       () => {
         const wanted = [pick("first", ["R1", "R2"]), pick("second", ["R1", "R2", "R3"])];
@@ -210,7 +230,7 @@ function storyOf(
       },
       () =>
         as(`awaiting ${partner}`, async (client) =>
-          (await store.sentTo(client, "test", partner, ["S1", "S2"])).map((one) => ({
+          (await store.sentTo(client, "test", partner, ["S1", "S2", "S3"])).map((one) => ({
             ...one,
             since: undefined,
           })),
@@ -295,6 +315,37 @@ const PROLOGUE: readonly Step[] = [
       ]);
     },
   })),
+  // The first claimed its interchange; the third was sent, in two files, and waits for its CONTRL.
+  {
+    session: "one",
+    says: "claim 1",
+    run: (client) =>
+      store.claimInterchanges(client, uuid(1), [
+        {
+          sender: "9520000000011",
+          senderQualifier: "14",
+          recipient: "9520000000035",
+          recipientQualifier: "14",
+          reference: "R1",
+        },
+      ]),
+  },
+  {
+    session: "one",
+    says: "deliver 3",
+    run: async (client) => {
+      const id = uuid(3);
+      const component = "worker";
+      await store.record(client, id, move("received", "parsed", { component }));
+      await store.record(client, id, move("parsed", "validated", { component }));
+      await store.record(client, id, move("validated", "mapped", { component }));
+      const files = ["y", "z"].map((text) => ({ name: text, sha256: sha256(text), size: 1 }));
+      await store.setOutputs(client, id, files, ["1"]);
+      const parties = { sender: "9520000000035", recipient: "9520000000011" };
+      await store.setSent(client, id, { reference: "S3", ...parties });
+      await store.record(client, id, move("mapped", "delivered", { component }));
+    },
+  },
   { session: "one", says: "COMMIT", control: "end", run: (client) => client.query("COMMIT") },
 ];
 
@@ -307,7 +358,21 @@ interface Side {
   moment(ms: number): Promise<void>;
   /** The ids of the jobs in the queue, in order: they differ between the two sides. */
   jobs(): Promise<string[]>;
+  /** What the tables hold, as text, but for the times and the ids a side gives. */
+  tables(): Promise<string[]>;
 }
+
+/** The steps that answer nothing. */
+const SILENT = new Set([
+  ...["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"],
+  ...["insert", "documents", "sent", "send", "deliver"],
+]);
+/** How many answers each kind of step gave, and how many held something. */
+const answered = new Map<string, { all: number; full: number }>();
+
+/** An error as both sides tell it. Only the unique indexes are known to the model by their name. */
+const failure = (error: { code?: string; name: string; constraint?: string }) =>
+  [error.code ?? error.name, ...(error.code === "23505" ? [error.constraint] : [])].join(" ");
 
 /** Tells a story to one side: what each step answered, and who waited after it. */
 async function tell(side: Side, seed: number): Promise<string[]> {
@@ -403,12 +468,16 @@ async function tell(side: Side, seed: number): Promise<string[]> {
             points.lastIndexOf(point?.[2] ?? "") + (point?.[1]?.startsWith("RO") ? 1 : 0);
           if (point !== null && point[1] !== "SAVEPOINT") points.length = kept;
           const answer = step.control === undefined ? plain(value) : "done";
+          const verb = step.says.split(" ", 1)[0] as string;
+          const seen = answered.get(verb) ?? { all: 0, full: 0 };
+          const full = !["nothing", "[]", "false", '"unknown"'].includes(answer);
+          answered.set(verb, { all: seen.all + 1, full: seen.full + (full ? 1 : 0) });
           answers.push(`   ${step.session} (${n}) -> ${answer}`);
         },
-        (error: { code?: string; name: string }) => {
+        (error: { code?: string; name: string; constraint?: string }) => {
           running.delete(step.session);
           situation.failed = true;
-          answers.push(`   ${step.session} (${n}) fails: ${error.code ?? error.name}`);
+          answers.push(`   ${step.session} (${n}) fails: ${failure(error)}`);
         },
       ),
     );
@@ -425,13 +494,60 @@ async function tell(side: Side, seed: number): Promise<string[]> {
   }
   await end();
   told.push(...answers.sort());
-  const last = clients.get("one") as SqlClient;
-  for (let id = 1; id <= 8; id++) {
-    const message = await store.get(last, uuid(id));
-    told.push(`${id}: ${plain(message === undefined ? undefined : { ...message, since: 0 })}`);
-  }
-  return told;
+  return [...told, ...(await side.tables())];
 }
+
+const lines = (rows: readonly (readonly unknown[])[]) =>
+  rows.map((row) => row.map((value) => value ?? "-").join(" ")).sort();
+
+/** The same lines as `TABLES` gives, from the model. */
+const tablesOf = (database: Database): string[] => {
+  const all = <Row>(of: Table<Row>) => [...database.committed(of).values()];
+  return [
+    ...lines(
+      all(messages).map((m) => {
+        const { id, direction, state, partnerId, flowId, endpointId, duplicateOf, error } = m;
+        const given = [partnerId, flowId, endpointId, duplicateOf, error?.code, m.idempotencyKey];
+        return ["message", id, direction, state, ...given];
+      }),
+    ),
+    ...lines(all(transitions).map((t) => ["move", t.messageId, t.from, t.to])),
+    ...lines(
+      all(interchanges).map((i) => [
+        "interchange",
+        i.messageId,
+        i.position,
+        i.senderId,
+        i.reference,
+      ]),
+    ),
+    ...lines(
+      all(documents).map((d) => ["document", d.messageId, d.position, d.edifact, d.canonical]),
+    ),
+    ...lines(
+      all(outputs).flatMap(({ messageId, files }) =>
+        files.map((f) => ["file", messageId, f.fileName, f.sha256, f.deliveredAt !== null]),
+      ),
+    ),
+    ...lines([...database.committed(counters)].map(([key, c]) => ["counter", key, c.next])),
+    ...lines(all(jobsOf(MESSAGES_QUEUE)).map((j) => ["job", j.readCount, messageOf(j.message)])),
+  ];
+};
+const messageOf = (job: unknown) => (job as { messageId: string }).messageId;
+
+const TABLES: readonly string[] = [
+  `SELECT 'message', id, direction, state, partner_id, flow_id, endpoint_id, duplicate_of,
+      error->>'code', idempotency_key FROM api.messages`,
+  "SELECT 'move', message_id, from_state, to_state FROM api.transitions",
+  "SELECT 'interchange', message_id, position, sender_id, control_reference FROM api.interchanges",
+  `SELECT 'document', message_id, position, encode(edifact_sha256, 'hex'),
+      encode(canonical_sha256, 'hex') FROM api.documents`,
+  `SELECT 'file', o.message_id, f.file_name, encode(f.sha256, 'hex'), f.delivered_at IS NOT NULL
+      FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id`,
+  `SELECT 'counter', e.key || ' ' || c.partner_id || ' ' || c.kind, c.next_value
+      FROM api.reference_counters c JOIN api.environments e ON e.id = c.environment_id`,
+  "SELECT 'job', read_ct, message->>'messageId' FROM pgmq.q_messages",
+];
 
 async function tellModel(seed: number): Promise<string[]> {
   const simulation = new Simulation({ seed, faults: scriptedFaults([]) });
@@ -451,6 +567,7 @@ async function tellModel(seed: number): Promise<string[]> {
     waits: async (name) => database.waits(name),
     moment: (ms) => simulation.sleep(ms),
     jobs: async () => world.jobs(MESSAGES_QUEUE).map((job) => String(job.id)),
+    tables: async () => tablesOf(database),
   });
   await simulation.run({
     setUp: () => {
@@ -515,6 +632,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the model of PostgreSQL, beside Postg
           "SELECT msg_id::text AS id FROM pgmq.q_messages ORDER BY msg_id",
         )
       ).rows.map((row) => row.id),
+    tables: async () => {
+      const found: string[] = [];
+      for (const text of TABLES) {
+        const { rows } = await owner.query<unknown[]>({ text, rowMode: "array" });
+        found.push(...lines(rows));
+      }
+      return found;
+    },
   };
 
   it(
@@ -529,6 +654,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the model of PostgreSQL, beside Postg
         const real = await tell(side, seed);
         const model = await tellModel(seed);
         expect(model, `story ${seed}`).toEqual(real);
+      }
+      if (STORIES < 25) return;
+      // Agreeing that there is nothing proves little: each kind of step found something, too.
+      for (const [verb, { all, full }] of answered) {
+        if (!SILENT.has(verb)) expect(full, `${verb}, ${all} times`).toBeGreaterThan(0);
       }
     },
     STORIES * 20_000,

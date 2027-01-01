@@ -62,6 +62,7 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
 
   const told = (queue: string) => (outcome: Outcome) => {
     simulation.count(`${queue} ${outcome.result}`);
+    if (outcome.result === "retry") world.onError(process.name, outcome.error);
     simulation.note(process.name, () =>
       outcome.result === "retry" || outcome.result === "dead"
         ? `${queue} job ${outcome.msgId}: ${outcome.result} (${outcome.error.slice(0, 120)})`

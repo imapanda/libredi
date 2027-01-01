@@ -54,7 +54,7 @@ export function installGlobals(virtual: VirtualGlobals): () => void {
   const timer =
     (repeat: boolean) =>
     (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
-      virtual.setTimer(() => callback(...args), Math.max(0, Number(delay ?? 0)), repeat);
+      virtual.setTimer(() => callback(...args), Math.max(0, Number(delay) || 0), repeat);
 
   const bytes = (size: number): Buffer => {
     const buffer = Buffer.alloc(size);

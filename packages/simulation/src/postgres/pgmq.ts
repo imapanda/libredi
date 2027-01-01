@@ -128,7 +128,11 @@ export async function pgmqStatement(
     const seconds = given(reading[1], values[1]);
     const jobs = read(tx, String(values[0]), seconds, given(reading[2], values[2]));
     return rows(
-      jobs.map((job) => ({ msg_id: String(job.id), read_ct: job.readCount, message: job.message })),
+      jobs.map((job) => ({
+        msg_id: String(job.id),
+        read_ct: job.readCount,
+        message: structuredClone(job.message),
+      })),
     );
   }
   const sending = SEND.exec(text);

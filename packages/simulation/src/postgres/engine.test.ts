@@ -226,6 +226,21 @@ describe("the model of PostgreSQL", () => {
     });
   });
 
+  it("gives a lock that conflicts with none held, though another waits for a stronger one", async () => {
+    await story(async (database, say) => {
+      const [one, two, three] = ["one", "two", "three"].map((name) => database.connect(name));
+      if (one === undefined || two === undefined || three === undefined) return;
+      await say(one, "BEGIN");
+      await say(one, "add a 1");
+      await say(two, "BEGIN");
+      const waiting = say(two, "remove a");
+      // A foreign key, compatible with the update: it does not queue behind the removal.
+      expect(await say(three, "share a")).toBe(true);
+      await say(one, "COMMIT");
+      await waiting;
+    });
+  });
+
   it("gives up a lock after the time a transaction set", async () => {
     await story(async (database, say) => {
       const [one, two] = [database.connect("one"), database.connect("two")];

@@ -11,7 +11,7 @@ import { planOf, type RunPlan, simulate } from "./simulate.ts";
  *   node packages/simulation/src/main.ts --seed 1234          one run, with its trace
  *   node packages/simulation/src/main.ts --plan '<json>'      a run made smaller, as printed
  *
- * It ends with 1 when a promise is broken, and 2 when it is used wrong.
+ * It ends with 1 when a promise is broken, and 2 when it is used wrong or is itself at fault.
  */
 
 const { values } = parseArgs({
@@ -64,6 +64,11 @@ async function playMany(): Promise<void> {
   process.exitCode = found.failed.length === 0 ? 0 : 1;
 }
 
-if (values.plan !== undefined) await playOne(JSON.parse(values.plan) as RunPlan);
-else if (values.seed !== undefined) await playOne(planOf(whole("seed", values.seed)));
-else await playMany();
+try {
+  if (values.plan !== undefined) await playOne(JSON.parse(values.plan) as RunPlan);
+  else if (values.seed !== undefined) await playOne(planOf(whole("seed", values.seed)));
+  else await playMany();
+} catch (error) {
+  console.error(error);
+  process.exitCode = 2;
+}

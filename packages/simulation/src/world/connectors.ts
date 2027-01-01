@@ -3,7 +3,6 @@ import { deadLetterQueue, type Job } from "@libredi/queue";
 import { DELIVER_QUEUE, deliverJobs, EVENTS_QUEUE, eventJobs } from "@libredi/worker/pipeline";
 import { HarnessError, type SimProcess } from "../core/simulation.ts";
 import { type SimClient, SimPool } from "../postgres/client.ts";
-import { jobsOf } from "../postgres/schema.ts";
 import type { IntakeAnswer } from "./api.ts";
 import type { FileIn, IncomingFolder, OutgoingFolder } from "./outside.ts";
 import type { World } from "./world.ts";
@@ -38,6 +37,10 @@ interface Claim {
   readonly id: string;
   readonly attempt: number;
   readonly message: unknown;
+  /** Its lease was lost, or given back: nothing more is done to the job. */
+  abandoned: boolean;
+  /** Its file is delivered: it is completed, never given back. */
+  succeeded: boolean;
 }
 
 export async function runConnectors(world: World, process: SimProcess): Promise<void> {
@@ -51,7 +54,7 @@ export class Connectors {
   readonly #world: World;
   readonly #process: SimProcess;
   readonly #pool: SimPool;
-  readonly #running = new Set<Promise<void>>();
+  readonly #running = new Map<Claim, Promise<void>>();
 
   constructor(world: World, process: SimProcess) {
     this.#world = world;
@@ -94,14 +97,21 @@ export class Connectors {
         const work = this.#work(claim).catch((error: unknown) => {
           if (error instanceof HarnessError) this.#world.simulation.break(error);
         });
-        this.#running.add(work);
-        void work.finally(() => this.#running.delete(work));
+        this.#running.set(claim, work);
+        void work.finally(() => this.#running.delete(claim));
       }
       if (claimed.length > 0 && this.#running.size < CONCURRENCY) continue;
-      await Promise.race([this.#world.dueJob(DELIVER_QUEUE, POLL_MS), ...this.#running]);
+      const ended = this.#running.values();
+      await Promise.race([this.#world.dueJob(DELIVER_QUEUE, POLL_MS), ...ended]);
     }
-    // Asked to stop: the deliveries under way have 8 s to end.
-    await Promise.race([Promise.all(this.#running), this.#world.simulation.sleep(8_000)]);
+    // Asked to stop: the deliveries under way have 8 s to end, the others are given back.
+    const all = Promise.all(this.#running.values());
+    await Promise.race([all, this.#world.simulation.sleep(8_000)]);
+    for (const claim of this.#running.keys()) {
+      if (claim.abandoned || claim.succeeded) continue;
+      claim.abandoned = true;
+      await this.#delay(claim, 0).catch(notOurs);
+    }
   }
 
   async #claim(most: number): Promise<Claim[]> {
@@ -109,7 +119,13 @@ export class Connectors {
       "SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)",
       [DELIVER_QUEUE, LEASE_SECONDS, most],
     );
-    return rows.map((row) => ({ id: row.msg_id, attempt: row.read_ct, message: row.message }));
+    return rows.map((row) => ({
+      id: row.msg_id,
+      attempt: row.read_ct,
+      message: row.message,
+      abandoned: false,
+      succeeded: false,
+    }));
   }
 
   /** Extend and Release: the lease ends in `seconds`, if the claim is still held. */
@@ -128,13 +144,12 @@ export class Connectors {
       return;
     }
     const simulation = this.#world.simulation;
-    let lost = false;
     let renewing: Promise<unknown> = Promise.resolve();
     const heartbeat = setInterval(
       () => {
         renewing = this.#delay(claim, LEASE_SECONDS).then(
           (kept) => {
-            if (!kept) lost = true;
+            if (!kept) claim.abandoned = true;
           },
           (error: unknown) => {
             if (error instanceof HarnessError) simulation.break(error);
@@ -146,13 +161,14 @@ export class Connectors {
     try {
       let failure: unknown;
       try {
-        await this.#deliver(deliverJobs.check(claim.message), () => lost);
+        await this.#deliver(deliverJobs.check(claim.message), claim);
       } catch (error) {
         notOurs(error);
         failure = error;
       }
-      if (lost) return;
+      if (claim.abandoned) return;
       if (failure === undefined) {
+        claim.succeeded = true;
         // Done: completed with the same claim until it is, or until the claim is lost (#428).
         for (let wait = 200; ; wait = Math.min(2 * wait, 5_000)) {
           try {
@@ -160,7 +176,7 @@ export class Connectors {
             return;
           } catch (error) {
             notOurs(error);
-            if (lost) return;
+            if (claim.abandoned) return;
             await simulation.sleep(wait);
           }
         }
@@ -232,34 +248,46 @@ export class Connectors {
   }
 
   /** The handler of a delivery: the file pushed to its endpoint, tried again a few times. */
-  async #deliver(job: Job, lost: () => boolean): Promise<void> {
+  async #deliver(job: Job, claim: Claim): Promise<void> {
     const { endpoint, fileName, archiveSha256 } = job.payload as Record<string, string>;
     const folder = this.#world.destinations.get(endpoint ?? "");
     if (folder === undefined) throw new Permanent(`no destination endpoint is ${endpoint}`);
     // A drop folder is written once; the job is what tries again. A server is tried five times.
     const tries = folder === this.#world.erp ? 1 : 5;
     for (let n = 1; ; n++) {
-      if (lost()) throw new Error("the lease on the job was lost");
       try {
-        await this.#push(folder, fileName as string, archiveSha256 as string);
+        await this.#push(folder, fileName as string, archiveSha256 as string, claim);
         return;
       } catch (error) {
         notOurs(error);
-        if (error instanceof Permanent || n >= tries) throw error;
+        if (error instanceof Permanent || claim.abandoned || n >= tries) throw error;
         const ceiling = Math.min(15_000, 500 * 2 ** (n - 1));
         await this.#world.simulation.sleep(this.#roll(`push ${n}`) * ceiling);
       }
     }
   }
 
-  async #push(folder: OutgoingFolder, name: string, sha256: string): Promise<void> {
+  async #push(folder: OutgoingFolder, name: string, sha256: string, claim: Claim): Promise<void> {
+    // The session with the other side is closed once the lease is lost: what was not asked yet
+    // never is.
+    const open = () => {
+      if (claim.abandoned) throw new Error("the session is closed: the lease on the job was lost");
+    };
+    open();
     if (await this.#delivered(folder, name, sha256)) return;
-    const bytes = await this.#world.archive.read(sha256);
+    // A server's delivery is given up when this read fails once (#808), so no fault strikes it.
+    const bytes =
+      folder === this.#world.erp
+        ? await this.#world.archive.read(sha256)
+        : this.#world.archive.peek(sha256);
+    open();
     await folder.upload();
+    open();
     try {
-      await folder.rename(name, bytes);
+      await folder.rename(name, bytes, claim.id);
     } catch (error) {
       notOurs(error);
+      open();
       // The rename may have happened with its answer lost: looked at once more, if it can be.
       if (await this.#delivered(folder, name, sha256).catch(() => false)) return;
       throw error;
@@ -384,7 +412,3 @@ async function rollBack(client: SimClient): Promise<void> {
     notOurs(error);
   }
 }
-
-/** The jobs of deliveries that are still to be done. */
-export const deliveriesOf = (world: World) =>
-  [...world.database.committed(jobsOf(DELIVER_QUEUE)).values()].map((row) => row.message as Job);
