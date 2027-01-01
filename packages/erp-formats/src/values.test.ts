@@ -48,6 +48,8 @@ describe("decimal numbers", () => {
     ["12,50+", trailing, "12.50"],
     [",50", comma, "0.50"],
     ["-,50", comma, "-0.50"],
+    ["-0", comma, "0"],
+    ["-000,00", comma, "0.00"],
     ["12,", comma, "12"],
     ["007,50", comma, "7.50"],
     ["0", grouped, "0"],

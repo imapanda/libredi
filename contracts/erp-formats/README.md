@@ -166,7 +166,8 @@ format by decimal columns only, and an `integer` column sets its own.
 | `twoDigitYearsFrom` | | For a pattern with `yy`, and needed there: the first of the hundred years that two digits stand for. With `1980`, `80` is 1980 and `79` is 2079. |
 
 A reader also takes the other ways to write the same number: a plus sign where the minus sign would
-be, zeros in front (`007,50`), and a decimal mark without digits on one side (`,50`, `12,`).
+be, zeros in front (`007,50`), and a decimal mark without digits on one side (`,50`, `12,`). Zero
+has no sign: `-0,00` is read as `0.00`.
 
 A pattern is made of `yyyy` or `yy`, `MM` or `M`, `dd` or `d`, and for a time `HH` or `H`, `mm` and
 `ss`. Upper and lower case differ: `mm` is the minute. `M`, `d` and `H` are one or two digits.

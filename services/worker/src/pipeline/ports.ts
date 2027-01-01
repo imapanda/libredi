@@ -246,8 +246,8 @@ export interface OutboundFlow {
   readonly registries: readonly RegistryView[];
   /** The ERP mappings first, the partner's mapping last. */
   readonly mappings: readonly FlowMapping[];
-  /** The ERP format it reads: CSV or fixed width. */
-  readonly format: CsvFormat | FixedWidthFormat;
+  /** The ERP format it reads; an XML or JSON format describes its file (`fields`, `records`). */
+  readonly format: CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
   /** The envelope of the interchanges, without the reference and the date of each. */
   readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
   /** The outbound endpoint of the connectors that sends the interchanges to the partner. */

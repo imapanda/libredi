@@ -193,6 +193,13 @@ describe("reading a described XML file", () => {
     expect(message(() => small().read(content))).toContain(expected);
   });
 
+  it("says in a short message that the outermost element, with a long name, is another", () => {
+    const long = "N".repeat(100_000);
+    const said = message(() => small().read(`<${long} xmlns="urn:${long}"/>`));
+    expect(said).toMatch(/is <N{57}\.{3}> in the namespace urn:N{53}\.{3}, and the format expects/);
+    expect(said.length).toBeLessThan(250);
+  });
+
   it("leaves out what the format does not describe when it says so", () => {
     const format = small({ unknown: "ignore" });
     expect(

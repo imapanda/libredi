@@ -63,10 +63,7 @@ registry for is acknowledged as rejected.
    mapping, so that a real export of the ERP reads, and that what is written imports.
    [Describing an ERP file](erp-files.md) starts from a sample. For an ERP that exchanges XML or
    JSON, [`xml-to-desadv`](../examples/flows/xml-to-desadv) and
-   [`orders-to-json`](../examples/flows/orders-to-json) show the same chain with such files. The
-   worker writes XML and JSON, and does not read them yet
-   ([#766](https://github.com/imapanda/libredi/issues/766)): an outbound flow such as
-   `xml-to-desadv` runs with `libredi convert` only.
+   [`orders-to-json`](../examples/flows/orders-to-json) show the same chain with such files.
 4. **The fixtures**: replace the reference files by anonymized files of your own, and run
    `libredi convert` until the output is the one expected, byte for byte. Keep them, and the
    fixtures of the mappings: they are the tests of the flow.

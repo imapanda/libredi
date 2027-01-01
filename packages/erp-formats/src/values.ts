@@ -183,13 +183,16 @@ export function formatDecimal(
 
 /**
  * The decimal string of a document that a text written in `style` stands for, or undefined when
- * it is not one.
+ * it is not one. Zero has no sign: -0.00 is what some programs write for a small amount once
+ * rounded, and a canonical document refuses a quantity with a sign.
  */
 export function readDecimal(text: string, style: NumberStyle): string | undefined {
   const number = unstyled(text, style);
   if (number === undefined) return undefined;
-  const whole = `${number.negative ? "-" : ""}${withoutLeadingZeros(number.whole)}`;
-  return number.decimals === undefined ? whole : `${whole}.${number.decimals}`;
+  const { decimals } = number;
+  const whole = withoutLeadingZeros(number.whole);
+  const value = decimals === undefined ? whole : `${whole}.${decimals}`;
+  return number.negative && /[1-9]/.test(value) ? `-${value}` : value;
 }
 
 /** Reads a decimal number written in `style`, as a decimal string of a document. */

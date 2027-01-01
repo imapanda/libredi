@@ -156,7 +156,7 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed` |
+| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV, fixed width, or an XML or JSON format that describes its file) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed` |
 | `message.map` | `validated` → `mapped` | The mappings of the flow (the ERP mappings, then the partner's), through the translator |
 | `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it as `<reference>.edi`, and sends it to the connectors with `transport.deliver` |
 

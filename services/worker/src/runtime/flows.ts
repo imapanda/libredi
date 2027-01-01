@@ -7,6 +7,7 @@ import {
   loadFixedWidthFormat,
   loadJsonFormat,
   loadXmlFormat,
+  whyNotReadable,
 } from "@libredi/erp-formats";
 import type { Mapping } from "@libredi/mapping";
 import type { SqlClient } from "@libredi/queue";
@@ -227,8 +228,11 @@ export function flowOfRecord(
     };
   }
   if (record.direction !== "outbound") throw problem(`its direction is ${record.direction}.`);
-  if (format.format !== "csv" && format.format !== "fixed-width") {
-    throw problem("an outbound flow reads CSV or fixed-width files.");
+  const unreadable = whyNotReadable(format);
+  if (unreadable !== undefined) {
+    throw problem(
+      `its ERP format (settings.format) cannot read the files of an outbound flow: ${unreadable}.`,
+    );
   }
   const envelope = settings["envelope"];
   const party = (value: unknown) => isObject(value) && typeof value["id"] === "string";

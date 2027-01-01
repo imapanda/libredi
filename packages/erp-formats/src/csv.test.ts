@@ -253,7 +253,7 @@ describe("readCsv", () => {
     expect(read('A;x;007,50\nA;;-0\nA;"q;""";\r\n')).toEqual([
       {
         documentNumber: "A",
-        lines: [{ text: "x", price: "7.50" }, { price: "-0" }, { text: 'q;"' }],
+        lines: [{ text: "x", price: "7.50" }, { price: "0" }, { text: 'q;"' }],
       },
     ]);
     expect(read("")).toEqual([]);

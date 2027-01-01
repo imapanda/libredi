@@ -184,9 +184,9 @@ export function readXml(
     open.push(element);
     if (parent === undefined && node === undefined) {
       const expected = plan.node.children.values().next().value as PlanNode;
-      const space = tag.uri === "" ? "no namespace" : `the namespace ${tag.uri}`;
+      const space = tag.uri === "" ? "no namespace" : `the namespace ${shownName(tag.uri)}`;
       fail(
-        `is <${tag.name}> in ${space}, and the format expects <${expected.name}> in ${namespaceOf(format, expected.name)}`,
+        `is <${shownName(tag.name)}> in ${space}, and the format expects <${expected.name}> in ${namespaceOf(format, expected.name)}`,
         element.start,
       );
     }

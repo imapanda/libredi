@@ -19,8 +19,7 @@ import {
 } from "@libredi/edifact";
 import {
   FormatError,
-  readCsv,
-  readFixedWidth,
+  readFiles,
   renderCsv,
   renderFixedWidth,
   renderJson,
@@ -383,17 +382,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
   ): Promise<void> {
     const bytes = await archive.get(message.fileSha256);
     // A format of one file reads it whatever the name it was received under (a connector names
-    // files as the remote side does); a format of several tells them apart by name.
+    // files as the remote side does); a format of several tells them apart by name. XML and JSON
+    // formats name no file: the name received is the one an error gives.
+    const { format } = flow;
+    const files = "files" in format ? format.files : [];
     const name =
-      flow.format.files.length === 1
-        ? (flow.format.files[0]?.name as string)
-        : (message.fileName ?? flow.format.files[0]?.name ?? "file");
+      files.length === 1
+        ? (files[0]?.name as string)
+        : (message.fileName ?? files[0]?.name ?? "file");
     let documents: unknown[];
     try {
-      documents =
-        flow.format.format === "csv"
-          ? readCsv(flow.format, { [name]: bytes })
-          : readFixedWidth(flow.format, { [name]: bytes });
+      documents = readFiles(format, { [name]: bytes });
     } catch (error) {
       if (!(error instanceof FormatError)) throw error;
       await moved(client, message.id, "received", "failed", {
