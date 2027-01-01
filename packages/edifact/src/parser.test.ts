@@ -996,11 +996,26 @@ describe("a run of segments outside messages", () => {
     );
   });
 
-  it("keeps the group that a message is in when its UNG is in an earlier part", () => {
-    const text = `${ENVELOPE}UNG+ORDERS'${"ABC'".repeat(2_000)}UNH+1+X'UNT+2+1'UNE+1+1'UNZ+1+IC1'`;
-    const [message] = [...parseMessages(bytesOf(text))];
-    expect(message?.ung?.tag).toBe("UNG");
-    expect(message?.ung?.number).toBe(2);
+  it("keeps the group that a message is in, wherever its UNG is in a part or in an earlier one", () => {
+    const loose = (n: number) => "ABC'".repeat(n);
+    for (const [before, after] of [
+      [0, 2_000],
+      [1_021, 0],
+      [1_022, 0], // the last of the first part: UNB, these, UNG
+      [1_023, 0],
+      [1_022, 1_100],
+    ] as const) {
+      const group = `UNG+ORDERS'${loose(after)}UNH+1+X'UNT+2+1'UNE+1+1'`;
+      const text = `${ENVELOPE}${loose(before)}${group}UNH+2+X'UNT+2+2'UNZ+1+IC1'`;
+      const [inside, outside] = [...parseMessages(bytesOf(text))];
+      expect(inside?.ung?.tag, `${before} ${after}`).toBe("UNG");
+      expect(inside?.ung?.number).toBe(before + 2);
+      expect(inside?.ung?.text(1)).toBe("ORDERS");
+      expect(outside?.ung).toBeNull();
+      const [interchange] = parseInterchanges(bytesOf(text)).interchanges;
+      expect(interchange?.items.filter((item) => item.kind === "group")).toHaveLength(1);
+      expect(interchange?.unz?.text(2)).toBe("IC1");
+    }
   });
 });
 

@@ -1,5 +1,6 @@
 import type { CharacterSet } from "./charset.ts";
 import type { IssueCode, IssueDraft } from "./issues.ts";
+import { MAX_KEPT_TEXT, MAX_PARTS } from "./limits.ts";
 import { DEFAULT_SEPARATORS, type Separators } from "./separators.ts";
 import type { Envelope, Message, MessageInterchange, Segment } from "./tree.ts";
 import type { Position } from "./types.ts";
@@ -23,7 +24,7 @@ export interface ErrorNote {
 }
 
 export interface MessageSummary {
-  /** The message reference number (UNH, first element). */
+  /** The message reference number (UNH, first element). This, as every text here, has 100 characters at most. */
   readonly reference: string;
   /** The message identifier as written: type, version, release, agency, association code. */
   readonly identifier: readonly string[];
@@ -72,13 +73,10 @@ type InterchangeRecord = { -readonly [K in keyof InterchangeSummary]: Interchang
   messages: MessageRecord[];
 };
 
-/** The composites that are kept (S002, S003, S009) have seven components at most. */
-const MAX_COMPONENTS = 8;
-
 const components = (segment: Segment, element: number): string[] | null => {
   const out: string[] = [];
-  for (let c = 1; c <= MAX_COMPONENTS; c++) {
-    const text = segment.text(element, c);
+  for (let c = 1; c <= MAX_PARTS; c++) {
+    const text = segment.excerpt(element, c, MAX_KEPT_TEXT);
     if (text === undefined) {
       break;
     }
@@ -116,13 +114,19 @@ export class Summaries {
     }
   }
 
+  /** How many records the next item adds: one for a message, and one for a new interchange. */
+  adds(item: Message | Envelope): number {
+    const known = this.#interchange?.index === item.interchange.index;
+    return (item.kind === "message" ? 1 : 0) + (known ? 0 : 1);
+  }
+
   /** The next item of the file: a message or the segments between messages. */
   begin(item: Message | Envelope): void {
     const interchange = this.#enter(item.interchange, item);
     if (item.kind === "message") {
       const unh = item.unh;
       const record: MessageRecord = {
-        reference: unh.text(1) ?? "",
+        reference: unh.excerpt(1, 1, MAX_KEPT_TEXT) ?? "",
         identifier: components(unh, 2) ?? [],
         firstSegment: unh.number,
         start: item.start,
@@ -222,7 +226,7 @@ export class Summaries {
     const unb = interchange.unb;
     const record: InterchangeRecord = {
       index: interchange.index,
-      reference: unb?.text(5) ?? null,
+      reference: unb?.excerpt(5, 1, MAX_KEPT_TEXT) ?? null,
       sender: unb === null ? null : components(unb, 2),
       recipient: unb === null ? null : components(unb, 3),
       syntaxIdentifier: interchange.syntaxIdentifier,

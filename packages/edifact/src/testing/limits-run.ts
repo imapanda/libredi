@@ -32,6 +32,19 @@ const FILES: Readonly<Record<string, () => string>> = {
   "segments outside messages": () => `${UNB}${"ABC'".repeat(2 * MILLION)}UNZ+0+REF1'`,
   interchanges: () => "UNZ'".repeat(2 * MILLION),
   messages: () => `${UNB}${"UNH'".repeat(2 * MILLION)}`,
+  "units of four bytes": () => `${UNB}UNH+1+X:D:96A:UN'${"UNZ'".repeat(3 * MILLION)}`,
+  "groups of nothing": () => `${UNB}${"UNG'".repeat(2 * MILLION)}`,
+  "long values of an envelope": () =>
+    filled(
+      `UNB+UNOA:3+${"S".repeat(20_000)}:14+${"R".repeat(20_000)}:14+300101:0830+${"C".repeat(20_000)}'` +
+        `UNH+${"M".repeat(20_000)}+ORDERS:D:96A:UN'UNT+2+1'UNZ+1+1'`,
+      12 * MILLION,
+    ),
+  "long values of a CONTRL": () =>
+    filled(
+      contrl(`UCI+${"C".repeat(900)}+A+B+7'${`UCM+${"M".repeat(900)}+A+7'`.repeat(100)}`),
+      12 * MILLION,
+    ),
   "invalid characters": () => filled(order("FTX+a'".repeat(1000)), 8 * MILLION),
   "UCI of a CONTRL": () => filled(contrl("UCI+1+A+B+7'".repeat(1000)), 8 * MILLION),
   "UCM of a CONTRL": () =>

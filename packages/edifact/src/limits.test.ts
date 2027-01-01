@@ -5,8 +5,10 @@ import { describe, expect, it } from "vitest";
 import {
   correlate,
   type InterchangeAcknowledgement,
+  parseMessages,
   readContrl,
   type SentInterchange,
+  validate,
 } from "./index.ts";
 import { readSample, samples } from "./testing/corpus.ts";
 import { bytesOf } from "./testing/helpers.ts";
@@ -32,11 +34,15 @@ describe("a file of a few megabytes made of one thing only", () => {
     "segments with as many components as they may have": { stop: null },
     "senders with as many components as they may have": { stop: null },
     "segments of a message": { stop: "MESSAGE_TOO_LARGE" },
-    "segments outside messages": { stop: null, issueCount: 2_000_001 },
+    "segments outside messages": { stop: "TOO_MANY_ISSUES" },
     // The last one begins an interchange that is not read, and is counted as such.
     interchanges: { stop: "TOO_MANY_RECORDS", records: 100_001 },
     messages: { stop: "TOO_MANY_RECORDS", records: 100_000 },
-    "invalid characters": { stop: null },
+    "units of four bytes": { stop: "TOO_MANY_RECORDS", stopped: "TOO_MANY_RECORDS" },
+    "groups of nothing": { stop: "TOO_MANY_ISSUES" },
+    "long values of an envelope": { stop: null },
+    "long values of a CONTRL": { stop: null, stopped: null },
+    "invalid characters": { stop: "TOO_MANY_ISSUES" },
     "UCI of a CONTRL": { stop: null, stopped: "TOO_MANY_ACKNOWLEDGEMENTS" },
     "UCM of a CONTRL": { stop: null, stopped: "TOO_MANY_ACKNOWLEDGEMENTS" },
     "UCD of a CONTRL": { stop: null, stopped: "TOO_MANY_ACKNOWLEDGEMENTS" },
@@ -121,11 +127,14 @@ describe("the work for a CONTRL grows as its size", () => {
     ]);
   });
 
-  it("stops at the 50,001st response, and gives the ones before", () => {
-    const most = 50_000;
-    const body = `UCI+1+A+B+7'${"UCM+1+ORDERS:D:96A:UN+7'".repeat(most - 1)}`;
-    expect(readContrl(file(body))).toMatchObject({ complete: true, stopped: null });
-    const over = readContrl(file(`${body}UCM+LAST+ORDERS:D:96A:UN+7'`));
+  it("stops at the 100,001st response, and gives the acknowledgements that were whole", () => {
+    const most = 100_000;
+    const body = `UCI+1+A+B+7'UCM+1+A+7'UCI+2+A+B+7'${"UCM+1+ORDERS:D:96A:UN+7'".repeat(most - 3)}`;
+    const all = readContrl(file(body));
+    expect(all).toMatchObject({ complete: true, stopped: null });
+    expect(all.acknowledgements.map((a) => a.messages.length)).toEqual([1, most - 3]);
+    // The last one rejects: what was read of its interchange says that all is accepted.
+    const over = readContrl(file(`${body}UCM+LAST+ORDERS:D:96A:UN+4'`));
     expect(over.complete).toBe(false);
     expect(over.stopped).toMatchObject({
       code: "TOO_MANY_ACKNOWLEDGEMENTS",
@@ -133,7 +142,56 @@ describe("the work for a CONTRL grows as its size", () => {
       tag: "UCM",
       line: 1,
     });
-    expect(over.acknowledgements[0]?.messages).toHaveLength(most - 1);
+    expect(over.acknowledgements.map((a) => a.reference)).toEqual(["1"]);
+  });
+});
+
+describe("what is kept of a file", () => {
+  it("has the first 100 characters of a long value, and the value itself is in the file", () => {
+    const long = `${"É".repeat(60)}${"?+".repeat(50)}END`;
+    const text = `UNB+UNOW:4+${long}:14+R:14+20300101:0830+${long}'UNH+${long}+X:D:96A:UN'UNT+2+1'UNZ+1+1'`;
+    const bytes = new Uint8Array(Buffer.from(text, "utf8"));
+    const kept = `${"É".repeat(60)}${"+".repeat(40)}`;
+    const [summary] = validate(bytes, { summary: true }).interchanges;
+    expect(summary).toMatchObject({
+      reference: kept,
+      sender: [kept, "14"],
+      recipient: ["R", "14"],
+    });
+    expect(summary?.messages[0]?.reference).toBe(kept);
+    const [message] = [...parseMessages(bytes)];
+    expect(message?.unh.text(1)).toBe(`${"É".repeat(60)}${"+".repeat(50)}END`);
+    expect(message?.unh.excerpt(1, 1, 1000)).toBe(message?.unh.text(1));
+    expect(message?.unh.excerpt(1, 2, 10)).toBeUndefined();
+  });
+
+  it("is, of a CONTRL, its references whatever their length up to there", () => {
+    const reference = "R".repeat(100);
+    const body = `UCI+${reference}+A+B+7'UCM+${reference}TOO-LONG+ORDERS:D:96A:UN+7'`;
+    const [answer] = readContrl(
+      bytesOf(`UNB+UNOA:3+A+B+300101:0830+C1'UNH+1+CONTRL:D:3:UN'${body}UNT+4+1'`),
+    ).acknowledgements;
+    expect(answer?.reference).toBe(reference);
+    expect(answer?.messages[0]?.reference).toBe(reference);
+  });
+});
+
+describe("the records of a summary", () => {
+  const MOST = 100_000;
+  const messages = (n: number) =>
+    `UNB+UNOA:3+S+R+300101:0830+C1'${"UNH+1+X:D:96A:UN'UNT+2+1'".repeat(n)}UNZ+${n}+C1'`;
+
+  it("are 100,000 interchanges and messages, the last one and its UNZ included", () => {
+    const full = validate(bytesOf(messages(MOST - 1)), { summary: true });
+    expect(full).toMatchObject({ valid: true, complete: true, messageCount: MOST - 1 });
+    const over = validate(bytesOf(messages(MOST)), { summary: true });
+    expect(over).toMatchObject({ valid: false, complete: false, messageCount: MOST - 1 });
+    expect(over.stopped).toMatchObject({
+      code: "TOO_MANY_RECORDS",
+      position: { segment: 2 * MOST, tag: "UNH" },
+    });
+    // Without a summary nothing is kept, and the file is checked to its end.
+    expect(validate(bytesOf(messages(MOST)))).toMatchObject({ valid: true, messageCount: MOST });
   });
 });
 
@@ -174,6 +232,71 @@ describe("the work to match acknowledgements grows with their number", () => {
       return reads;
     };
     expect(work(3000)).toBeLessThan(20 * work(300));
+  });
+
+  it("when none of the interchanges sent has the qualifier of the acknowledgement", () => {
+    let reads = 0;
+    const work = (n: number): number => {
+      const sent = Array.from(
+        { length: n },
+        (_unused, i): SentInterchange => ({
+          reference: "1",
+          sender: "US",
+          recipient: "THEM",
+          recipientQualifier: "14",
+          get senderQualifier() {
+            reads++;
+            return i % 2 === 0 ? "14" : "1";
+          },
+        }),
+      );
+      const file = `UCI+1+US:ZZ+THEM:14+7'`.repeat(n);
+      const { acknowledgements } = readContrl(
+        bytesOf(`UNB+UNOA:3+THEM+US+300101:0830+C1'UNH+1+CONTRL:D:3:UN'${file}UNT+3+1'`),
+      );
+      reads = 0;
+      const { correlations, pending } = correlate(acknowledgements, sent);
+      expect(correlations.every((c) => c.problems[0] === "PARTIES_DIFFER")).toBe(true);
+      expect(pending).toHaveLength(n);
+      return reads;
+    };
+    expect(work(3000)).toBeLessThan(20 * work(300));
+  });
+
+  it("and gives each acknowledgement the first interchange sent that it fits", () => {
+    const sent = ["14", undefined, "1", "14"].map(
+      (qualifier, i): SentInterchange => ({
+        reference: "1",
+        sender: "US",
+        recipient: "THEM",
+        messages: [`M${i}`],
+        ...(qualifier === undefined ? {} : { senderQualifier: qualifier }),
+      }),
+    );
+    const answers = ["US:1", "US:14", "US", "US:14", "US:14"].map(
+      (sender) => `UCI+1+${sender}+THEM+7'`,
+    );
+    const { acknowledgements } = readContrl(
+      bytesOf(`UNB+UNOA:3+THEM+US+300101:0830+C1'UNH+1+CONTRL:D:3:UN'${answers.join("")}UNT+3+1'`),
+    );
+    const { correlations } = correlate(acknowledgements, sent);
+    expect(correlations.map((c) => c.sent?.messages?.[0])).toEqual([
+      "M1",
+      "M0",
+      "M2",
+      "M3",
+      undefined,
+    ]);
+  });
+
+  it("and matches once an interchange that is listed twice", () => {
+    const sent = { reference: "1", sender: "US", recipient: "THEM" };
+    const [answer] = readContrl(
+      bytesOf("UNB+UNOA:3+THEM+US+300101:0830+C1'UNH+1+CONTRL:D:3:UN'UCI+1+US+THEM+7'UNT+3+1'"),
+    ).acknowledgements as [InterchangeAcknowledgement];
+    const { correlations, pending } = correlate([answer, answer], [sent, sent]);
+    expect(correlations.map((c) => c.problems)).toEqual([[], ["DUPLICATE_ACKNOWLEDGEMENT"]]);
+    expect(pending).toEqual([]);
   });
 });
 

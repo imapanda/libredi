@@ -10,6 +10,7 @@ import {
   shown,
   type ValidationIssue,
 } from "./issues.ts";
+import { MAX_ISSUES, MAX_RECORDS } from "./limits.ts";
 import type { LineColumn } from "./line-index.ts";
 import {
   applyOverrides,
@@ -194,25 +195,15 @@ class Collector implements IssueSink {
   }
 }
 
-/**
- * The most interchanges and messages, together, that a summary keeps a record of. A record takes a
- * few hundred bytes whatever the size of the message, and a message can be of four: without a
- * limit, the memory would depend on the number of messages and not on the size of the largest.
- */
-const MAX_RECORDS = 100_000;
-
-function tooManyRecords(item: Message | Envelope): ParseError {
+/** The error for a file that is not checked from `item` on. */
+function stopAt(item: Message | Envelope, code: ParseErrorCode, detail: string): ParseError {
   const first = item.kind === "message" ? item.unh : (item.segments[0] as Segment);
-  return new ParseError(
-    ParseErrorCode.TooManyRecords,
-    `The file holds more than ${MAX_RECORDS} interchanges and messages, the most that one file is answered for`,
-    {
-      offset: first.start,
-      ...item.interchange.locate(first.start),
-      segment: first.number,
-      tag: first.tag,
-    },
-  );
+  return new ParseError(code, detail, {
+    offset: first.start,
+    ...item.interchange.locate(first.start),
+    segment: first.number,
+    tag: first.tag,
+  });
 }
 
 /** The structure and the data of one message, against the registry that describes it. */
@@ -322,10 +313,19 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
         lastInterchange = item.interchange.index;
         interchangeCount++;
       }
-      if (summaries !== null && summaries.records >= MAX_RECORDS) {
-        complete = false;
-        collector.addStop(tooManyRecords(item));
-        break;
+      if (collector.count + stream.issueCount > MAX_ISSUES) {
+        throw stopAt(
+          item,
+          ParseErrorCode.TooManyIssues,
+          `The file has more than ${MAX_ISSUES} issues before this point`,
+        );
+      }
+      if (summaries !== null && summaries.records + summaries.adds(item) > MAX_RECORDS) {
+        throw stopAt(
+          item,
+          ParseErrorCode.TooManyRecords,
+          `The file holds more than ${MAX_RECORDS} interchanges and messages, the most that one file is answered for`,
+        );
       }
       summaries?.begin(item);
       if (item.kind === "message") {

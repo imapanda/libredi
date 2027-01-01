@@ -1,5 +1,6 @@
 import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from "./charset.ts";
 import { ParseError, ParseErrorCode, TokenizeError } from "./errors.ts";
+import { MAX_KEPT_TEXT, MAX_PARTS, MAX_RESPONSES } from "./limits.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
 import type { Separators } from "./separators.ts";
 import {
@@ -474,11 +475,15 @@ function statusOf(action: string): AcknowledgementStatus {
   return STATUS[action] ?? "unknown";
 }
 
+/** The value of a simple data element; "" when there is none. */
+const keptText = (segment: Segment, element: number): string =>
+  segment.excerpt(element, 1, MAX_KEPT_TEXT) ?? "";
+
 /** The first components of a composite, as written: {@link MAX_PARTS} of them at most. */
 function parts(segment: Segment, element: number): string[] {
   const out: string[] = [];
   for (let c = 1; c <= MAX_PARTS; c++) {
-    const text = segment.text(element, c);
+    const text = segment.excerpt(element, c, MAX_KEPT_TEXT);
     if (text === undefined) {
       break;
     }
@@ -499,8 +504,8 @@ function elementOf(text: string | undefined): number | null {
 }
 
 function errorOf(segment: Segment, first: number): ErrorReport {
-  const code = segment.text(first) ?? "";
-  const tag = segment.text(first + 1) ?? "";
+  const code = keptText(segment, first);
+  const tag = keptText(segment, first + 1);
   return {
     code: code === "" ? null : code,
     segment: tag === "" ? null : tag,
@@ -519,22 +524,12 @@ export interface ContrlReading {
 }
 
 /**
- * The most UCI, UCM, UCS and UCD segments that are read of a file, together. Each becomes an object
- * that is kept until the whole file is read, several times the size of the segment: the limit makes
- * the memory that of an answer to a large interchange, whatever the file. An interchange of 10,000
- * messages is answered with as many UCM segments.
- */
-const MAX_RESPONSES = 50_000;
-
-/** Of a composite, the components that are kept: S002, S003 and S009 have seven at most. */
-const MAX_PARTS = 8;
-
-/**
  * The acknowledgements in the CONTRL messages of a file, in file order: one for each UCI, with the
  * UCM segments that follow it and the UCS and UCD segments under those. Other messages are left
  * alone, and so is the group a message may be in. A file that is damaged does not throw: what was
- * read before the damage is returned, and `complete` is false. So does a file of more than 50,000
- * responses (`TOO_MANY_ACKNOWLEDGEMENTS`).
+ * read before the damage is returned, and `complete` is false. So does a file of more than 100,000
+ * responses (`TOO_MANY_ACKNOWLEDGEMENTS`). An acknowledgement that was not read to its end is not
+ * returned: it might accept what the rest of it rejects.
  */
 export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): ContrlReading {
   const reader = new ResponseReader();
@@ -566,13 +561,10 @@ class ResponseReader {
   #responses = 0;
 
   read(message: Message): void {
-    try {
-      for (let i = 1; i < message.segmentCount; i++) {
-        this.#segment(message.segment(i) as Segment, message);
-      }
-    } finally {
-      this.#close();
+    for (let i = 1; i < message.segmentCount; i++) {
+      this.#segment(message.segment(i) as Segment, message);
     }
+    this.#close();
   }
 
   #close(): void {
@@ -607,7 +599,7 @@ class ResponseReader {
           const elements: ElementError[] = [];
           this.#segmentErrors.push({
             position: whole(segment.text(1)),
-            code: textOrNull(segment.text(2)),
+            code: keptText(segment, 2) || null,
             elements,
           });
           this.#elements = elements;
@@ -616,7 +608,7 @@ class ResponseReader {
       case "UCD":
         this.#count(segment, message);
         this.#elements?.push({
-          code: textOrNull(segment.text(1)),
+          code: keptText(segment, 1) || null,
           element: elementOf(segment.text(2, 1)),
           component: whole(segment.text(2, 2)),
         });
@@ -641,13 +633,10 @@ class ResponseReader {
   }
 }
 
-const textOrNull = (text: string | undefined): string | null =>
-  text === undefined || text === "" ? null : text;
-
 function interchangeResponse(uci: Segment): InterchangeAcknowledgement {
-  const action = uci.text(4) ?? "";
+  const action = keptText(uci, 4);
   return {
-    reference: uci.text(1) ?? "",
+    reference: keptText(uci, 1),
     sender: parts(uci, 2),
     recipient: parts(uci, 3),
     action,
@@ -659,9 +648,9 @@ function interchangeResponse(uci: Segment): InterchangeAcknowledgement {
 }
 
 function messageResponse(ucm: Segment, segmentErrors: SegmentError[]): MessageAcknowledgement {
-  const action = ucm.text(3) ?? "";
+  const action = keptText(ucm, 3);
   return {
-    reference: ucm.text(1) ?? "",
+    reference: keptText(ucm, 1),
     identifier: parts(ucm, 2),
     action,
     status: statusOf(action),
@@ -754,10 +743,38 @@ function sameParty(id: string, qualifier: string | undefined, written: readonly 
   );
 }
 
-/** The interchanges sent under one reference, from one party to another, in the order they were sent. */
-interface Candidates {
-  readonly open: SentInterchange[];
-  readonly matched: SentInterchange[];
+/**
+ * The interchanges sent under one reference, from one party to another, with the same qualifiers, in
+ * the order they were sent: an acknowledgement fits all of them or none.
+ */
+class SentAlike {
+  readonly #like: SentInterchange;
+  readonly #sent: { readonly one: SentInterchange; readonly at: number }[] = [];
+  #next = 0;
+
+  constructor(like: SentInterchange) {
+    this.#like = like;
+  }
+
+  add(one: SentInterchange, at: number): void {
+    this.#sent.push({ one, at });
+  }
+
+  fits({ sender, recipient }: InterchangeAcknowledgement): boolean {
+    const like = this.#like;
+    return (
+      sameParty(like.sender, like.senderQualifier, sender) &&
+      sameParty(like.recipient, like.recipientQualifier, recipient)
+    );
+  }
+
+  /** The first that no acknowledgement has matched; one that is listed twice is matched once. */
+  open(matched: ReadonlySet<SentInterchange>): { one: SentInterchange; at: number } | undefined {
+    while (this.#next < this.#sent.length && matched.has(this.#sent[this.#next]?.one as never)) {
+      this.#next++;
+    }
+    return this.#sent[this.#next];
+  }
 }
 
 /** One key for the three: JSON, so that no value can run into the next. */
@@ -773,36 +790,36 @@ export function correlate(
   acknowledgements: readonly InterchangeAcknowledgement[],
   sent: readonly SentInterchange[],
 ): CorrelationResult {
-  // By reference and parties, so that each acknowledgement looks at the interchanges it can name,
-  // and not at every one of a reference that senders use again and again.
+  // By reference and parties, then by qualifiers, so that an acknowledgement looks at what it can
+  // name, and not at every interchange of a reference that senders use again and again.
   const references = new Set<string>();
-  const byName = new Map<string, Candidates>();
-  for (const candidate of sent) {
-    references.add(candidate.reference);
-    const name = nameOf(candidate.reference, candidate.sender, candidate.recipient);
-    const candidates = byName.get(name);
-    if (candidates === undefined) {
-      byName.set(name, { open: [candidate], matched: [] });
-    } else {
-      candidates.open.push(candidate);
-    }
-  }
+  const byName = new Map<string, Map<string, SentAlike>>();
+  sent.forEach((one, at) => {
+    references.add(one.reference);
+    const name = nameOf(one.reference, one.sender, one.recipient);
+    const groups = byName.get(name) ?? new Map<string, SentAlike>();
+    byName.set(name, groups);
+    const qualifiers = JSON.stringify([one.senderQualifier, one.recipientQualifier]);
+    const alike = groups.get(qualifiers) ?? new SentAlike(one);
+    groups.set(qualifiers, alike);
+    alike.add(one, at);
+  });
   const matched = new Set<SentInterchange>();
   const correlations = acknowledgements.map((acknowledgement): Correlation => {
     const { reference, sender, recipient } = acknowledgement;
-    const candidates = byName.get(nameOf(reference, sender[0] ?? "", recipient[0] ?? ""));
-    const fits = (candidate: SentInterchange): boolean =>
-      sameParty(candidate.sender, candidate.senderQualifier, sender) &&
-      sameParty(candidate.recipient, candidate.recipientQualifier, recipient);
-    const at = candidates?.open.findIndex(fits) ?? -1;
-    if (candidates !== undefined && at >= 0) {
-      const [open] = candidates.open.splice(at, 1) as [SentInterchange];
-      candidates.matched.push(open);
-      matched.add(open);
-      return { acknowledgement, sent: open, problems: messageProblems(acknowledgement, open) };
+    const groups = byName.get(nameOf(reference, sender[0] ?? "", recipient[0] ?? ""));
+    const fitting = [...(groups?.values() ?? [])].filter((alike) => alike.fits(acknowledgement));
+    const [open] = fitting
+      .map((alike) => alike.open(matched))
+      .filter((first) => first !== undefined)
+      .sort((a, b) => a.at - b.at);
+    if (open !== undefined) {
+      matched.add(open.one);
+      const problems = messageProblems(acknowledgement, open.one);
+      return { acknowledgement, sent: open.one, problems };
     }
     const problem =
-      candidates?.matched.some(fits) === true
+      fitting.length > 0
         ? "DUPLICATE_ACKNOWLEDGEMENT"
         : references.has(reference)
           ? "PARTIES_DIFFER"

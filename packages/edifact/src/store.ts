@@ -46,20 +46,6 @@ export class BudgetExceeded extends Error {
 /** The most repetitions of one element. */
 export const MAX_REPETITIONS = 0xffff;
 
-/**
- * The most bytes of one segment, tag and terminator included. The longest segments of the
- * directories hold a few kilobytes of free text; a longer one than this has lost its terminator,
- * or never was one. It bounds what is made of a segment when it is read: an object for each of its
- * elements and components, the text of a value.
- */
-export const MAX_SEGMENT_BYTES = 0x1_0000;
-
-/**
- * The most segments of a run outside messages that are kept together: such a run is the UNB, or
- * the few segments between two groups, and a longer one is handed out in parts.
- */
-export const MAX_RUN_SEGMENTS = 1024;
-
 const SEGMENT_BYTES = 16; // start, end, number, first element
 const ELEMENT_BYTES = 10; // start, first component, repetitions
 const COMPONENT_BYTES = 11; // start, end, flags, repetition
