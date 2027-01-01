@@ -61,7 +61,7 @@ const PIECES = [
   "~ST*Q50*0001~",
   "~SE*2*0001~",
   `${isa()}~`,
-  `${isa({ element: "|", repetition: "U", component: ">" })}\n`,
+  `${isa({ element: "|", repetition: "Q", component: ">" })}\n`,
   "é",
   "\0",
 ];
@@ -190,27 +190,36 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
 
   property(
     "what was read is written as it was, or refused with a reason",
-    [anything, encoding],
-    (bytes: Uint8Array, chosen: "utf-8" | "iso-8859-1") => {
+    [anything, encoding, fc.constantFrom("bytes" as const, "text" as const)],
+    (bytes: Uint8Array, chosen: "utf-8" | "iso-8859-1", values: "bytes" | "text") => {
       let read: ReturnType<typeof readInterchanges>;
       try {
-        read = readInterchanges(bytes, { encoding: chosen, values: "bytes" });
+        read = readInterchanges(bytes, { encoding: chosen, values });
       } catch (error) {
         expect(error).toBeInstanceOf(X12ReadError);
         return;
       }
-      for (const data of read) {
+      const segments = [...readSegments(bytes, { encoding: chosen })];
+      read.forEach((data, index) => {
         let again: Uint8Array;
         try {
           again = serializeData(data, { checkCharacters: false });
         } catch (error) {
+          // ISA is the one segment whose values can hold a delimiter, since it is read by its widths.
           expect(error).toBeInstanceOf(X12WriteError);
-          // ISA is the one segment whose values can hold a delimiter, since it is read by widths.
           expect((error as X12WriteError).position.tag).toBe("ISA");
-          continue;
+          expect(["DELIMITER_IN_VALUE", "INVALID_CHARACTER"]).toContain(
+            (error as X12WriteError).code,
+          );
+          return;
         }
-        expect(readInterchanges(again, { encoding: chosen, values: "bytes" })).toEqual([data]);
-      }
+        // The segments as they are in the file, with the line break after the first one after each.
+        const lineBreak = bytesOf(data.lineBreak ?? "");
+        const own = segments.filter((segment) => segment.interchange.index === index);
+        const expected = own.flatMap((segment) => [serialize(segment), lineBreak]);
+        const mark = data.bom === true ? [bytesOf("\uFEFF")] : [];
+        expect(Buffer.from(again)).toEqual(Buffer.concat([...mark, ...expected]));
+      });
     },
   );
 

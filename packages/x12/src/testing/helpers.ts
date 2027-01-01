@@ -33,7 +33,7 @@ export function isa({
     repetition,
     "00000",
     control,
-    "0",
+    "Q",
     "Q",
     component,
   ].join(element);
@@ -43,7 +43,7 @@ export function isa({
 export const interchange = (body: readonly string[], groups = 1): string =>
   `${[isa(), ...body, `IEA*${groups}*000000001`].join("~")}~`;
 
-export const GS = "GS*QO*BUYERAPP*SELLERAPP*20301015*0830*1*Q*Q00100";
+export const GS = "GS*QQQ*BUYERAPP*SELLERAPP*20301015*0830*1*Q*Q00100";
 
 /** What a call throws, which must be an error of this package. */
 export function thrown<E extends X12ReadError | X12WriteError>(call: () => unknown): E {

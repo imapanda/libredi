@@ -15,9 +15,9 @@ What the validator tells you when an ANSI X12 file is wrong, and how to read it.
   does not add its consequences; the report then says it is not `complete`.
 - **The text of the file is quoted with care**: cut after 32 characters, control characters shown as
   `?`.
-- **Nothing here comes from the X12 standard**, which is copyrighted
-  ([ADR 7](adr/0007-standards-licensing.md)). Libredi knows the envelope, which every file shows, and
-  names its elements in its own words.
+- **No text, dictionary or code list of the X12 standard is reproduced here**: it is copyrighted
+  ([ADR 7](adr/0007-standards-licensing.md)). Libredi knows the syntax of the envelope, and describes
+  it in its own words, with the usual terms of the trade such as control number.
 
 ## File integrity
 

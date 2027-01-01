@@ -17,7 +17,7 @@ describe("the ISA segment", () => {
     expect(segment?.end).toBe(106);
   });
 
-  it.each(["U", "0", " ", "u"])("has no repetition separator when ISA11 is %j", (repetition) => {
+  it.each(["Q", "7", " ", "q"])("has no repetition separator when ISA11 is %j", (repetition) => {
     const [segment] = read(`${isa({ repetition })}~`);
     expect(segment?.interchange.delimiters.repetition).toBeNull();
     expect(segment?.elements[10]?.text()).toBe(repetition);
@@ -42,7 +42,7 @@ describe("the ISA segment", () => {
       time: "0830",
       version: "00000",
       controlNumber: "000000001",
-      acknowledgementRequest: "0",
+      acknowledgementRequest: "Q",
       usage: "Q",
     });
   });
@@ -226,6 +226,11 @@ describe("segments", () => {
     for (const at of [1, 2, 9_999, 20_000]) {
       const segment = segments[at] as Segment;
       expect(segment.interchange.locate(segment.start + 4)).toEqual({ line: at + 1, column: 5 });
+    }
+    // In any order: a lookup that goes on from the last one gives the same as a fresh one.
+    for (const at of [20_000, 3, 15_000, 15_001, 14_999, 15_001]) {
+      const segment = segments[at] as Segment;
+      expect(segment.interchange.locate(segment.start + 9)).toEqual({ line: at + 1, column: 10 });
     }
     expect(() => segments[0]?.interchange.locate(-1)).toThrow(RangeError);
   });

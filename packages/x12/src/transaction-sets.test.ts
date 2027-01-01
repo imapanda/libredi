@@ -17,7 +17,7 @@ describe("readTransactionSets", () => {
       [4, "QHD"],
       [5, "SE"],
     ]);
-    expect(set?.gs?.text(1)).toBe("QO");
+    expect(set?.gs?.text(1)).toBe("QQQ");
     expect(set?.se?.text(1)).toBe("3");
     expect(set?.segment(1)?.text(1)).toBe("PO-0001");
     expect([set?.segment(-1), set?.segment(3), set?.segment(0.5)]).toEqual([
@@ -29,7 +29,7 @@ describe("readTransactionSets", () => {
     expect(textOf(serialize(set?.segment(1) as never))).toBe("QHD*PO-0001~");
   });
 
-  it.each(["ST*Q50*0002~SE*2*0002", "GE*1*1", "GS*QO", "IEA*1*000000001", isa()])(
+  it.each(["ST*Q50*0002~SE*2*0002", "GE*1*1", "GS*QQQ", "IEA*1*000000001", isa()])(
     "ends one without SE at the next envelope segment, %s",
     (next) => {
       const [set] = read(`${isa()}~${GS}~ST*Q50*0001~QHD*1~${next}~`);
@@ -93,7 +93,7 @@ describe("readTransactionSets", () => {
   });
 
   it("refuses a budget that is not valid when it is called", () => {
-    for (const memoryBudget of [0, 4095, 5000.5, Number.NaN]) {
+    for (const memoryBudget of [0, 4095, 5000.5, Number.NaN, 2 ** 31 + 1]) {
       expect(() => readTransactionSets(new Uint8Array(), { memoryBudget })).toThrow(RangeError);
     }
   });

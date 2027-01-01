@@ -29,7 +29,7 @@ interface IsaField {
   readonly width: number;
   /** What the element holds, in our words, for messages. */
   readonly name: string;
-  /** May be blank: there is nothing to say in most interchanges. */
+  /** May be blank: there is often nothing to say. */
   readonly optional?: true;
 }
 
@@ -45,11 +45,11 @@ export const ISA_FIELDS: readonly IsaField[] = [
   { width: 15, name: "the receiver" },
   { width: 6, name: "the date" },
   { width: 4, name: "the time" },
-  { width: 1, name: "the repetition separator" },
+  { width: 1, name: "the repetition separator", optional: true },
   { width: 5, name: "the version of the envelope" },
   { width: 9, name: "the interchange control number" },
   { width: 1, name: "the request for an acknowledgement" },
-  { width: 1, name: "the usage (test or production)" },
+  { width: 1, name: "whether this is a test" },
   { width: 1, name: "the component separator" },
 ];
 

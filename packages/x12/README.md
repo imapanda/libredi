@@ -1,13 +1,14 @@
 # @libredi/x12
 
 The ANSI X12 engine of Libredi. It reads, checks and writes the **envelope** of an X12 file:
-interchanges (ISA to IEA), groups (GS to GE) and transaction sets (ST to SE), with any delimiters,
-in the memory of one segment whatever the size of the file.
+interchanges (ISA to IEA), groups (GS to GE) and transaction sets (ST to SE), with any delimiters.
+The file is in memory, up to 2 GiB; reading and checking it takes the memory of one segment more,
+whatever its size.
 
-**It knows no transaction set.** The X12 standard, its segment and element dictionaries and its code
-lists are copyrighted and may not be redistributed, so none of it is here, nor in the samples: the
-engine holds the syntax, which every X12 file shows, described in our own words, and what a
-transaction set holds is to come from a schema the user supplies
+**It knows no transaction set.** The X12 standard is copyrighted, and its transaction sets, its
+dictionaries of segments and elements and its code lists may not be redistributed. None of them is
+here, nor in the samples: the engine holds the syntax of the envelope, described in our own words,
+and what a transaction set holds is to come from a schema the user supplies
 ([ADR 7](../../docs/adr/0007-standards-licensing.md)). The schemas, the acknowledgement and the
 command line are the next steps of epic [#179](https://github.com/imapanda/libredi/issues/179); no
 service uses this package yet.
@@ -61,15 +62,17 @@ for (const segment of readSegments(bytes)) {
 When the reader cannot go on it throws an `X12ReadError`, after everything before the problem has
 been given. It has a `code`, a `detail`, and the `offset`, `line`, `column`, `segment`, `tag` and
 `element` of the problem. The codes are those of the
-[validator](../../docs/x12-validation-errors.md#file-integrity), and two limits of their own:
+[validator](../../docs/x12-validation-errors.md#file-integrity), and three of their own:
 
 | Code | When |
 | --- | --- |
 | `TRANSACTION_SET_TOO_LARGE` | The list of segments of one transaction set needs more than `memoryBudget` (64 MiB, which is 8 million segments). |
+| `NOT_TEXT` | A value of a file read as data is not text in its encoding. Written back, it would be another value: read such a file with `values: "bytes"`. |
 | `TOO_MANY_VALUES` | A file read as data has more than `maxValues` elements and components (1,000,000). |
 
 `maxSegmentBytes` (1 MiB) limits one segment: a file that does not use the terminator its ISA
-declares would otherwise be one segment as long as the file.
+declares would otherwise be one segment as long as the file. An input of 2 GiB or more is refused
+with a `RangeError`, by every function: offsets are signed 32-bit integers.
 
 **Not supported**: segments that carry binary data, whose length is in the element before it. Such
 data can hold any byte, the terminator too, which cuts the segment; the validator then reports what
@@ -116,7 +119,7 @@ serializeData(data); // ... and back: the same bytes, when its line breaks are a
 serializeData({
   segments: [
     { tag: "ISA", elements: ["Q0", "", "Q0", "", "QA", "SENDER", "QB", "RECEIVER", "301015", "0830",
-      "", "00000", "1", "0", "Q", ""] },
+      "", "00000", "1", "Q", "Q", ""] },
     { tag: "QTX", elements: ["A", ["B", "C"], { repetitions: [["D"], ["E"]] }, ""] },
     { tag: "IEA", elements: ["0", "000000001"] },
   ],

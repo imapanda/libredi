@@ -85,7 +85,7 @@ export const model: fc.Arbitrary<Model> = delimiters.chain((chosen) => {
 /** The interchange of a model as data, its envelope right. */
 export function dataOf(source: Model, control = "000000001"): InterchangeData {
   const repetition =
-    source.delimiters.repetition === null ? "U" : String.fromCharCode(source.delimiters.repetition);
+    source.delimiters.repetition === null ? "Q" : String.fromCharCode(source.delimiters.repetition);
   const values = isa({
     element: "\u0000",
     repetition,
@@ -103,7 +103,7 @@ export function dataOf(source: Model, control = "000000001"): InterchangeData {
       ...source.groups.flatMap((sets, g) => [
         {
           tag: "GS",
-          elements: list("QO", "FROM", "TO", "20301015", "0830", String(g + 1), "Q", "Q1"),
+          elements: list("QQQ", "FROM", "TO", "20301015", "0830", String(g + 1), "Q", "Q1"),
         },
         ...sets.flatMap((segments, s) => [
           { tag: "ST", elements: list("Q50", String(s + 1).padStart(4, "0")) },

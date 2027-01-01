@@ -41,7 +41,7 @@ function generate(size: number): { bytes: Uint8Array; orders: number } {
       orders++;
     }
     parts.push(
-      `GS*QO*FROM*TO*20301015*0830*${groups}*Q*Q1~\n${sets.join("")}GE*${sets.length}*${groups}~\n`,
+      `GS*QQQ*FROM*TO*20301015*0830*${groups}*Q*Q1~\n${sets.join("")}GE*${sets.length}*${groups}~\n`,
     );
   }
   parts.push(`IEA*${groups}*000000001~\n`);

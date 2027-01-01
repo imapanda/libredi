@@ -103,7 +103,8 @@ class Collector implements IssueSink {
  * memory used does not depend on its size.
  *
  * It never throws for a problem in the file: one that stops the reader ends the check with an issue
- * (`complete` is then false), and everything before it has been checked.
+ * (`complete` is then false), and everything before it has been checked. It throws for a call that is not
+ * valid: an option out of its range, or an input that is not bytes or is 2 GiB or more.
  */
 export function validate(bytes: Uint8Array, options: ValidateOptions = {}): ValidationReport {
   const maxIssues = options.maxIssues ?? DEFAULT_MAX_ISSUES;

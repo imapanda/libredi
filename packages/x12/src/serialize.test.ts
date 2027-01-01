@@ -24,7 +24,7 @@ const ISA: SegmentData = {
     "",
     "00000",
     "1",
-    "0",
+    "Q",
     "Q",
     "",
   ],
@@ -72,7 +72,7 @@ describe("serializeData", () => {
 
   it("keeps the letter of ISA11 when there is no repetition separator", () => {
     const delimiters = { element: 0x2a, component: 0x3a, repetition: null, terminator: 0x7e };
-    expect(write({ ...withIsa(11, "U"), delimiters })).toBe(`${isa({ repetition: "U" })}~`);
+    expect(write({ ...withIsa(11, "Q"), delimiters })).toBe(`${isa({ repetition: "Q" })}~`);
     const error = refused({ ...withIsa(11, "^"), delimiters });
     expect(error).toMatchObject({ code: "INVALID_DELIMITERS", position: { element: 11 } });
   });
@@ -179,6 +179,22 @@ describe("readInterchanges", () => {
     const delimiters = { element: 0x7c, component: 0x3e, repetition: 0x21, terminator: 0x27 };
     const text = write({ ...read, delimiters });
     expect(text.slice(0, 106)).toBe(`${isa({ element: "|", repetition: "!", component: ">" })}'`);
+  });
+
+  it("does not give text that would be written as other bytes", () => {
+    const bytes = bytesOf(interchange(["TA1*OK*A:CAF\u00c9"], 0), "latin1");
+    expect(thrown(() => readInterchanges(bytes))).toMatchObject({
+      code: "NOT_TEXT",
+      segment: 2,
+      tag: "TA1",
+      element: 2,
+      offset: 106 + "TA1*OK*A:CAF".length,
+    });
+    expect(readInterchanges(bytes, { encoding: "iso-8859-1" })).toHaveLength(1);
+    // U+FFFD itself is text, and a control character is too.
+    const odd = bytesOf(interchange(["TA1*\uFFFD\u0085\x07"], 0));
+    const [read] = readInterchanges(odd) as [InterchangeData];
+    expect(serializeData(read, { checkCharacters: false })).toEqual(odd);
   });
 
   it("keeps bytes that are not text when asked for bytes", () => {

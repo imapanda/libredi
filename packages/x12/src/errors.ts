@@ -12,6 +12,8 @@ export const X12ReadErrorCode = {
   SegmentTooLarge: "SEGMENT_TOO_LARGE",
   /** A transaction set needs more memory than `memoryBudget` (`readTransactionSets` only). */
   TransactionSetTooLarge: "TRANSACTION_SET_TOO_LARGE",
+  /** A value is not text in the encoding of the file (`readInterchanges` only, when it reads text). */
+  NotText: "NOT_TEXT",
   /** A file read as data has more values than `maxValues` (`readInterchanges` only). */
   TooManyValues: "TOO_MANY_VALUES",
 } as const;

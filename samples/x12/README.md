@@ -6,19 +6,19 @@ nesting of its envelope; invalid samples have one defect each, one for every cod
 [X12 validation errors](../../docs/x12-validation-errors.md) but `SEGMENT_TOO_LARGE`, which needs a
 segment of a megabyte.
 
-**Nothing here is real, and nothing here is X12 content.** The X12 standard is copyrighted and its
-segments, elements and codes may not be redistributed
+**Nothing here is real, and only the layout of the envelope is X12.** The standard is copyrighted,
+and its segments, elements and codes may not be redistributed
 ([ADR 7](../../docs/adr/0007-standards-licensing.md)).
 
 ## Rules
 
-1. **Everything between ST and SE is invented.** The transaction set is `Q50`, which mimics the
-   shape of an order: a header, parties, lines, a total. Its segments are `QHD`, `QPT`, `QLN`, `QTX`
-   and `QTL`. None of them exists. Do not use the number of a real transaction set, a real segment
-   tag or a real code, not even in a comment.
-2. **The envelope has its real layout and invented values.** ISA, GS, ST, SE, GE and IEA are what
-   makes a file X12, and any X12 file shows them. Their qualifiers, versions and kinds (`Q0`, `QA`,
-   `QO`, `00000`, `Q00100`) are made up.
+1. **Everything between ST and SE is invented.** The transaction set is `Q50`, with a header,
+   parties, lines and a total. Its segments are `QHD`, `QPT`, `QLN`, `QTX` and `QTL`. None of them
+   exists. Do not use the number of a real transaction set, a real segment tag or a real code, not
+   even in a comment.
+2. **The envelope has its real layout and invented values.** ISA, GS, ST, SE, GE, IEA, and the TA1
+   of one sample, are what makes a file X12. Their qualifiers, versions, kinds and flags (`Q0`,
+   `QA`, `QQQ`, `Q`, `00000`, `Q00100`) are made up.
 3. **Companies are called `SAMPLE …`**, dates are in 2030, references look like `PO-0001`.
 4. **Never copy** a sample from a guide, a partner, a tool or the web, and never shorten a real
    file.

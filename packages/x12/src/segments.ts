@@ -14,9 +14,10 @@ import { type LineColumn, LineIndex } from "./line-index.ts";
  *
  * X12 has no escape character: a delimiter in a file is always a delimiter. So a segment is the bytes
  * up to the next terminator, and nothing else has to be read to find it. The elements of a segment are
- * found when they are asked for, its repetitions and components when an element is. A file of any size
- * is read with the memory of the segment in hand, whose size is limited (`maxSegmentBytes`), because a
- * file with the wrong terminator, or none, would otherwise be one segment as long as the file.
+ * found when they are asked for, its repetitions and components when an element is. On top of the file
+ * itself, which is in memory, a loop holds the segment in hand and nothing else. The size of a segment is
+ * limited (`maxSegmentBytes`), because a file with the wrong terminator, or none, would otherwise be one
+ * segment as long as the file.
  *
  * The reader judges only what it needs to go on: the layout of ISA, which declares the delimiters, the
  * tag of each segment, and that the last segment is whole. Everything else is the validator's.
@@ -48,9 +49,9 @@ export interface Element extends Span {
   /** Nothing at all between its separators. */
   readonly empty: boolean;
   /** The components of the first repetition: one for a simple element, none when it is empty. */
-  readonly components: Component[];
+  readonly components: readonly Component[];
   /** One list of components for each repetition; one list when the element is not repeated. */
-  readonly repetitions: Component[][];
+  readonly repetitions: readonly (readonly Component[])[];
   /** The whole element as text, its separators included. */
   text(): string;
 }
@@ -63,7 +64,7 @@ export interface Segment extends Span {
   readonly tag: string;
   readonly elementCount: number;
   /** The elements, the tag excluded. Made on each call. */
-  readonly elements: Element[];
+  readonly elements: readonly Element[];
   /** Element `n`, from 1, or undefined when the segment is shorter than that. */
   element(n: number): Element | undefined;
   /**

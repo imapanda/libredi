@@ -6,7 +6,7 @@ import {
   ISA_FIELDS,
   ISA_REPETITION,
 } from "./delimiters.ts";
-import { characterLength, type Encoding, encode, encodingOf } from "./encoding.ts";
+import { characterLength, type Encoding, encode, encodingOf, findNotText } from "./encoding.ts";
 import {
   describeByte,
   X12ReadError,
@@ -16,6 +16,7 @@ import {
 } from "./errors.ts";
 import {
   type Component,
+  type Element,
   holdsDelimiter,
   type Interchange,
   type ReadOptions,
@@ -126,10 +127,7 @@ export function readInterchanges(
   if (!Number.isInteger(maxValues) || maxValues < 1) {
     throw new RangeError(`maxValues must be a positive integer, not ${maxValues}`);
   }
-  const read =
-    options.values === "bytes"
-      ? (component: Component): ValueData => component.bytes()
-      : (component: Component): ValueData => component.text();
+  const asBytes = options.values === "bytes";
   const interchanges: InterchangeData[] = [];
   let segments: SegmentData[] = [];
   let current: Interchange | null = null;
@@ -162,7 +160,12 @@ export function readInterchanges(
         },
       );
     }
-    segments.push({ tag: segment.tag, elements: segment.elements.map((e) => dataOf(e, read)) });
+    const elements = segment.elements.map((element) =>
+      dataOf(element, (component) =>
+        asBytes ? component.bytes() : textOf(component, element, segment),
+      ),
+    );
+    segments.push({ tag: segment.tag, elements });
   }
   return interchanges;
 }
@@ -183,10 +186,33 @@ function separatorsIn(segment: Segment): number {
   return count;
 }
 
-function dataOf(
-  element: Segment["elements"][number],
-  read: (component: Component) => ValueData,
-): ElementData {
+/**
+ * A value as text that is written back as the same bytes. Decoding puts U+FFFD in the place of a byte that
+ * is not text, which would change the value without a word.
+ */
+function textOf(component: Component, element: Element, segment: Segment): string {
+  const text = component.text();
+  const { encoding, source } = segment.interchange;
+  const at = text.includes("\uFFFD")
+    ? findNotText(source, component.start, component.end, encoding)
+    : -1;
+  if (at >= 0) {
+    throw new X12ReadError(
+      X12ReadErrorCode.NotText,
+      `A value holds ${describeByte(source[at] as number)}, which is not ${encoding}: read the file with the encoding it is in, or its values as bytes`,
+      {
+        offset: at,
+        ...segment.interchange.locate(at),
+        segment: segment.number,
+        tag: segment.tag,
+        element: element.number,
+      },
+    );
+  }
+  return text;
+}
+
+function dataOf(element: Element, read: (component: Component) => ValueData): ElementData {
   const repetitions = element.repetitions.map((components) => components.map(read));
   return repetitions.length > 1 ? { repetitions } : (repetitions[0] as ValueData[]);
 }

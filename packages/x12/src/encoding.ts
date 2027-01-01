@@ -67,9 +67,9 @@ export function encode(text: string, encoding: Encoding): Uint8Array | number {
 }
 
 /**
- * The bytes of the character that starts at `at`, when it is one that a value may hold; otherwise
- * minus the bytes to skip over. Control characters are never allowed in a value (C0, DEL, and C1,
- * which UTF-8 writes on two bytes), nor is a sequence that is not UTF-8.
+ * The number of bytes of the character at `at`, when it is one that a value may hold; otherwise minus
+ * the bytes to skip over. Control characters are never allowed in a value (C0, DEL, and C1, which UTF-8
+ * writes on two bytes: -2), nor is a sequence that is not UTF-8 (-1).
  */
 export function characterLength(
   bytes: Uint8Array,
@@ -103,4 +103,24 @@ export function characterLength(
     return -1;
   }
   return first === 0xc2 && second < 0xa0 ? -2 : length;
+}
+
+/**
+ * Where the first byte is that is not text in the encoding, or -1. Control characters are text here: that
+ * a value should not hold one is another matter.
+ */
+export function findNotText(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  encoding: Encoding,
+): number {
+  for (let at = start; at < end; ) {
+    const length = characterLength(bytes, at, end, encoding);
+    if (length === -1 && encoding === "utf-8" && (bytes[at] as number) >= 0x80) {
+      return at;
+    }
+    at += Math.abs(length);
+  }
+  return -1;
 }

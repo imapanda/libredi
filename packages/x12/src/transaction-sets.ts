@@ -22,20 +22,25 @@ export interface TransactionSet extends Span {
   readonly segmentCount: number;
   /** Segment `index`, from 0 (ST): made when it is asked for, and not kept. */
   segment(index: number): Segment | undefined;
-  /** Every segment, ST and SE included. Made on each call. */
-  readonly segments: Segment[];
+  /**
+   * Every segment, ST and SE included, as a list made on each call: an object for each segment, which
+   * for a transaction set of millions is a lot. Loop over {@link segment} to hold one at a time.
+   */
+  readonly segments: readonly Segment[];
 }
 
 export interface TransactionSetOptions extends ReadOptions {
   /**
-   * Most memory, in bytes, for the list of the segments of one transaction set: 8 bytes each, held
-   * in arrays that grow by doubling. Default 64 MiB, from 4096.
+   * Most memory, in bytes, for the list of the segments of one transaction set: 8 bytes each.
+   * Default 64 MiB, from 4096 to 2 GiB. The list grows by doubling, and a transaction set that is
+   * given has a copy of its own, so the peak is about twice as much.
    */
   readonly memoryBudget?: number;
 }
 
 const DEFAULT_BUDGET = 64 * 1024 * 1024;
 const MIN_BUDGET = 4096;
+const MAX_BUDGET = 2 ** 31;
 const BYTES_PER_SEGMENT = 8;
 const FIRST_CAPACITY = 64;
 
@@ -134,9 +139,9 @@ export function readTransactionSets(
   options: TransactionSetOptions = {},
 ): Generator<TransactionSet, void, undefined> {
   const budget = options.memoryBudget ?? DEFAULT_BUDGET;
-  if (!Number.isInteger(budget) || budget < MIN_BUDGET) {
+  if (!Number.isInteger(budget) || budget < MIN_BUDGET || budget > MAX_BUDGET) {
     throw new RangeError(
-      `memoryBudget must be an integer of at least ${MIN_BUDGET}, not ${budget}`,
+      `memoryBudget must be an integer from ${MIN_BUDGET} to ${MAX_BUDGET}, not ${budget}`,
     );
   }
   // Asked for now, so that an option that is not valid is refused by the call and not by the loop.

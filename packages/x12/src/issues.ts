@@ -7,8 +7,8 @@ import type { LineColumn } from "./line-index.ts";
  * messages and hints are English text for people and may be improved without notice.
  *
  * The catalogue below is the single source of the codes. docs/x12-validation-errors.md is written from
- * it, and a test keeps the two in step. Nothing in it comes from the X12 standard (ADR 7): it names
- * the segments of the envelope and the positions in them, in our own words.
+ * it, and a test keeps the two in step. It reproduces no text, dictionary or code list of the X12
+ * standard (ADR 7): it names the segments of the envelope and the positions in them, in our own words.
  */
 
 /** The layers are those of EDIFACT, so that a program that shows issues treats both alike. */

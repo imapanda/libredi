@@ -49,14 +49,9 @@ const FIELDS: Readonly<Record<string, readonly Field[]>> = {
       pattern: /^([0-9]{2})?[0-9]{6}$/,
       expected: "a date of 6 or 8 digits",
     },
-    {
-      element: 5,
-      name: "the time",
-      pattern: /^[0-9]{4}([0-9]{2}){0,2}$/,
-      expected: "a time of 4, 6 or 8 digits",
-    },
+    { element: 5, name: "the time", pattern: /^[0-9]{4,8}$/, expected: "a time of 4 to 8 digits" },
     { element: 6, name: "the group control number", ...number },
-    { element: 7, name: "the responsible agency" },
+    { element: 7, name: "who publishes the version" },
     { element: 8, name: "the version of the data" },
   ],
   ST: [
@@ -376,7 +371,9 @@ export class EnvelopeChecker {
     if (view === undefined || text.trim() === "" || text.length > MAX_REMEMBERED_LENGTH) {
       return;
     }
-    if (seen.has(text)) {
+    // The number of a group is a number, and 01 is 1; the one of a transaction set is text.
+    const key = opening.tag === "GS" ? withoutZeros(text) : text;
+    if (seen.has(key)) {
       this.#add(
         {
           code: "DUPLICATE_CONTROL_NUMBER",
@@ -389,7 +386,7 @@ export class EnvelopeChecker {
         opening,
       );
     } else if (seen.size < MAX_REMEMBERED) {
-      seen.add(text);
+      seen.add(key);
     }
   }
 

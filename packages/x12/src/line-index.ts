@@ -10,7 +10,8 @@ const BLOCK = 1 << 16;
  * Maps byte offsets to lines and columns. It remembers the line at the start of every 64 KiB block
  * (two numbers per block) and scans at most one block per lookup, so its memory does not depend on
  * the number of lines. The index is made by the first lookup, in one pass: a file with nothing to
- * report never pays for it.
+ * report never pays for it. A lookup goes on from the last one when that is nearer, so that those of a
+ * list of issues, which come nearly in order, do not each scan a block.
  *
  * A line ends at LF, at CR LF, or at a CR that is not followed by LF.
  */
@@ -20,6 +21,8 @@ export class LineIndex {
   #linesBefore: Uint32Array | null = null;
   /** Offset of the start of the line that holds the first byte of each block. */
   #lineStartAt: Uint32Array | null = null;
+  /** The last lookup. */
+  #last = { offset: 0, lines: 0, lineStart: 0 };
 
   constructor(bytes: Uint8Array) {
     this.#bytes = bytes;
@@ -36,12 +39,17 @@ export class LineIndex {
       this.#build();
     }
     const block = Math.floor(offset / BLOCK);
-    const at = this.#scan(
-      block * BLOCK,
-      offset,
-      (this.#linesBefore as Uint32Array)[block] as number,
-      (this.#lineStartAt as Uint32Array)[block] as number,
-    );
+    const last = this.#last;
+    const at =
+      last.offset <= offset && last.offset >= block * BLOCK
+        ? this.#scan(last.offset, offset, last.lines, last.lineStart)
+        : this.#scan(
+            block * BLOCK,
+            offset,
+            (this.#linesBefore as Uint32Array)[block] as number,
+            (this.#lineStartAt as Uint32Array)[block] as number,
+          );
+    this.#last = { offset, ...at };
     return { line: at.lines + 1, column: offset - at.lineStart + 1 };
   }
 

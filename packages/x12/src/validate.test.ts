@@ -58,6 +58,20 @@ describe("counts and control numbers", () => {
       ["DUPLICATE_CONTROL_NUMBER", 10, "GS", 6, "interchange"],
     ]);
     expect(report).toMatchObject({ valid: true, warningCount: 2, errorCount: 0 });
+    // The number of a group is a number, the one of a transaction set is text: as they are compared.
+    const padded = check(
+      interchange(
+        [
+          ...group(["ST*Q50*1", "SE*2*1"], ["ST*Q50*01", "SE*2*01"]),
+          ...[GS.replace("*1*Q*", "*01*Q*"), "GE*0*01"],
+        ],
+        2,
+      ),
+    );
+    expect(where(padded)).toEqual([
+      ["DUPLICATE_CONTROL_NUMBER", 8, "GS", 6, "interchange"],
+      ["EMPTY_GROUP", 9, "GE", null, null],
+    ]);
     expect(report.issues[0]?.message).toBe(
       "The transaction set control number 0001 is used twice in the same group.",
     );
@@ -137,6 +151,11 @@ describe("what is missing or out of place", () => {
 });
 
 describe("the data of the envelope", () => {
+  it("may say with a space that there is no repetition separator", () => {
+    const text = interchange(group(SET)).replace("*0830*^*", "*0830* *");
+    expect(check(text).issues).toEqual([]);
+  });
+
   it("must be there in ISA, but for what authorizes the sender", () => {
     const blank = isa().replace("SAMPLESELLER   ", " ".repeat(15)).replace("301015", "      ");
     expect(where(check(`${blank}~TA1~IEA*0*000000001~`))).toEqual([
@@ -155,7 +174,7 @@ describe("the data of the envelope", () => {
     const report = check(interchange(group(SET)).replace("20301015*0830", "2030-10-15*830"));
     expect(where(report)).toEqual([
       ["INVALID_DATA_TYPE", 2, "GS", 4, "a date of 6 or 8 digits"],
-      ["INVALID_DATA_TYPE", 2, "GS", 5, "a time of 4, 6 or 8 digits"],
+      ["INVALID_DATA_TYPE", 2, "GS", 5, "a time of 4 to 8 digits"],
     ]);
     expect(report.issues[0]?.message).toBe(
       "The GS segment has 2030-10-15 for the date (GS04), but the value must be a date of 6 or 8 digits.",
@@ -163,7 +182,7 @@ describe("the data of the envelope", () => {
   });
 
   it("does not ask for a date of six digits or a time with seconds to be written otherwise", () => {
-    for (const written of ["301015*083015", "20301015*08301599"]) {
+    for (const written of ["301015*083015", "20301015*0830151", "20301015*08301599"]) {
       const text = interchange(group(SET)).replace("20301015*0830", written);
       expect(check(text).issues).toEqual([]);
     }
@@ -250,6 +269,16 @@ describe("the report", () => {
     expect(message).toBe(
       `SE02 closes transaction set ?[31m${"A".repeat(27)}..., but ST02 opened 0001.`,
     );
+  });
+
+  it("locates many issues in a time that grows with their number", () => {
+    // One line, so that nothing but the last lookup says where to count from.
+    const sets = Array.from({ length: 30_000 }, (_none, i) => [`ST*Q50*${i}`, `SE*9*${i}`]);
+    const start = performance.now();
+    const report = check(interchange(group(...sets)), { maxIssues: 1_000_000 });
+    expect(report.issues).toHaveLength(30_000);
+    expect(report.issues.at(-1)?.column).toBe((report.issues.at(-1)?.offset as number) + 1);
+    expect(performance.now() - start).toBeLessThan(5_000);
   });
 
   it("refuses a limit that is not valid", () => {
