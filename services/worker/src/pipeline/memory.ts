@@ -4,6 +4,7 @@ import type { Transition } from "@libredi/lifecycle";
 import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
   type Archive,
+  type DeliveryReceipt,
   type DocumentRecord,
   type Flow,
   type FlowMapping,
@@ -150,6 +151,15 @@ export class MemoryMessageStore implements MessageStore {
     );
     this.messages.set(id, { ...message, outputs });
     return outputs.every((file) => file.delivered === true) ? ("all" as const) : ("some" as const);
+  }
+
+  async recordReceipt(_client: unknown, id: string, sha256: string, receipt: DeliveryReceipt) {
+    const message = this.messages.get(id);
+    if (message?.outputs === undefined) return;
+    const outputs = message.outputs.map((file) =>
+      file.sha256 === sha256 && file.receipt === undefined ? { ...file, receipt } : file,
+    );
+    this.messages.set(id, { ...message, outputs });
   }
 
   async setSent(_client: unknown, id: string, sent: SentInterchange): Promise<void> {

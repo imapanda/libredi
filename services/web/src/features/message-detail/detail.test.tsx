@@ -94,6 +94,7 @@ async function open(direction: "inbound" | "outbound" = "inbound") {
             fileName: "orders-1.csv",
             ...output,
             deliveredAt: "2030-10-15T08:00:04.000Z",
+            receipt: null,
           },
         ],
       },
@@ -455,7 +456,7 @@ describe("the detail page of a message", () => {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
           mappings: [ref],
-          files: [{ fileName: "orders.csv", ...output, deliveredAt: null }],
+          files: [{ fileName: "orders.csv", ...output, deliveredAt: null, receipt: null }],
         },
       ],
     });
@@ -513,7 +514,12 @@ describe("what a partner sent, on the detail page", () => {
           // The versions of the output, as the api gives them since #492.
           mappings: [],
           files: [
-            { fileName: '<b onmouseover="alert(5)">out</b>.csv', ...output, deliveredAt: null },
+            {
+              fileName: '<b onmouseover="alert(5)">out</b>.csv',
+              ...output,
+              deliveredAt: null,
+              receipt: null,
+            },
           ],
         },
       ],

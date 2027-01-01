@@ -1,6 +1,7 @@
 import { partiesProblem } from "@libredi/edifact";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
+import { as2EndpointProblem } from "./as2-settings.ts";
 import {
   checkMappingDocument,
   documentSha256,
@@ -58,6 +59,10 @@ export class PromotionRefused extends Error {
     this.report = report;
   }
 }
+
+/** The same whatever the environment of the other endpoint: an admin of one does not learn of the other. */
+export const AS2_PAIR_TAKEN =
+  "Another endpoint in use has the same two AS2 identifiers: a message would be taken by either. Use an identifier of ours of its own for each environment.";
 
 const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
 
@@ -396,6 +401,14 @@ export class ConfigurationService {
         throw new ConfigurationError(400, `There is no partner ${partnerId} in ${key}.`);
       }
       await this.#checkEndpointName(key, input.name, undefined);
+      await this.#checkAs2Endpoint({
+        id: undefined,
+        kind: input.kind,
+        name: input.name,
+        partnerId,
+        settings: input.settings ?? {},
+        enabled: input.enabled ?? true,
+      });
       const now = this.#now();
       const endpoint: Endpoint = {
         id: await this.#repository.nextId(),
@@ -436,9 +449,43 @@ export class ConfigurationService {
       if (endpoint === undefined) throw notFound("endpoint");
       if (input.name !== undefined) await this.#checkEndpointName(key, input.name, id);
       const updated = merge(endpoint, { ...input, updatedAt: this.#now() });
+      // One written before its settings were checked can still be disabled as it is.
+      const written = input.settings !== undefined || input.name !== undefined;
+      if (written || updated.enabled) await this.#checkAs2Endpoint(updated);
       await this.#repository.saveEndpoint(updated);
       return updated;
     });
+  }
+
+  /**
+   * An `as2` endpoint has settings the gateway can use, and a pair of identifiers of its own: a
+   * message names its sender and its receiver, and nothing else, so two endpoints with one pair
+   * would take each other's messages, in one environment or in two. The database refuses the pair
+   * as well (as2_endpoints_one_pair), for two requests at the same moment.
+   */
+  async #checkAs2Endpoint(endpoint: {
+    readonly id: string | undefined;
+    readonly kind: EndpointKind;
+    readonly name: string;
+    readonly partnerId: string | null;
+    readonly settings: Readonly<Record<string, unknown>>;
+    readonly enabled: boolean;
+  }) {
+    if (endpoint.kind !== "as2") return;
+    const problem = as2EndpointProblem(endpoint);
+    if (problem !== undefined) throw new ConfigurationError(400, problem);
+    if (!endpoint.enabled) return;
+    for (const { key } of this.environments()) {
+      const same = (await this.#repository.listEndpoints(key)).find(
+        (other) =>
+          other.kind === "as2" &&
+          other.enabled &&
+          other.id !== endpoint.id &&
+          other.settings["as2From"] === endpoint.settings["as2From"] &&
+          other.settings["as2To"] === endpoint.settings["as2To"],
+      );
+      if (same !== undefined) throw new ConfigurationError(409, AS2_PAIR_TAKEN);
+    }
   }
 
   async #checkEndpointName(environment: string, name: string, id: string | undefined) {

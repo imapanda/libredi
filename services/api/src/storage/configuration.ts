@@ -9,6 +9,7 @@ import type {
   PartnerIdentifier,
 } from "../configuration/model.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
+import { AS2_PAIR_TAKEN, ConfigurationError } from "../configuration/service.ts";
 
 /*
  * The configuration of #288 (partners, endpoints, mappings and their versions, flows) on the tables
@@ -213,24 +214,32 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async saveEndpoint(endpoint: Endpoint) {
-    const saved = await this.#db().query(
-      `INSERT INTO api.endpoints (id, environment_id, partner_id, name, kind, settings, enabled, created_at, updated_at)
+    const saved = await this.#db()
+      .query(
+        `INSERT INTO api.endpoints (id, environment_id, partner_id, name, kind, settings, enabled, created_at, updated_at)
         OVERRIDING SYSTEM VALUE
         SELECT $1::bigint, e.id, $3::bigint, $4, $5, $6::jsonb, $7, $8, $9 FROM api.environments e WHERE e.key = $2
         ON CONFLICT (id) DO UPDATE SET partner_id = $3::bigint, name = $4, kind = $5, settings = $6::jsonb,
           enabled = $7, updated_at = $9`,
-      [
-        endpoint.id,
-        endpoint.environment,
-        endpoint.partnerId,
-        endpoint.name,
-        endpoint.kind,
-        JSON.stringify(endpoint.settings),
-        endpoint.enabled,
-        endpoint.createdAt,
-        endpoint.updatedAt,
-      ],
-    );
+        [
+          endpoint.id,
+          endpoint.environment,
+          endpoint.partnerId,
+          endpoint.name,
+          endpoint.kind,
+          JSON.stringify(endpoint.settings),
+          endpoint.enabled,
+          endpoint.createdAt,
+          endpoint.updatedAt,
+        ],
+      )
+      .catch((error: unknown) => {
+        // Two requests at the same moment: the service saw neither when it checked the other.
+        if ((error as { constraint?: string }).constraint === "as2_endpoints_one_pair") {
+          throw new ConfigurationError(409, AS2_PAIR_TAKEN);
+        }
+        throw error;
+      });
     wroteRow(saved, endpoint.environment);
   }
 

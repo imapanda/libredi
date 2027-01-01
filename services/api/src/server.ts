@@ -8,6 +8,7 @@ import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { As2CertificateService } from "./configuration/as2.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
 import { ConfigurationService } from "./configuration/service.ts";
@@ -114,6 +115,12 @@ export async function createApiServer(
     repository: storage?.endpointSecrets,
     sealKey: sealKeyFromEnv(env),
   });
+  // The certificates of the AS2 gateway (#169), our private keys sealed the same way.
+  const as2Certificates = new As2CertificateService({
+    configuration,
+    repository: storage?.as2Certificates,
+    sealKey: sealKeyFromEnv(env),
+  });
   // A partner's specifications and samples (#143): kept as given, behind the roles and
   // environments of their routes (docs/threat-model.md).
   const specifications = new SpecificationService({
@@ -177,6 +184,7 @@ export async function createApiServer(
     ...(storage === undefined ? {} : { audit: storage.audit }),
     configuration,
     endpointSecrets,
+    as2Certificates,
     specifications,
   });
   app.addHook("onClose", async () => forwarders.close());

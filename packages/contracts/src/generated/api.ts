@@ -29,6 +29,9 @@ export type AuditAction =
   | "endpoint.test"
   | "endpoint-secret.set"
   | "endpoint-secret.delete"
+  | "as2-certificate.add"
+  | "as2-certificate.promote"
+  | "as2-certificate.delete"
   | "mapping.create"
   | "mapping.run"
   | "mapping-version.create"
@@ -300,6 +303,10 @@ export interface Components {
     EndpointList: EndpointList;
     NewEndpoint: NewEndpoint;
     EndpointUpdate: EndpointUpdate;
+    As2Certificate: As2Certificate;
+    As2CertificateList: As2CertificateList;
+    As2CertificateDetail: As2CertificateDetail;
+    NewAs2Certificate: NewAs2Certificate;
     EndpointSecret: EndpointSecret;
     EndpointSecretList: EndpointSecretList;
     NewEndpointSecret: NewEndpointSecret;
@@ -325,6 +332,7 @@ export interface Components {
     MessageTransition: MessageTransition;
     MessageDocument: MessageDocument;
     MessageOutputFile: MessageOutputFile;
+    MessageReceipt: MessageReceipt;
     MessageOutput: MessageOutput;
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
@@ -548,6 +556,89 @@ export interface EndpointUpdate {
     [k: string]: unknown;
   };
   enabled?: boolean;
+}
+export interface As2Certificate {
+  id: string;
+  environment: string;
+  /**
+   * The AS2 identifier it is for.
+   */
+  as2Id: string;
+  /**
+   * One of our identifiers; its private key is stored, sealed.
+   */
+  ours: boolean;
+  state: "next" | "current" | "previous";
+  /**
+   * SHA-256 of the certificate, to compare with the partner by another way.
+   */
+  fingerprint: string;
+  subject: string;
+  issuer: string;
+  serialNumber: string;
+  notBefore: string;
+  notAfter: string;
+  /**
+   * The sealing key the private key is sealed to; null for a partner's.
+   */
+  keyId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface As2CertificateList {
+  items: As2Certificate[];
+}
+export interface As2CertificateDetail {
+  id: string;
+  environment: string;
+  /**
+   * The AS2 identifier it is for.
+   */
+  as2Id: string;
+  /**
+   * One of our identifiers; its private key is stored, sealed.
+   */
+  ours: boolean;
+  state: "next" | "current" | "previous";
+  /**
+   * SHA-256 of the certificate, to compare with the partner by another way.
+   */
+  fingerprint: string;
+  subject: string;
+  issuer: string;
+  serialNumber: string;
+  notBefore: string;
+  notAfter: string;
+  /**
+   * The sealing key the private key is sealed to; null for a partner's.
+   */
+  keyId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /**
+   * The certificate, in PEM.
+   */
+  certificate: string;
+}
+export interface NewAs2Certificate {
+  /**
+   * The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,
+   * backslashes or a space at either end.
+   *
+   */
+  as2Id: string;
+  /**
+   * One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64.
+   */
+  certificate: string;
+  /**
+   * Its private key in PEM, for one of our identifiers.
+   */
+  privateKey?: string;
+  /**
+   * The passphrase of the private key, when it has one. It is not kept.
+   */
+  passphrase?: string;
 }
 export interface EndpointSecret {
   /**
@@ -981,6 +1072,31 @@ export interface MessageOutputFile {
    * When the connectors said it was delivered.
    */
   deliveredAt: string | null;
+  /**
+   * What the partner answered when its transport has receipts; null otherwise.
+   */
+  receipt: MessageReceipt | null;
+}
+/**
+ * The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway
+ * checked its signature, and its MIC against the one of what was sent.
+ *
+ */
+export interface MessageReceipt {
+  kind: "as2-mdn";
+  /**
+   * The Message-ID of the AS2 message, which the partner has in its log.
+   */
+  messageId: string;
+  /**
+   * As the partner wrote it; a warning is a message taken.
+   */
+  disposition: string;
+  /**
+   * The digest of the content the partner received, and its algorithm.
+   */
+  mic: string;
+  at: string;
 }
 /**
  * The files a run of the mappings of a message gave.
