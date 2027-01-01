@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { FormatError } from "./errors.ts";
+import { signed } from "./test-support.ts";
 import {
   formatDecimal,
   formatInteger,
@@ -109,9 +110,8 @@ describe("decimal numbers", () => {
         fc.bigInt({ min: 0n, max: 10n ** 30n }),
         fc.option(fc.stringMatching(/^[0-9]{1,20}$/)),
       )
-      .map(
-        ([negative, whole, decimals]) =>
-          `${negative ? "-" : ""}${whole}${decimals ? `.${decimals}` : ""}`,
+      .map(([negative, whole, decimals]) =>
+        signed(negative, `${whole}${decimals ? `.${decimals}` : ""}`),
       );
     fc.assert(
       fc.property(value, style, (number, written) => {

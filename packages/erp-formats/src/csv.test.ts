@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { type CsvFormat, loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
 import { FormatError } from "./errors.ts";
-import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
+import { bytes, canonicalExample, formatExample, signed, text } from "./test-support.ts";
 import type { JsonObject } from "./values.ts";
 
 const example = (name: string) => loadCsvFormat(formatExample(name));
@@ -202,9 +202,8 @@ describe("readCsv", () => {
         fc.bigInt({ min: 0n, max: 10n ** 20n }),
         fc.option(fc.stringMatching(/^[0-9]{1,6}$/)),
       )
-      .map(
-        ([negative, whole, decimals]) =>
-          `${negative ? "-" : ""}${whole}${decimals === null ? "" : `.${decimals}`}`,
+      .map(([negative, whole, decimals]) =>
+        signed(negative, `${whole}${decimals === null ? "" : `.${decimals}`}`),
       );
     const document = fc.record({
       documentNumber: value,

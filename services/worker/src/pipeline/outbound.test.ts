@@ -86,11 +86,18 @@ async function run(
   references: MemoryReferences,
   at: Date,
   input: Uint8Array,
-  fileName: string,
+  fileName?: string,
 ) {
   const id = randomUUID();
   const fileSha256 = await archive.put(input);
-  store.add({ id, environment: "test", flowId: flow.id, state: "received", fileSha256, fileName });
+  store.add({
+    id,
+    environment: "test",
+    flowId: flow.id,
+    state: "received",
+    fileSha256,
+    ...(fileName === undefined ? {} : { fileName }),
+  });
   await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
     type: "message.parse",
     version: 1,
@@ -268,6 +275,25 @@ describe("the outbound pipeline of the worker", () => {
       /^The ERP file cannot be read: file erp-export-2030-10-20\.xml, line 25, /,
     );
     expect(await deliveries()).toEqual([]);
+  });
+
+  it("fails at once an XML file that declares entities, received without a name", async () => {
+    const flow = await referenceFlow("xml-to-desadv", "DESADV");
+    const { id, outcomes } = await run(
+      flow,
+      new MemoryReferences(),
+      new Date(),
+      new TextEncoder().encode('<!DOCTYPE Export [<!ENTITY a "b">]><Export>&a;</Export>'),
+    );
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done"]);
+    expect(store.transitions.get(id)?.at(-1)).toMatchObject({
+      from: "received",
+      to: "failed",
+      error: {
+        code: "ERP_FILE_INVALID",
+        message: expect.stringMatching(/^The ERP file cannot be read: file file, line 1, /),
+      },
+    });
   });
 
   it("writes the same EDIFACT from the same despatches in JSON Lines", async () => {

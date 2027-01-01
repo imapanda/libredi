@@ -7,7 +7,7 @@ import {
   readFixedWidth,
   renderFixedWidth,
 } from "./fixed-width.ts";
-import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
+import { bytes, canonicalExample, formatExample, signed, text } from "./test-support.ts";
 
 const example = () => loadFixedWidthFormat(formatExample("order.fixed-width.yaml"));
 
@@ -183,9 +183,8 @@ describe("readFixedWidth", () => {
           fc.integer({ min: 0, max: 10 ** whole - 1 }),
           fc.integer({ min: 0, max: 10 ** scale - 1 }),
         )
-        .map(
-          ([negative, w, d]) =>
-            `${negative ? "-" : ""}${w}${scale ? `.${String(d).padStart(scale, "0")}` : ""}`,
+        .map(([negative, w, d]) =>
+          signed(negative, `${w}${scale ? `.${String(d).padStart(scale, "0")}` : ""}`),
         );
     const line = fc.record(
       {

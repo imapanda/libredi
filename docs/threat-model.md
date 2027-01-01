@@ -201,9 +201,9 @@ On `main`:
   the error mailbox when the endpoint names one; without, it is marked as read and logged.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
-  characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
-  are fuzzed with damaged files (#259). Inbound numbers follow the decimal mark of the interchange
-  (#235, #387).
+  characters replaced ([validation errors](validation-errors.md)). The readers of ERP files (CSV,
+  fixed width, XML, JSON) are fuzzed with damaged files (#259). Inbound numbers follow the decimal
+  mark of the interchange (#235, #387).
 - **Formulas in CSV cells** (#352): a text value written for the ERP holds no start of a formula
   (`=`, `+`, `-`, `@`) at its start or after any character that a spreadsheet may split on: each gets
   an apostrophe in front by default (`formulaGuard: quote`), or the document is refused (`reject`);

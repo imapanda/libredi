@@ -147,7 +147,7 @@ export function readXml(
         continue;
       }
       const field = node?.attributes.get(keyOf(attribute.uri, attribute.local));
-      const at = () => position(element.start, placeOf(open, `/@${attribute.name}`));
+      const at = () => position(element.start, placeOf(open, `/@${shownName(attribute.name)}`));
       if (field !== undefined) setField(element, field, attribute.value, at);
       else if (node !== undefined && !ignores) {
         throw new FormatError(`is an attribute the format does not describe${leftOut}`, at());

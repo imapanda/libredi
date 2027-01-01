@@ -6,7 +6,7 @@ import { loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
 import { FormatError, TooLargeError } from "./errors.ts";
 import { loadFixedWidthFormat, readFixedWidth, renderFixedWidth } from "./fixed-width.ts";
 import { MAX_RECORDS } from "./records.ts";
-import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
+import { bytes, canonicalExample, formatExample, signed, text } from "./test-support.ts";
 import type { JsonObject } from "./values.ts";
 
 const message = (run: () => unknown): string => {
@@ -375,9 +375,8 @@ describe("lines of a CSV export", () => {
         a: fc.stringMatching(/^[A-Za-zé;"'=\n +-]{1,8}$/).filter((t) => t !== "NULL"),
         amount: fc
           .tuple(fc.boolean(), fc.nat(), fc.nat({ max: 99 }))
-          .map(
-            ([negative, whole, cents]) =>
-              `${negative ? "-" : ""}${whole}.${String(cents).padStart(2, "0")}`,
+          .map(([negative, whole, cents]) =>
+            signed(negative, `${whole}.${String(cents).padStart(2, "0")}`),
           ),
         day: fc
           .date({ min: new Date("2000-01-01"), max: new Date("2099-12-31"), noInvalidDate: true })

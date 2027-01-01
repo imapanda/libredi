@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { FormatError, LayoutError, TooLargeError } from "./errors.ts";
 import { isDescribedJson, loadJsonFormat, renderJson } from "./json.ts";
 import { MAX_DEPTH, readJson } from "./json-read.ts";
-import { bytes, formatExample, text } from "./test-support.ts";
+import { bytes, formatExample, signed, text } from "./test-support.ts";
 
 const json = (overrides: object) => {
   const format = loadJsonFormat({ formatVersion: 1, format: "json", indent: 0, ...overrides });
@@ -475,9 +475,8 @@ describe("a described JSON format, round trip", () => {
       .filter((t) => t.isWellFormed() && !t.includes("\0"));
     const decimal = fc
       .tuple(fc.boolean(), fc.bigInt({ min: 0n, max: 10n ** 30n }), fc.nat({ max: 99 }))
-      .map(
-        ([negative, whole, cents]) =>
-          `${negative ? "-" : ""}${whole}.${String(cents).padStart(2, "0")}`,
+      .map(([negative, whole, cents]) =>
+        signed(negative, `${whole}.${String(cents).padStart(2, "0")}`),
       );
     const document = fc.record(
       {

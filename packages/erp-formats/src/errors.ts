@@ -20,14 +20,24 @@ export interface Position {
   path?: string;
 }
 
+/**
+ * The most characters of each part of a message. A file can hold a name of any length, which the
+ * message may quote, and messages are stored, shown and sent.
+ */
+const MOST = { file: 200, node: 400, reason: 1000 } as const;
+
+/** A text cut to `most` characters, never in the middle of one (a pair of UTF-16 surrogates). */
+const cut = (text: string, most: number): string =>
+  text.length > most ? `${text.slice(0, most - 3).replace(/[\uD800-\uDBFF]$/, "")}...` : text;
+
 function describe(position: Position): string {
   const parts: string[] = [];
-  if (position.file !== undefined) parts.push(`file ${position.file}`);
+  if (position.file !== undefined) parts.push(`file ${cut(position.file, MOST.file)}`);
   if (position.document !== undefined) parts.push(`document ${position.document}`);
   if (position.line !== undefined) parts.push(`line ${position.line}`);
   if (position.character !== undefined) parts.push(`character ${position.character}`);
   if (position.offset !== undefined) parts.push(`byte ${position.offset}`);
-  if (position.node !== undefined) parts.push(position.node);
+  if (position.node !== undefined) parts.push(cut(position.node, MOST.node));
   if (position.record !== undefined) parts.push(`record ${position.record}`);
   if (position.column !== undefined) parts.push(`column ${position.column}`);
   if (position.path !== undefined) parts.push(position.path);
@@ -44,8 +54,9 @@ export class FormatError extends Error {
   readonly position: Position;
 
   constructor(reason: string, position: Position = {}) {
-    super(`${describe(position)}${reason}`);
-    this.reason = reason;
+    const shortened = cut(reason, MOST.reason);
+    super(`${describe(position)}${shortened}`);
+    this.reason = shortened;
     this.position = position;
   }
 }
@@ -77,8 +88,7 @@ export function shown(text: string): string {
 }
 
 /** A name of an XML or a JSON file in the place of an error, cut when it is long. */
-export const shownName = (name: string): string =>
-  name.length > 60 ? `${name.slice(0, 57)}...` : name;
+export const shownName = (name: string): string => cut(name, 60);
 
 /** One problem of a format configuration: the JSON Pointer of the offending value and why. */
 export interface LayoutProblem {

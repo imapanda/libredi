@@ -25,3 +25,7 @@ export const text = (bytes: Uint8Array, encoding = "utf-8"): string =>
   new TextDecoder(encoding).decode(bytes);
 
 export const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
+
+/** A decimal of a document with its sign, which zero does not have. */
+export const signed = (negative: boolean, digits: string): string =>
+  negative && /[1-9]/.test(digits) ? `-${digits}` : digits;
