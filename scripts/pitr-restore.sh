@@ -261,10 +261,13 @@ start=$(field start_wal "$base")
 # recovery there: PostgreSQL says so when it is asked for a time past it, but asked for the end of the
 # log, it would stop at the hole as if it were the end.
 hole=""
-histories chain "$system" "$timeline" "$start" >"$work/chain" || {
-  hole=$(tail -n 1 "$work/chain")
-  sed -i '$d' "$work/chain"
-}
+status=0
+histories chain "$system" "$timeline" "$start" >"$work/chain" || status=$?
+case "$status" in
+  0) ;;
+  3) hole=$(tail -n 1 "$work/chain"); sed -i '$d' "$work/chain" ;;
+  *) fail "the log of the timeline $timeline cannot be listed" ;;
+esac
 last=$(tail -n 1 "$work/chain")
 if [ -n "$hole" ]; then
   until=$([ -z "$last" ] || date -u -d "@$(stat -c %Y "$repository/$system/wal/$last.zst.age")" '+%Y-%m-%dT%H:%M:%SZ')
