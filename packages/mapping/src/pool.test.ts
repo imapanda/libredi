@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { confine } from "./confine.ts";
 import { compileMapping, type Mapping } from "./evaluate.ts";
 import { createMappingPool, type MappingPool } from "./pool.ts";
 import { example, exampleNames } from "./testing.ts";
+
+/** The processes this one has started and that have not ended, as Node.js holds them. */
+const children = (): string[] =>
+  process.getActiveResourcesInfo().filter((name) => name === "ProcessWrap");
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
 
@@ -206,6 +213,183 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
     await closing.close();
     expect(stopped).toBe(true);
     await first;
+  });
+});
+
+describe.each(["thread", "process"] as const)(
+  "a document after one that failed, in a %s",
+  (isolation) => {
+    it("has its whole time: nothing of the one before is left running", async () => {
+      // The second member of the object never ends, and the first has failed: the worker used to
+      // go on with it for the rest of the time limit, which the next document then lost.
+      const pool = createMappingPool({ size: 1, isolation, limits: { timeoutMs: 10_000 } });
+      try {
+        const endless = "($f := function($n){ $f($n) }; $f(1))";
+        await pool.run(one("1"), {});
+        await expect(
+          pool.run(one(`{"a": $error("no"), "b": ${endless}}`), {}),
+        ).rejects.toMatchObject({ code: "EXPRESSION_FAILED" });
+        const started = Date.now();
+        expect(await pool.run(one("2"), {})).toEqual({ a: 2 });
+        expect(Date.now() - started).toBeLessThan(5_000);
+      } finally {
+        await pool.close();
+      }
+    }, 30_000);
+  },
+);
+
+describe("what a worker process can reach", () => {
+  /** A worker that answers a job with what trying each way out of it gave. */
+  const probe = `
+    const tried = {};
+    const attempt = async (name, reach) => {
+      try { await reach(); tried[name] = "reached"; } catch (error) { tried[name] = error.code ?? error.name; }
+    };
+    process.on("message", async (job) => {
+      const fs = await import("node:fs");
+      await attempt("read", () => fs.readFileSync("/etc/hostname"));
+      await attempt("list", () => fs.readdirSync("/"));
+      await attempt("write", () => fs.writeFileSync(job.input.file, "x"));
+      await attempt("spawn", async () => (await import("node:child_process")).execFileSync("/bin/true"));
+      await attempt("thread", async () => new (await import("node:worker_threads")).Worker("1", { eval: true }));
+      await attempt("code", () => new Function("return 1")());
+      await attempt("connect", async () => {
+        const socket = (await import("node:net")).connect(job.input.port, "127.0.0.1");
+        await new Promise((resolve, reject) => socket.once("connect", resolve).once("error", reject));
+      });
+      tried.environment = Object.keys(process.env);
+      process.send({ id: job.id, ok: true, output: tried });
+    });
+    process.send("ready");
+  `;
+
+  it("is its own code: no file, process, thread, code from text, network or environment", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "libredi-confined-"));
+    const script = join(folder, "probe.mjs");
+    writeFileSync(script, probe);
+    const server = createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(script),
+      limits: { timeoutMs: 10_000 },
+    });
+    process.env["LIBREDI_TEST_SECRET"] = "fictitious";
+    try {
+      const output = await pool.run(one("1"), { file: join(folder, "out"), port });
+      const denied = "ERR_ACCESS_DENIED";
+      expect(output).toMatchObject({
+        read: denied,
+        list: denied,
+        write: denied,
+        spawn: denied,
+        thread: denied,
+        code: "EvalError",
+        environment: ["LIBREDI_MAPPING_LIMITS"],
+      });
+      // The permission model covers the network from Node.js 25: the repository runs 26.
+      if (Number(process.versions.node.split(".")[0]) >= 25) {
+        expect(output["connect"]).toBe(denied);
+      }
+    } finally {
+      delete process.env["LIBREDI_TEST_SECRET"];
+      await pool.close();
+      server.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("takes from the process what would act on another one, and it still answers", async () => {
+    const target = { kill: () => true, _debugProcess: () => {}, report: {}, send: () => true };
+    confine(target);
+    expect(target.kill).toBeUndefined();
+    expect(target._debugProcess).toBeUndefined();
+    expect(target.report).toBeUndefined();
+    expect(target.send).toBeDefined();
+    expect(() => Object.defineProperty(target, "kill", { value: () => true })).toThrow(TypeError);
+  });
+
+  it("gives a thread no environment either", async () => {
+    const script = `
+      import { parentPort } from "node:worker_threads";
+      parentPort.on("message", (job) =>
+        parentPort.postMessage({ id: job.id, ok: true, output: { environment: Object.keys(process.env) } }));
+      parentPort.postMessage("ready");
+    `;
+    const workerUrl = new URL(`data:text/javascript,${encodeURIComponent(script)}`);
+    const pool = createMappingPool({ size: 1, workerUrl });
+    try {
+      expect(await pool.run(one("1"), {})).toEqual({ environment: [] });
+    } finally {
+      await pool.close();
+    }
+  });
+});
+
+describe("close", () => {
+  it("waits for the workers it was already stopping, not only for those at work", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "libredi-ending-"));
+    const script = join(folder, "stuck.mjs");
+    // Never answers: the pool ends it once the time is over.
+    writeFileSync(script, `process.on("message", () => { for (;;); }); process.send("ready");`);
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(script),
+      limits: { timeoutMs: 50 },
+      graceMs: 50,
+    });
+    try {
+      const before = children();
+      const run = pool.run(one("1"), {});
+      await expect(run).rejects.toMatchObject({ code: "TIMEOUT" });
+      await pool.close();
+      // Node.js lets go of a process that has exited in the next turns of its event loop.
+      for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+      expect(children()).toEqual(before);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 15_000);
+});
+
+describe("a worker that does not start", () => {
+  const folder = mkdtempSync(join(tmpdir(), "libredi-start-"));
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  it("is given up after a while, and its document fails", async () => {
+    const script = join(folder, "never-ready.mjs");
+    writeFileSync(script, "setInterval(() => {}, 1000);");
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(script),
+      startMs: 300,
+    });
+    try {
+      await expect(pool.run(one("1"), {})).rejects.toMatchObject({
+        code: "WORKER_FAILED",
+        message: "The worker did not start within 300 ms.",
+      });
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("because its script is missing fails the document, not the caller", async () => {
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(join(folder, "missing.mjs")),
+    });
+    try {
+      await expect(pool.run(one("1"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
+    } finally {
+      await pool.close();
+    }
   });
 });
 
@@ -416,6 +600,27 @@ describe.each(["thread", "process"] as const)(
     });
   },
 );
+
+describe("the cache of a worker, for mappings of many fields", () => {
+  it("counts their expressions too, so that they do not fill its heap", async () => {
+    const wide = (n: number): Mapping => ({
+      fields: Object.fromEntries(
+        Array.from({ length: 900 }, (_, i) => [`f${i}`, { expression: `${n} + ${i}` }]),
+      ),
+    });
+    const pool = createMappingPool({ size: 1, limits: { timeoutMs: 20_000 } });
+    try {
+      // Kept by their number alone, they filled the 128 MiB of the worker after a few.
+      for (let n = 1; n <= 12; n++) expect((await pool.run(wide(n), {}))["f1"]).toBe(n + 1);
+      // 2,000 expressions at most: two of these mappings, where 32 small ones are kept.
+      expect(await pool.compiledMappings()).toEqual([2]);
+      expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
+      expect(await pool.compiledMappings()).toEqual([3]);
+    } finally {
+      await pool.close();
+    }
+  });
+});
 
 describe("a worker process that runs out of heap", () => {
   // V8 writes its message, then a native trace that can be longer than any window kept of the
