@@ -301,8 +301,8 @@ docker compose up --detach --wait connectors && docker compose logs --tail 20 co
 ```
 
 **5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
-rule that hands every file uploaded under `in/` to the connectors and then moves it to
-`in/.processed/` (`infra/sftpgo/upload-rule.json`):
+rules that hand every file uploaded under `in/`, or renamed into it, to the connectors and then
+move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`):
 
 ```bash
 sftpgo=http://127.0.0.1:8090/api/v2
@@ -311,20 +311,26 @@ token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .e
 (umask 077 && printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth)
 call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
 jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
-  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"]},
+  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"],
+  "/in": ["list", "upload", "create_dirs", "rename_files", "download"]},
   filters: {denied_login_methods: ["password", "keyboard-interactive"]}}' | call users
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
-  '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
+  '.event_actions[] | if .type == 1 then .options.http_config.password.payload = $pw else . end' \
   infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
-jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
+jq -c '.event_rules[]' infra/sftpgo/upload-rule.json |
+  while IFS= read -r rule; do printf '%s' "$rule" | call eventrules; done
 ```
 
 `retail.pub` is the partner's public SSH key, which it sends you. The partner logs in as `retail`
-with its key only, creates `in/` once, and uploads into it; it may list and upload, nothing else.
-To limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses) and
-`max_sessions`. The gateway takes keys only, bans an address whose logins fail, and caps
-connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to
-name its key (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins.
+with its key only, creates `in/` once, and uploads into it; it may list and upload, and in `in/`
+rename its files (a client that uploads under a temporary name, `.filepart` or `.tmp`, then renames)
+and download them, nothing else. The connectors' sweeper needs both in `in/`: it reads and moves the
+files a failed hook call left there as the partner's user, through SFTPGo's API, which refuses it
+(403) what the user may not do. To limit the user further, SFTPGo has `filters.allowed_ip` (the
+partner's addresses) and `max_sessions`. The gateway takes keys only, bans an address whose logins
+fail, and caps connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell
+the partner to name its key (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as
+failed logins.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
