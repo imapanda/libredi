@@ -3,7 +3,7 @@ import { DELIVER_QUEUE } from "@libredi/worker/pipeline";
 import { SimProcess, type Simulation } from "./core/simulation.ts";
 import { SimClient } from "./postgres/client.ts";
 import { flows, type MessageRow, messages, versions } from "./postgres/schema.ts";
-import { uploadKey } from "./world/connectors.ts";
+import { dropKey, uploadKeys } from "./world/connectors.ts";
 import {
   confirmationFile,
   ordersFile,
@@ -21,12 +21,15 @@ import type { Partner, World } from "./world/world.ts";
  * interchanges. What each file must become is kept beside it, for the checks.
  */
 
-/** A file given to Libredi, and the key its message is recorded under. */
+/** A file given to Libredi, and the keys its message may be recorded under. */
 export interface Sent {
   readonly name: string;
   readonly folder: IncomingFolder;
-  readonly key: string;
   readonly sha256: string;
+  /** Once the folder took it: its own key, then the one a sweep of the folder would give it. */
+  keys: readonly string[];
+  /** When the folder took it, in ms of the run. */
+  at: number;
 }
 
 /** An interchange or an ERP file, however many times it is sent. */
@@ -80,6 +83,10 @@ export class Workload {
     if (promotion !== undefined) {
       this.#later(promotion, () => this.#waitFor(this.#world.promoteOrders()));
     }
+    // Some partners give every file the same name, which they may use again once it is free (#661).
+    const one = new Set(
+      this.#world.partners.filter(({ id }) => dice.chance(`one name for partner ${id}`, 0.3)),
+    );
     for (const i of files) {
       const item = `file ${i}`;
       const partner = dice.pick(`${item} partner`, this.#world.partners);
@@ -93,7 +100,9 @@ export class Workload {
       const confirmation = business.kind === "confirmation";
       const folder = confirmation ? partner.drop : partner.gateway;
       const extension = confirmation ? "csv" : "edi";
-      this.#send(business, folder, `${item.replace(" ", "-")}.${extension}`, bytes, at);
+      const nameOf = (more: string) =>
+        one.has(partner) ? `file.${extension}` : `${item.replace(" ", "-")}${more}.${extension}`;
+      this.#send(business, folder, nameOf(""), bytes, at);
       // A replay of an interchange that asks for a CONTRL gets a second one (#606).
       const replayable = confirmation || !business.acknowledge;
       if (replayable && dice.chance(`${item} replayed`, 0.3)) {
@@ -101,15 +110,18 @@ export class Workload {
           this.#replay(business, item),
         );
       }
-      if (confirmation) continue;
-      // Sent again: the same bytes under another name, or the same interchange in other bytes.
-      const again = (name: string, other: Uint8Array) => {
-        const soon = dice.chance(`${item} ${name} soon`, 0.5) ? 50 : withinMs * 2;
-        const later = at + dice.roll(`${item} ${name} at`) * soon;
-        this.#send(business, folder, `${item.replace(" ", "-")}-${name}.edi`, other, later);
+      // Sent again: the same file, its bytes under another name, or the same interchange in others.
+      const again = (what: string, name: string, other: Uint8Array) => {
+        const soon = dice.chance(`${item} ${what} soon`, 0.5) ? 50 : withinMs * 2;
+        const later = at + dice.roll(`${item} ${what} at`) * soon;
+        this.#send(business, folder, name, other, later);
       };
-      if (dice.chance(`${item} copied`, 0.25)) again("copy", bytes);
-      if (dice.chance(`${item} rewritten`, 0.2)) again("rewritten", rewritten(bytes));
+      if (dice.chance(`${item} twice`, 0.2)) again("twice", nameOf(""), bytes);
+      if (confirmation) continue;
+      if (dice.chance(`${item} copied`, 0.25)) again("copy", nameOf("-copy"), bytes);
+      if (dice.chance(`${item} rewritten`, 0.2)) {
+        again("rewritten", nameOf("-rewritten"), rewritten(bytes));
+      }
     }
     this.#watchLetters();
     for (const partner of this.#world.partners) {
@@ -158,13 +170,21 @@ export class Workload {
     bytes: Uint8Array,
     at: number,
   ): void {
-    const sha256 = sha256Of(bytes);
-    const key =
-      business.kind === "confirmation"
-        ? `connectors:${folder.name}:${sha256}`
-        : uploadKey(folder.name, `/in/${name}`, sha256);
-    business.sent.push({ name, folder, key, sha256 });
-    this.#later(at - this.#simulation.now, () => folder.put(name, bytes));
+    const sent: Sent = { name, folder, sha256: sha256Of(bytes), keys: [], at: 0 };
+    business.sent.push(sent);
+    const put = () => {
+      const file = folder.put(name, bytes);
+      if (file === undefined) {
+        // One of that name is still there: its sender is told so, and tries again.
+        this.#simulation.count("files refused for their name");
+        this.#later(30_000, put);
+        return;
+      }
+      const drop = business.kind === "confirmation";
+      sent.keys = drop ? [dropKey(folder.name, file)] : uploadKeys(folder.name, file);
+      sent.at = file.at;
+    };
+    this.#later(at - this.#simulation.now, put);
   }
 
   /** Something outside happens in `ms`: the run does not end before. */
@@ -187,7 +207,7 @@ export class Workload {
 
   /** The message of a business that is no duplicate, if it is recorded. */
   #original(business: Business): MessageRow | undefined {
-    const keys = new Set(business.sent.map((sent) => sent.key));
+    const keys = new Set(business.sent.flatMap((sent) => sent.keys));
     return [...this.#world.database.committed(messages).values()].find(
       (message) => message.state !== "duplicate" && keys.has(message.idempotencyKey ?? ""),
     );

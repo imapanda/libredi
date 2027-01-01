@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { deadLetterQueue, type Job } from "@libredi/queue";
 import { DELIVER_QUEUE, deliverJobs, EVENTS_QUEUE, eventJobs } from "@libredi/worker/pipeline";
-import { HarnessError, type SimProcess } from "../core/simulation.ts";
+import { EPOCH, HarnessError, type SimProcess } from "../core/simulation.ts";
 import { type SimClient, SimPool } from "../postgres/client.ts";
 import type { IntakeAnswer } from "./api.ts";
-import type { FileIn, IncomingFolder, OutgoingFolder } from "./outside.ts";
+import type { FileIn, IncomingFolder, Listed, OutgoingFolder } from "./outside.ts";
 import type { World } from "./world.ts";
 
 /*
@@ -21,6 +21,7 @@ const CONCURRENCY = 4;
 const POLL_MS = 500;
 const SWEEP_EVERY_MS = 5 * 60_000;
 const SWEEP_AFTER_MS = 10 * 60_000;
+const MAX_TRIES = 3;
 const SCAN_EVERY_MS = 5_000;
 
 /** An error that no other attempt would change (retry.Permanent). */
@@ -30,7 +31,7 @@ class Permanent extends Error {
 
 /** The harness's own errors stop the run: no retry of the model may hide them. */
 const notOurs = (error: unknown): void => {
-  if (error instanceof HarnessError) throw error;
+  if (error instanceof HarnessError || error instanceof TypeError) throw error;
 };
 
 interface Claim {
@@ -327,83 +328,169 @@ export class Connectors {
   }
 
   /** The hook of the SFTP gateway: 200 once the intake has the file, and only then. */
-  async uploaded(folder: IncomingFolder, name: string, bytes: Uint8Array): Promise<number> {
+  async uploaded(
+    folder: IncomingFolder,
+    name: string,
+    event: string,
+    bytes: Uint8Array,
+  ): Promise<number> {
     try {
       const sha256 = await this.#world.archive.store(bytes);
-      const { status } = await this.#recordUpload(folder, name, sha256, bytes.byteLength);
-      if (status === 200 || status === 201) return 200;
-      return status >= 400 && status < 500 && status !== 408 && status !== 429 ? 422 : 503;
+      const status = await this.#recordUpload(folder, name, sha256, bytes, `event:${event}`);
+      if (isRecorded(status)) return 200;
+      return isRefusal(status) ? 422 : 503;
     } catch (error) {
       notOurs(error);
       return 503;
     }
   }
 
-  #recordUpload(folder: IncomingFolder, name: string, sha256: string, size: number) {
+  async #recordUpload(
+    folder: IncomingFolder,
+    name: string,
+    sha256: string,
+    bytes: Uint8Array,
+    when: string,
+  ): Promise<number> {
     const user = folder.name;
-    return this.#record({
+    const answer = await this.#record({
       endpoint: user,
-      name,
+      name: remoteName(user, name),
       sha256,
-      size,
-      key: uploadKey(user, `/in/${name}`, sha256),
+      size: bytes.byteLength,
+      key: uploadKey(user, name, sha256, when),
     });
+    return answer.status;
   }
 
-  /** The sweeper: a file left in the folder for ten minutes is sent again. One replica sweeps. */
+  /**
+   * The sweeper (internal/sftpgateway/sweep.go): the uploads whose hook call failed are sent again
+   * at each sweep, and a file left in the folder itself for ten minutes too. One replica sweeps.
+   */
   async #sweep(folder: IncomingFolder): Promise<void> {
+    /** The sweeps that failed for a file, and those that recorded it but could not move it. */
+    const tries = new Map<string, { failed: number; notMoved: number }>();
+    const triesOf = ({ dir, name, at }: Listed) => {
+      const id = `${dir}/${name} ${at}`;
+      const known = tries.get(id) ?? { failed: 0, notMoved: 0 };
+      tries.set(id, known);
+      return known;
+    };
     while (!this.#stopping) {
       await folder.notEmpty();
       await this.#world.simulation.sleep(SWEEP_EVERY_MS * (0.9 + 0.2 * this.#roll(folder.name)));
       await this.#world.holdLease(`sweep ${folder.name}`, this.#process, async () => {
-        for (const file of await folder.list()) {
-          if (this.#world.simulation.now - file.at < SWEEP_AFTER_MS) continue;
-          const sha256 = await this.#world.archive.store(file.bytes);
-          const size = file.bytes.byteLength;
-          const { status } = await this.#recordUpload(folder, file.name, sha256, size);
-          if (status === 200 || status === 201) await folder.move(file.name, "processed");
-          else if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
-            await folder.move(file.name, "rejected");
+        const due = (await folder.list())
+          .filter(({ dir, at }) => dir === "waiting" || this.#old(at))
+          .sort((a, b) => triesOf(a).failed - triesOf(b).failed || a.at - b.at);
+        for (const file of due) {
+          const known = triesOf(file);
+          // A person must look at it: it is left alone until the service restarts.
+          if (known.notMoved >= MAX_TRIES) continue;
+          known.failed++;
+          const bytes = await folder.open(file).catch((error: unknown) => notOurs(error));
+          if (bytes === undefined) continue;
+          // The archive or the intake unavailable: the next files would get the same.
+          const status = await this.#resend(folder, file, bytes);
+          if (!isRecorded(status) && !isRefusal(status)) {
+            throw new Error(`the intake answered ${status}`);
           }
+          const to = isRecorded(status) ? "processed" : "rejected";
+          this.#world.simulation.count(`files swept from ${file.dir}`);
+          await folder.move(file, to).catch((error: unknown) => {
+            notOurs(error);
+            known.notMoved++;
+          });
         }
       });
     }
   }
 
+  #old(at: number): boolean {
+    return this.#world.simulation.now - at >= SWEEP_AFTER_MS;
+  }
+
+  async #resend(folder: IncomingFolder, file: Listed, bytes: Uint8Array): Promise<number> {
+    const sha256 = await this.#world.archive.store(bytes);
+    if (file.dir === "waiting") {
+      // The hook's own key: the api knows the upload if the hook recorded it.
+      const [, event, name] = /^(\d+)-(.*)$/.exec(file.name) as unknown as [string, string, string];
+      return this.#recordUpload(folder, name, sha256, bytes, `event:${event}`);
+    }
+    // Left in the folder, its hook call made or not: the api is asked first. Without its answer
+    // the file is recorded, a duplicate at worst.
+    const asked = await this.#world
+      .askApi("GET messages", (api) =>
+        api.find(remoteName(folder.name, file.name), sha256, EPOCH + file.at),
+      )
+      .catch((error: unknown) => notOurs(error));
+    if (asked?.messageId !== undefined) return 200;
+    return this.#recordUpload(folder, file.name, sha256, bytes, leftSince(file));
+  }
+
   /** The watcher of a drop folder of the ERP: a file seen twice unchanged is taken. */
   async #watch(endpoint: string, folder: IncomingFolder): Promise<void> {
-    let seen = new Map<string, FileIn>();
+    let seen = new Map<string, number>();
     while (!this.#stopping) {
       await folder.notEmpty();
       await this.#world.simulation.sleep(SCAN_EVERY_MS * (0.9 + 0.2 * this.#roll(endpoint)));
       await this.#world.holdLease(`folder ${endpoint}`, this.#process, async (confirm) => {
         const files = await folder.list();
         const before = seen;
-        seen = new Map(files.map((file) => [file.name, file]));
+        seen = new Map(files.map((file) => [file.name, file.at]));
         for (const file of files) {
-          if (before.get(file.name) !== file) continue;
+          if (before.get(file.name) !== file.at) continue;
           const sha256 = await this.#world.archive.store(file.bytes);
           const { status } = await this.#record({
             endpoint,
             name: file.name,
             sha256,
             size: file.bytes.byteLength,
-            key: `connectors:${endpoint}:${sha256}`,
+            key: dropKey(endpoint, file),
           });
-          if (status !== 200 && status !== 201) {
-            throw new Error(`the intake answered ${status}`);
-          }
+          if (!isRecorded(status)) throw new Error(`the intake answered ${status}`);
           await confirm();
-          await folder.move(file.name, "processed");
+          await folder.move(file, "processed");
         }
       });
     }
   }
 }
 
-/** The idempotency key of an upload to the SFTP gateway (internal/sftpgateway/hook.go). */
-export const uploadKey = (user: string, path: string, sha256: string): string =>
-  `sftp:${createHash("sha256").update(`${user}\0${path}\0${sha256}`).digest("hex")}`;
+const isRecorded = (status: number): boolean => status === 200 || status === 201;
+/** An answer about the file itself: any other is about the caller, and the file is kept. */
+const isRefusal = (status: number): boolean => status === 413;
+
+/** The name of an upload as its message has it: the user, and the path. */
+const remoteName = (user: string, name: string): string => `${user}:/in/${name}`;
+
+/** The time of SFTPGo's event for an upload, in nanoseconds since 1970. */
+export const eventAt = (file: FileIn): string => `${Math.floor((EPOCH + file.at) * 1000)}000`;
+
+/** What the sweeper tells a file left in the folder by: the second it was written. */
+const leftSince = (file: FileIn): string => `file:${Math.floor((EPOCH + file.at) / 1000)}`;
+
+/**
+ * The idempotency key of an upload to the SFTP gateway (internal/sftpgateway/hook.go): `when` tells
+ * it from the same file uploaded again.
+ */
+const uploadKey = (user: string, name: string, sha256: string, when: string): string =>
+  `sftp:${hashOf(`${user}\0/in/${name}\0${sha256}\0${when}`)}`;
+
+/** The keys an upload may be recorded with: the hook's, or the one of a file left in the folder. */
+export const uploadKeys = (user: string, file: FileIn): string[] =>
+  [`event:${eventAt(file)}`, leftSince(file)].map((when) =>
+    uploadKey(user, file.name, file.sha256, when),
+  );
+
+/** The key of a file of a drop folder (internal/service/intake.go). */
+export const dropKey = (endpoint: string, file: FileIn): string => {
+  const written = `file:${new Date(EPOCH + file.at).toISOString()}`;
+  const fields = [file.name, written, file.sha256].map((field) => `${field.length}:${field};`);
+  return `connectors:${endpoint}:${hashOf(fields.join(""))}`;
+};
+
+const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 async function rollBack(client: SimClient): Promise<void> {
   try {

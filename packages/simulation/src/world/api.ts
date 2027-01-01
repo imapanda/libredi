@@ -9,7 +9,8 @@ import { PgIntakeUnitOfWork, PgMessageRepository } from "@libredi/api/storage";
 import type pg from "pg";
 import { HarnessError, type SimProcess } from "../core/simulation.ts";
 import { SimPool } from "../postgres/client.ts";
-import { endpoints, versions } from "../postgres/schema.ts";
+import type { Database } from "../postgres/engine.ts";
+import { endpoints, messages, versions } from "../postgres/schema.ts";
 import type { World } from "./world.ts";
 
 /** What the intake answers to a connector: a status, and the message when it recorded one. */
@@ -29,6 +30,7 @@ const CONNECTIONS = 4;
 export class SimApi {
   readonly #intake: IntakeService;
   readonly #policy: ReplayPolicy;
+  readonly #database: Database;
   readonly #failed: (status: number, text: string) => void;
 
   constructor(world: World, process: SimProcess) {
@@ -36,6 +38,7 @@ export class SimApi {
       world.simulation.note(process.name, () => text);
       if (status === 500) world.onError(process.name, text);
     };
+    this.#database = world.database;
     this.#policy = {
       isProduction: (environment) => environment === "production",
       version: async (mappingId, number) =>
@@ -75,6 +78,18 @@ export class SimApi {
 
   receiveArchived(request: ArchivedIntakeRequest): Promise<IntakeAnswer> {
     return this.#answer(request.fileName ?? "a file", () => this.#intake.receiveArchived(request));
+  }
+
+  /**
+   * `GET /messages` as the connectors ask it (internal/intake/intake.go, `Find`): the newest
+   * message of a file received since a moment. Read at once, not by the query of the list.
+   */
+  async find(name: string, sha256: string, since: number): Promise<IntakeAnswer> {
+    const [found] = [...this.#database.committed(messages).values()]
+      .filter((row) => row.fileName === name && row.fileSha256 === sha256)
+      .filter((row) => row.replayOf === null && row.receivedAt.getTime() >= since)
+      .sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime());
+    return found === undefined ? { status: 200 } : { status: 200, messageId: found.id };
   }
 
   replay(request: ReplayRequest): Promise<IntakeAnswer> {

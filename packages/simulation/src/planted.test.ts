@@ -255,6 +255,20 @@ const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
       }),
   },
   {
+    invariant: "one-message-per-file",
+    bug: "an upload whose hook call failed stays in the folder, where the next of its name replaces it",
+    plant: (world) => {
+      for (const folder of world.gateways.values()) {
+        const put = folder.put.bind(folder);
+        folder.setWaiting = async () => {};
+        folder.put = (name, bytes) => {
+          folder.files.delete(name);
+          return put(name, bytes);
+        };
+      }
+    },
+  },
+  {
     invariant: "no-orphan",
     bug: "the job of a step that failed is not sent",
     plant: (world) =>

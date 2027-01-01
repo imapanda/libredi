@@ -13,7 +13,7 @@ import {
   type TransitionRow,
   transitions,
 } from "./postgres/schema.ts";
-import { type Business, PROMOTION_HEARD_MS, type Workload } from "./workload.ts";
+import { type Business, PROMOTION_HEARD_MS, type Sent, type Workload } from "./workload.ts";
 import {
   DAMAGE,
   ordersOfCsv,
@@ -67,6 +67,8 @@ export class Invariants {
   readonly #simulation: Simulation;
   readonly #world: World;
   readonly #workload: Workload;
+  /** When each message was recorded, in ms of the run. */
+  readonly #recorded = new Map<string, number>();
   /** The files the worker handed to the connectors. */
   readonly #handed = new Set<string>();
 
@@ -103,6 +105,7 @@ export class Invariants {
       if (change.table === messages.name) {
         touched.add(change.key);
         const before = change.before as MessageRow | undefined;
+        if (before === undefined) this.#recorded.set(change.key, this.#simulation.now);
         this.#checkMoves(before?.state, change.after as MessageRow, moves);
       }
       if (change.table.startsWith("pgmq.q_")) {
@@ -238,7 +241,7 @@ export class Invariants {
   }
 
   #messagesOf(business: Business): MessageRow[] {
-    const keys = new Set(business.sent.map((sent) => sent.key));
+    const keys = new Set(business.sent.flatMap((sent) => sent.keys));
     return [...this.#world.database.committed(messages).values()].filter((message) =>
       keys.has(message.idempotencyKey ?? ""),
     );
@@ -258,18 +261,37 @@ export class Invariants {
       const key = message.idempotencyKey ?? "";
       recorded.set(key, [...(recorded.get(key) ?? []), message.id]);
     }
-    for (const sent of this.#workload.businesses.flatMap((business) => business.sent)) {
-      const own = recorded.get(sent.key) ?? [];
-      recorded.delete(sent.key);
-      if (own.length !== 1) {
+    const take = (key: string | undefined) => {
+      const own = recorded.get(key ?? "") ?? [];
+      recorded.delete(key ?? "");
+      return own;
+    };
+    const files = this.#workload.businesses.flatMap((business) => business.sent);
+    // By the key of its own, then by the one a sweep gives: that of the second it was written.
+    const made = new Map(files.map((sent) => [sent, take(sent.keys[0])]));
+    for (const sent of files) {
+      const own = made.get(sent) as string[];
+      if (own.length === 0) own.push(...take(sent.keys[1]));
+      if (own.length !== 1 && !this.#absorbed(sent)) {
         this.#violate(
           "one-message-per-file",
           `${sent.folder.name}/${sent.name} was taken, and is ${own.length} messages`,
         );
       }
-      if (sent.folder.rejected.some((file) => file.name === sent.name)) {
+      if (sent.folder.rejected.some((file) => file.sha256 === sent.sha256)) {
         this.#violate("one-message-per-file", `${sent.folder.name}/${sent.name} was rejected`);
       }
+    }
+    // A sweep that had no answer, or whose clock was behind, records the file again: a duplicate.
+    const blind = this.#simulation.faults.struck.some(
+      ({ at, kind }) => kind === "clock" || / api GET messages #\d+$/.test(at) || /^api-/.test(at),
+    );
+    for (const sent of files) {
+      const again = take(sent.keys[1]);
+      const duplicates = again.every((id) => this.#world.message(id)?.state === "duplicate");
+      if (again.length === 0 || (again.length === 1 && blind && duplicates)) continue;
+      const text = `${sent.folder.name}/${sent.name} was recorded again by a sweep`;
+      this.#violate("one-message-per-file", text);
     }
     for (const replay of this.#workload.businesses.flatMap((business) => business.replays)) {
       const own = recorded.get(replay.key) ?? [];
@@ -281,6 +303,23 @@ export class Invariants {
     for (const ids of recorded.values()) {
       this.#violate("one-message-per-file", `message ${ids.join(", ")} comes from no file`);
     }
+  }
+
+  /**
+   * A file that the gateway left in the folder is asked for first, by its name, its content and
+   * the time it was written: the message of the same file sent before it, recorded since by a
+   * sweep, passes for its own. It is then put away with no message, and nothing is lost but the
+   * trace of a duplicate.
+   */
+  #absorbed(sent: Sent): boolean {
+    const others = this.#workload.businesses
+      .flatMap((business) => business.sent)
+      .filter((one) => one.folder === sent.folder && one.name === sent.name && one.at < sent.at)
+      .filter((one) => one.sha256 === sent.sha256);
+    const keys = new Set(others.flatMap((one) => one.keys));
+    return [...this.#world.database.committed(messages).values()].some(
+      (row) => keys.has(row.idempotencyKey ?? "") && (this.#recorded.get(row.id) ?? 0) >= sent.at,
+    );
   }
 
   /** The moves of a message lead from its receipt to its state; a failure says why. */
@@ -396,7 +435,10 @@ export class Invariants {
     ).length;
     const accepted = business.kind === "orders" ? 1 : 0;
     const due = business.acknowledge
-      ? [...Array(accepted).fill("accepted"), ...Array(read - accepted).fill("rejected")]
+      ? [
+          ...Array(accepted).fill("accepted"),
+          ...Array(Math.max(0, read - accepted)).fill("rejected"),
+        ]
       : [];
     if (answers.join() !== due.join()) {
       this.#violate(

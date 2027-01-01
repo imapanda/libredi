@@ -24,7 +24,7 @@ import {
 } from "../postgres/schema.ts";
 import { type IntakeAnswer, runApi, type SimApi } from "./api.ts";
 import { SimArchive } from "./archive.ts";
-import { type Connectors, runConnectors } from "./connectors.ts";
+import { type Connectors, eventAt, runConnectors } from "./connectors.ts";
 import { confirmationsFlow, mappingVersions, ordersFlow, secondOrdersVersion } from "./files.ts";
 import { type FileIn, IncomingFolder, OutgoingFolder } from "./outside.ts";
 import { SimTranslator } from "./translator.ts";
@@ -197,8 +197,9 @@ export class World {
     for (const name of replicas(options.connectors, "connectors")) {
       simulation.service(name, (process) => runConnectors(this, process));
     }
-    // The SFTP server runs its rule on each upload: the hook of the connectors, then, once it has
-    // answered 200, the move out of the folder. When it dies meanwhile, the file stays.
+    // The SFTP server runs its rule on each upload (infra/sftpgo/upload-rule.json): the hook of the
+    // connectors, then the move out of the folder, to where the sweeper looks when the hook did not
+    // answer 200. When the server dies meanwhile, the file stays.
     const gateway = simulation.service(
       "sftpgo",
       (process) =>
@@ -216,14 +217,23 @@ export class World {
   }
 
   async #uploadRule(folder: IncomingFolder, file: FileIn): Promise<void> {
-    try {
-      const status = await this.#ask("hook", "upload", this.hooks, (connectors) =>
-        connectors.uploaded(folder, file.name, file.bytes),
-      );
-      if (status === 200) await folder.move(file.name, "processed");
-    } catch (error) {
-      // The rule stops there: the sweeper of the connectors finds the file.
+    const { name } = file;
+    const event = eventAt(file);
+    const notOurs = (error: unknown) => {
       if (error instanceof HarnessError) this.simulation.break(error);
+    };
+    // It reads the file of that name when it makes the call, whichever it is by then.
+    const bytes = folder.files.get(name)?.bytes;
+    try {
+      if (bytes === undefined) throw new Error(`no file ${name}`);
+      const status = await this.#ask("hook", "upload", this.hooks, (connectors) =>
+        connectors.uploaded(folder, name, event, bytes),
+      );
+      if (status !== 200) throw new Error(`the hook answered ${status}`);
+      await folder.move({ dir: "in", name }, "processed");
+    } catch (error) {
+      notOurs(error);
+      await folder.setWaiting(name, event).catch(notOurs);
     }
   }
 
@@ -293,7 +303,8 @@ export class World {
         }
       });
     } catch (error) {
-      if (error instanceof HarnessError) this.simulation.break(error);
+      const own = error instanceof HarnessError || error instanceof TypeError;
+      if (own) this.simulation.break(error);
       this.simulation.note(process.name, () => `${name}: ${String(error)}`);
     } finally {
       unwatch();
@@ -351,7 +362,8 @@ export class World {
     const left: string[] = [];
     if (this.pending > 0) left.push(`${this.pending} things to come from outside`);
     for (const folder of [...this.gateways.values(), ...this.drops.values()]) {
-      if (folder.files.size > 0) left.push(`${folder.files.size} files in ${folder.name}`);
+      if (!folder.empty)
+        left.push(`${folder.files.size + folder.waiting.size} files in ${folder.name}`);
     }
     for (const folder of this.destinations.values()) {
       if (folder.files.size > 0) left.push(`${folder.files.size} files in ${folder.name}`);

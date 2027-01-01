@@ -44,9 +44,9 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 | The worker | Its code: the pipeline and its handlers, the results of deliveries, the handler of dead letters, the stored flows and the news of a promotion, the wake-ups; `consume` of `@libredi/queue` with its leases, heartbeats and retries; the stores of `@libredi/db`; the EDIFACT engine, the mappings and the ERP formats, on the reference flows `orders-to-csv` and `csv-to-ordrsp` |
 | The api | Its intake (`IntakeService`) and its PostgreSQL adapters for the messages and their jobs, for `POST /messages/archived` and `POST /messages/{id}/replay` |
 | PostgreSQL and pgmq | A model (`src/postgres`): READ COMMITTED, row locks and who waits for them, unique indexes, savepoints, deadlocks, aborted transactions, and the functions of the migrations that the pipeline calls. `conformance.test.ts` compares it with PostgreSQL, statement by statement |
-| The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the SFTP gateway's hook and sweeper, the watcher of a drop folder. A bug of the Go code is not found here; a bug of the protocol between the services is |
+| The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the watcher of a drop folder, and the SFTP gateway: its rules (`infra/sftpgo/upload-rule.json`), the hook and the sweeper. A bug of the Go code is not found here; a bug of the protocol between the services is |
 | The archive, the translator | In memory, behind calls that can fail. The translator runs the real evaluator |
-| The partners and the ERP | Two partners and one ERP, which send files, sometimes twice or damaged, take what they receive, and acknowledge it |
+| The partners and the ERP | Two partners and one ERP, which send files, some damaged, some again (the same file, its bytes under another name, its interchange in other bytes), some partners all of them under one name; they take what they receive, and acknowledge it |
 | The people | One who replays messages, sometimes too early or with two clicks, with the versions of today or the first ones, and who sends a delivery that was given up again (`redrive` of `@libredi/queue`); one who promotes a second version of a mapping |
 
 ### The faults
@@ -69,7 +69,7 @@ what a paused process still does.
 | `delivered-means-arrived` | A message is `delivered` only once all its files are at their destination | each commit |
 | `no-unexpected-error` | Every error a service meets comes from a fault of the run, or from two transactions that met: no other is hidden by a retry or a restart | each error |
 | `settles` | Everything comes to an end: no file left, no job left | end |
-| `one-message-per-file` | Each file given to Libredi is one message, whatever its sender was answered | end |
+| `one-message-per-file` | Each file given to Libredi is one message, whatever its sender was answered, and none replaces another; one more, a duplicate, only when a sweep could not learn that the hook had recorded it | end |
 | `processed-once` | Of the copies of a file, and of an interchange, one is processed and the others are its duplicates; each ends as it must, and a damaged file fails for its damage | end |
 | `erp-gets-each-order` | The ERP gets each order of a valid file under one name, and nothing of the others | end |
 | `partner-gets-each-interchange` | The partner gets one interchange for each file of the ERP | end |
@@ -96,10 +96,12 @@ that name.
   retention; alerts and scheduled jobs; a CONTRL that comes before the delivery is known
   ([#607](https://github.com/imapanda/libredi/issues/607)) or comes twice
   ([#606](https://github.com/imapanda/libredi/issues/606)), or that is in a file with orders
-  ([#651](https://github.com/imapanda/libredi/issues/651)); a file uploaded over another
-  ([#661](https://github.com/imapanda/libredi/issues/661)) or sent again under the same name
-  ([#579](https://github.com/imapanda/libredi/issues/579)); production and its rules; the limits of
+  ([#651](https://github.com/imapanda/libredi/issues/651)); production and its rules; the limits of
   a partner.
+- **One case passes that leaves no message for a file.** A partner uploads the same file twice under
+  one name, the hook does not take the first, and SFTPGo stops before it calls the hook for the
+  second: a sweep takes the message of the first for that of the second. Nothing is lost but the
+  trace of a duplicate.
 - **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename
   and polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files
   of a drop folder, or a file read while it is being written.

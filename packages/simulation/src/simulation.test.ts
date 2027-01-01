@@ -24,6 +24,9 @@ describe("the simulation", () => {
       "messages lost",
       "files that arrived twice",
       "messages mapped a minute after a promotion",
+      "files refused for their name",
+      "files swept from in",
+      "files swept from waiting",
     ]) {
       expect(found.counts.get(met), met).toBeDefined();
     }
