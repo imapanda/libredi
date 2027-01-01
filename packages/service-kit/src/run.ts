@@ -1,5 +1,6 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { admissionOf } from "./admission.ts";
 import { readPort } from "./config.ts";
 import { createHealthServer } from "./health.ts";
 import { errorDetails, errorFields } from "./log.ts";
@@ -36,7 +37,16 @@ export interface ServiceOptions {
    * path is counted as `other`.
    */
   readonly routes?: readonly string[];
+  /**
+   * Connections open at once, {@link MAX_CONNECTIONS} by default: past them, a new one is closed. A
+   * last resort that keeps the process within its memory: `limitRequests` refuses requests long
+   * before, and says so to the client, which a closed connection cannot.
+   */
+  readonly maxConnections?: number;
 }
+
+/** See `ServiceOptions.maxConnections`: about 100 MiB of the container's memory when all are used. */
+export const MAX_CONNECTIONS = 4_000;
 
 export interface RunningService {
   readonly port: number;
@@ -60,6 +70,7 @@ export async function startService(options: ServiceOptions): Promise<RunningServ
   const server =
     (await options.createServer?.()) ?? createHealthServer({ service: options.service });
   instrumentServer(server, { routes: options.routes ?? [] });
+  server.maxConnections = options.maxConnections ?? MAX_CONNECTIONS;
   const port = options.port ?? readPort();
   const host = options.host ?? "0.0.0.0";
 
@@ -77,6 +88,7 @@ export async function startService(options: ServiceOptions): Promise<RunningServ
     close() {
       closing ??= new Promise<void>((resolve, reject) => {
         options.onShutdown?.();
+        admissionOf(server)?.close();
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeIdleConnections();
         setTimeout(() => server.closeAllConnections(), FORCE_CLOSE_AFTER_MS).unref();
