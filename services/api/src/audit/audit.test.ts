@@ -29,7 +29,7 @@ async function setup() {
       ...(payload === undefined ? {} : { payload }),
     });
   const entries = async (query = "") => (await call("GET", `/audit${query}`)).json();
-  return { app, call, viewer, audit, entries };
+  return { app, call, viewer, audit, entries, tokens };
 }
 
 describe("the audit log", () => {
@@ -205,6 +205,55 @@ describe("the audit log", () => {
         params: {},
       },
     });
+  });
+
+  it("records a call refused for its environment under the token's, not the one it named", async () => {
+    const { call, audit, tokens } = await setup();
+    const testOnly = (await tokens.create({ name: "test assistant", role: "viewer" })).secret;
+    const productionAdmin = (
+      await tokens.create({ name: "production admin", role: "admin", environments: ["production"] })
+    ).secret;
+    const mcp = { "libredi-client": "mcp" };
+    const refused = await call(
+      "GET",
+      "/environments/production/partners",
+      undefined,
+      testOnly,
+      mcp,
+    );
+    expect(refused.statusCode).toBe(403);
+    const query = await call("GET", "/messages?environment=production", undefined, testOnly, mcp);
+    expect(query.statusCode).toBe(403);
+    const recorded = (await audit.list({ limit: 10 })).items.filter(
+      (entry) => entry.action === "mcp.call",
+    );
+    expect(recorded.map((entry) => [entry.environment, entry.outcome])).toEqual([
+      ["test", "refused"],
+      ["test", "refused"],
+    ]);
+    // An admin of production reads nothing the test token did.
+    const seen = (await call("GET", "/audit?via=mcp", undefined, productionAdmin)).json();
+    expect(seen.items).toEqual([]);
+    // A token of several environments that names another one, or none, is recorded under none;
+    // one it has, under that one.
+    const both = (
+      await tokens.create({ name: "both", role: "viewer", environments: ["test", "production"] })
+    ).secret;
+    expect(
+      (await call("GET", "/environments/staging/partners", undefined, both, mcp)).statusCode,
+    ).toBe(403);
+    expect((await call("GET", "/audit", undefined, both, mcp)).statusCode).toBe(403);
+    expect(
+      (await call("GET", "/environments/production/partners", undefined, both, mcp)).statusCode,
+    ).toBe(200);
+    const ofBoth = (await audit.list({ limit: 10 })).items.filter(
+      (entry) => entry.tokenName === "both",
+    );
+    expect(ofBoth.map((entry) => [entry.environment, entry.targetId])).toEqual([
+      ["production", "GET /environments/:environment/partners"],
+      [null, "GET /audit"],
+      [null, "GET /environments/:environment/partners"],
+    ]);
   });
 
   it("allows a token a limited number of calls through MCP, apart from its other calls", async () => {
