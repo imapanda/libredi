@@ -200,7 +200,8 @@ file are told apart by constants at the same place, such as `01` and `02` in the
 characters.
 
 The padding is not part of the value, so a string that starts or ends with the padding
-character, on the side the padding fills, would lose it when read: writing it is an error.
+character, on the side the padding fills, would lose it when read: writing it is an error. So is a
+value with a line break, since a record is one line: a mapping replaces it with a space.
 When reading, every line must have the exact length of its record type, and each value comes
 out of its padding before it is checked like a CSV value.
 
