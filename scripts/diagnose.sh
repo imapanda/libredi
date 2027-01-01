@@ -212,6 +212,13 @@ else
   report pass installation "a checkout, not an installation of install.sh${version:+ (images of $version)}"
 fi
 
+# A rotation of scripts/rotate.sh that did not end: the next run of the same command finishes it.
+if [ -d .rotation ]; then
+  unfinished=$(find .rotation -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | tr '\n' ' ')
+  [ -z "$unfinished" ] || report warn rotation "stopped before its end: ${unfinished% }" \
+    "run scripts/rotate.sh ${unfinished%% *} again: it goes on from there (docs/security-operations.md#rotations)"
+fi
+
 # One line for each container:
 # service|id|state|image name|image id|settings|networks|restarts|killed for memory
 listed=1
@@ -478,7 +485,7 @@ if [ -n "$database" ]; then
     case "$url" in *@postgres:5432/libredi) ;; *) continue ;; esac
     credentials=${url%@*}
     login "$service" "${credentials%%:*}" "pg_has_role(current_user, 'libredi_$service', 'MEMBER')" libredi \
-      "${credentials#*:}" "docker compose up --detach --wait: migrate sets the password of .env again (docs/security-operations.md#when-to-change-what)"
+      "${credentials#*:}" "docker compose up --detach --wait: migrate sets the password of .env again (docs/security-operations.md#rotations)"
   done
   # Nothing sets these two again: changed in .env and not in the database, they stop the next start
   # of the stack (migrate logs in as the owner) or of the gateway. So the ones of .env are tried.
@@ -489,14 +496,14 @@ if [ -n "$database" ]; then
     case "$url" in
       *@postgres:5432/libredi)
         login owner "${credentials%%:*}" true libredi "${credentials#*:}" \
-          "set the same POSTGRES_PASSWORD in the database and in .env before the next start (docs/security-operations.md#when-to-change-what)"
+          "set the same POSTGRES_PASSWORD in the database and in .env before the next start (docs/security-operations.md#rotations)"
         ;;
     esac
   fi
   if runs sftp-gateway; then
     login sftp-gateway "$(variable sftp-gateway SFTPGO_DATA_PROVIDER__USERNAME)" true \
       "$(variable sftp-gateway SFTPGO_DATA_PROVIDER__NAME)" "$(variable sftp-gateway SFTPGO_DATA_PROVIDER__PASSWORD)" \
-      "set the same SFTPGO_DB_PASSWORD in the database and in .env (docs/security-operations.md#when-to-change-what)"
+      "set the same SFTPGO_DB_PASSWORD in the database and in .env (docs/security-operations.md#rotations)"
   fi
 fi
 

@@ -225,7 +225,7 @@ The canonical side of the fixtures is not checked against the canonical schemas 
 ## `libredi recheck`
 
 ```text
-libredi recheck --api <url> [--timeout <ms>]
+libredi recheck --api <url> [--timeout <ms>] [--allow-http]
 ```
 
 Runs again the fixtures of every **promoted** mapping version an instance stores, and of every
@@ -234,7 +234,8 @@ in the first line). A promoted version is frozen, the
 engine is not: run it from the new release, against the instance about to be upgraded, before the
 upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the
 API (`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
-nothing. Drafts are left out: they run in test only. A fixture fails as with `libredi test`, also
+nothing. The token goes over https, or over http to this machine; `--allow-http` sends it over http to
+another machine, for a private network you trust. Drafts are left out: they run in test only. A fixture fails as with `libredi test`, also
 when the fixture itself is invalid (`FIXTURE_INVALID`). An instance with no promoted version is
 not a pass: nothing was checked (3).
 
@@ -397,12 +398,13 @@ What the folder of a day holds and is not a file is not compared, and counted in
 
 ```text
 libredi flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
-  [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json]
+  [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json] [--allow-http]
 ```
 
 The worker runs the flows the api stores, never files ([#452](https://github.com/imapanda/libredi/issues/452)).
 This command writes a flow file there, through the api, with the admin token in
-`LIBREDI_API_TOKEN`. The file is checked first as `libredi convert` checks it. Then:
+`LIBREDI_API_TOKEN` (over https, or http to this machine, as for [`recheck`](#libredi-recheck)).
+The file is checked first as `libredi convert` checks it. Then:
 
 - each mapping is found by its name, or created, and its document becomes a new draft version,
   unless a version has the same document, which is used instead;

@@ -45,6 +45,7 @@ plaintext=""
 metrics=""
 
 usage() {
+  [ $# -eq 0 ] || echo "backup: $*" >&2
   echo "Usage: scripts/backup.sh (--recipients <file> | --plaintext) [--sign-key <file>] [--out <folder>] [--archive <archive folder>] [--config <folder> | --no-config] [--config-secrets] [--metrics <folder>]" >&2
   exit 2
 }
@@ -55,17 +56,17 @@ fail() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
-    --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
-    --config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
+    --out) [ $# -ge 2 ] || usage "$1 needs a value"; out=$2; shift 2 ;;
+    --archive) [ $# -ge 2 ] || usage "$1 needs a value"; archive=$2; shift 2 ;;
+    --config) [ $# -ge 2 ] || usage "$1 needs a value"; config=$2; shift 2 ;;
     --no-config) no_config=1; shift ;;
     --config-secrets) config_secrets=1; shift ;;
-    --recipients) [ $# -ge 2 ] || usage; recipients=$2; shift 2 ;;
-    --sign-key) [ $# -ge 2 ] || usage; sign_key=$2; shift 2 ;;
+    --recipients) [ $# -ge 2 ] || usage "$1 needs a value"; recipients=$2; shift 2 ;;
+    --sign-key) [ $# -ge 2 ] || usage "$1 needs a value"; sign_key=$2; shift 2 ;;
     --plaintext) plaintext=1; shift ;;
-    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
-    -h | --help) usage ;;
-    *) echo "backup: unknown argument $1" >&2; usage ;;
+    --metrics) [ $# -ge 2 ] || usage "$1 needs a value"; metrics=$2; shift 2 ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    *) usage "unknown argument $1" ;;
   esac
 done
 
@@ -91,8 +92,13 @@ fi
 if [ -n "$sign_key" ]; then
   [ -f "$sign_key" ] && [ -r "$sign_key" ] || fail "cannot read the signing key $sign_key"
   command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is needed to sign: install openssh-client"
+  # A key with a passphrase asks for it, which nobody answers at night: after the whole backup.
+  ssh-keygen -y -P '' -f "$sign_key" >/dev/null 2>&1 ||
+    fail "$sign_key is not a private key without a passphrase, which is what signs a backup with nobody there (docs/backup.md#the-keys)"
 fi
 [ ! -e "$out" ] || fail "$out already exists: give another --out"
+parent=$(dirname "$out")
+[ -d "$parent" ] && [ -w "$parent" ] || fail "cannot write in $parent: create it, or give another --out"
 if [ -n "$archive" ]; then
   [ -d "$archive/objects" ] || fail "$archive is not an archive folder (it has no objects/)"
 fi
@@ -118,6 +124,12 @@ else
     [ -d "$config" ] || config=""
   fi
 fi
+# A backup inside what it backs up would hold a part of itself, and each one all those before it.
+here=$(cd "$parent" && pwd)/
+for folder in "$archive" "$config"; do
+  [ -n "$folder" ] || continue
+  case "$here" in "$(cd "$folder" && pwd)"/*) fail "$out is inside $folder, which is backed up: give another --out" ;; esac
+done
 if [ -n "$config_secrets" ]; then
   [ -z "$plaintext" ] || fail "--config-secrets needs an encrypted backup: passwords and keys never go unencrypted"
   [ -n "$config" ] || fail "--config-secrets: there is no configuration folder to back up"
