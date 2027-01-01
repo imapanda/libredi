@@ -37,6 +37,7 @@ export async function expectStateWithin(page: Page, state: string, seconds: numb
 // jsdom cannot do.
 const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
+/** Every violation of a state of the page; the test goes on, so that one run tells them all. */
 export async function expectNoViolation(page: Page, what: string) {
   const { violations } = await new AxeBuilder({ page }).withTags(WCAG).analyze();
   const found = violations.map(
@@ -45,5 +46,5 @@ export async function expectNoViolation(page: Page, what: string) {
         .map((node) => `  ${node.target.join(" ")}\n    ${node.failureSummary ?? ""}`)
         .join("\n")}`,
   );
-  expect(found, `axe on ${what}`).toEqual([]);
+  expect.soft(found, `axe on ${what}`).toEqual([]);
 }

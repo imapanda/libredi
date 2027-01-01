@@ -46,6 +46,11 @@ async function asEmptyInstallation(page: Page) {
     keep((endpoint) => endpoint.name === "erp-orders" || endpoint.name === GUIDE_ENDPOINT),
   );
   await page.route("**/api/environments/test/flows", keep(mine));
+  // The script promoted its own flow: production has none of the guide's.
+  await page.route(
+    "**/api/environments/production/flows",
+    keep(() => false),
+  );
   await page.route("**/api/messages?*", keep(mine));
 }
 

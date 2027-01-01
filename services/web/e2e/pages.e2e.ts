@@ -71,7 +71,7 @@ for (const language of ["en", "fr"] as const) {
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
         );
-        expect(overflow, `sideways scroll of ${what} at 320 pixels`).toBeLessThanOrEqual(0);
+        expect.soft(overflow, `sideways scroll of ${what} at 320 pixels`).toBeLessThanOrEqual(0);
         await page.setViewportSize({ width: 1280, height: 720 });
       }
       expect(errors).toEqual([]);
