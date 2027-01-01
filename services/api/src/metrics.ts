@@ -96,8 +96,12 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
   );
   const updated = registry.gauge(
     "libredi_message_figures_timestamp_seconds",
-    "When the api last counted the messages of the database for its gauges.",
+    "When the api last counted the messages of the database for its gauges; when it started, until its first count.",
   );
+  // From the start, not from the first count that works: an api that never manages to count (the
+  // database down at its start, a grant missing) makes LibrediMessageFiguresStale fire, rather
+  // than leave every alert on the messages without a series, silent.
+  updated.set(undefined, Math.floor(Date.now() / 1000));
 
   let running: Promise<void> | undefined;
   const refresh = (): Promise<void> => {

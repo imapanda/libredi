@@ -68,7 +68,7 @@ by environment, never their `sum`.
 | `libredi_message_oldest_in_progress_seconds` | `environment` | Alert when a message stays in a step (received to mapped) for an hour |
 | `libredi_acknowledgements_awaited` | `environment` | Delivered outbound messages that wait for a CONTRL |
 | `libredi_acknowledgement_oldest_wait_seconds` | `environment` | Oldest acknowledgement awaited; alert past a day |
-| `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting |
+| `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting, or never counted since its start |
 
 These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the

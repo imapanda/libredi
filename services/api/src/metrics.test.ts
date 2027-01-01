@@ -63,6 +63,35 @@ describe("startMessageMetrics", () => {
     }
   });
 
+  it("tells its start time when no count has ever worked, so that the stale alert fires", async () => {
+    const registry = new Registry();
+    const errors: unknown[] = [];
+    const before = Math.floor(Date.now() / 1000);
+    const metrics = startMessageMetrics({
+      registry,
+      intervalMs: 3_600_000,
+      source: {
+        read: async () => {
+          throw new Error("permission denied for table messages");
+        },
+      },
+      onError: (error) => errors.push(error),
+    });
+    try {
+      await metrics.refresh();
+      expect(errors.length).toBeGreaterThan(0);
+      // No figure, but the time: time() - max(...) grows, and LibrediMessageFiguresStale fires.
+      expect(value(registry, 'libredi_messages_in_state{environment="test",state="failed"}')).toBe(
+        undefined,
+      );
+      const stamp = value(registry, "libredi_message_figures_timestamp_seconds");
+      expect(stamp).toBeGreaterThanOrEqual(before);
+      expect(stamp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+    } finally {
+      metrics.stop();
+    }
+  });
+
   it("keeps the last figures and says why when a count fails", async () => {
     const registry = new Registry();
     let fail = false;

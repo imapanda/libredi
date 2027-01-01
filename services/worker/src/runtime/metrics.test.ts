@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import type { Delivery, Job, SqlClient } from "@libredi/queue";
 import { Registry } from "@libredi/service-kit";
 import { describe, expect, it } from "vitest";
@@ -106,44 +107,78 @@ describe("countJobs", () => {
 });
 
 describe("watchQueues", () => {
-  it("sets the depth and the oldest job of each queue, and connects again after a failure", async () => {
+  it("sets the depth and the oldest job of each queue, and reads again after a failure", async () => {
     const registry = new Registry();
     const stop = new AbortController();
     const logs: Record<string, unknown>[] = [];
-    let connections = 0;
     let reads = 0;
     const sql: string[] = [];
-    const watching = watchQueues({
+    await watchQueues({
       registry,
       queues: ["messages", "worker_events"],
       intervalMs: 1,
       signal: stop.signal,
       log: (entry) => logs.push(entry),
-      connect: async () => {
-        connections++;
-        return {
-          end: async () => {},
-          query: async <R>(text: string) => {
-            sql.push(text);
-            reads++;
-            // The second read of the first connection fails: the database went away.
-            if (connections === 1 && reads === 2) throw new Error("connection terminated");
-            if (reads >= 6) stop.abort();
-            return { rows: [{ depth: "4", oldest: 42.5 }] as R[] };
-          },
-        };
+      database: {
+        query: async <R>(text: string) => {
+          sql.push(text);
+          reads++;
+          // The second read fails: the database went away, with a text that quotes the statement.
+          if (reads === 2) throw new Error("terminated while reading pgmq.q_worker_events");
+          if (reads >= 6) stop.abort();
+          return { rows: [{ depth: "4", oldest: 42.5 }] as R[] };
+        },
       },
     });
-    await watching;
-    expect(connections).toBe(2);
     expect(logs).toEqual([
-      expect.objectContaining({ level: "warn", msg: "cannot read the queues for the metrics" }),
+      { level: "warn", msg: "cannot read the queues for the metrics", errorName: "Error" },
     ]);
     expect(sql.some((text) => text.includes("FROM pgmq.q_worker_events"))).toBe(true);
     expect(value(registry, 'libredi_queue_depth{queue="messages"}')).toBe(4);
     expect(value(registry, 'libredi_queue_oldest_message_age_seconds{queue="worker_events"}')).toBe(
       42.5,
     );
+  });
+
+  it("ends at once when stopped in the middle of a tick, not an interval later", async () => {
+    const stop = new AbortController();
+    const started = Date.now();
+    await watchQueues({
+      registry: new Registry(),
+      queues: ["messages"],
+      intervalMs: 60_000,
+      signal: stop.signal,
+      log: () => {},
+      database: {
+        query: async <R>() => {
+          // SIGTERM arrives while the statement runs.
+          stop.abort();
+          return { rows: [{ depth: "0", oldest: 0 }] as R[] };
+        },
+      },
+    });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("leaves no listener on the signal from one tick to the next", async () => {
+    const stop = new AbortController();
+    const listeners: number[] = [];
+    await watchQueues({
+      registry: new Registry(),
+      queues: ["messages"],
+      intervalMs: 1,
+      signal: stop.signal,
+      log: () => {},
+      database: {
+        query: async <R>() => {
+          // Between two waits: the wait of the tick before has removed its listener.
+          listeners.push(getEventListeners(stop.signal, "abort").length);
+          if (listeners.length >= 20) stop.abort();
+          return { rows: [{ depth: "0", oldest: 0 }] as R[] };
+        },
+      },
+    });
+    expect(listeners).toEqual(new Array(20).fill(0));
   });
 
   it("refuses a queue name that is not one", async () => {
@@ -153,8 +188,10 @@ describe("watchQueues", () => {
         intervalMs: 1,
         signal: new AbortController().signal,
         log: () => {},
-        connect: async () => {
-          throw new Error("not reached");
+        database: {
+          query: async () => {
+            throw new Error("not reached");
+          },
         },
       }),
     ).rejects.toThrow("is not a queue name");

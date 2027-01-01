@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   type ConsumeOptions,
   consume,
@@ -7,7 +8,7 @@ import {
   type Outcome,
   type SqlClient,
 } from "@libredi/queue";
-import { jobMetrics, type Registry } from "@libredi/service-kit";
+import { errorFields, jobMetrics, type Registry } from "@libredi/service-kit";
 
 /*
  * The metrics of the jobs the worker takes (#453): `libredi_jobs_total`,
@@ -87,16 +88,12 @@ export function consumeCounted(
   });
 }
 
-/** A connection the watcher can open again: pg.Client, or a fake in tests. */
-export interface QueueClient {
-  query<R>(sql: string): Promise<{ rows: R[] }>;
-  end(): Promise<void>;
-  on?(event: "error", listener: (error: Error) => void): unknown;
-}
-
 export interface QueueWatchOptions {
-  /** Opens a connection as the worker's login role, which may read its queues. */
-  readonly connect: () => Promise<QueueClient>;
+  /**
+   * The worker's pool of short statements (SHARED_CONNECTIONS of start.ts), as its login role,
+   * which may read its queues: the watcher holds no connection of its own.
+   */
+  readonly database: { query<R>(text: string): Promise<{ rows: R[] }> };
   /** The queues of the worker: names of the code, never of input. */
   readonly queues: readonly string[];
   readonly intervalMs: number;
@@ -110,55 +107,35 @@ const QUEUE_NAME = /^[a-z_][a-z0-9_]{0,46}$/;
 /**
  * Sets `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` of the worker's queues
  * every `intervalMs`, as the Go connectors do for theirs: the jobs that can be taken now, and how
- * long the oldest of them has waited (the alert LibrediQueueStuck). Runs until the signal aborts; a
- * database that goes away is tried again at the next tick.
+ * long the oldest of them has waited (the alert LibrediQueueStuck). Runs until the signal aborts,
+ * at once when it does; a database that goes away is tried again at the next tick.
  */
 export async function watchQueues(options: QueueWatchOptions): Promise<void> {
   const { depth, oldest } = jobMetrics(options.registry);
   for (const queue of options.queues) {
     if (!QUEUE_NAME.test(queue)) throw new Error(`"${queue}" is not a queue name`);
   }
-  let client: QueueClient | undefined;
-  try {
-    while (!options.signal.aborted) {
-      try {
-        if (client === undefined) {
-          client = await options.connect();
-          // An idle connection that the server closes must not stop the process.
-          client.on?.("error", () => {});
-        }
-        for (const queue of options.queues) {
-          const { rows } = await client.query<{ depth: string; oldest: number }>(
-            `SELECT count(*) FILTER (WHERE vt <= clock_timestamp()) AS depth,
-                coalesce(extract(epoch FROM clock_timestamp()
-                  - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::float8 AS oldest
-              FROM pgmq.q_${queue}`,
-          );
-          depth.set({ queue }, Number(rows[0]?.depth ?? 0));
-          oldest.set({ queue }, Math.max(0, Number(rows[0]?.oldest ?? 0)));
-        }
-      } catch (error) {
-        options.log({
-          level: "warn",
-          msg: "cannot read the queues for the metrics",
-          error: String(error),
-        });
-        await client?.end().catch(() => undefined);
-        client = undefined;
-      }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, options.intervalMs);
-        options.signal.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
+  while (!options.signal.aborted) {
+    try {
+      for (const queue of options.queues) {
+        const { rows } = await options.database.query<{ depth: string; oldest: number }>(
+          `SELECT count(*) FILTER (WHERE vt <= clock_timestamp()) AS depth,
+              coalesce(extract(epoch FROM clock_timestamp()
+                - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::float8 AS oldest
+            FROM pgmq.q_${queue}`,
         );
+        depth.set({ queue }, Number(rows[0]?.depth ?? 0));
+        oldest.set({ queue }, Math.max(0, Number(rows[0]?.oldest ?? 0)));
+      }
+    } catch (error) {
+      // Codes and kinds only (ADR 14): the text of a driver's error can quote the statement.
+      options.log({
+        level: "warn",
+        msg: "cannot read the queues for the metrics",
+        ...errorFields(error),
       });
     }
-  } finally {
-    await client?.end().catch(() => undefined);
+    // Aborted in the middle of a tick, or during the wait: ends now, and leaves no listener behind.
+    await sleep(options.intervalMs, undefined, { signal: options.signal }).catch(() => undefined);
   }
 }

@@ -50,7 +50,10 @@ export interface RunningWorker {
   closed(): Promise<void>;
 }
 
-/** The pool of a replica for the heartbeats of its leases and the scheduler: short statements. */
+/**
+ * The pool of a replica for the heartbeats of its leases, the scheduler and, with metrics, the depth
+ * of its queues: short statements.
+ */
 export const SHARED_CONNECTIONS = 2;
 
 /**
@@ -68,8 +71,9 @@ export function connectionsOf(config: Pick<WorkerConfig, "concurrency" | "notify
  * `worker_retention` queues, each on its own connection, with the PostgreSQL stores of
  * packages/db; the scheduler, which sends the jobs of worker.schedules (the alert and retention
  * sweeps); and, every hour, the clean-up of what interrupted writes left in the archive. The
- * heartbeats of the leases and the scheduler share a pool of SHARED_CONNECTIONS. Without a
- * database it starts nothing and says why: the queues are in PostgreSQL.
+ * heartbeats of the leases, the scheduler and the queues' gauges share a pool of
+ * SHARED_CONNECTIONS. Without a database it starts nothing and says why: the queues are in
+ * PostgreSQL.
  */
 export async function startWorker(config: WorkerConfig, log: Log): Promise<RunningWorker> {
   if (config.databaseUrl === undefined) {
@@ -269,7 +273,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     readMetricsPort() === undefined
       ? Promise.resolve()
       : watchQueues({
-          connect,
+          database: shared,
           queues: [MESSAGES_QUEUE, EVENTS_QUEUE, SCHEDULES_QUEUE, RETENTION_QUEUE],
           intervalMs: 30_000,
           signal: stop.signal,
