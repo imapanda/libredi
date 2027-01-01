@@ -393,7 +393,12 @@ the array (`lines`).
 of the array or each line is a row, and the fields are those of a row. Rows that follow each other
 with the same `groupBy` values are one document, `{ "rows": [...] }`, as for a CSV file whose
 columns have `groupBy`, so that the same mapping reads both. Without `groupBy`, the whole file is
-one document.
+one document. A file of rows says no more of its documents than its rows do: two documents that
+follow each other with the same `groupBy` values are one to a reader, and writing a document without
+rows is an error.
+
+A format writes the fields that it names, and no others: what else a document holds is not in the
+file. A missing value, an empty text and an empty list are the same thing, and are read as no value.
 
 A reader takes the values as they come, in any order, and stops at the first problem with the line,
 the byte and the place in the file: `/Export/Orders/Order/Lines/Line/@no` in XML, and a JSON Pointer
@@ -408,7 +413,7 @@ format describes one value is an error.
 | `wrapper` | | Element around the documents, or a path of elements (`Envelope/Body/Orders`), so that a file holds several; without it a file holds exactly one. |
 | `namespace` | | Default namespace, on the outermost element: the one of every element without a prefix. An attribute without a prefix is in no namespace, as XML has it. |
 | `namespaces` | | The namespace of each prefix used in the paths. A reader compares namespaces, whatever prefixes the file uses. |
-| `encoding`, `bom`, `lineEnding` | `utf-8`, `false`, `lf` | See above. A character the encoding lacks is written as a character reference. A file that names another encoding than the format is refused. |
+| `encoding`, `bom`, `lineEnding` | `utf-8`, `false`, `lf` | See above. A character the encoding lacks is written as a character reference. A file that names another encoding than the format is refused, and so is one that names none and is in UTF-8 when the format says otherwise. |
 | `declaration` | `true` | Writes `<?xml version="1.0" encoding="..."?>`; needed for any encoding but UTF-8. |
 | `indent` | `2` | Spaces per level; `0` writes the document on one line. |
 

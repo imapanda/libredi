@@ -1,5 +1,5 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FormatError, LayoutError } from "./errors.ts";
 import { bytes, formatExample, text } from "./test-support.ts";
 import { isDescribedXml, loadXmlFormat, renderXml } from "./xml.ts";
@@ -313,6 +313,24 @@ describe("reading a described XML file", () => {
     ]);
   });
 
+  it("refuses to write a document without rows, of which nothing would be left", () => {
+    const format = xml({ wrapper: "Rows", root: "Row", rows: { source: "rows" }, fields: [A] });
+    for (const document of [{ rows: [] }, {}]) {
+      expect(message(() => format.write({ rows: [{ a: "1" }] }, document))).toBe(
+        "document 2, rows: has no rows: nothing of the document would be in the file",
+      );
+    }
+    expect(format.write()).toBe("<Rows/>\n");
+  });
+
+  it("refuses a file without the element around its documents, which is not a file without any", () => {
+    const format = xml({ wrapper: "Export/Orders", root: "Order", fields: [A], unknown: "ignore" });
+    expect(format.read("<Export><Orders/></Export>")).toEqual([]);
+    expect(message(() => format.read("<Export><Order/></Export>"))).toBe(
+      "file f.xml, line 1, character 1, byte 0: has no Export/Orders, where the format has its documents",
+    );
+  });
+
   it("reads items that are only a text", () => {
     const format = small({
       records: [{ path: "Note", source: "notes", fields: [{ path: ".", field: "text" }] }],
@@ -341,6 +359,12 @@ describe("the encoding of an XML file", () => {
     expect(message(() => format.read('<?xml version="1.0" encoding="UTF-8"?><Doc/>'))).toBe(
       "file f.xml, line 1, character 1, byte 0: says its encoding is UTF-8, and the format says windows-1252",
     );
+    // Without an encoding, XML is in UTF-8: a format that says otherwise must be right.
+    const accent = new Uint8Array([...bytes("<Doc><A>"), 0xe9, ...bytes("</A></Doc>")]);
+    expect(format.read(accent)).toEqual([{ a: "é" }]);
+    expect(message(() => format.read("<Doc><A>é</A></Doc>"))).toBe(
+      "file f.xml, line 1, character 1, byte 0: names no encoding, which means UTF-8 in XML, and its bytes agree; the format says windows-1252",
+    );
     expect(small().read('<?xml version="1.0" encoding="us-ascii"?><Doc/>')).toEqual([{}]);
     expect(message(() => small().read(written))).toContain("byte 47: is not valid UTF-8");
     expect(message(() => small().read('<?xml version="1.1"?><Doc/>'))).toContain(
@@ -360,6 +384,11 @@ describe("a hostile XML file", () => {
       "an external entity",
       '<?xml version="1.0"?>\n<!DOCTYPE Doc [<!ENTITY x SYSTEM "file:///etc/passwd">]><Doc><A>&x;</A></Doc>',
       "line 2, character 1, byte 22: has a document type declaration",
+    ],
+    [
+      "a document type after a comment that names one",
+      "<!-- <!DOCTYPE --><!DOCTYPE Doc []><Doc/>",
+      "line 1, character 19, byte 18: has a document type declaration",
     ],
     [
       "an external document type",
@@ -431,6 +460,36 @@ describe("a hostile XML file", () => {
     expect(message(() => format.read(`<Doc><C>${"<x>".repeat(200_000)}`))).toContain(
       "the most a file may have",
     );
+  });
+
+  it("makes the place of an element for an error only, and shows long names cut", () => {
+    // 90 elements with long names inside one another, then many small ones: a place for each of
+    // them would be written from all the names around it.
+    const names = Array.from({ length: 90 }, (_, i) => `n${i}${"x".repeat(5_000)}`);
+    const open = names.map((name) => `<${name}>`).join("");
+    const close = [...names]
+      .reverse()
+      .map((name) => `</${name}>`)
+      .join("");
+    const file = `<Doc>${open}${"<a/>".repeat(200_000)}${close}<A>1</A></Doc>`;
+    const format = small({ unknown: "ignore" });
+    let joined = 0;
+    const join = Array.prototype.join;
+    const spy = vi.spyOn(Array.prototype, "join").mockImplementation(function (
+      this: unknown[],
+      separator?: string,
+    ) {
+      joined++;
+      return join.call(this, separator);
+    });
+    try {
+      expect(format.read(file)).toEqual([{ a: "1" }]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(joined).toBeLessThan(100);
+    const error = message(() => format.read(file.replace("<a/>", "<a>")));
+    expect(error.length).toBeLessThan(90 * 61 + 500);
   });
 
   it("does not take more attributes than its limit", () => {
@@ -693,6 +752,31 @@ describe("an XML format that describes its documents", () => {
       "a constant around spaces",
       { fields: [{ path: "A", value: " x" }] },
       "/fields/0/value starts or ends with a space, which a reader drops",
+    ],
+    [
+      "a namespace of XML itself",
+      { namespaces: { p: "http://www.w3.org/2000/xmlns/" }, fields: [A] },
+      "/namespaces/p is not a namespace that a file can declare",
+    ],
+    [
+      "a namespace with a space",
+      { namespace: "urn: x", fields: [A] },
+      "/namespace is not a namespace that a file can declare",
+    ],
+    [
+      "a constant that XML cannot hold",
+      { fields: [{ path: "A", value: "x\u0001" }] },
+      "/fields/0/value holds a character that XML 1.0 does not allow",
+    ],
+    [
+      "rows without an element around them",
+      { fields: [A], rows: { source: "rows" } },
+      "/rows needs a wrapper: a file of rows has an element around them",
+    ],
+    [
+      "documents inside a value of the file",
+      { wrapper: "W/Orders", fields: [A], file: [{ ...B, path: "Orders" }] },
+      "/wrapper is already the place of a value of the file",
     ],
     [
       "a prefix of XML itself",

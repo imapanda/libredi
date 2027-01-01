@@ -1,7 +1,7 @@
 // The description of a file that is a tree, shared by XML and JSON: which elements or properties
 // hold the values of a document, and which repeat. The syntax of a path, and reading and writing
 // the characters, are the business of each format.
-import { FormatError, type LayoutProblem, type Position } from "./errors.ts";
+import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
 import {
   type Column,
   type ColumnConfig,
@@ -20,7 +20,14 @@ import {
   type ReadLimits,
   sharedValue,
 } from "./records.ts";
-import { getPath, isObject, type JsonObject, type JsonValue, setPath } from "./values.ts";
+import {
+  getPath,
+  isObject,
+  type JsonObject,
+  type JsonValue,
+  setPath,
+  trimBlanks,
+} from "./values.ts";
 
 /** A value of the file: a column whose place is a path, which is also its name in messages. */
 export interface TreeField extends Column {
@@ -115,6 +122,39 @@ export interface Plan<F extends TreeField = TreeField> {
 
 const overlaps = (a: string, b: string) =>
   a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+
+/** The keys of a format that only mean something with fields or records, in XML and in JSON. */
+export const DESCRIBED_KEYS = [
+  "file",
+  "rows",
+  "unknown",
+  "missingValues",
+  "trimValues",
+  "decimalMark",
+  "thousandsSeparator",
+  "sign",
+  "datePattern",
+  "twoDigitYearsFrom",
+] as const;
+
+/** Why a reader would not get back a text that a format always writes, if it would not. */
+export const edgeProblem = (text: string): string | undefined =>
+  trimBlanks(text) === text ? undefined : "starts or ends with a space, which a reader drops";
+
+/** Refuses a text with spaces around it, when the format takes them for padding. */
+export function refusePadding(
+  trimValues: boolean,
+  column: TreeField,
+  text: string,
+  where: Position,
+): void {
+  if (!trimValues || column.type !== "string" || column.value !== undefined) return;
+  if (text === column.emptyAs || trimBlanks(text) === text) return;
+  throw new FormatError(
+    `${shown(text)} starts or ends with a space, which a reader would drop (trimValues)`,
+    where,
+  );
+}
 
 /** Checks the description of a tree and fills in its defaults. Problems are added to the list. */
 export function treeLayout<F extends TreeField>(
@@ -436,8 +476,23 @@ export function* itemsToWrite<F extends TreeField>(
   for (let d = 0; d < documents.length; d++) {
     const where: Position = { document: d + 1 };
     const document = documentAt(documents, d);
-    if (tree.rows === undefined) yield { value: document, where };
-    else yield* writtenItems(document, tree.rows.source, where);
+    if (tree.rows === undefined) {
+      yield { value: document, where };
+      continue;
+    }
+    const { source } = tree.rows;
+    let empty = true;
+    for (const item of writtenItems(document, source, where)) {
+      empty = false;
+      yield item;
+    }
+    // Its rows are all that the file would say of it: nothing would be left.
+    if (empty) {
+      throw new FormatError("has no rows: nothing of the document would be in the file", {
+        ...where,
+        path: source,
+      });
+    }
   }
 }
 
@@ -489,4 +544,14 @@ export function fileValues(tree: TreeLayout, documents: readonly unknown[]): Jso
     if (value !== undefined && value !== null) setPath(values, field, value as JsonValue);
   }
   return values;
+}
+
+/** The nodes that lead to the documents, the one that holds them last; none when they are at the top. */
+export function wayToDocuments(node: PlanNode): PlanNode[] {
+  for (const child of node.children.values()) {
+    if (child.record?.isDocument) return [node];
+    const way = wayToDocuments(child);
+    if (way.length > 0) return [node, ...way];
+  }
+  return [];
 }

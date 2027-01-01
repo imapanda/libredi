@@ -1,6 +1,6 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
-import { decode, type TextEncoding } from "./encoding.ts";
-import { FormatError, type Position, shown } from "./errors.ts";
+import { charactersBetween, decode, type TextEncoding } from "./encoding.ts";
+import { FormatError, type Position, shown, shownName } from "./errors.ts";
 import type { ReadLimits } from "./records.ts";
 import {
   DocumentCollector,
@@ -8,6 +8,7 @@ import {
   ItemReader,
   type PlanNode,
   type TreeField,
+  wayToDocuments,
 } from "./tree.ts";
 import { type JsonObject, trimBlanks } from "./values.ts";
 import type { DescribedXml, XmlFormat } from "./xml.ts";
@@ -48,7 +49,7 @@ interface Open {
   owns: boolean;
   /** Where its tag starts. */
   start: number;
-  text: string[];
+  text: string;
   nil: boolean;
   children: Set<PlanNode> | undefined;
 }
@@ -68,7 +69,7 @@ export function readXml(
   const fileItem = new ItemReader(plan);
 
   const placeOf = (elements: readonly Open[], last = "") =>
-    `${elements.map((element) => `/${element.name}`).join("")}${last}`;
+    `${elements.map((element) => `/${shownName(element.name)}`).join("")}${last}`;
   const position = (index: number, node?: string): Position => {
     const lineStart = text.lastIndexOf("\n", index - 1) + 1;
     let line = 1;
@@ -76,7 +77,7 @@ export function readXml(
     return {
       file,
       line,
-      character: [...text.slice(lineStart, index)].length + 1,
+      character: charactersBetween(text, lineStart, index) + 1,
       offset: offsetOf(index),
       ...(node === undefined || node === "" ? {} : { node }),
     };
@@ -85,6 +86,9 @@ export function readXml(
     throw new FormatError(reason, position(index, node));
   };
   const ignores = tree.unknown === "ignore";
+  /** The element around the documents, and whether the file has it. */
+  const holder = wayToDocuments(plan.node).at(-1);
+  let held = holder === plan.node;
   const leftOut = "; unknown: ignore leaves out what the format does not describe";
 
   const parser = new SaxesParser({ xmlns: true, position: true });
@@ -99,7 +103,9 @@ export function readXml(
       placeOf(open),
     );
   });
+  let namesEncoding = false;
   parser.on("xmldecl", ({ version, encoding }) => {
+    namesEncoding = encoding !== undefined;
     if (version !== undefined && version !== "1.0") fail(`is XML ${version}, not 1.0`, 0);
     const named = encoding?.toLowerCase();
     if (
@@ -113,7 +119,7 @@ export function readXml(
   parser.on("doctype", () => {
     fail(
       "has a document type declaration (DOCTYPE), which is refused: it can define entities",
-      text.indexOf("<!DOCTYPE"),
+      text.lastIndexOf("<!DOCTYPE", parser.position),
     );
   });
   parser.on("opentagstart", (tag) => {
@@ -168,7 +174,7 @@ export function readXml(
       item: parent?.item,
       owns: false,
       start: tagStart,
-      text: [],
+      text: "",
       nil: false,
       children: undefined,
     };
@@ -196,6 +202,13 @@ export function readXml(
       }
       return;
     }
+    if (parent === undefined && !namesEncoding && looksUtf8(bytes, format.encoding)) {
+      fail(
+        `names no encoding, which means UTF-8 in XML, and its bytes agree; the format says ${format.encoding}`,
+        0,
+      );
+    }
+    if (node === holder) held = true;
     element.node = node;
     if (node.record) {
       counter.add(() => position(element.start, placeOf(open)));
@@ -221,7 +234,7 @@ export function readXml(
   const onText = (value: string) => {
     const element = open[open.length - 1];
     if (element?.node === undefined) return;
-    if (element.node.field) element.text.push(value);
+    if (element.node.field) element.text += value;
     else if (!ignores && trimBlanks(value) !== "") {
       fail(
         `holds the text ${shown(trimBlanks(value))}, which the format does not describe${leftOut}`,
@@ -236,10 +249,11 @@ export function readXml(
   parser.on("closetag", () => {
     const element = open[open.length - 1] as Open;
     const { node, item, start } = element;
-    const place = placeOf(open);
-    const at = () => position(start, place);
+    const depth = open.length;
+    // The elements that are open now: the last one is closed before its item is finished.
+    const at = () => position(start, placeOf([...open.slice(0, depth - 1), element]));
     if (node?.field) {
-      const value = element.text.join("");
+      const value = element.text;
       if (element.nil && value !== "") {
         throw new FormatError("holds a value, and says it has none (xsi:nil)", at());
       }
@@ -254,8 +268,22 @@ export function readXml(
   });
 
   parser.write(text).close();
-  fileItem.finish(() => position(text.indexOf("<"), undefined));
+  const root = () => text.indexOf("<");
+  // Without it there are no documents, which would look like a file that has none.
+  if (!held) fail(`has no ${format.wrapper}, where the format has its documents`, root());
+  fileItem.finish(() => position(root(), undefined));
   return collector.finish(fileItem.value);
+}
+
+/** Whether bytes that a format reads in another encoding hold characters of UTF-8, all valid. */
+function looksUtf8(bytes: Uint8Array, encoding: TextEncoding): boolean {
+  if (encoding === "utf-8" || !bytes.some((byte) => byte >= 0x80)) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The namespace that the format gives to a name it writes, in words. */

@@ -1,9 +1,11 @@
-import { describeCharacter, encode, firstUnencodable } from "./encoding.ts";
-import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
+import { describeCharacter, encode, firstUnencodable, unwritableProblem } from "./encoding.ts";
+import { FormatError, type LayoutProblem } from "./errors.ts";
 import { throwIfAny, validateSchema } from "./layout.ts";
 import { toFileText } from "./records.ts";
 import {
+  DESCRIBED_KEYS,
   descend,
+  edgeProblem,
   emptyNode,
   fileValues,
   itemsToWrite,
@@ -13,6 +15,7 @@ import {
   type PlanNode,
   planFields,
   planRecord,
+  refusePadding,
   type TreeConfig,
   type TreeField,
   type TreeLayout,
@@ -21,7 +24,6 @@ import {
   writtenCell,
   writtenItems,
 } from "./tree.ts";
-import { trimBlanks } from "./values.ts";
 
 /** A value of a JSON file, and what it is there. */
 export interface JsonField extends TreeField {
@@ -90,21 +92,7 @@ export function loadJsonFormat(config: unknown): JsonFormat {
   return format;
 }
 
-const DESCRIBED_ONLY = [
-  "wrapper",
-  "file",
-  "rows",
-  "unknown",
-  "numbers",
-  "missingValues",
-  "trimValues",
-  "blankLines",
-  "decimalMark",
-  "thousandsSeparator",
-  "sign",
-  "datePattern",
-  "twoDigitYearsFrom",
-] as const;
+const DESCRIBED_ONLY = [...DESCRIBED_KEYS, "wrapper", "numbers", "blankLines"] as const;
 
 const WRITTEN_IN_TEXT = ["decimalMark", "thousandsSeparator", "sign"] as const;
 
@@ -120,11 +108,16 @@ function describe(format: JsonFormat, raw: JsonConfig, problems: LayoutProblem[]
     }
     for (const key of ["value", "emptyAs"] as const) {
       const text = column[key];
-      if (format.trimValues && text !== undefined && trimBlanks(text) !== text) {
-        at(`${place}/${key}`, "starts or ends with a space, which a reader drops (trimValues)");
-      }
+      if (text === undefined) continue;
+      const edge = format.trimValues ? edgeProblem(text) : undefined;
+      if (edge !== undefined) at(`${place}/${key}`, `${edge} (trimValues)`);
+      const unwritable = unwritableProblem(text, "utf-8");
+      if (unwritable !== undefined) at(`${place}/${key}`, unwritable);
     }
     if (config.value !== undefined) {
+      if (typeof config.value === "number" && !Number.isSafeInteger(config.value)) {
+        at(`${place}/value`, "is a number that loses digits: give it as a text, in quotes");
+      }
       const kind = typeof config.value;
       return { ...column, kind: kind === "number" || kind === "boolean" ? kind : "string" };
     }
@@ -155,6 +148,9 @@ function describe(format: JsonFormat, raw: JsonConfig, problems: LayoutProblem[]
   }
   if (tree.rows !== undefined && format.layout === "document") {
     at("/rows", "is for a file that repeats its rows: layout array or lines");
+  }
+  if (raw.blankLines !== undefined && format.layout !== "lines") {
+    at("/blankLines", "is for JSON Lines: layout: lines");
   }
   const place = documentsPlace(format, top);
   if (typeof place === "string") at("/wrapper", place);
@@ -333,17 +329,8 @@ function scalar(format: JsonFormat, column: JsonField, item: WrittenItem): strin
   if (bad >= 0) {
     throw new FormatError(`${describeCharacter(text, bad)} cannot be written in utf-8`, at);
   }
-  if (column.value === undefined && text !== column.emptyAs)
-    refusePadding(format, column, text, at);
+  refusePadding(format.trimValues, column, text, at);
   return JSON.stringify(text);
 }
 
 const withoutZeros = (digits: string) => digits.replace(/^(-?)0+(?=[0-9])/, "$1");
-
-function refusePadding(format: JsonFormat, column: JsonField, text: string, at: Position): void {
-  if (!format.trimValues || column.type !== "string" || trimBlanks(text) === text) return;
-  throw new FormatError(
-    `${shown(text)} starts or ends with a space, which a reader would drop (trimValues)`,
-    at,
-  );
-}

@@ -1,10 +1,12 @@
 import { encode, firstUnencodable, type TextEncoding } from "./encoding.ts";
-import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
+import { FormatError, type LayoutProblem, type Position } from "./errors.ts";
 import { checkJsonValue } from "./json.ts";
 import { throwIfAny, validateSchema } from "./layout.ts";
 import { toFileText } from "./records.ts";
 import {
+  DESCRIBED_KEYS,
   descend,
+  edgeProblem,
   emptyNode,
   fileValues,
   itemsToWrite,
@@ -14,15 +16,17 @@ import {
   type PlanNode,
   planFields,
   planRecord,
+  refusePadding,
   type Step,
   type TreeConfig,
   type TreeLayout,
   treeLayout,
   type WrittenItem,
+  wayToDocuments,
   writtenCell,
   writtenItems,
 } from "./tree.ts";
-import { isObject, trimBlanks } from "./values.ts";
+import { isObject } from "./values.ts";
 import { isName, keyOf } from "./xml-names.ts";
 
 /** An XML format, checked and with its defaults filled in: see contracts/erp-formats. */
@@ -140,37 +144,35 @@ export function loadXmlFormat(config: unknown): XmlFormat {
 
 /** What describes a document as it is, and what describes one by its fields: never both. */
 const GENERIC_ONLY = ["names", "items", "attributes"] as const;
-const DESCRIBED_ONLY = [
-  "file",
-  "rows",
-  "unknown",
-  "namespaces",
-  "missingValues",
-  "trimValues",
-  "decimalMark",
-  "thousandsSeparator",
-  "sign",
-  "datePattern",
-  "twoDigitYearsFrom",
-] as const;
+const DESCRIBED_ONLY = [...DESCRIBED_KEYS, "namespaces"] as const;
 
 /** The layout of a format that describes its documents, and its plan of the file. */
 function describe(format: XmlFormat, raw: XmlConfig, problems: LayoutProblem[]): DescribedXml {
   const parse = (path: string) => parsePath(path, format);
   const at = (path: string, message: string) => problems.push({ path, message });
+  const namespaceProblem = (uri: string) =>
+    RESERVED.includes(uri) || /\s/.test(uri) || NOT_XML.test(uri)
+      ? "is not a namespace that a file can declare"
+      : undefined;
+  if (format.namespace !== undefined) {
+    const message = namespaceProblem(format.namespace);
+    if (message !== undefined) at("/namespace", message);
+  }
   for (const [prefix, uri] of format.namespaces) {
     if (/^xml/i.test(prefix) || !isName(prefix) || prefix.includes(":")) {
       at(`/namespaces/${prefix}`, "is not a prefix a format can give");
     }
-    if (firstUnencodable(uri, format.encoding) >= 0)
-      at(`/namespaces/${prefix}`, "cannot be written");
+    const message = namespaceProblem(uri);
+    if (message !== undefined) at(`/namespaces/${prefix}`, message);
   }
   const tree = treeLayout(raw, problems, (field, config, place) => {
     for (const key of ["value", "emptyAs"] as const) {
       const text = field[key];
-      if (text !== undefined && text !== trimBlanks(text)) {
-        at(`${place}/${key}`, "starts or ends with a space, which a reader drops");
-      }
+      if (text === undefined) continue;
+      const edge = edgeProblem(text);
+      if (edge !== undefined) at(`${place}/${key}`, edge);
+      if (NOT_XML.test(text))
+        at(`${place}/${key}`, "holds a character that XML 1.0 does not allow");
     }
     if (config.value !== undefined && field.value === "") at(`${place}/value`, "is empty");
     return field;
@@ -187,10 +189,16 @@ function describe(format: XmlFormat, raw: XmlConfig, problems: LayoutProblem[]):
   }
   const root = stepsOf(format.root, "/root", at, parse);
   if (root.length > 1) at("/root", "is one element: those around it go in the wrapper");
-  const place = descend(around, [...outer.slice(1), ...root]);
-  if (typeof place === "string") at("/wrapper", place);
+  if (tree.rows !== undefined && outer.length === 0) {
+    at("/rows", "needs a wrapper: a file of rows has an element around them");
+  }
+  const inner = descend(around, outer.slice(1));
+  const taken = "is already the place of a value of the file";
+  const place = typeof inner === "string" || inner.field ? undefined : descend(inner, root);
+  if (place === undefined) at("/wrapper", typeof inner === "string" ? inner : taken);
+  else if (typeof place === "string") at("/root", place);
   else if (place.field || place.children.size > 0 || place.attributes.size > 0 || place.record) {
-    at("/root", "is already the place of a value of the file");
+    at("/root", taken);
   } else {
     place.record = planRecord(tree, emptyNode(place.name), true, parse, problems, "");
   }
@@ -233,6 +241,8 @@ function parsePath(path: string, format: XmlFormat): ParsedPath | string {
 }
 
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
+/** The namespaces of XML itself, which no file may declare under a name of its own. */
+const RESERVED: readonly string[] = [XML_NAMESPACE, "http://www.w3.org/2000/xmlns/"];
 
 function stepOf(name: string, format: XmlFormat, isAttribute: boolean): Step | string {
   const shown = JSON.stringify(name);
@@ -439,6 +449,9 @@ function renderDescribed(
     .map(([name, uri]) => ` ${name}="${escapeXml(uri, encoding, true, {})}"`)
     .join("");
 
+  // The elements around the documents are written when there are none too: a file without them is
+  // not a file without documents.
+  const around = new Set(wayToDocuments(plan.node));
   const out: string[] = [];
   const line = (depth: number, written: string) => {
     out.push(format.indent > 0 ? `${" ".repeat(depth * format.indent)}${written}${eol}` : written);
@@ -452,15 +465,7 @@ function renderDescribed(
     const { text: value, at } = writtenCell(column, item);
     if (value === "") return format.missingValues === "empty" ? "" : undefined;
     const text = toFileText(column, value, () => at);
-    if (column.type === "string" && column.value === undefined && text !== column.emptyAs) {
-      const trimmed = trimBlanks(text);
-      if (format.trimValues && trimmed !== text) {
-        throw new FormatError(
-          `${shown(text)} starts or ends with a space, which a reader would drop (trimValues)`,
-          at,
-        );
-      }
-    }
+    refusePadding(format.trimValues, column, text, at);
     return escapeXml(text, encoding, attribute, at);
   };
   /**
@@ -493,7 +498,7 @@ function renderDescribed(
     line(depth, `${start}>`);
     for (const child of node.children.values()) {
       if (child.record) repeated(child, item, depth + 1);
-      else element(child, item, depth + 1, false);
+      else element(child, item, depth + 1, around.has(child));
     }
     if (out.length > at + 1) line(depth, `</${node.name}>`);
     else {

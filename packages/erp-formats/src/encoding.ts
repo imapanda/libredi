@@ -194,6 +194,18 @@ function singleByte(code: number, encoding: SingleByte): number | undefined {
   return code >= 0xa0 && code <= 0xff && !DIFFERENT[encoding].has(code) ? code : undefined;
 }
 
+/** Characters of a part of a text, as people count them, without a copy of it. */
+export function charactersBetween(text: string, start: number, end: number): number {
+  let count = 0;
+  for (let index = start; index < end; index++) {
+    const code = text.charCodeAt(index);
+    // The second half of a pair belongs to the character before it.
+    const paired = code >= 0xdc00 && code <= 0xdfff && index > start;
+    if (!paired) count++;
+  }
+  return count;
+}
+
 /** A character as people read it in an error message: the character and its code point. */
 export function describeCharacter(text: string, index: number): string {
   const code = text.codePointAt(index) ?? 0;

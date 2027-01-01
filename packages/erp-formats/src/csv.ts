@@ -1,4 +1,5 @@
 import {
+  charactersBetween,
   decode,
   describeCharacter,
   encode,
@@ -514,7 +515,7 @@ export function* readCsvRecords(
   const at = (index: number, line: number, lineStart: number): Position => ({
     file: file.name,
     line,
-    character: [...text.slice(lineStart, index)].length + 1,
+    character: charactersBetween(text, lineStart, index) + 1,
     offset: offsetOf(index),
   });
   const byName = file.columnsByName;
