@@ -53,7 +53,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, five changes ask something of an upgrade:
+Since 1.0.0-rc.1, three changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -65,6 +65,16 @@ Since 1.0.0-rc.1, five changes ask something of an upgrade:
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Mappings** (#515): the promoted and retired mappings are checked against the new engine
+  (step 2 of a git checkout).
+
+The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
+mailbox and does not run the recheck of the mappings.
+
+### The networks and the SFTP gateway's web admin
+
+Also since 1.0.0-rc.1, two changes of `compose.yaml` may ask something of an installation:
+
 - **Networks** (#612): the networks of `compose.yaml` are new ones, with new names, which
   `docker compose up` creates while it replaces the containers. Look at your `compose.override.yaml`
   before the upgrade:
@@ -81,11 +91,6 @@ Since 1.0.0-rc.1, five changes ask something of an upgrade:
 - **SFTPGo's web admin is off** (#611). In 1.0.0-rc.1, the port that the install guide publishes for
   the REST API served it too. The API stays ([the administrator](sftp-gateway.md#the-administrator));
   check that every administrator of the gateway is yours.
-- **Mappings** (#515): the promoted and retired mappings are checked against the new engine
-  (step 2 of a git checkout).
-
-The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
-mailbox and does not run the recheck of the mappings.
 
 ### An installation made by install.sh
 
