@@ -71,6 +71,8 @@ export interface Run {
   over: boolean;
   /** The step that ended last: what fails next is what it was evaluated for. */
   last: object | undefined;
+  /** Steps that may be open beside one another and not inside: those of the groups of a grouping. */
+  beside: number;
 }
 
 /** The run an evaluation belongs to, looked up once for each evaluation: every step asks for it. */
@@ -99,6 +101,11 @@ interface Analysis {
    * object constructor, a grouping, a function), and those whose value JSONata then reads whole.
    */
   readonly weighed: ReadonlySet<object>;
+  /**
+   * The expressions of the keys of each grouping, with the levels of the value of a group: JSONata
+   * evaluates the values of all the groups side by side (#724).
+   */
+  readonly groups: ReadonlyMap<object, number>;
 }
 
 const isNode = (value: unknown): value is Record<string, unknown> =>
@@ -126,10 +133,16 @@ function analyse(ast: unknown): Analysis {
   const free = new Map<string, number | null>();
   const weighed = new Set<object>();
   const inLiteral = new Set<unknown>();
+  const groups = new Map<object, number>();
   const nameOf = (variable: unknown): unknown => (variable as { value?: unknown } | null)?.value;
 
   const weigh = (node: Record<string, unknown>): void => {
     const { type } = node;
+    const grouping =
+      node["group"] ?? (type === "unary" && node["value"] === "{" ? node : undefined);
+    for (const [key, value] of (isNode(grouping) ? grouping["lhs"] : []) as unknown[][]) {
+      if (isNode(key)) groups.set(key, levelsOf(value));
+    }
     if (BUILDS.has(type) || node["group"] !== undefined) weighed.add(node);
     // A literal inside another one goes straight into it, and is weighed with it.
     if (type === "unary") for (const part of literalParts(node)) inLiteral.add(part);
@@ -207,8 +220,17 @@ function analyse(ast: unknown): Analysis {
   visit(ast, new Set());
   return {
     free,
+    groups,
     weighed: new Set([...weighed].filter((node) => !inLiteral.has(node) || !isLiteral(node))),
   };
+}
+
+/** How many nodes of the syntax tree are one inside the other: as many steps are open at most. */
+function levelsOf(node: unknown): number {
+  if (!isNode(node)) return 0;
+  let most = 0;
+  for (const child of Object.values(node)) most = Math.max(most, levelsOf(child));
+  return most + 1;
 }
 
 const isLiteral = (node: object): boolean => (node as { type?: unknown }).type === "unary";
@@ -410,7 +432,8 @@ export function compileExpression(
   let analysis: Analysis;
   try {
     // No `timeout`: JSONata would count it for each expression, where the limit is the document's.
-    expression = jsonata(source, { stack: limits.maxDepth, sequence: limits.maxSequence });
+    // No `stack`: it would count the groups of a grouping, side by side, as one inside the other.
+    expression = jsonata(source, { sequence: limits.maxSequence });
     analysis = analyse(expression.ast());
   } catch (thrown) {
     throw explained(thrown, source, limits, functions);
@@ -422,6 +445,7 @@ export function compileExpression(
   }
   for (const [name, definition] of functions) assign(expression, name, definition);
   const weighed = analysis.weighed.size === 0 ? NONE : analysis.weighed;
+  const groups = analysis.groups.size === 0 ? undefined : analysis.groups;
   // After every step, which is where an evaluation can be stopped. Doubling a string with & would
   // otherwise reach hundreds of megabytes in a few steps, and the first use of it would allocate
   // them at once.
@@ -433,6 +457,9 @@ export function compileExpression(
   ): void => {
     const run = runOf(environment);
     checkTime(run, limits);
+    // A key was found: its group is evaluated beside the others.
+    if (groups !== undefined) run.beside += groups.get(node) ?? 0;
+    if (environment.base.depth > limits.maxDepth + run.beside) throw overLimit("maxDepth", limits);
     if (typeof result === "string") {
       if (result.length > limits.maxStringLength) throw overLimit("maxStringLength", limits);
     } else if (typeof result === "object" && result !== null && weighed.has(node)) {
@@ -444,6 +471,7 @@ export function compileExpression(
   return {
     async evaluate(context, bindings, run) {
       run.last = undefined;
+      run.beside = 0;
       try {
         if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
         return (await expression.evaluate(context, { ...bindings, [RUN]: run })) ?? undefined;

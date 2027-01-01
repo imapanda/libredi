@@ -59,8 +59,8 @@ const unit = (expression: string, tables: LintedMapping["lookups"] = lookups) =>
 const RULES: [LintRule, mistake: LintedMapping, says: string, right: LintedMapping][] = [
   [
     "unknown-field",
-    inbound({ documentNumbr: { expression: "BGM.e2" } }),
-    "There is no documentNumbr in a canonical order. Did you mean documentNumber?",
+    inbound({ documentNumberx: { expression: "BGM.e2" } }),
+    "There is no documentNumberx in a canonical order. Did you mean documentNumber?",
     inbound({ documentNumber: { expression: "BGM.e2" } }),
   ],
   [
@@ -83,8 +83,8 @@ const RULES: [LintRule, mistake: LintedMapping, says: string, right: LintedMappi
   // A path of the canonical document, whose schema is known.
   [
     "unknown-path",
-    outbound({ BGM: { fields: { e2: { expression: "documentNumer" } } } }),
-    "There is no documentNumer in a canonical order. Did you mean documentNumber?",
+    outbound({ BGM: { fields: { e2: { expression: "documentNumbex" } } } }),
+    "There is no documentNumbex in a canonical order. Did you mean documentNumber?",
     outbound({ BGM: { fields: { e2: { expression: "documentNumber" } } } }),
   ],
   [
@@ -141,12 +141,18 @@ const RULES: [LintRule, mistake: LintedMapping, says: string, right: LintedMappi
     "There is no number in the segment LIN.",
     number("$join($map(SG25, function($l){ $l.LIN.e1 }))"),
   ],
-  // A name that no fixture has is said only when one of them is nearly the same.
+  // A name that no fixture has is said only when one of them is the same, written in another way.
   [
     "unknown-path",
-    csv("rows[0].order_numberx"),
-    "There is no order_numberx in rows of the input of the fixtures. Did you mean order_number?",
-    csv("rows[0].delivery_remark"),
+    csv("rows[0].orderNumber"),
+    "There is no orderNumber in rows of the input of the fixtures. Did you mean order_number?",
+    csv("rows[0].order_numbers"),
+  ],
+  [
+    "unknown-path",
+    csv("rows[0].satuts"),
+    "There is no satuts in rows of the input of the fixtures. Did you mean status?",
+    csv("rows[0].statut"),
   ],
   // A code without its quotes is a name.
   [
@@ -367,6 +373,17 @@ describe("the lint of a mapping", () => {
       expect(await lint({ flow, fields }), syntax).toEqual([]);
     }
     expect(await lintMapping({ fields })).toEqual([]);
+  });
+
+  it("is silent on a name that only looks like one of the fixtures", async () => {
+    const flow = { direction: "inbound", message: { syntax: "json" }, canonical: {} };
+    const fixtures = [
+      { input: { payeeGln: "1", address1: "a", line12: "b", note: "c", unitPrice: "2" } },
+    ];
+    for (const name of ["payeeIban", "address2", "line21", "notes", "unitPrices", "nota"]) {
+      const fields = { a: { expression: name } };
+      expect(await lint({ flow, fixtures, fields }), name).toEqual([]);
+    }
   });
 
   it("is silent on what it does not follow", async () => {

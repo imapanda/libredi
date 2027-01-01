@@ -209,11 +209,13 @@ nothing is left out: a letter wrong is an amount missing. `libredi lint <mapping
 for such mistakes, which its fixtures do not have to show, and `libredi test` shows them after the
 results. A rule speaks only when it is certain, from the mapping, the
 [canonical schemas](../contracts/canonical/README.md), the form of the names of EDIFACT and the
-fixtures: a mapping that works gets no finding.
+fixtures: a mapping that works gets no finding. Of the names of a CSV, XML or JSON file, which only
+the fixtures show, it says one thing: that one is another written differently, `orderNumber` for
+`order_number`.
 
 | Rule | The mistake | Instead |
 | --- | --- | --- |
-| `unknown-field` | A field that the canonical document, or an EDIFACT segment, does not have | `documentNumber`, not `documentNumbr` |
+| `unknown-field` | A field that the canonical document, or an EDIFACT segment, does not have | `documentNumber`, not `documentNumberx` |
 | `unknown-path` | A name that the input never has, or a code without its quotes | `BGM.e2`, not `BGM.E2`; `[e1 = "BY"]`, not `[e1 = BY]` |
 | `unknown-variable` | A variable that nothing gives a value, `$$`, or a function that does not exist, in a branch that no fixture takes | `$lookups`, `$root`, `$uppercase` |
 | `unknown-lookup` | A lookup table, or a key written in the expression, that is not there | The name of the table in `lookups` |

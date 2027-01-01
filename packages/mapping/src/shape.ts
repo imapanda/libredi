@@ -160,14 +160,30 @@ export function edifactShape(): Shape {
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The letters and digits of a name: `order_number`, `orderNumber` and `Order Number` are one. */
+const lettersOf = (name: string): string => name.replace(/[\s_.-]/g, "").toLowerCase();
+
+/** Whether two names are one written in two ways, or with two letters swapped. */
+function alike(a: string, b: string): boolean {
+  const [x, y] = [lettersOf(a), lettersOf(b)];
+  if (x === y) return x !== "";
+  if (x.length !== y.length) return false;
+  const i = [...x].findIndex((letter, at) => letter !== y[at]);
+  const swapped = `${x.slice(0, i)}${x[i + 1] ?? ""}${x[i]}${x.slice(i + 2)}`;
+  // `line12` and `line21` are two names.
+  return swapped === y && /[a-z]{2}/.test(x.slice(i, i + 2));
+}
+
 /**
  * The names seen in samples, where nothing else describes the input. A name that no sample has may
- * still be one of a real document: it is "none" only when a name next to it is nearly the same.
+ * still be one of a real document, and so may one that looks like another (`payeeIban` beside
+ * `payeeGln`, `address2` beside `address1`): it is "none" only when it is another name of the
+ * samples written in another way.
  */
 export function sampleShape(samples: readonly unknown[], label: string): Shape {
   const objects = samples.flat(8).filter(isRecord);
   const names = new Set(objects.flatMap((sample) => Object.keys(sample)));
-  const nearest = (name: string) => closest(name, names);
+  const nearest = (name: string) => [...names].find((known) => alike(name, known));
   return {
     read: true,
     kind: undefined,

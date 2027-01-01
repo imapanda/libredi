@@ -224,6 +224,7 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
         scale: new Scale(limits),
         over: false,
         last: undefined,
+        beside: 0,
       };
       const budget: Budget = { left: limits.maxOutputSize };
 

@@ -138,7 +138,6 @@ export function overLimit(
 
 /** The limits that JSONata checks by itself, by the code of its error. */
 const JSONATA_LIMITS: Readonly<Record<string, keyof Limits>> = {
-  D1011: "maxDepth",
   D2014: "maxSequence",
   D2015: "maxSequence",
 };
