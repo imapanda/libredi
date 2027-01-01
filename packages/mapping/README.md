@@ -25,9 +25,13 @@ const same = await pool.run(mapping, input); // the translator
 await pool.close();
 ```
 
-Both throw a `MappingError` with a `code`, a `message`, the output `field` being computed (such as
-`lines[2].unit`) and the `position` in the expression when JSONata gives one. Nothing partial is
-kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
+Both throw a `MappingError`, and nothing partial is kept. It has a `code`, a `message` made to be
+acted on, the output `field` being computed (such as `lines[2].unit`) and the `position` in its
+expression; and, when they are known, the `limit` that was reached, the `reason` an expression
+failed, the `expression` itself, the part of it that `reads` the value at fault, and the value
+`found`, 32 characters of it at most ([ADR 14](../../docs/adr/0014-what-errors-logs-and-alerts-quote.md)).
+[Errors of a mapping](../../docs/validation-errors.md#errors-of-a-mapping) lists the codes and the
+reasons, which are stable. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 ([CLI](../cli/README.md#libredi-test)).
 
 ## What a mapping cannot do
@@ -124,10 +128,8 @@ esbuild gives the location of its bundled `worker-process.ts` as `processUrl`, o
 
 ### What is refused before a run
 
-An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
-is not one, or a function given as a value, such as `$string` without parentheses)
-`EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`. What the runner is
-given is checked too, so that a mistake of the caller gets a message rather than a `TypeError`:
+An expression that does not parse is `INVALID_EXPRESSION`. What the runner is given is checked too,
+so that a mistake of the caller gets a message rather than a `TypeError`:
 
 - a mapping that is not shaped as [`contracts/mapping`](../../contracts/mapping/README.md) says
   (no `fields`, a field with both an expression and fields, an expression that is not text, a lookup
@@ -143,6 +145,10 @@ given is checked too, so that a mistake of the caller gets a message rather than
 - **Expressions are compiled once** per mapping and per worker (each worker keeps its last 32
   mappings, of 2,000 expressions together at most: one weighs about 20 KB), then evaluated with the
   input, `$root`, `$lookups` and `$index` as bindings.
+- **An error is explained where it is caught**, from the text of the expression. JSONata gives the
+  position of the outermost call with the name of the innermost one, and quotes the value whole: the
+  runner keeps the last step that ended, which tells which call was being made, and writes the
+  message itself (`explain.ts`).
 - **The lookup tables are copied and frozen** when a mapping is compiled (#539): the transform
   operator, with `$clone` bound to a function that gives its argument, would otherwise change
   them in place for the documents that follow. A write to them fails the document; the caller's

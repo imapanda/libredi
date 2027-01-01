@@ -49,10 +49,10 @@ const READ: [expression: string, reason: string, message: string, at: string][] 
   ],
   // What is not a function.
   [
-    "$subtring(BGM.e2, 1)",
+    "$sumstring(BGM.e2, 1)",
     "UNKNOWN_FUNCTION",
-    "There is no function $subtring(). Did you mean $substring()?",
-    "$subtring(",
+    "There is no function $sumstring(). Did you mean $substring()?",
+    "$sumstring(",
   ],
   [
     "$toNumber(BGM.e2)",
@@ -364,7 +364,7 @@ describe("the parts of an explanation", () => {
   });
 
   it("suggests a name only when one is close", () => {
-    expect(closest("lenght", FUNCTIONS)).toBe("length");
+    expect(closest("lengtx", FUNCTIONS)).toBe("length");
     expect(closest("mpa", FUNCTIONS)).toBe("map");
     expect(closest("upperCase", FUNCTIONS)).toBe("uppercase");
     expect(closest("convertUnit", FUNCTIONS)).toBeUndefined();

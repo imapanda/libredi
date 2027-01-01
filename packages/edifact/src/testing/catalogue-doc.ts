@@ -201,7 +201,7 @@ EXPRESSION_FAILED in lines[1].quantity: $number() cannot read a number: QTY[0].e
 "12,50". Turn the decimal comma into a point: $number($replace(QTY[0].e1.c2, ",", ".")). (item 2
 of SG25)
   line 57: $number(QTY[0].e1.c2)
-                   ^
+                  ^
 \`\`\`
 
 | Part | Field of the error | Example |

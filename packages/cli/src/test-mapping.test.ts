@@ -209,7 +209,7 @@ fixtures:
     [
       "an expression that does not parse",
       mapping('  documentNumber: { expression: "(" }', "  - { name: x, input: {}, expected: {} }"),
-      /^libredi: bad\.yaml: documentNumber: The expression ends where a value is expected.*\n {2}line 9: \(\n {10}\^\n$/,
+      /^libredi: bad\.yaml: documentNumber: The expression ends where "\)" is expected: a bracket is not closed\.\n {2}line 9: \(\n {10}\^\n$/,
     ],
   ])("refuses a file that is %s (3)", async (_label, text, message) => {
     const path = await write("bad.yaml", text);

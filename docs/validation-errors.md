@@ -549,11 +549,11 @@ computing, what the expression read there, what that gave, and what to change. `
 preview of the console and the message itself show the same text:
 
 ```text
-EXPRESSION_FAILED in lines[1].quantity (orders.mapping.yaml, line 57): $number() cannot read a
-number: QTY[0].e1.c2 gives "12,50". Turn the decimal comma into a point:
-$number($replace(QTY[0].e1.c2, ",", ".")). (item 2 of SG25)
-  $number(QTY[0].e1.c2)
-          ^
+EXPRESSION_FAILED in lines[1].quantity: $number() cannot read a number: QTY[0].e1.c2 gives
+"12,50". Turn the decimal comma into a point: $number($replace(QTY[0].e1.c2, ",", ".")). (item 2
+of SG25)
+  line 57: $number(QTY[0].e1.c2)
+                  ^
 ```
 
 | Part | Field of the error | Example |
