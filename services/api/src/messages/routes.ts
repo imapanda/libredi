@@ -348,17 +348,19 @@ export function registerMessageRoutes(
       },
     },
     async (request, reply) => {
-      const found = await intake.content(request.params.id);
-      // A message of an environment the token does not have is not there for it (#274).
-      if (found === undefined || !visible(request, found.message.environment)) {
+      // A message of an environment the token does not have is not there for it (#274). It is
+      // found and checked before any byte is read, as its history and its files are.
+      const message = await found(intake, request.params.id);
+      if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
-      const name = found.message.fileName ?? `${found.message.id}.bin`;
+      const bytes = await intake.content(message);
+      const name = message.fileName ?? `${message.id}.bin`;
       return reply
         .type("application/octet-stream")
         .header("content-disposition", attachment(name))
         .header("cache-control", "private, no-store")
-        .send(Buffer.from(found.bytes));
+        .send(Buffer.from(bytes));
     },
   );
 
@@ -642,7 +644,7 @@ export function registerMessageRoutes(
       schema: { params: z.strictObject({ id: z.string() }), response: { 200: Message } },
     },
     async (request, reply) => {
-      const message = await intake.get(request.params.id);
+      const message = await found(intake, request.params.id);
       if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
