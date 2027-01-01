@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,35 @@ describe("libredi convert", () => {
     );
     expect([ran.status, ran.err]).toEqual([0, ""]);
     expect(await readFile(output)).toEqual(await readFile(`${ORDRSP}fixtures/ors-1000.edi`));
+  });
+
+  it("checks the file with the partner's rules that the flow names (#711)", async () => {
+    const folder = join(work, "ruled");
+    await cp(ORDERS, folder, { recursive: true });
+    const flow = join(folder, "flow.yaml");
+    await appendFile(flow, "\noverrides: [partner.json, flow.json]\n");
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const rules = (name: string, document: object) =>
+      writeFile(join(folder, name), JSON.stringify({ schemaVersion: 1, directory, ...document }));
+    const run = () => convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", flow);
+    await rules("partner.json", { dataElements: { "1004": { maxLength: 3 } } });
+    await rules("flow.json", {});
+    const strict = await run();
+    expect([strict.status, strict.out]).toEqual([1, ""]);
+    expect(strict.err).toContain("The EDIFACT file is not valid");
+    // The last document wins.
+    await rules("flow.json", { dataElements: { "1004": { maxLength: 20 } } });
+    expect(await run()).toMatchObject({ status: 0, err: "" });
+    for (const [document, problem] of [
+      [{ dataElements: { "9999": { maxLength: 3 } } }, 'data element "9999" does not exist'],
+      [{ dataElement: {} }, "flow.json is not a valid document of overrides"],
+      [{ directory: { ...directory, release: "01B" } }, "it would change nothing"],
+    ] as const) {
+      await rules("flow.json", document);
+      const refused = await run();
+      expect([refused.status, refused.out]).toEqual([3, ""]);
+      expect(refused.err).toContain(problem);
+    }
   });
 
   it("prepares the interchange now when no time is given", async () => {

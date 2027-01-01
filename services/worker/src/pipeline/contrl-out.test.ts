@@ -225,6 +225,43 @@ describe("the CONTRL the worker sends back", () => {
     },
   );
 
+  it("checks a partner's file, and answers it, with the rules of the partner (#711)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const numbered = (number: string, reference: string) => {
+      const changed = text
+        .replace(/(BGM\+[^+]*\+)[^+']+/, (_all, head: string) => `${head}${number}`)
+        .replaceAll("IC000112", reference);
+      expect(changed).toContain(number);
+      return new TextEncoder().encode(changed);
+    };
+    const rules = (maxLength: number): Partial<InboundFlow> => ({
+      overrides: [{ directory, dataElements: { "1004": { maxLength } } }],
+    });
+    const long = "P".repeat(36);
+    const ends: (string | undefined)[] = [];
+    for (const [number, reference, overrides] of [
+      // Longer than the directory allows, then as long as the partner is allowed.
+      [long, "IC1", {}],
+      [long, "IC2", rules(40)],
+      // As the directory allows, and longer than the partner says it writes.
+      ["PO-12345", "IC3", rules(6)],
+    ] as const) {
+      const id = await receive(numbered(number, reference), true, "01B", "production", overrides);
+      // What the check says: the mapping, written for another directory, comes after it.
+      const moves = store.transitions.get(id) ?? [];
+      const valid = moves.some((move) => move.to === "validated");
+      ends.push(valid ? "validated" : moves.at(-1)?.error?.code);
+    }
+    expect(ends).toEqual(["VALUE_TOO_LONG", "validated", "VALUE_TOO_LONG"]);
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.outcome])).toEqual([
+      ["IC1", "rejected"],
+      ["IC2", "accepted"],
+      ["IC3", "rejected"],
+    ]);
+  });
+
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
     const damaged = new TextDecoder()
       .decode(await read(ASKS))

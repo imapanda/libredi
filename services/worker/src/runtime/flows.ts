@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { partiesOf, type RegistryView } from "@libredi/edifact";
+import { applyOverrides, type OverridesView, partiesOf, type RegistryView } from "@libredi/edifact";
 import {
   LayoutError,
   loadCsvFormat,
@@ -10,6 +10,7 @@ import {
 } from "@libredi/erp-formats";
 import type { Mapping } from "@libredi/mapping";
 import type { SqlClient } from "@libredi/queue";
+import { checkOverrides, type Registry, validateOverrides } from "@libredi/registry";
 import { deliveryNameProblem, perMessage as perMessageName } from "../pipeline/jobs.ts";
 import {
   type ErpFormat,
@@ -39,6 +40,9 @@ import {
  *   acknowledgements { endpoint, fileNames }: where the CONTRLs of an inbound flow with
  *                    acknowledgement `contrl` go, an endpoint of the connectors, and their names,
  *                    as for outbound interchanges
+ *
+ *   overrides        what the partner changes in the directory (contracts/overrides), a list of
+ *                    documents applied in order (#711)
  *
  * `envelope.test` is not read: the environment of a message says whether what it sends is a test
  * (#604).
@@ -96,6 +100,41 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
     default:
       throw new Error("its format must be csv, fixed-width, json or xml");
   }
+}
+
+/**
+ * The partner's rules of a flow (settings.overrides), each checked against the directory as the
+ * ones before it leave it: a rule that would apply to nothing is a mistake to tell, not to ignore.
+ * Undefined with a reason when one cannot be used.
+ */
+function overridesOf(
+  value: unknown,
+  registries: readonly RegistryView[],
+): { overrides: readonly OverridesView[]; problem?: undefined } | { problem: string } {
+  if (value === undefined) return { overrides: [] };
+  if (!Array.isArray(value)) return { problem: "they are a list of documents" };
+  const overrides: OverridesView[] = [];
+  for (const [i, document] of value.entries()) {
+    const shape = validateOverrides(document);
+    const view = document as OverridesView;
+    const registry = registries
+      .map((known) => overrides.reduce(applyOverrides, known))
+      .find(
+        ({ directory }) =>
+          directory.agency === view?.directory?.agency &&
+          directory.version === view.directory.version &&
+          directory.release === view.directory.release,
+      );
+    const [first] =
+      shape.length > 0 || registry === undefined
+        ? shape
+        : checkOverrides(document, registry as Registry);
+    if (first !== undefined) {
+      return { problem: `document ${i + 1}, ${first.path || "/"}: ${first.message}` };
+    }
+    overrides.push(view);
+  }
+  return { overrides };
 }
 
 /** An id as long as any message's, for the length of a name that holds it. */
@@ -207,9 +246,16 @@ export function flowOfRecord(
   if (partiesProblem !== undefined) {
     throw problem(`its expected parties are not valid: ${partiesProblem}.`);
   }
+  const rules = overridesOf(settings["overrides"], registries);
+  if (rules.problem !== undefined) {
+    throw problem(
+      `its partner overrides (settings.overrides, contracts/overrides) cannot be used: ${rules.problem}.`,
+    );
+  }
   const common = {
     id: record.id,
     registries,
+    ...(rules.overrides.length === 0 ? {} : { overrides: rules.overrides }),
     mappings,
     endpoint,
     ...(parties === undefined ? {} : { parties }),
@@ -288,6 +334,23 @@ export function flowOfRecord(
       ...(typeof lineBreak === "string" ? { lineBreak: LINE_BREAKS[lineBreak] } : {}),
     } as unknown as OutboundFlow["envelope"],
   };
+}
+
+/**
+ * The directory a flow's messages are of must be one the worker has (#748): without it every message
+ * would be tried for 50 minutes, and fail with an error of ours.
+ */
+function requireRegistry(flow: Flow, registries: readonly RegistryView[]): void {
+  const { agency, version, release } = flow.message;
+  const known = registries.some(
+    ({ directory }) =>
+      directory.agency === agency && directory.version === version && directory.release === release,
+  );
+  if (!known) {
+    throw new FlowNotConfigured(
+      `Flow ${flow.id}: the worker has no registry of the directory ${version}.${release} (${agency}), which its messages are checked with. Build it (docs/install.md), restart the worker, then replay the message.`,
+    );
+  }
 }
 
 type FlowRow = {
@@ -417,10 +480,10 @@ export class StoredFlows implements Flows {
       const record = await this.#read(client, id, chosen);
       let entry: Cached;
       try {
-        entry = {
-          at: now,
-          flow: record === undefined ? undefined : flowOfRecord(record, this.#registries, chosen),
-        };
+        const flow =
+          record === undefined ? undefined : flowOfRecord(record, this.#registries, chosen);
+        if (flow !== undefined) requireRegistry(flow, this.#registries);
+        entry = { at: now, flow };
       } catch (error) {
         // What the record holds is a configuration to fix, whatever went wrong with it: a retry
         // would read the same.

@@ -6,7 +6,10 @@ import {
   applyOverrides,
   ISSUE_CATALOGUE,
   type OverridesView,
+  parseMessages,
   type RegistryView,
+  readingRegistry,
+  readMessage,
   severityRules,
   validate,
 } from "./index.ts";
@@ -616,5 +619,53 @@ describe("the files of contracts/overrides", () => {
         true,
       ),
     ).toEqual([["TOO_MANY_REPETITIONS", "error", "XQT"]]);
+  });
+});
+
+describe("the trees of a partner's messages (#711)", () => {
+  const directory = registry96.directory;
+  const order = textOf(readSample("valid", "orders-d96a-s3-unoa-minimal"));
+  const bgm = /BGM\+[^']*'/.exec(order)?.[0] as string;
+  const treeOf = (text: string, ...overrides: OverridesView[]) => {
+    const [message] = [...parseMessages(bytesOf(text))];
+    return readMessage(message as NonNullable<typeof message>, [
+      readingRegistry(registry96, overrides),
+    ]) as Record<string, unknown>;
+  };
+  const rule = (nodes: Record<string, { maxOccurs?: number; status?: "M" | "C" }>) => ({
+    directory,
+    messages: { ORDERS: { nodes } },
+  });
+
+  it("hold every segment that a rule lets the partner repeat, as a list", () => {
+    const twice = rule({ BGM: { maxOccurs: 2 } });
+    const repeated = order
+      .replace(bgm, `${bgm}${bgm}`)
+      .replace(/UNT\+(\d+)/, (_all, n) => `UNT+${Number(n) + 1}`);
+    expect(validate(bytesOf(repeated), { registries: [registry96] }).valid).toBe(false);
+    expect(
+      validate(bytesOf(repeated), { registries: [registry96], overrides: [twice] }).valid,
+    ).toBe(true);
+    expect(treeOf(repeated, twice)["BGM"]).toHaveLength(2);
+    // One that comes once is a list of one: the mapping sees one shape.
+    expect(treeOf(order, twice)["BGM"]).toHaveLength(1);
+  });
+
+  it("keep the shape of the directory when a rule only asks for less, or for something else", () => {
+    const plain = treeOf(order);
+    expect(Array.isArray(plain["DTM"])).toBe(true);
+    for (const document of [
+      rule({ DTM: { maxOccurs: 1 }, SG1: { maxOccurs: 1 } }),
+      rule({ DTM: { status: "M" } }),
+      { directory, dataElements: { "1004": { maxLength: 12 } }, severity: { UNKNOWN_CODE: "off" } },
+    ] as OverridesView[]) {
+      expect(treeOf(order, document)).toEqual(plain);
+    }
+    expect(readingRegistry(registry96, [])).toBe(registry96);
+  });
+
+  it("are read with one registry for the same rules, so that what is made of it is kept", () => {
+    const document = rule({ BGM: { maxOccurs: 2 } });
+    expect(readingRegistry(registry96, [document])).toBe(readingRegistry(registry96, [document]));
   });
 });

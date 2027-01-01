@@ -1,4 +1,5 @@
 import { partiesProblem } from "@libredi/edifact";
+import { validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
 import {
@@ -131,6 +132,37 @@ function checkFileNames(
     ["per-message"],
     "the CONTRLs are named by their reference",
   );
+}
+
+/** Most documents of overrides of a flow: a partner's, and one of the flow, with room to split. */
+const MOST_OVERRIDES = 8;
+
+/**
+ * Refuses partner overrides the worker could not use (`settings.overrides`, #711): each is a
+ * document of contracts/overrides, for the directory of the flow's messages, or it would change
+ * nothing. What it names in the directory is checked by the worker, which has the directories.
+ */
+function checkOverrides(flow: {
+  readonly messageVersion: string;
+  readonly settings?: Readonly<Record<string, unknown>> | undefined;
+}): void {
+  const overrides = flow.settings?.["overrides"];
+  if (overrides === undefined) return;
+  const refuse = (text: string) => new ConfigurationError(400, `settings.overrides${text}`);
+  if (!Array.isArray(overrides) || overrides.length > MOST_OVERRIDES) {
+    throw refuse(` is a list of at most ${MOST_OVERRIDES} documents (contracts/overrides).`);
+  }
+  for (const [i, document] of overrides.entries()) {
+    const [first] = validateOverrides(document);
+    if (first !== undefined) throw refuse(`[${i}]${first.path}: ${first.message}.`);
+    const { version, release } = (document as { directory: { version: string; release: string } })
+      .directory;
+    if (`${version}${release}` !== flow.messageVersion.replace(".", "")) {
+      throw refuse(
+        `[${i}]/directory: the document is for ${version}.${release}, and the flow's messages are of ${flow.messageVersion}: it would change nothing.`,
+      );
+    }
+  }
 }
 
 /** The settings of a flow without the test indicator that an earlier version let in. */
@@ -596,6 +628,7 @@ export class ConfigurationService {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
     checkFileNames(input.direction, input.settings);
+    checkOverrides(input);
     return this.#repository.transaction(async () => {
       const now = this.#now();
       const flow: Flow = {
@@ -631,6 +664,7 @@ export class ConfigurationService {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
       checkFileNames(flow.direction, input.settings);
+      if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
       await this.#checkFlow(updated);
       await this.#repository.saveFlow(updated);

@@ -280,6 +280,55 @@ export function applyOverrides(registry: RegistryView, overrides: OverridesView)
   return applied;
 }
 
+const READING = new WeakMap<RegistryView, RegistryView>();
+
+/** Each node with the greater number of occurrences of the two: the same structure, twice. */
+const widerNodes = (nodes: readonly NodeView[], ruled: readonly NodeView[]): NodeView[] =>
+  nodes.map((node, i) => {
+    const other = ruled[i] as NodeView;
+    const maxOccurs = Math.max(node.maxOccurs ?? 1, other.maxOccurs ?? 1);
+    if (node.kind === "segment" || other.kind === "segment") return { ...node, maxOccurs };
+    return { ...node, maxOccurs, nodes: widerNodes(node.nodes ?? [], other.nodes ?? []) };
+  });
+
+/**
+ * The registry to read and to build the messages of a partner with, where {@link applyOverrides}
+ * gives the one to check them against. What may occur more than once is a list in the tree of a
+ * message, so a rule on `maxOccurs` would change the tree that the mappings are written for. A
+ * partner that sends more than the directory allows needs the list, or the others would be lost;
+ * one that sends fewer changes nothing: the tree keeps the directory's.
+ */
+export function readingRegistry(
+  registry: RegistryView,
+  overrides: readonly OverridesView[],
+): RegistryView {
+  const ruled = overrides.reduce(applyOverrides, registry);
+  if (ruled === registry) return registry;
+  const cached = READING.get(ruled);
+  if (cached !== undefined) return cached;
+  const messages = { ...registry.messages };
+  for (const [type, message] of Object.entries(registry.messages)) {
+    const other = ruled.messages[type];
+    if (other === undefined || other === message) continue;
+    messages[type] = { ...message, nodes: widerNodes(message.nodes, other.nodes) };
+  }
+  const segments = { ...registry.segments };
+  for (const [tag, segment] of Object.entries(registry.segments)) {
+    const other = ruled.segments[tag];
+    if (other === undefined || other === segment) continue;
+    segments[tag] = {
+      ...segment,
+      elements: segment.elements.map((element, i) => ({
+        ...element,
+        maxOccurs: Math.max(element.maxOccurs ?? 1, other.elements[i]?.maxOccurs ?? 1),
+      })),
+    };
+  }
+  const reading = { ...registry, messages, segments };
+  READING.set(ruled, reading);
+  return reading;
+}
+
 /**
  * The severities of the documents, in order, the last winning. A code the catalogue does not know,
  * and one of a file that cannot be read (layer `tokenizer`), is left out: a partner's rule cannot

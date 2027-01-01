@@ -948,6 +948,9 @@ importers:
       '@libredi/queue':
         specifier: workspace:*
         version: link:../../packages/queue
+      '@libredi/registry':
+        specifier: workspace:*
+        version: link:../../packages/registry
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
