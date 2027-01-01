@@ -86,6 +86,10 @@ git -C "$repo" mv README.md HELLO.md
 expect fail "a pattern that matches no file" "no file matches 'README.md'" keep --check
 
 new_repo
+sed -i -e "/- 'src\/web\/\*\*'/d" -e '/web:/,/shared$/s/- \*shared/[]/' "$repo/.github/workflows/ci.yml"
+expect fail "an empty filter" "the filter web is empty" keep --check
+
+new_repo
 sed -i "s#'src/web/\*\*'#'!src/web/**'#" "$repo/.github/workflows/ci.yml"
 expect fail "a negation" "is not a path from the root" keep --check
 
@@ -97,6 +101,15 @@ new_repo
 # shellcheck disable=SC2016 # the text of the step
 sed -i 's#keep-paths.sh "$SERVICE"#other.sh#' "$repo/.github/workflows/ci.yml"
 expect fail "a job that waits for a filter and keeps every file" "the job services does not run" keep --check
+
+new_repo
+sed -i -e 's#needs: changes#needs: [changes]#' -e 's#keep-paths.sh api$#other.sh#' "$repo/.github/workflows/ci.yml"
+expect fail "the same, with a list of needs" "the job api does not run" keep --check
+
+new_repo
+sed -i "s#outputs.api == 'true'#outputs.api == 'true' || needs.changes.outputs.web == 'true'#" \
+  "$repo/.github/workflows/ci.yml"
+expect fail "a job that waits for two filters" "must name one filter" keep --check
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

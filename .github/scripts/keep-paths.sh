@@ -37,19 +37,24 @@ case "${1:-}" in
     ;;
   --check)
     for name in $names; do
+      list=$(patterns "$name") || fail "cannot read the filter $name"
+      [ -n "$list" ] || fail "the filter $name is empty"
       while IFS= read -r pattern; do
         case "$pattern" in
-          "" | /* | '!'* | *\\* | *' '*) fail "filter $name: '$pattern' is not a path from the root" ;;
+          /* | '!'* | *\\* | *' '*) fail "filter $name: '$pattern' is not a path from the root" ;;
         esac
         [ -n "$(git ls-files -- ":(glob)$pattern" | head -n 1)" ] || fail "filter $name: no file matches '$pattern'"
-      done < <(patterns "$name")
+      done <<<"$list"
     done
-    # A job that waits for a filter runs this script with that filter.
-    jobs=$(yq '.jobs | to_entries | .[] | select(.value.needs == "changes") | .key' "$workflow")
+    # A job that waits for a filter runs this script with that filter. `ci-result` waits for them all.
+    jobs=$(yq '.jobs | to_entries | .[] | select(.key != "ci-result")
+      | select([.value.needs] | flatten | any_c(. == "changes")) | .key' "$workflow")
     [ -n "$jobs" ] || fail "no job of $workflow needs \`changes\`"
     for job in $jobs; do
-      condition=$(JOB=$job yq '.jobs[env(JOB)].if' "$workflow")
-      filter=$(sed -n 's/.*needs\.changes\.outputs\.\([a-z0-9-]*\).*/\1/p' <<<"$condition")
+      condition=$(JOB=$job yq '.jobs[env(JOB)].if // ""' "$workflow")
+      filter=$(grep -o 'needs\.changes\.outputs\.[a-z0-9-]*' <<<"$condition" | sed 's/.*\.//' | sort -u || true)
+      [ "$(grep -c . <<<"$filter")" -eq 1 ] ||
+        fail "the \`if\` of the job $job must name one filter: a second one would not be in its checkout"
       # The matrix of the services passes each one's name: the text of the step, not a variable of this
       # script.
       # shellcheck disable=SC2016
@@ -67,6 +72,9 @@ filter=${1:?usage: keep-paths.sh <filter> | --check | --filters}
 grep -q -x -F -- "$filter" <<<"$names" || fail "no filter '$filter' in $workflow"
 [ "${CI:-}" = true ] || fail "this removes files from the checkout: it is for CI (set CI=true in a copy to try it)"
 before=$(git ls-files | wc -l)
-patterns "$filter" | sed 's#^#/#' | git sparse-checkout set --no-cone --stdin
+list=$(patterns "$filter")
+[ -n "$list" ] || fail "the filter $filter is empty"
+mapfile -t list <<<"$list"
+printf '/%s\n' "${list[@]}" | git sparse-checkout set --no-cone --stdin
 echo "keep-paths: $(git ls-files -t | grep -c '^H') of $before files are in the filter '$filter' of $workflow."
 echo "A file that this job does not find, though it is in the repository, is missing from that filter."
