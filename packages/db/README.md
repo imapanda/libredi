@@ -446,6 +446,41 @@ and the numbered reference, which the fixture kept on `messages`; one more state
 6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
    and pgmq must be installable there (the load test verified it on the image only).
 
+## A database of a year
+
+`pnpm --filter @libredi/db seed` fills a scratch database with a year of invented traffic, through
+the real schema, to read the plans and times of queries on large tables
+([performance](../../docs/performance.md)) or to try a migration at that size:
+
+```bash
+LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/scratch \
+  pnpm --filter @libredi/db seed --messages 2200000
+```
+
+- It applies the migrations, then writes 200 partners in each environment with their endpoints,
+  flows and mappings, and the messages received over 365 days up to now (`--days`, `--partners`,
+  `--until`), with their moves, interchanges, documents, outputs and when each was delivered, the
+  rows of the archive (no file is written), the alerts sent and acknowledged, dead letters, and
+  the audit log. What no service writes stays empty: `api.deliveries`, `api.message_files` and the
+  interchange of a document.
+- The proportions are those of a busy installation: office days, with a batch at night; the first
+  partner has a fifth of the traffic and the first ten half of it; 1 message in 20 in `test`; half
+  of the messages inbound, a third outbound, a sixth the CONTRL of half of those; 2 % fail and a
+  third of these are replayed; 1 % or less repeat a file or an interchange; 1 message in 10 holds
+  several documents. Retention has run: of the oldest twelfth of the year (the oldest three
+  quarters in `test`), only what its grace period keeps is left, so that 2.2 million messages
+  received leave about 2.1 million.
+- The same options, `--until` included, give the same rows (`--seed` gives others): what is drawn
+  comes from a hash of the message's number, never from `random()`.
+- Each day is a transaction. A run that stops, or is told to (`--stop-after`, in minutes), goes on
+  from there when it is run again with the same options; a day cut in the middle is filled again,
+  and only the numbers of the sequences then differ.
+- It needs the owner of the image of `infra/postgres` (a superuser): the triggers and foreign keys
+  are off while it writes, and every foreign key is checked at the end. It refuses a database in
+  use (one that has a partner, an endpoint, a message, a token or an audit entry it did not write)
+  before it changes anything there. What it keeps for itself is in a schema `seed`, which no
+  installation has.
+
 ## Tests
 
 `pnpm --filter @libredi/db test` reads the migrations; the tests that need PostgreSQL run when
@@ -458,16 +493,16 @@ works in a database of its own, copied from a template.
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
   a changed or misnumbered migration is refused; versions from a newer release are reported.
 - **Constraints and privileges**: one original per content and per interchange reference, with
-  duplicates recorded, the same bytes from two partners, a message without a partner, an
-  interchange that claims another environment; a partner, its name and identifiers per environment,
-  and an identifier, endpoint, flow, counter or message that points to the partner of another
-  environment; a message that would enter beyond `received`; the HOT updates of three steps,
-  measured; the whole lifecycle through `record_transition` (as its owner), a move the lifecycle
-  does not have, a message no longer in the expected state, the error kept and cleared by a late
-  delivery; the worker cannot read the tables of the api, the api cannot change a state directly,
-  write a transition, move a counter back or change an audit entry, no service writes in `public`
-  or another service's schema; a queue created by a migration used by the services it was granted
-  to, and refused to the others; a promoted mapping version frozen.
+  duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
+  that claims another environment; a partner, its name and identifiers per environment, and an
+  identifier, endpoint, flow, counter or message that points to the partner of another environment;
+  a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
+  lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
+  no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
+  read the tables of the api, the api cannot change a state directly, write a transition, move a
+  counter back or change an audit entry, no service writes in `public` or another service's schema;
+  a queue created by a migration used by the services it was granted to, and refused to the others;
+  a promoted mapping version frozen.
 - **Outbox**: a move and its job in one call; a move that sends a job refused without it, and the
   reverse; a job about another message refused, with nothing sent; and a fast-check property with
   several workers at once, faults (stale state, wrong message, rollback): the jobs of the queue
