@@ -53,12 +53,13 @@ services:
       - "127.0.0.1:${E2E_SMTP_PORT:?}:3025"
       - "127.0.0.1:${E2E_IMAP_PORT:?}:3143"
 
-  # The ERP's webhook receiver (e2e/webhook-sink.mjs): writes each request to the run's folder.
+  # The ERP's webhook receiver (e2e/webhook-sink.mjs): writes each request to the run's folder. It
+  # runs as its image's user, since an E2E overlay sets nothing that hardens or weakens a container
+  # (#532): the script reads the files it writes, and removes them as root.
   webhook-sink:
     image: node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
     profiles: [mail]
     networks: [egress]
-    user: ${LIBREDI_UID:?}:${LIBREDI_GID:?}
     command: [node, /e2e/webhook-sink.mjs, /out]
     volumes:
       - ./e2e/webhook-sink.mjs:/e2e/webhook-sink.mjs:ro
