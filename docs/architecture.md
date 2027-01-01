@@ -181,7 +181,7 @@ sequenceDiagram
 2. **Content-addressed archive.** Files are stored once, by SHA-256, and never modified; every read
    checks the hash (#229: the `@libredi/archive` package, on `main`, which the translator uses).
 3. **Idempotency everywhere.** Duplicates by content hash and idempotency keys at the intake, by
-   partner and interchange reference (#249, `@libredi/duplicates`); consumers fenced by the
+   partner and interchange reference in the worker (#556); consumers fenced by the
    attempt they read (#312, `@libredi/queue`).
 4. **Jobs with the state change.** A job is sent in the transaction that records the change that
    triggers it, and removed in the transaction of what it did.

@@ -25,8 +25,9 @@ LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions
   token's environments only. Partners, endpoints and flows belong to one environment; mappings are
   shared, drafts and fixtures included, and reach production by promotion only.
 - **The audit log** shows an admin the entries of its environments, those of the tokens it could
-  list, and those of no environment (mappings); an MCP call that names no environment (a message
-  read by its id, the token read by `run_mapping`), only to an admin of every environment.
+  list, and those of no environment (mappings). An MCP call that names no environment (a message
+  read by its id, the token read by `run_mapping`) counts in the environment of its token when
+  the token has one only; by a token of several, only an admin of every environment sees it.
 - **Alert settings**: anyone signed in reads them, without a secret (each channel names the
   endpoint that holds it); only an admin reads the whole address of a webhook, others where it
   goes (`https://host/…`), and only an admin saves them or sends a test.
@@ -38,13 +39,13 @@ LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions
   environment yet: see the [threat model](threat-model.md).
 - **Denied by default.** A route of the api cannot be declared without a role (the api does not
   start); every route is an operation of the contract with the same role
-  (`services/api/src/contract.test.ts`); for each operation, every role with every set of
-  environments gets 403 exactly when it should; and every operation says how environments apply
-  to it, or the tests below fail (`services/api/src/permissions.test.ts`). The rules that sweep
-  cannot reach are run for every operation that declares them
-  (`services/api/src/permissions-rules.test.ts`): a role needed in production only (a replay), an
-  environment named in the body (the intake by reference), a message read by its id in another
-  environment.
+  (`services/api/src/contract.test.ts`); for each operation that acts in the environment its path
+  or query names, every role with every set of environments gets 403 exactly when it should; and
+  every operation says how environments apply to it, or the tests below fail
+  (`services/api/src/permissions.test.ts`). The rules that sweep cannot reach are run for every
+  operation that declares them (`services/api/src/permissions-rules.test.ts`): a role needed in
+  production only (a replay), an environment named in the body (the intake by reference), a
+  message read by its id in another environment.
 - **The console** calls the api with the token of the person signed in, so this table is the
   console's too; it hides the forms the role cannot use.
 - **Service to service**: the connectors and the api share `CONNECTORS_API_SECRET`; SFTPGo's upload
