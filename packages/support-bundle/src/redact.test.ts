@@ -353,6 +353,30 @@ describe("a line of a log", () => {
     expect(requestPath(known, "/messages/retail")).toBe("/messages/[sftp-user-1]");
   });
 
+  it("removes the VAT numbers and accounts of companies that nothing here knows", () => {
+    for (const number of [
+      "FR40303265045",
+      "FR7630006000011234567890189",
+      "FR76 3000 6000 0112 3456 7890 189",
+      "BE0123456749",
+      "ATU12345678",
+      "NL123456789B01",
+    ]) {
+      const line = `the seller ${number} is not known (${number})`;
+      expect(scrubText(unknown, line)).toBe("the seller [number] is not known ([number])");
+      expect(scan(unknown, line)).toEqual([{ line: 1, what: "a number as long as an identifier" }]);
+    }
+    // Words, codes and versions stay.
+    for (const text of [
+      "SQLSTATE 42P01 in LC_ALL=C",
+      "UTF8 ISO8859 D96A ORDERS05",
+      "HTTP2 TLS13",
+    ]) {
+      expect(scrubText(unknown, text)).toBe(text);
+      expect(scan(unknown, text)).toEqual([]);
+    }
+  });
+
   it("takes nothing on trust from the other programs of the stack", () => {
     const sftp = log(
       {
@@ -370,6 +394,14 @@ describe("a line of a log", () => {
     expect(sftp["message"]).toMatch(
       /^User "\[sftp-user-1\]" logged in, home dir: "\[removed\]", from \[address-\w{6}\], file \[path\]$/,
     );
+
+    // A partner names its files as it likes: nothing says where a name with spaces ends.
+    const said = (message: string) => log({ message }, "sftp-gateway")["message"];
+    expect(
+      said("error renaming /srv/a/in/ORDERS Dupont 4711.edi -> /srv/x y.edi: permission denied"),
+    ).toBe("error renaming [path]: permission denied");
+    expect(said("removed /in/ORDERS Dupont: 4711 and more")).toBe("removed [path]: 4711 and more");
+    expect(said("upload of /in/facture Dupont SA.xml done")).toBe("upload of [path]");
 
     const pg = (line: string) => redactLogLine(known, "postgres", line);
     expect(

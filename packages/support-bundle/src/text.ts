@@ -115,6 +115,14 @@ const IPV6 =
 /** As long as a GLN, a SIRET, a GTIN, a phone or an account number. */
 export const LONG_NUMBER = /(?<![\w.-])\d{8,}(?![\w-])/g;
 
+/** Capitals and digits, in one run or in groups of up to four. */
+const CAPITALS =
+  /(?<![A-Za-z0-9])[A-Z]{2}(?:[A-Z0-9]{7,34}|\d{2}(?: [A-Z0-9]{1,4}){2,8})(?![A-Za-z0-9])/g;
+/** The VAT numbers and bank accounts of a text (`FR40303265045`, an IBAN), which name a company. */
+export function companyNumbers(text: string): string[] {
+  return (text.match(CAPITALS) ?? []).filter((run) => (run.match(/\d/g)?.length ?? 0) >= 7);
+}
+
 /** Hosts that name nobody: the services of the stack, this machine, and where Libredi comes from. */
 const PUBLIC_HOSTS =
   /^(?:localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|api|worker|translator|connectors|mcp|web|postgres|proxy|proxy-tls|sftp-gateway|prometheus|alertmanager|node-exporter|(?:[a-z0-9-]+\.)*(?:ghcr\.io|github\.com|docker\.com|docker\.io|letsencrypt\.org|npmjs\.org|postgresql\.org))$/i;
@@ -178,6 +186,7 @@ function scrubLine(known: Known, line: string): string {
     LOCAL_IPV6.test(found) ? found : known.alias("address", found),
   );
   for (const run of new Set(opaqueRuns(out))) out = out.replaceAll(run, "[opaque]");
+  for (const run of new Set(companyNumbers(out))) out = out.replaceAll(run, "[number]");
   return out.replace(LONG_NUMBER, "[number]");
 }
 

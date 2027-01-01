@@ -197,8 +197,9 @@ names of the containers. The rules are in
 in a container without a network: the machine needs nothing more.
 
 It is made even when the stack is down, as long as Docker answers and the image of the api is
-there; without the database, the partners' names are taken from `connectors.json` alone, and the
-bundle says so. Otherwise, send what `scripts/diagnose.sh` prints, which you read first.
+there. Without the database, the names of the partners are not known, and a name that a sentence
+quotes can stay: the bundle says so, and you read it with that in mind before you send it. Otherwise,
+send what `scripts/diagnose.sh` prints, which you read first.
 
 ## Before exposing the stack
 

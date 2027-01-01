@@ -95,7 +95,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 limit=${CHECK_STACK_TIMEOUT:-20}
-compose() { timeout "$limit" docker compose "$@"; }
+compose() { timeout -k 10 "$limit" docker compose "$@"; }
 
 # --- The image that redacts, and what the installation knows ------------------------------------------
 
@@ -210,7 +210,8 @@ done
 # The command as a file, each option quoted: a function of sh has one list of arguments, its own.
 {
   printf 'exec docker run'
-  for option in --rm --interactive --network none --read-only --cap-drop ALL --memory 512m \
+  # --init: Node.js as process 1 would not stop on the signal of `timeout`.
+  for option in --rm --init --interactive --network none --read-only --cap-drop ALL --memory 512m \
     --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" --env SUPPORT_SALT \
     --env SUPPORT_KNOWN=/known "$@" --mount "type=bind,source=$work/bundle,target=/bundle,readonly" \
     --entrypoint node "$image" /redact/src/main.ts; do
@@ -219,7 +220,7 @@ done
   printf ' "$@"\n'
 } >"$work/redact.sh"
 # Ten minutes are far more than it takes: without an end, a Docker that hangs would hold this for ever.
-redact() { timeout 600 sh "$work/redact.sh" "$@"; }
+redact() { timeout -k 10 600 sh "$work/redact.sh" "$@"; }
 
 # --- What goes in the bundle --------------------------------------------------------------------------
 
@@ -316,7 +317,7 @@ Libredi support bundle, made on $(date -u +%Y-%m-%dT%H:%M:%SZ) by scripts/suppor
   versions.txt     Libredi, the system, Docker, the images
   containers.txt   the state of each container, and what it uses
   figures.txt      counts of the database: messages by state, queues, tables (when it answered)
-  config/          the configuration without its secrets: .env says which settings are set
+  config/          which settings of .env are set, and the configuration files, without their secrets
   logs/            the last $tail lines at most of each service, since $since
 
 What was removed is marked: [secret], [removed], [document], [number], [opaque], [path]. What named
