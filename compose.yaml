@@ -151,6 +151,11 @@ services:
   api:
     <<: *service
     user: *archive-user
+    # About 150 MiB at work, and at most, all at once: 192 for the sample it checks, 256 for the
+    # mapping document it checks, 128 for the fixture it runs, each of which ends alone past its own
+    # limit.
+    mem_limit: 768m
+    memswap_limit: 768m
     networks: [edge, db]
     build:
       context: .

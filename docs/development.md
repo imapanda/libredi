@@ -47,8 +47,9 @@ a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by def
 nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
 
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
-cannot take the whole machine: 512 MiB for `api`, `worker`, `mcp`, `web` and `sftp-gateway`, and one
-CPU for each, half a CPU for `mcp` (the budget at rest of the first three is 150 MiB,
+cannot take the whole machine: 512 MiB for `worker`, `mcp`, `web` and `sftp-gateway`, 768 MiB for
+the `api` (which checks samples, mappings and fixtures apart, each under a limit of its own), and one
+CPU for each, half a CPU for `mcp` (the budget at rest of `api`, `worker` and `mcp` is 150 MiB,
 [ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
 `translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
 CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 256 MiB for
@@ -170,8 +171,8 @@ have to join the `work` network and share an archive volume with the translator.
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
 (both optional, checked at start-up: a document that does not pass leaves the api running, and every
 sample answers 503 with the reason), in a worker thread limited to 5 seconds and 192 MiB of heap per
-sample, stopped after a minute without one, 10 samples a minute per token. `POST /environments/test/mappings/{id}/versions/{version}/run`
-runs a mapping version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the
+sample, stopped after a minute without one, 10 samples a minute per token.
+`POST /environments/test/mappings/{id}/versions/{version}/run` runs a mapping version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the
 translator does not run single inputs yet, and this route answers 503), 10 runs a minute per token,
 and leaves one place of the pool to the fixtures of a promotion (503 beyond). Both refuse production
 (409), store nothing, and leave the outcome, not the content, in the audit log.

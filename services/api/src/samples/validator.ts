@@ -41,7 +41,7 @@ export interface SampleValidatorOptions {
   /**
    * Most heap of the worker, in MiB. Default 192: two registries of whole directories take about 20,
    * and the heaviest sample about 100. With the api's own memory it stays under the limit of the
-   * container (512 MiB in compose.yaml), so that a sample ends its worker, never the api.
+   * container (768 MiB in compose.yaml), so that a sample ends its worker, never the api.
    */
   readonly memoryMb?: number;
   /** How long the worker waits for another sample before it is stopped, in ms. Default a minute. */
