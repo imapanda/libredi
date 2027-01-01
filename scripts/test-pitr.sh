@@ -360,13 +360,14 @@ done
 must docker compose stop postgres
 # shellcheck disable=SC2086
 must scripts/pitr-copy.sh $sign
+# Kept on the same file system: it stays a file of PostgreSQL.
 for from_the_end in 1 2; do
   taken=$(find "$repository/$first_system/wal" -name '0000000?????????????????.zst.age' | sort | tail -n "$from_the_end" | head -n 1)
-  mv "$taken" "$work/taken"
+  mv "$taken" "$shm/taken"
   case "$from_the_end" in 1) reason="were signed and are not in the repository" ;; *) reason="the log has a hole: $(basename "$taken" .zst.age) is missing" ;; esac
   # shellcheck disable=SC2086
   refused "$reason" scripts/pitr-restore.sh --latest --system "$first_system" $signer $identity --no-advance
-  mv "$work/taken" "$taken"
+  mv "$shm/taken" "$taken"
 done
 up
 ok "a file of the log that is taken away, its last one included, is missed: the recovery does not end early in silence"
