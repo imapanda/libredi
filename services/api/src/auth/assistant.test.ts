@@ -2,6 +2,7 @@ import { openapi } from "@libredi/contracts/openapi";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
+import { MCP_CALLS_PER_MINUTE } from "../audit/mcp.ts";
 import { InMemoryTokenRepository } from "./repository.ts";
 import { LastAdminToken, TokenService } from "./service.ts";
 
@@ -73,7 +74,10 @@ describe("a token made for an assistant", () => {
       const url = `${path.replace("{environment}", "test").replace(/\{\w+\}/g, "x")}${inQuery === true ? "?environment=test" : ""}`;
       // No body: a call that is let in stops at its validation or at what is not there.
       const answer = await call(assistant, method, url);
-      if (answer.statusCode === 403) refused.push(id);
+      if (answer.statusCode === 403) {
+        refused.push(id);
+        if (!/This is a person's to do/.test(answer.json().detail)) wrong.push(`${id}: why`);
+      }
       if ((answer.statusCode === 403) === may) wrong.push(`${id}: ${answer.statusCode}`);
       if ((await call(person, method, url)).statusCode === 403) wrong.push(`${id}: a person`);
     }
@@ -110,12 +114,52 @@ describe("a token made for an assistant", () => {
     // The change itself says whose it is, whatever the caller calls itself.
     const created = (await log.list({ limit: 1, action: "partner.create" })).items;
     expect(created).toMatchObject([{ tokenName: "assistant", details: { assistant: true } }]);
+    const posing = await app.inject({
+      method: "POST",
+      url: "/environments/test/partners",
+      headers: { authorization: `Bearer ${assistant}`, "libredi-client": "console" },
+      payload: { name: "Posing" },
+    });
+    expect(posing.statusCode).toBe(201);
+    const [posed] = (await log.list({ limit: 1, action: "partner.create" })).items;
+    expect(posed).toMatchObject({ via: "api", details: { assistant: true } });
+    await call(person, "POST" as "GET", "/environments/test/partners", { name: "A person's" });
+    const [own] = (await log.list({ limit: 1, action: "partner.create" })).items;
+    expect(own?.details).not.toHaveProperty("assistant");
+    // A route there is not is not a person's: it is not there.
+    expect((await call(assistant, "POST" as "GET", "/nowhere", {})).statusCode).toBe(404);
+  });
+
+  it("is refused a production named in a body only, and counted for its direct calls", async () => {
+    const fresh = new TokenService(new InMemoryTokenRepository());
+    const other = buildApp({
+      tokens: fresh,
+      v1Routes: (scope) => {
+        const config = { access: "viewer", assistant: true } as const;
+        scope.post("/test/body", { config }, () => ({ ok: true }));
+      },
+    });
+    const both = { role: "viewer", environments: ALL } as const;
+    const { secret } = await fresh.create({ name: "assistant", ...both, assistant: true });
+    const post = (environment: string) =>
+      other.inject({
+        method: "POST",
+        url: "/test/body",
+        headers: { authorization: `Bearer ${secret}` },
+        payload: { environment },
+      });
+    expect((await post("test")).statusCode).toBe(200);
+    const refused = await post("production");
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().detail).toMatch(/changes nothing in production/);
+    for (let n = 2; n < MCP_CALLS_PER_MINUTE; n++) await post("test");
+    expect((await post("test")).statusCode).toBe(429);
   });
 
   it("names no secret of the connectors, and leaves the first alert settings to a person", async () => {
     const endpoint = { name: "erp", kind: "sftp-remote" };
     const at = "/environments/test/endpoints";
-    for (const reference of [{ env: "SFTP_PASSWORD" }, { file: "/run/secrets/x" }]) {
+    for (const reference of [{ env: "SFTP_PASSWORD" }, { FILE: "/run/secrets/x" }]) {
       const settings = { host: "sftp.example.com", auth: [{ password: reference }] };
       const refused = await call(assistant, "POST" as "GET", at, { ...endpoint, settings });
       expect(refused.statusCode).toBe(403);

@@ -117,16 +117,18 @@ function isSecretReference(value: unknown): boolean {
 }
 
 /**
- * The settings that name a secret by a variable or a file of the connectors (`env`, `file`). Neither
- * is a property of the endpoint, as the secret a person stored for it is (`stored`): which one an
- * endpoint reads, and where it then goes, is a person's choice (ADR 8).
+ * The settings that name a secret by a variable or a file of the connectors (`env`, `file`, in any
+ * case: the connectors read them so). Neither is a property of the endpoint, as the secret a person
+ * stored for it is (`stored`): which one an endpoint reads, and where it then goes, is a person's
+ * choice (ADR 8).
  */
 export function secretsOfTheConnectors(settings: unknown): string[] {
   const walk = (value: unknown, at: string, depth: number): string[] => {
     if (value === null || typeof value !== "object" || depth > SETTINGS_DEPTH) return [];
-    if (isSecretReference(value)) return "stored" in value ? [] : [at];
     return Object.entries(value).flatMap(([name, inner]) =>
-      walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
+      !Array.isArray(value) && /^(?:env|file)$/i.test(name)
+        ? [at === "" ? name : at]
+        : walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
     );
   };
   return walk(settings, "", 0);

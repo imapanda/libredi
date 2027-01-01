@@ -80,17 +80,13 @@ const DEPTH = 16;
 export function settingsProblems(settings: unknown): string[] {
   const walk = (value: unknown, at: string, depth: number): string[] => {
     if (value === null || typeof value !== "object" || depth > DEPTH) return [];
-    const entries = Object.entries(value);
-    const [only] = entries;
-    if (!Array.isArray(value) && entries.length === 1 && only !== undefined) {
-      if ((only[0] === "env" || only[0] === "file") && typeof only[1] === "string") {
-        return [
-          `${at === "" ? "settings" : at} names a secret by ${only[0]}, which a person does in the console: use {"stored": "<field>"}`,
-        ];
-      }
-    }
-    return entries.flatMap(([name, inner]) =>
-      walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
+    return Object.entries(value).flatMap(([name, inner]) =>
+      // In any case: the connectors read them so.
+      !Array.isArray(value) && /^(?:env|file)$/i.test(name)
+        ? [
+            `${at === "" ? "settings" : at} names a secret by ${name}, which a person does in the console: use {"stored": "<field>"}`,
+          ]
+        : walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
     );
   };
   return walk(settings, "", 0);

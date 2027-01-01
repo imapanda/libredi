@@ -126,6 +126,7 @@ export function registerAuthRoutes(
           role: rotated.token.role,
           // Who may read this entry: an admin whose token has these environments (#149).
           environments: [...rotated.token.environments],
+          assistant: rotated.token.assistant,
           replacedBy: rotated.token.id,
           retiresAt: rotated.retiring.revokedAt?.toISOString() ?? null,
         },

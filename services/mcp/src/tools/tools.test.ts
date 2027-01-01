@@ -121,11 +121,15 @@ describe("partners and endpoints", () => {
   });
 
   it("names the secrets of an endpoint by what a person stored for it, and by nothing else", async () => {
-    for (const reference of [{ env: "OTHER_PASSWORD" }, { file: "/run/secrets/other" }]) {
+    for (const reference of [
+      { env: "OTHER_PASSWORD" },
+      { file: "/run/secrets/other" },
+      { ENV: "OTHER_PASSWORD" },
+    ]) {
       const settings = { host: "sftp.example.com", auth: [{ password: reference }] };
       const wanted = { name: "by-reference", kind: "sftp-remote", settings };
       expect(await refused(admin, "create_endpoint", wanted)).toMatch(
-        /^Error PERSON_ONLY: Nothing was changed[\s\S]*auth\.0\.password names a secret by (env|file)/,
+        /^Error PERSON_ONLY: Nothing was changed[\s\S]*auth\.0\.password names a secret by (env|file)/i,
       );
       expect(await refused(admin, "create_endpoint", { ...wanted, dry_run: true })).toMatch(
         /which a person does in the console/,

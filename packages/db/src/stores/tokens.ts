@@ -32,7 +32,10 @@ interface Row extends Record<string, unknown> {
   assistant: boolean;
 }
 
-const token = (row: Row): TokenRecord => ({
+/** A token read back: what its insertion left out is there. */
+type KeptToken = TokenRecord & Required<Pick<TokenRecord, "environments" | "assistant">>;
+
+const token = (row: Row): KeptToken => ({
   id: row.id,
   name: row.name,
   role: row.role,
@@ -75,13 +78,13 @@ export class PgTokenRepository {
     );
   }
 
-  async findById(id: string): Promise<TokenRecord | undefined> {
+  async findById(id: string): Promise<KeptToken | undefined> {
     const [row] = (await this.#client.query<Row>("SELECT * FROM api.tokens WHERE id = $1", [id]))
       .rows;
     return row === undefined ? undefined : token(row);
   }
 
-  async list(): Promise<TokenRecord[]> {
+  async list(): Promise<KeptToken[]> {
     return (
       await this.#client.query<Row>("SELECT * FROM api.tokens ORDER BY created_at DESC, id")
     ).rows.map(token);
@@ -91,7 +94,7 @@ export class PgTokenRepository {
    * Revokes the token at `at`, or keeps the time it already has if that is earlier. A time to
    * come retires the token then: it works until that time (a rotation, #149).
    */
-  async revoke(id: string, at: Date): Promise<TokenRecord | undefined> {
+  async revoke(id: string, at: Date): Promise<KeptToken | undefined> {
     const [row] = (
       await this.#client.query<Row>(
         // Never before its creation (the CHECK of migration 0009): a token revoked within the

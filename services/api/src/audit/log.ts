@@ -205,9 +205,13 @@ function visibleTo(entry: AuditEntry, environments: readonly string[]): boolean 
   return true;
 }
 
-/** How the request came: the console and the MCP server say so in a header; informative only. */
+/**
+ * How the request came: the console and the MCP server say so in a header; informative only, but that
+ * a token made for an assistant never passes for a person in the console.
+ */
 export function viaOf(request: FastifyRequest): AuditVia {
   const client = request.headers["libredi-client"];
+  if (client === "console" && request.token?.assistant === true) return "api";
   return client === "console" || client === "mcp" ? client : "api";
 }
 

@@ -95,7 +95,8 @@ export function registerAlertRoutes(
     async (request, reply) => {
       if (byAssistant(request)) {
         const now = await alerts.view(request.params.environment);
-        // The first ones take the place of the worker's file, and people sign in where alerts link to.
+        // The first ones take the place of the worker's file, and people sign in where alerts link
+        // to. Read, then saved: what a person saves in between is lost, as between two people.
         if (now.savedAt === null || now.settings.consoleUrl !== request.body.consoleUrl) {
           return sendProblem(request, reply, 403, {
             detail:
