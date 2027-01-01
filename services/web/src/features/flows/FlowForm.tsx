@@ -163,6 +163,8 @@ export function FlowForm({
     queryFn: () => api.listEndpoints({ params: { environment } }),
   });
   const [draft, setDraft] = useState<FlowDraft>(() => flowDraft(flow));
+  /** Whether the recipient was typed: until then, it is the identifier of the partner chosen. */
+  const [addressed, setAddressed] = useState(flow !== undefined);
   const [problem, setProblem] = useState<{ readonly reason: FormatProblem } | undefined>();
   const change = (patch: Partial<FlowDraft>) => setDraft((current) => ({ ...current, ...patch }));
   const field = (key: Exclude<keyof FlowDraft, "mappings">) => ({
@@ -232,9 +234,12 @@ export function FlowForm({
     const identifier = partners.data?.items.find(({ id: of }) => of === partnerId)?.identifiers[0];
     change({
       partnerId,
-      ...(identifier === undefined || draft.recipientId !== ""
+      ...(addressed
         ? {}
-        : { recipientId: identifier.value, recipientQualifier: identifier.qualifier }),
+        : {
+            recipientId: identifier?.value ?? "",
+            recipientQualifier: identifier?.qualifier ?? "14",
+          }),
     });
   };
 
@@ -307,6 +312,10 @@ export function FlowForm({
           <label htmlFor={`${id}-acknowledgementEndpoint`}>{ft("flowForm.acknowledgements")}</label>
           <select {...field("acknowledgementEndpoint")}>
             <option value="">{ft("flowForm.chooseEndpoint")}</option>
+            {/* One the flow has and the list does not is shown, as it is what would be saved. */}
+            {draft.acknowledgementEndpoint !== "" &&
+              endpoints.data?.items.some((e) => e.name === draft.acknowledgementEndpoint) ===
+                false && <option>{draft.acknowledgementEndpoint}</option>}
             {/* The settings name it, where the source and the destination have its id. */}
             {endpoints.data?.items.map((endpoint) => (
               <option key={endpoint.id} value={endpoint.name}>
@@ -365,7 +374,14 @@ export function FlowForm({
           <div className="row">
             <label>
               {ft("flowForm.recipient")}
-              <input {...field("recipientId")} maxLength={35} />
+              <input
+                {...field("recipientId")}
+                maxLength={35}
+                onChange={(event) => {
+                  setAddressed(true);
+                  change({ recipientId: event.target.value });
+                }}
+              />
             </label>
             <label>
               {ft("flowForm.recipientQualifier")}

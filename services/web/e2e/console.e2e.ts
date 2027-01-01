@@ -14,6 +14,8 @@ const STOPPED_FILE = "stopped-po-0100.edi";
 // The order number of the fixture (BGM), which the CSV carries.
 const ORDER_NUMBER = "PO-0100";
 const PARTNER = "Sample Retail";
+// A name of this run, so that the specs can run again on a stack that was kept.
+const ENDPOINT = `globex-pickup-${Date.now().toString(36)}`;
 const COUNTS = "Messages received in the last 7 days, per partner and state";
 
 test.describe.configure({ mode: "serial" });
@@ -120,7 +122,7 @@ test("an endpoint is created, changed, and its connection tested", async ({ page
   await openPage(page, "Endpoints");
   await page.getByRole("button", { name: "New endpoint" }).click();
   const form = page.getByRole("form", { name: "New endpoint" });
-  await form.getByLabel("Name", { exact: true }).fill("globex-pickup");
+  await form.getByLabel("Name", { exact: true }).fill(ENDPOINT);
   await form.getByLabel("Partner", { exact: true }).selectOption({ label: "Second Retail" });
   await form.getByLabel(/^Name or address of the server/).fill("sftp-gateway");
   await form.getByLabel(/^Port/).fill("2022");
@@ -132,11 +134,11 @@ test("an endpoint is created, changed, and its connection tested", async ({ page
   await form.getByLabel(/^Folder/).fill("/in");
   await expectNoViolation(page, "the form of an endpoint");
   await form.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("The endpoint “globex-pickup” is saved.")).toBeFocused();
+  await expect(page.getByText(`The endpoint “${ENDPOINT}” is saved.`)).toBeFocused();
 
-  const panel = page.getByRole("region", { name: "Connection test of “globex-pickup”" });
+  const panel = page.getByRole("region", { name: `Connection test of “${ENDPOINT}”` });
   const run = async () => {
-    await page.getByRole("button", { name: "Test the connection to “globex-pickup”" }).click();
+    await page.getByRole("button", { name: `Test the connection to “${ENDPOINT}”` }).click();
     await panel.getByRole("button", { name: "Run the test" }).click();
   };
   await run();
@@ -145,12 +147,12 @@ test("an endpoint is created, changed, and its connection tested", async ({ page
   const fingerprint = ((await presented.textContent()) ?? "").replace("Host key presented: ", "");
   expect(fingerprint).toMatch(/^SHA256:/);
 
-  await page.getByRole("button", { name: "Change the endpoint “globex-pickup”" }).click();
-  const change = page.getByRole("form", { name: "Change the endpoint “globex-pickup”" });
+  await page.getByRole("button", { name: `Change the endpoint “${ENDPOINT}”` }).click();
+  const change = page.getByRole("form", { name: `Change the endpoint “${ENDPOINT}”` });
   await expect(change.getByLabel(/^Port/)).toHaveValue("2022");
   await change.getByLabel(/^Fingerprint/).fill(`${fingerprint} (ED25519)`);
   await change.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("The endpoint “globex-pickup” is saved.")).toBeFocused();
+  await expect(page.getByText(`The endpoint “${ENDPOINT}” is saved.`)).toBeFocused();
   await panel.getByRole("button", { name: "Close" }).click();
   await run();
   await expect(panel.getByRole("status")).toContainText("Every step passed");

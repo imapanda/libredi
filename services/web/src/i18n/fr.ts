@@ -345,6 +345,8 @@ export const fr: Messages = {
   "tokens.rotateLabel": "Remplacer le jeton «\u00A0{name}\u00A0»",
   "tokens.rotateConfirm":
     "Remplacer le jeton «\u00A0{name}\u00A0»\u00A0? Un nouveau est créé avec le même rôle et les mêmes environnements, pour 90 jours, et celui-ci fonctionne encore 24 heures, le temps de donner le nouveau à son utilisateur.",
+  "tokens.rotateOwn":
+    "Remplacer «\u00A0{name}\u00A0», le jeton avec lequel vous êtes connecté·e\u00A0? Un nouveau est créé avec le même rôle et les mêmes environnements, pour 90 jours\u00A0: connectez-vous avec lui dans les 24 heures, avant que celui-ci cesse de fonctionner.",
   "tokens.rotateError": "Le jeton n’a pas pu être remplacé.",
   "tokens.revoked": "Le jeton «\u00A0{name}\u00A0» est révoqué\u00A0: il ne fonctionne plus.",
   "tokens.revokeLabel": "Révoquer le jeton «\u00A0{name}\u00A0»",

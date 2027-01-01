@@ -86,8 +86,13 @@ export function MessagesPage() {
     [search, environments, preferred],
   );
   const [draft, setDraft] = useState<Filters>(filters);
+  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
+  const [capped, setCapped] = useState(false);
   useEffect(() => {
     setDraft(filters);
+    // Whatever changed them, the back button included: what was chosen in a list stays in it.
+    setSelection(new Set());
+    setCapped(false);
     rememberMessagesSearch(messagesSearch({ ...filters }));
   }, [filters]);
   const messages = useInfiniteQuery({
@@ -110,8 +115,6 @@ export function MessagesPage() {
   const me = useMe();
   // Bulk replay (#124): in the environment of the list, for those who may replay there.
   const replays = mayReplay(me, filters.environment);
-  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
-  const [capped, setCapped] = useState(false);
   const replayable = items.filter(replaysInBulk);
   const selected = replayable.filter((message) => selection.has(message.id));
   const most = Math.min(replayable.length, BULK_LIMIT);
@@ -255,8 +258,8 @@ export function MessagesPage() {
                           aria-label={bt("bulk.select", {
                             name: message.fileName ?? message.id,
                           })}
-                          checked={selection.has(message.id)}
-                          disabled={!selection.has(message.id) && selected.length >= BULK_LIMIT}
+                          checked={selected.includes(message)}
+                          disabled={!selected.includes(message) && selected.length >= BULK_LIMIT}
                           onChange={() => toggle(message.id)}
                         />
                       )}

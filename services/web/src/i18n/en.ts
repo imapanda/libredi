@@ -337,6 +337,8 @@ export const en = {
   "tokens.rotateLabel": "Replace the token “{name}”",
   "tokens.rotateConfirm":
     "Replace the token “{name}”? A new one is made with the same role and environments, for 90 days, and this one works for 24 hours more, the time to give the new one to its user.",
+  "tokens.rotateOwn":
+    "Replace “{name}”, the token you are signed in with? A new one is made with the same role and environments, for 90 days: sign in with it within 24 hours, when this one stops working.",
   "tokens.rotateError": "The token could not be replaced.",
   "tokens.revoked": "The token “{name}” is revoked: it no longer works.",
   "tokens.revokeLabel": "Revoke the token “{name}”",

@@ -10,8 +10,11 @@ test.beforeEach(async ({ page }) => {
   await signIn(page);
 });
 
-const GUIDE_PARTNER = "Guide Retail";
-const GUIDE_ENDPOINT = "guide-pickup";
+// Names of this run, so that the specs can run again on a stack that was kept.
+const RUN = Date.now().toString(36);
+const GUIDE_PARTNER = `Guide Retail ${RUN}`;
+const GUIDE_ENDPOINT = `guide-pickup-${RUN}`;
+const FLOW = `Invoices of the second retailer ${RUN}`;
 
 /**
  * Shows the guide as on an empty installation: the lists of test have only what this test makes,
@@ -108,16 +111,20 @@ test("a flow is created with what the worker needs, and changed", async ({ page 
   const form = page.getByRole("form", { name: "New flow" });
   const needs = form.getByText("The worker cannot run this flow yet:");
   await expect(needs).toBeVisible();
-  await form.getByLabel("Name", { exact: true }).fill("Invoices of the second retailer");
+  await form.getByLabel("Name", { exact: true }).fill(FLOW);
   await form.getByLabel("Partner", { exact: true }).selectOption({ label: "Second Retail" });
   await form.getByLabel("Direction").selectOption({ label: "Outbound" });
   await form.getByLabel("Message type").fill("INVOIC");
+  await form.getByLabel("Association code (optional)").fill(RUN.toUpperCase());
   await form.getByLabel("Destination endpoint").selectOption({ label: "partner-in" });
-  const step = (number: number) => form.getByRole("group", { name: `Mapping ${number}` });
-  await step(1).getByLabel("Mapping", { exact: true }).selectOption({ index: 1 });
+  const mapping = (number: number) =>
+    form
+      .getByRole("group", { name: `Mapping ${number}` })
+      .getByRole("combobox", { name: "Mapping", exact: true });
+  await mapping(1).selectOption({ index: 1 });
   await form.getByRole("button", { name: "Add a mapping" }).click();
-  await expect(step(2).getByLabel("Mapping", { exact: true })).toBeFocused();
-  await step(2).getByLabel("Mapping", { exact: true }).selectOption({ index: 2 });
+  await expect(mapping(2)).toBeFocused();
+  await mapping(2).selectOption({ index: 2 });
   await form
     .getByLabel("Take it from a file")
     .setInputFiles("examples/flows/csv-to-desadv/despatch.csv.yaml");
@@ -127,21 +134,21 @@ test("a flow is created with what the worker needs, and changed", async ({ page 
   await expect(needs).toHaveCount(0);
   await expectNoViolation(page, "the form of an outbound flow");
   await form.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("“Invoices of the second retailer” is saved.")).toBeFocused();
+  await expect(page.getByText(`“${FLOW}” is saved.`)).toBeFocused();
 
   const edit = page.getByRole("button", {
-    name: "Change the flow “Invoices of the second retailer”",
+    name: `Change the flow “${FLOW}”`,
   });
   await edit.click();
   const change = page.getByRole("form", { name: /^Change the flow/ });
   await expect(change.getByLabel("Sender: your identifier")).toHaveValue("9520000000035");
-  await expect(step(2)).toHaveCount(0);
   await expect(change.getByRole("group", { name: "Mapping 2" })).toBeVisible();
   await change.getByLabel("Validation").selectOption({ label: "Lenient validation" });
   await change.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("row", { name: /Invoices of the second retailer/ })).toContainText(
-    "Lenient validation",
-  );
+  const row = page.getByRole("row", { name: new RegExp(FLOW) });
+  await expect(row).toContainText("Lenient validation");
+  // Everything else is as it was: the worker can still run it.
+  await expect(row).not.toContainText("The worker cannot run this flow yet:");
 });
 
 test("the alert settings of an environment are saved, and kept", async ({ page }) => {
@@ -186,7 +193,7 @@ test("a token is created, shown once, and revoked", async ({ page }) => {
 test("unsaved changes of a mapping are not lost without a question", async ({ page }) => {
   await openPage(page, "Mappings");
   await page.getByRole("button", { name: "Open the example" }).click();
-  await page.getByRole("button", { name: "Edit rows.unit" }).click();
+  await page.getByRole("button", { name: "Edit rows.unit", exact: true }).click();
   const expression = page.getByRole("textbox", { name: "JSONata expression" });
   await expression.fill("quantity.value");
   const questions: string[] = [];

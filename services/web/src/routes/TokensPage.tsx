@@ -37,6 +37,7 @@ function TokensAdmin() {
   const { t, language } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
+  const me = useMe();
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.listTokens() });
   const [created, setCreated] = useState<
     { id: string; name: string; secret: string } | undefined
@@ -136,9 +137,14 @@ function TokensAdmin() {
                         <BusyButton
                           aria-label={t("tokens.rotateLabel", { name: token.name })}
                           busy={rotate.isPending}
+                          // A secret is shown once: not before the one on the page was copied.
+                          disabled={created !== undefined}
                           onClick={() => {
-                            if (globalThis.confirm(t("tokens.rotateConfirm", { name: token.name })))
-                              rotate.mutate(token.id);
+                            const question = t(
+                              token.id === me.id ? "tokens.rotateOwn" : "tokens.rotateConfirm",
+                              { name: token.name },
+                            );
+                            if (globalThis.confirm(question)) rotate.mutate(token.id);
                           }}
                         >
                           {t("tokens.rotate")}

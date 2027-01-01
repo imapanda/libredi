@@ -92,14 +92,22 @@ function Waiting() {
 function WaitingIn({ environment }: { environment: EnvironmentKey }) {
   const { t } = useI18n();
   const { api } = useSession();
-  // The query of the Alerts page, which opens with what is known here.
+  // The query of the Alerts page, which opens with what is known here. It reads the messages of
+  // nine days: every five minutes here, where a console stays open all day, and not at each visit.
   const incidents = useQuery({
     queryKey: ["alert-incidents", environment],
     queryFn: () => api.listAlertIncidents({ params: { environment } }),
-    refetchInterval: 60_000,
+    refetchInterval: 5 * 60_000,
+    staleTime: 60_000,
   });
   const name = t(`environment.${environment}`);
-  if (incidents.isPending) return <li>{t("dashboard.waiting.loading", { environment: name })}</li>;
+  if (incidents.isPending) {
+    return (
+      <li>
+        <span role="status">{t("dashboard.waiting.loading", { environment: name })}</span>
+      </li>
+    );
+  }
   if (incidents.isError) {
     return (
       <li>

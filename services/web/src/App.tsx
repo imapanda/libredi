@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { I18nProvider, type Language, useI18n } from "./i18n/i18n.tsx";
 import { LoginPage } from "./LoginPage.tsx";
 import { createAppRouter } from "./router.tsx";
+import { rememberMessagesSearch } from "./search.ts";
 import { type ApiToken, SessionProvider, useSession } from "./session.tsx";
 
 export interface AppProps {
@@ -38,7 +39,9 @@ function Gate({ history }: { history: RouterHistory | undefined }) {
   const [router] = useState(() => createAppRouter(history));
   // Nothing fetched for one token may be shown to the next one.
   useEffect(() => {
-    if (status === "anonymous") queryClient.clear();
+    if (status !== "anonymous") return;
+    queryClient.clear();
+    rememberMessagesSearch({});
   }, [status, queryClient]);
 
   // Signed out, or the session ended: not the first page of a visit.
