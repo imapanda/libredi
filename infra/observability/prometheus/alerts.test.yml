@@ -266,8 +266,8 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
-              summary: "The SFTP gateway refuses the connectors' sweeper for 2 of its users"
-              description: "An upload whose hook call failed waits in their in folder. The connectors' log names them (SFTPGO_USER_REFUSED), or says that their address is banned (SFTPGO_ADDRESS_BANNED)."
+              summary: "The connectors' sweeper cannot look at 2 users of the SFTP gateway"
+              description: "An upload whose hook call failed waits in their in folder. The connectors' log says why: a user without a folder on the gateway (SFTPGO_NO_IN_FOLDER), or the sweeper's account, its key or the connectors' address refused (SFTPGO_)."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayusersnotswept"
 
   - name: failed messages and late acknowledgements alert once, whatever the number of api replicas

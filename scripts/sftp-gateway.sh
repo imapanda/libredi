@@ -12,10 +12,11 @@
 #       config/secrets/sftpgo-api-key, unless the file holds a key of the account already; a key that
 #       is not the account's is replaced, and deleted from the gateway.
 #   scripts/sftp-gateway.sh user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>]
+#       [--disable | --enable]
 #       The user of a partner, or of the ERP: it logs in with the public keys of the file (one a
 #       line), from the addresses given, with at most n sessions at once (2); it puts files in in/ and
 #       renames them there, overwrites none, and takes files from out/. A user that exists keeps what
-#       is not given.
+#       is not given. Disabled, or given other keys, its open sessions are closed.
 #
 # Run it on the machine of the installation, with the gateway's REST API on 127.0.0.1:8090 (or at
 # SFTPGO_API) and the password of its administrator (admin, or SFTPGO_ADMIN) in SFTPGO_ADMIN_PASSWORD,
@@ -26,7 +27,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 usage() {
-  echo "Usage: scripts/sftp-gateway.sh rules [--hook <URL>] | sweeper | user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>]" >&2
+  echo "Usage: scripts/sftp-gateway.sh rules [--hook <URL>] | sweeper | user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>] [--disable | --enable]" >&2
   exit 2
 }
 fail() { echo "sftp-gateway: $*" >&2; exit 1; }
@@ -40,7 +41,7 @@ for tool in curl jq; do command -v "$tool" >/dev/null 2>&1 || fail "$tool is nee
 setting() {
   printenv "$1" 2>/dev/null && return
   sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d '\r' |
-    sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/" -e 's/[[:space:]][[:space:]]*#.*$//'
+    sed -e 's/[[:space:]][[:space:]]*#.*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"
 }
 secrets=$(setting LIBREDI_CONFIG_PATH)
 secrets=${secrets:-./config}/secrets
@@ -92,11 +93,12 @@ exists() {
     *) fail "cannot read $1: HTTP $status" ;;
   esac
 }
-# Creates or replaces the object of $work/body, by its name, in the collection $1.
+# Creates or replaces the object of $work/body, by its name, in the collection $1; $3 is the query of
+# a replacement.
 put() {
   collection=$1 name=$2
   if exists "$collection/$name"; then
-    must PUT "$collection/$name" "update $name" <"$work/body"
+    must PUT "$collection/$name${3:-}" "update $name" <"$work/body"
   else
     must POST "$collection" "create $name" <"$work/body"
   fi
@@ -180,9 +182,13 @@ user() {
     "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) fail "a user's name has letters, digits, dots, dashes and underscores only, and starts with a letter or a digit" ;;
     "$account") fail "$account is the sweeper's account" ;;
   esac
-  keys="" sessions=""
+  keys="" sessions="" state=""
   : >"$work/addresses"
   while [ $# -gt 0 ]; do
+    case "$1" in
+      --disable) state=0; shift; continue ;;
+      --enable) state=1; shift; continue ;;
+    esac
     [ $# -ge 2 ] || usage
     case "$1" in
       --key) keys=$2 ;;
@@ -211,24 +217,27 @@ user() {
   # Keys only, and no API key: the sweeper has its own account. No overwrite: a file waiting in in/ is
   # never replaced (#661). No folder of its own in in/, where nothing would look; and the folders of
   # the rules (in/.processed, in/.waiting, in/.rejected) to read only.
-  jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" '
+  jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" --arg state "$state" '
     def lines: split("\n") | map(select(. != ""));
     .permissions = {"/": ["list"], "/in": ["list", "upload", "rename_files"], "/in/*": ["list"], "/out": ["list", "download"]}
     | .filters = (.filters // {}) + {allow_api_key_auth: false,
         denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"]}
     | if ($keys | lines) != [] then .public_keys = ($keys | lines) else . end
     | if ($addresses | lines) != [] then .filters.allowed_ip = ($addresses | lines) else . end
+    | if $state != "" then .status = ($state | tonumber) else . end
     | if $sessions != "" then .max_sessions = ($sessions | tonumber)
       elif (.max_sessions // 0) == 0 then .max_sessions = 2 else . end' "$work/user" >"$work/body"
   directory=$(jq -r .home_dir "$work/body")
   [ "$directory" = "$home/$name" ] || fail "the home folder of $name is $directory: the sweeper looks at $home/$name (docs/sftp-gateway.md#the-sweepers-account)"
-  put users "$name"
+  closing=""
+  if [ "$state" = 0 ] || [ -n "$keys" ]; then closing="?disconnect=1"; fi
+  put users "$name" "$closing"
   # Its folders, which the user may not make: with the right to list / only, it cannot.
   # shellcheck disable=SC2086 # a command and its arguments
   ${SFTPGO_EXEC:-docker compose exec -T sftp-gateway} mkdir -p \
     "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
     fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
-  echo "The user $name is $done_: $(jq -r '"\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end)"' "$work/body")."
+  echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end)"' "$work/body")."
 }
 
 case "$command" in

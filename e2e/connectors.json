@@ -73,6 +73,7 @@
       "apiKey": {
         "env": "LIBREDI_SFTPGO_API_KEY"
       },
+      "account": "libredi-sweeper",
       "after": "10s",
       "interval": "10s"
     }

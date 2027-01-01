@@ -303,7 +303,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			Password: password,
 			Refused: func(user string, err error) {
 				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
-					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it stays in the user's in/ until the user is named, then the sweeper records it",
+					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it waits there until the user is named, then the sweeper records it",
 						"user", user)
 					return
 				}

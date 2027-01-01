@@ -137,21 +137,14 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 **The partner's key to the SFTP gateway** (it tells you its private key leaked, or you see logins
 you do not expect):
 
-1. Disable its user, or replace its public key with the new one it sends. This takes an SFTPGo
-   admin token: open the administrator's door again as the [install guide](install.md) says at the
-   end of step 5 (`SFTPGO_ADMIN_PASSWORD` in `.env` and the gateway's part of
-   `compose.override.yaml`), and get a token as its step 5 does (it expires: get a new one when a
-   call answers 401). SFTPGo's `PUT` replaces the whole user, so read it, change it and write it
-   back:
+1. Disable its user, or replace its public key with the new one it sends; either closes its open
+   sessions. This takes the gateway's administrator: open its door again as the
+   [install guide](install.md) says at the end of step 5 (`SFTPGO_ADMIN_PASSWORD` in `.env` and the
+   gateway's part of `compose.override.yaml`), then:
 
    ```bash
-   sftpgo=http://127.0.0.1:8090/api/v2
-   user() { curl -sf -H @.sftpgo-auth "$sftpgo/users/$1"; }
-   put() { curl -sf -X PUT -H @.sftpgo-auth -H 'content-type: application/json' -d @- \
-     "$sftpgo/users/$1"; }
-   user <username> | jq '.status = 0' | put <username>                       # disabled
-   user <username> | jq --arg key "$(cat new.pub)" '.status = 1 | .public_keys = [$key]' |
-     put <username>                                                           # new key
+   scripts/sftp-gateway.sh user <username> --disable
+   scripts/sftp-gateway.sh user <username> --key new.pub --enable
    ```
 
    Then close the door again, as the install guide says.
