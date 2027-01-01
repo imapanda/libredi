@@ -62,8 +62,8 @@ replicas. The replica that polled it last comes first for the next poll, since i
 files it saw; another takes the endpoint over when it does not come:
 
 - **The replica stopped or died between two polls:** another polls half an interval after the time
-  due, 5 seconds at least and 30 at most. It sees the files for the first time, and takes them at its second poll:
-  a file waits at most two intervals and 30 seconds more than usual.
+  due, 5 seconds at least and 30 at most. It sees the files for the first time, and takes them at
+  its second poll: a file waits at most two intervals and 30 seconds more than usual.
 - **It died during a poll:** PostgreSQL frees its leases with its connection, and the next replica
   that looks takes the endpoint, within 30 seconds. A host that vanishes from the network is
   noticed in about a minute.
