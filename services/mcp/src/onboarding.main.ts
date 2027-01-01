@@ -13,10 +13,21 @@ const needed = (name: string): string => {
   return value;
 };
 
-const person = createApiClient({
-  baseUrl: needed("API_URL"),
+const baseUrl = needed("API_URL");
+// The bootstrap token is revoked once an administrator of both environments is created with it: the
+// person's own token comes first.
+const administrator = await createApiClient({
+  baseUrl,
   token: needed("LIBREDI_ADMIN_TOKEN"),
+}).createToken({
+  body: {
+    name: "the person",
+    role: "admin",
+    environments: ["test", "production"],
+    expiresInDays: 1,
+  },
 });
+const person = createApiClient({ baseUrl, token: administrator.secret });
 const clients: Client[] = [];
 
 async function connect(environments: ["test"] | ["test", "production"]): Promise<Caller> {

@@ -98,7 +98,7 @@ API_URL="http://127.0.0.1:$E2E_API_PORT" MCP_URL="http://127.0.0.1:$E2E_MCP_PORT
 
 # What the tools said, seen from the other side: the two orders, in the folder of the ERP.
 for order in GC-1001 GC-1002; do
-  files=$(as_root sh -c "grep -l '^[^;]*H;order;1;$order;' /w/erp/*.csv | wc -l")
+  files=$(as_root sh -c "grep -l '^[^;]*H;order;1;$order;' /w/erp/* | wc -l")
   [ "$files" -eq 1 ] || { echo "$files files of the ERP's folder have the order $order, not one" >&2; ls -l "$work/erp" >&2; exit 1; }
 done
 echo "OK: the ERP's folder has each of the two orders of the partner, once."
