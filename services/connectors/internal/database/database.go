@@ -52,6 +52,9 @@ func Configure(cfg *pgx.ConnConfig, limits Limits) {
 		cfg.ConnectTimeout = limits.Connect
 	}
 	cfg.DialFunc = (&net.Dialer{Timeout: cfg.ConnectTimeout, KeepAliveConfig: keepAlive}).DialContext
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
 	for name, value := range map[string]time.Duration{
 		"statement_timeout": limits.Statement,
 		// A replica that froze, or that the network cut off, in the middle of a transaction: its
@@ -80,6 +83,11 @@ func Open(ctx context.Context, dsn string, size int32, limits Limits) (*pgxpool.
 
 // deadlines gives each statement, and each wait for a connection of a pool, a context that ends. pgx
 // hands the context its tracer returns to the rest of the call, so that no caller can forget it.
+//
+// It covers Query, QueryRow, Exec and the statements of a transaction; the time of a Query lasts until
+// its rows are closed, so a caller reads them all before it works on them. It does not cover
+// SendBatch, CopyFrom and an explicit Prepare, which have tracers of their own and which nothing uses
+// here: whoever starts to adds them.
 type deadlines struct{ acquire, statement time.Duration }
 
 type cancelKey struct{}

@@ -106,15 +106,15 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		}
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
-	return func(ctx context.Context) (_ Session, err error) {
+	return func(ctx context.Context) (session Session, err error) {
 		s := &ftpSession{}
 		// The library knows no context: a server that sends a byte now and then is never idle, and
 		// would hold the login for ever. It has twice the idle timeout in all (a greeting held back by
 		// a lookup of the client's name, then the exchanges), and less when ctx ends before.
 		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
 		defer func() {
-			if !stop() && err != nil {
-				err = errors.Join(ctx.Err(), err)
+			if !stop() { // ctx ended: the session is closed, or about to be, also after the login
+				session, err = nil, errors.Join(ctx.Err(), err)
 			}
 		}()
 		loginBy := time.Now().Add(2 * timeout)

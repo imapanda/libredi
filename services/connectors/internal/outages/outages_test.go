@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,14 +31,23 @@ import (
 const (
 	// idle is the timeout of the endpoints: of a connection, and of each read and write after it.
 	idle = 150 * time.Millisecond
-	// whole is the time the caller gives to one call, as a poll or a job does.
-	whole = 900 * time.Millisecond
-	// late is how long after that a call may end on a loaded machine.
-	late = 5 * time.Second
+	// own is the longest a call may take by the endpoint's own timeouts, on a loaded machine.
+	own = 8 * time.Second
+	// whole is the time a poll or a job gives to one call. Most calls end long before, by the
+	// endpoint's timeouts, and a call that needs it here has lost them.
+	whole = time.Minute
+	// short is that time for the calls that only it can end.
+	short = 900 * time.Millisecond
 )
+
+// byItsCaller are the calls that only the time of their poll or job ends, when a server is never
+// silent for as long as the timeout: 10 minutes for a mailbox, 5 for a mail sent.
+var byItsCaller = map[string]bool{"smtp": true, "smtp over implicit tls": true, "imap": true}
 
 // trouble is what a server does with a connection it accepted, until stop.
 type trouble func(c net.Conn, stop <-chan struct{})
+
+const drip = "sends a byte now and then"
 
 var troubles = map[string]trouble{
 	"says nothing": func(_ net.Conn, stop <-chan struct{}) { <-stop },
@@ -47,8 +57,8 @@ var troubles = map[string]trouble{
 	},
 	"resets":         func(c net.Conn, _ <-chan struct{}) { _ = c.(*net.TCPConn).SetLinger(0) },
 	"closes at once": func(net.Conn, <-chan struct{}) {},
-	// Never idle, and never done: only the time given to the whole call ends it.
-	"sends a byte now and then": func(c net.Conn, stop <-chan struct{}) {
+	// Never idle, and never done.
+	drip: func(c net.Conn, stop <-chan struct{}) {
 		for {
 			select {
 			case <-stop:
@@ -62,29 +72,30 @@ var troubles = map[string]trouble{
 	},
 }
 
-// server listens until the test ends, and gives each connection the trouble.
-func server(t *testing.T, do trouble) (host string, port int) {
+// server listens until it is closed, and gives each connection the trouble. close waits for every
+// goroutine of the server.
+func server(t *testing.T, do trouble) (host string, port int, closeServer func()) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop, ended := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(ended)
+	stop := make(chan struct{})
+	var serving sync.WaitGroup
+	serving.Go(func() {
 		for {
 			c, err := l.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
+			serving.Go(func() {
 				defer func() { _ = c.Close() }()
 				do(c, stop)
-			}()
+			})
 		}
-	}()
-	t.Cleanup(func() { close(stop); _ = l.Close(); <-ended })
-	return split(t, l.Addr().String())
+	})
+	host, port = split(t, l.Addr().String())
+	return host, port, func() { close(stop); _ = l.Close(); serving.Wait() }
 }
 
 func split(t *testing.T, addr string) (string, int) {
@@ -180,7 +191,7 @@ func calls(t *testing.T) map[string]call {
 		},
 		"webhook": func(ctx context.Context, host string, port int) error {
 			s, err := webhook.NewSender(webhook.Config{URL: "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/orders", AllowHTTP: true,
-				Secret: secret.Ref{Env: "SECRET"}, Timeout: config.Duration(whole)}, env, nil)
+				Secret: secret.Ref{Env: "SECRET"}, Timeout: config.Duration(idle)}, env, nil)
 			if err != nil {
 				return retry.Permanent(err)
 			}
@@ -190,7 +201,7 @@ func calls(t *testing.T) map[string]call {
 		},
 		"the api": func(ctx context.Context, host string, port int) error {
 			c, err := intake.New(intake.Options{URL: "http://" + net.JoinHostPort(host, strconv.Itoa(port)), Token: "t", Environment: "test",
-				HTTPClient: &http.Client{Timeout: whole, Transport: &http.Transport{DisableKeepAlives: true}}})
+				HTTPClient: &http.Client{Timeout: idle, Transport: &http.Transport{DisableKeepAlives: true}}})
 			if err != nil {
 				return retry.Permanent(err)
 			}
@@ -200,39 +211,38 @@ func calls(t *testing.T) map[string]call {
 	}
 }
 
-// settled waits for the goroutines of a call to end, and returns how many are left over.
-func settled(before int) int {
-	for deadline := time.Now().Add(late); ; time.Sleep(10 * time.Millisecond) {
-		if left := runtime.NumGoroutine() - before; left <= 0 || time.Now().After(deadline) {
-			return left
-		}
-	}
-}
-
 func TestEveryTransportOutlastsAServerInTrouble(t *testing.T) {
 	for name, use := range calls(t) {
 		for what, do := range troubles {
 			t.Run(name+" "+what, func(t *testing.T) {
-				host, port := server(t, do)
-				check(t, use, host, port)
+				before := runtime.NumGoroutine()
+				host, port, closeServer := server(t, do)
+				given := whole
+				if what == drip && byItsCaller[name] {
+					given = short
+				}
+				check(t, use, host, port, given)
+				closeServer()
+				leftBehind(t, before)
 			})
 		}
 		t.Run(name+" is refused", func(t *testing.T) {
+			before := runtime.NumGoroutine()
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			host, port := split(t, l.Addr().String())
 			_ = l.Close()
-			check(t, use, host, port)
+			check(t, use, host, port, whole)
+			leftBehind(t, before)
 		})
 	}
 }
 
-func check(t *testing.T, use call, host string, port int) {
+func check(t *testing.T, use call, host string, port int, given time.Duration) {
 	t.Helper()
-	before := runtime.NumGoroutine()
-	ctx, cancel := context.WithTimeout(t.Context(), whole)
+	ctx, cancel := context.WithTimeout(t.Context(), given)
 	defer cancel()
 	failed := make(chan error, 1)
 	go func() { failed <- use(ctx, host, port) }()
@@ -244,12 +254,20 @@ func check(t *testing.T, use call, host string, port int) {
 		if retry.IsPermanent(err) {
 			t.Errorf("a server in trouble is given up for good: %v", err)
 		}
-	case <-time.After(whole + late):
-		t.Fatal("it is still waiting, past the time it was given")
+	case <-time.After(own):
+		t.Fatalf("it is still waiting after %v", own)
 	}
-	// The server's own goroutine for the connection may still be there: one at most.
-	if left := settled(before + 1); left > 0 {
-		stacks := make([]byte, 64<<10)
-		t.Errorf("%d goroutines left behind\n%s", left, stacks[:runtime.Stack(stacks, true)])
+}
+
+// leftBehind fails when more goroutines run than before the call, once they have had time to end.
+func leftBehind(t *testing.T, before int) {
+	t.Helper()
+	deadline := time.Now().Add(own)
+	for runtime.NumGoroutine() > before {
+		if time.Now().After(deadline) {
+			stacks := make([]byte, 64<<10)
+			t.Fatalf("%d goroutines left behind\n%s", runtime.NumGoroutine()-before, stacks[:runtime.Stack(stacks, true)])
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

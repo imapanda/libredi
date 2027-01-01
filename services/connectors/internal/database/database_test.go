@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
 )
 
 // fakePostgres is a server that lets pgx connect, and does with each statement what the test says.
@@ -54,7 +56,7 @@ func startFake(t *testing.T) *fakePostgres {
 }
 
 func (f *fakePostgres) dsn() string {
-	return "postgres://test:test@" + f.listener.Addr().String() + "/test?sslmode=disable&default_query_exec_mode=simple_protocol"
+	return "postgres://test:test@" + f.listener.Addr().String() + "/test?sslmode=disable"
 }
 
 // recover makes the server answer again. As one that is started again, it ends the connections it
@@ -99,13 +101,34 @@ func (f *fakePostgres) serve(c net.Conn) {
 		if err != nil {
 			return
 		}
-		if _, ok := message.(*pgproto3.Query); !ok || f.hang.Load() {
+		if f.hang.Load() {
 			continue
 		}
-		b.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 0")})
-		b.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
-		if b.Flush() != nil {
-			return
+		// Every statement gives no row: the simple protocol, and the extended one pgx uses for a
+		// statement with a result.
+		switch m := message.(type) {
+		case *pgproto3.Parse:
+			b.Send(&pgproto3.ParseComplete{})
+		case *pgproto3.Describe:
+			if m.ObjectType == 'S' {
+				b.Send(&pgproto3.ParameterDescription{})
+			}
+			b.Send(&pgproto3.NoData{})
+		case *pgproto3.Bind:
+			b.Send(&pgproto3.BindComplete{})
+		case *pgproto3.Execute:
+			b.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 0")})
+		case *pgproto3.Query:
+			b.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 0")})
+			b.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+			if b.Flush() != nil {
+				return
+			}
+		case *pgproto3.Sync:
+			b.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+			if b.Flush() != nil {
+				return
+			}
 		}
 	}
 }
@@ -184,6 +207,27 @@ func TestServerThatNeverGreetsIsGivenUp(t *testing.T) {
 	}
 	Configure(cfg, short)
 	_ = failsWithin(t, 5*time.Second, func(ctx context.Context) error { _, err := pgx.ConnectConfig(ctx, cfg); return err })
+}
+
+// A poll takes the lease of its endpoint first, on a connection of its own.
+func TestLeaseOfADatabaseThatHangsIsGivenUp(t *testing.T) {
+	f := startFake(t)
+	f.hang.Store(true)
+	cfg, err := pgx.ParseConfig(f.dsn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	Configure(cfg, short)
+	leases := &lease.Postgres{Config: cfg}
+	err = failsWithin(t, 5*time.Second, func(ctx context.Context) error {
+		return lease.Hold(ctx, leases, "sftp:partner", "replica", time.Minute, func(context.Context, *lease.Held) error {
+			t.Error("the poll ran without its lease")
+			return nil
+		})
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%v, want a deadline exceeded", err)
+	}
 }
 
 func TestWaitForAFreeConnectionEnds(t *testing.T) {

@@ -72,6 +72,9 @@ type StopReport struct {
 	// Completing are jobs done whose completion still fails: they are not given back, which
 	// would run them again at once, but left to their lease.
 	Completing int
+	// Left are jobs still running that could not be given back, the queue not answering: they come
+	// back when their lease runs out.
+	Left int
 }
 
 // Consumer takes jobs from queues and runs them.
@@ -224,15 +227,16 @@ func (c *Consumer) takeJobs() {
 				}
 				continue
 			}
+			var unrun []Claim
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
-					// Handed over while stopping: straight back, unrun.
-					_, _ = c.o.Queue.Release(context.WithoutCancel(ctx), job.Claim, 0)
+					unrun = append(unrun, job.Claim) // handed over while stopping
 					continue
 				}
 				c.launch(job)
 			}
+			c.giveBack(unrun)
 		}
 		if claimed > 0 && c.Running() < c.o.Concurrency {
 			continue
@@ -253,6 +257,29 @@ func (c *Consumer) takeJobs() {
 		}
 		timer.Stop()
 	}
+}
+
+// giveBackWithin is how long a service that stops takes at most to give its jobs back.
+const giveBackWithin = 2 * time.Second
+
+// giveBack gives jobs back, ready at once, and returns how many were. It stops at the first that
+// the queue does not take in time: the others would wait as long, and all of them come back when
+// their leases run out.
+func (c *Consumer) giveBack(claims []Claim) int {
+	ctx, cancel := context.WithTimeout(context.Background(), giveBackWithin)
+	defer cancel()
+	released := 0
+	for _, claim := range claims {
+		ok, err := c.o.Queue.Release(ctx, claim, 0)
+		if err != nil {
+			obs.LogWarn(ctx, c.o.Logger, "could not give a job back: it comes back when its lease ends", err, "left", len(claims)-released)
+			break
+		}
+		if ok {
+			released++
+		}
+	}
+	return released
 }
 
 func (c *Consumer) launch(job ClaimedJob) {
@@ -463,7 +490,11 @@ func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}, 
 				return
 			default:
 			}
-			kept, err := c.o.Queue.Extend(ctx, r.job.Claim, c.o.Lease)
+			// Well within the lease: a renewal that hangs must leave time for the next ones, and for
+			// the work to stop before another replica has the job.
+			renewal, cancel := context.WithTimeout(ctx, max(c.o.Lease/3, time.Second))
+			kept, err := c.o.Queue.Extend(renewal, r.job.Claim, c.o.Lease)
+			cancel()
 			if err != nil {
 				obs.LogWarn(ctx, log, "could not renew the lease", err)
 				continue
@@ -553,13 +584,16 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 
 // Stop stops taking jobs, lets the running ones finish for grace (8 s when zero), then
 // cancels the others and gives them back, ready at once, so that another replica takes
-// them now rather than when their lease runs out.
+// them now rather than when their lease runs out. It returns within grace and giveBackWithin,
+// also when the queue does not answer.
 func (c *Consumer) Stop(grace time.Duration) StopReport {
 	if grace == 0 {
 		grace = 8 * time.Second
 	}
 	c.mu.Lock()
 	started := c.started
+	deadline := time.NewTimer(grace)
+	defer deadline.Stop()
 	select {
 	case <-c.stop:
 	default:
@@ -567,9 +601,9 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 	}
 	c.mu.Unlock()
 	if started {
-		// A claim under way is waited for, since it may bring jobs to hand back; not for long, when
-		// the database does not answer: the running jobs need the rest of the grace, and what it
-		// claimed comes back when its lease ends.
+		// A claim under way is waited for, since it may bring jobs to hand back; for a quarter of the
+		// grace at most, as a database that does not answer would take all of it. What PostgreSQL
+		// claimed all the same comes back when its lease ends, with one attempt spent.
 		claiming := time.AfterFunc(grace/4, c.endClaims)
 		<-c.loop
 		claiming.Stop()
@@ -582,8 +616,6 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 	}
 	c.mu.Unlock()
 
-	deadline := time.NewTimer(grace)
-	defer deadline.Stop()
 	for _, r := range runs {
 		select {
 		case <-r.done:
@@ -593,6 +625,7 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		break
 	}
 	var report StopReport
+	var unfinished []Claim
 	for _, r := range runs {
 		select {
 		case <-r.done:
@@ -615,10 +648,10 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 			continue
 		}
 		r.cancel(errStopping)
-		if ok, _ := c.o.Queue.Release(context.Background(), r.job.Claim, 0); ok {
-			report.Released++
-		}
+		unfinished = append(unfinished, r.job.Claim)
 	}
+	report.Released = c.giveBack(unfinished)
+	report.Left = len(unfinished) - report.Released
 	// The completions still pending give up: they are left to their lease.
 	c.mu.Lock()
 	select {

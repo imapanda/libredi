@@ -965,7 +965,7 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)
 		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released,
-			"completing", report.Completing)
+			"completing", report.Completing, "left", report.Left)
 	}
 	wg.Wait()
 	s.endChecks()

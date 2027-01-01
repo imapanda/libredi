@@ -15,6 +15,27 @@ type claiming struct {
 	*Memory
 	fails, hangs atomic.Bool
 	claims       atomic.Int32
+	// Renewals and releases hang too, as on a database that stops answering.
+	stuck              atomic.Bool
+	renewals, releases atomic.Int32
+}
+
+func (q *claiming) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	q.renewals.Add(1)
+	if q.stuck.Load() {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return q.Memory.Extend(ctx, c, lease)
+}
+
+func (q *claiming) Release(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
+	q.releases.Add(1)
+	if q.stuck.Load() {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return q.Memory.Release(ctx, c, delay)
 }
 
 func (q *claiming) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
@@ -59,8 +80,10 @@ func TestConsumerOutlastsAQueueThatCannotBeRead(t *testing.T) {
 	if n := q.claims.Load(); n > 6 {
 		t.Errorf("%d claims in 300 ms of a queue that fails", n)
 	}
-	if !strings.Contains(buf.String(), `"msg":"could not claim jobs"`) {
-		t.Errorf("the failure is not said: %s", buf.String())
+	for _, want := range []string{`"msg":"could not claim jobs"`, `"failures":1`, `"failures":2`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("the log does not say %s: %s", want, buf.String())
+		}
 	}
 	q.fails.Store(false)
 	eventually(t, "the job once the queue answers", func() bool { return ran.Load() == 1 })
@@ -81,12 +104,64 @@ func TestStopDoesNotWaitForAClaimThatHangs(t *testing.T) {
 	<-started
 	eventually(t, "a claim that hangs", func() bool { return q.claims.Load() >= 2 })
 	time.AfterFunc(600*time.Millisecond, func() { close(finish) })
-	before := time.Now()
-	report := c.Stop(2 * time.Second)
-	if took := time.Since(before); took > 1900*time.Millisecond {
-		t.Errorf("Stop took %v", took)
-	}
+	report := stopsWithin(t, c, 2*time.Second, 1900*time.Millisecond)
 	if report.Finished != 1 || report.Released != 0 {
 		t.Errorf("report %+v, want the running job finished", report)
 	}
+}
+
+// stopsWithin stops the consumer, and fails when that takes longer than limit.
+func stopsWithin(t *testing.T, c *Consumer, grace, limit time.Duration) StopReport {
+	t.Helper()
+	stopped := make(chan StopReport, 1)
+	go func() { stopped <- c.Stop(grace) }()
+	select {
+	case report := <-stopped:
+		return report
+	case <-time.After(limit):
+		t.Fatalf("Stop has not returned after %v", limit)
+		return StopReport{}
+	}
+}
+
+// Jobs that cannot be given back are left to their lease: the first says it for all of them, or a
+// service with many jobs in hand would be killed before it has stopped.
+func TestStopLeavesTheJobsAQueueThatHangsDoesNotTake(t *testing.T) {
+	q := &claiming{Memory: &Memory{}}
+	const running = 8
+	for range running {
+		send(t, q, `{}`)
+	}
+	var started atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		started.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	}, func(o *Options) { o.Lease, o.Concurrency = time.Minute, running })
+	c.Start()
+	eventually(t, "every job running", func() bool { return started.Load() == running })
+	q.stuck.Store(true)
+	q.hangs.Store(true)
+	report := stopsWithin(t, c, 200*time.Millisecond, 200*time.Millisecond+giveBackWithin+time.Second)
+	if report.Left != running || report.Released != 0 {
+		t.Errorf("report %+v, want %d jobs left", report, running)
+	}
+	if n := q.releases.Load(); n != 1 {
+		t.Errorf("%d releases tried, want one that says it for all", n)
+	}
+}
+
+// A renewal that hangs is tried again within the lease, instead of holding the heartbeat past it.
+func TestHeartbeatIsTriedAgainWhenARenewalHangs(t *testing.T) {
+	q := &claiming{Memory: &Memory{}}
+	q.stuck.Store(true)
+	send(t, q, `{}`)
+	done := make(chan struct{})
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { <-done; return nil },
+		func(o *Options) { o.Lease, o.Heartbeat = 3*time.Second, 50*time.Millisecond })
+	c.Start()
+	eventually(t, "a second renewal", func() bool { return q.renewals.Load() >= 2 })
+	q.stuck.Store(false)
+	close(done)
+	stopsWithin(t, c, time.Second, 4*time.Second)
 }
