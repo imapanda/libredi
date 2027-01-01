@@ -112,8 +112,9 @@ the place, and the name of the rule. Amounts are added exactly, never as binary 
   dinar, and the franc for the CFP franc, when the totals have no decimals. The currency decides,
   not the amounts: 100.00 euros is as exact as 100.01.
 - **A rate that is not given.** When an adjustment has no `tax`, or a `standard` tax no `rate`, the
-  base of each rate is not known: `taxableAmount` and `subtotalOfEachRate` are not checked, the
-  others are.
+  base of each rate is not known: `taxableAmount` and `subtotalOfEachRate` are not checked. The
+  others are, `taxAmount` within the same five cents: what the lines of a rate leave of its base
+  counts as one amount more.
 - **What is not checked**: that a line's amount is its quantity times its price (prices are often
   rounded), and that line numbers differ in a document without packages.
 

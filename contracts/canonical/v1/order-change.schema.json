@@ -5,8 +5,8 @@
   "description": "A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.",
   "type": "object",
   "properties": {
-    "documentType": { "const": "orderChange" },
-    "schemaVersion": { "const": 1 },
+    "documentType": { "description": "What the document is.", "const": "orderChange" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
     "changeKind": {
       "description": "`change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.",
       "enum": ["change", "replacement", "cancellation"]
@@ -16,6 +16,7 @@
     "requestedDeliveryDate": { "$ref": "common.schema.json#/$defs/date" },
     "currency": { "$ref": "common.schema.json#/$defs/currency" },
     "parties": {
+      "description": "The parties of the order that is changed: `buyer` orders from `supplier`. `shipTo` receives the goods and `invoicee` the invoice, when they are not the buyer.",
       "type": "object",
       "properties": {
         "buyer": { "$ref": "common.schema.json#/$defs/party" },
@@ -91,7 +92,10 @@
       "type": "object",
       "properties": {
         "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
-        "action": { "enum": ["added", "changed", "cancelled", "unchanged"] },
+        "action": {
+          "description": "What happens to the line, in a `change`.",
+          "enum": ["added", "changed", "cancelled", "unchanged"]
+        },
         "product": { "$ref": "common.schema.json#/$defs/product" },
         "quantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
         "previousQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },

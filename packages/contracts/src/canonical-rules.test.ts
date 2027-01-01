@@ -18,7 +18,9 @@ describe("the schemas as a contract", () => {
   function* properties(schema: unknown, path: string): Generator<[string, Json]> {
     if (typeof schema !== "object" || schema === null) return;
     for (const [keyword, value] of Object.entries(schema)) {
-      if (keyword === "properties" && !path.includes("/if") && !path.includes("/then")) {
+      // A condition says more of a property that is described where the object declares it.
+      if (["if", "then", "else", "contains"].includes(keyword)) continue;
+      if (keyword === "properties") {
         for (const [name, child] of Object.entries(value as Json)) {
           if (typeof child === "object") yield [`${path}/${name}`, child as Json];
         }
@@ -346,6 +348,32 @@ describe("the rules between the fields of an invoice", () => {
     expect(check(edit(invoice, "adjustments.0.tax"))).toBeNull();
     const standard = edit(invoice, "lines.0.tax", { category: "standard" });
     expect(check(standard)).toBeNull();
+  });
+
+  it.each([200, 1000, 10_000])(
+    "holds the tax of %i lines to five cents when a charge does not say its rate (gate)",
+    (n) => {
+      // Lines of 100.00 at 20 %, and a charge of 10.00 that is in the base and gives no tax.
+      const net = n * 100 + 10;
+      const of = (cents: number) => {
+        const tax = (net * 20 + cents) / 100;
+        const lines = Array.from({ length: n }, () => "100.00");
+        const document = ofLines(lines, net.toFixed(2), tax.toFixed(2), (net + tax).toFixed(2));
+        return check({ ...document, adjustments: [{ kind: "charge", amount: "10.00" }] });
+      };
+      expect(of(0)).toBeNull();
+      expect(of(5)).toBeNull();
+      expect(of(6)).toMatchObject({ path: "taxSubtotals[0].taxAmount", rule: "taxAmount" });
+      expect(of(-6)).toMatchObject({ rule: "taxAmount" });
+    },
+  );
+
+  it("still takes the taxes of the lines rounded one by one beside such a charge", () => {
+    // A thousand times 0.07, and 2.00 for the charge.
+    const lines = Array.from({ length: 1000 }, () => "0.33");
+    const document = ofLines(lines, "340.00", "72.00", "412.00");
+    const adjustments = [{ kind: "charge", amount: "10.00" }];
+    expect(check({ ...document, adjustments })).toBeNull();
   });
 
   it("takes a category without tax with a rate of 0 or without one", () => {

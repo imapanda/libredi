@@ -546,7 +546,9 @@ describe("the pipeline of the worker", () => {
     it("sends none of them when one cannot be written, and says which", async () => {
       flow = await invoiceFlow();
       const id = await receiveBytes(
-        await twoInvoices((note) => note.replace("MOA+176:4.80'", "MOA+176:4.00'")),
+        // A buyer the format does not know by name, in a credit note that is right otherwise:
+        // amounts that do not add up never come this far (#815).
+        await twoInvoices((note) => note.replace("NAD+BY+9520000000011", "NAD+BY+9520000000042")),
       );
       await work();
       expect(await deliveries()).toEqual([]);
@@ -554,10 +556,9 @@ describe("the pipeline of the worker", () => {
       const texts = [...archive.objects.values()].map((file) => new TextDecoder().decode(file));
       expect(texts.filter((text) => text.startsWith("<?xml"))).toEqual([]);
       const last = store.transitions.get(id)?.at(-1);
-      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 2 });
-      expect(last?.error?.message).toContain(
-        "TOTALS_MISMATCH at documents[1].totals.taxTotal: the sum of the tax subtotals is 4.80, not the 4.00 given (BR-CO-14)",
-      );
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN" });
+      expect(last?.error?.message).toContain("MISSING_NAME at documents[1].parties.buyer.name");
+      expect(last?.error?.message).not.toContain("documents[0]");
       expect((await store.get(db, id))?.outputs).toBeUndefined();
     });
 

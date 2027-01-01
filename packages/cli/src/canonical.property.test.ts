@@ -10,6 +10,7 @@ import {
   validate,
 } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { EInvoiceError, writeEInvoice } from "@libredi/einvoice";
 import {
   FormatError,
   loadJsonFormat,
@@ -49,6 +50,7 @@ function writer(flow: Flow): { documentType: string; write: (document: Json) => 
     write: async (document) => {
       const output = await mapped(document);
       if (flow.direction === "inbound") {
+        if (format.format === "einvoice") return writeEInvoice(format, output);
         if (format.format !== "csv") throw new Error(`${flow.name} writes ${format.format}`);
         return renderCsv(format, [output]);
       }
@@ -82,33 +84,42 @@ describe.each(names)(
     /*
      * A flow may ask for more than the canonical document does: a code it has no name for, a GLN its
      * ERP needs. It then refuses the document in words, which the operator reads. Anything else is a
-     * bug: another exception, or an EDIFACT message that is not valid.
+     * bug: another exception, or an EDIFACT message that is not valid. Half the documents have only
+     * what their schema requires, which some flows are made for.
      */
-    it("writes an ordinary document, or says what the flow lacks in it", async () => {
-      let written = 0;
-      await fc.assert(
-        fc.asyncProperty(
-          canonicalDocuments(subject.documentType, { values: "ordinary" }),
-          async (document) => {
-            try {
-              const output = await subject.write(document);
-              // Outbound: the errors of the EDIFACT message it wrote.
-              if (!name.endsWith("-to-csv")) expect(output).toEqual([]);
-              written++;
-            } catch (error) {
-              if (error instanceof FormatError) {
-                expect(error.message).toContain("is required but missing");
-              } else {
-                expect(error).toMatchObject({ name: "MappingError", code: "EXPRESSION_FAILED" });
+    // The law asks for more of an e-invoice than a random one has: packages/einvoice has its cases.
+    const lawful = name.endsWith("-to-einvoice");
+    it.skipIf(lawful)(
+      "writes an ordinary document, or says what the flow lacks in it",
+      async () => {
+        let written = 0;
+        await fc.assert(
+          fc.asyncProperty(
+            fc.oneof(
+              canonicalDocuments(subject.documentType, { values: "ordinary" }),
+              canonicalDocuments(subject.documentType, { values: "ordinary", optional: false }),
+            ),
+            async (document) => {
+              try {
+                const output = await subject.write(document);
+                // Outbound: the errors of the EDIFACT message it wrote.
+                if (!name.endsWith("-to-csv")) expect(output).toEqual([]);
+                written++;
+              } catch (error) {
+                if (error instanceof FormatError) {
+                  expect(error.message).toContain("is required but missing");
+                } else {
+                  expect(error).toMatchObject({ name: "MappingError", code: "EXPRESSION_FAILED" });
+                }
               }
-            }
-          },
-        ),
-        { numRuns: 150 },
-      );
-      // Not a test of refusals: every flow writes a fifth of them at least, and most flows all.
-      expect(written).toBeGreaterThan(5);
-    });
+            },
+          ),
+          { numRuns: 200 },
+        );
+        // Not a test of refusals: the flow that asks for most writes one in fifteen, and most all.
+        expect(written).toBeGreaterThan(0);
+      },
+    );
 
     it("writes any valid document or refuses it in words, never with another failure", async () => {
       await fc.assert(
@@ -116,7 +127,13 @@ describe.each(names)(
           try {
             await subject.write(document);
           } catch (error) {
-            const expected = [MappingError, FormatError, DocumentError, SerializeError];
+            const expected = [
+              MappingError,
+              FormatError,
+              DocumentError,
+              SerializeError,
+              EInvoiceError,
+            ];
             expect(
               expected.some((kind) => error instanceof kind),
               String(error),

@@ -16,6 +16,8 @@ export interface DocumentOptions {
    * numbers of two decimals at most.
    */
   readonly values?: "any" | "ordinary";
+  /** Whether a document may have the properties its schema does not require. Default true. */
+  readonly optional?: boolean;
 }
 
 /** How many packages hold packages. */
@@ -82,13 +84,16 @@ function arbitraryOf(
         maxLength: 4,
       });
     case "object": {
-      const properties = Object.entries(schema["properties"] as Json).filter(
-        ([name]) => name !== "packages" || depth < DEEPEST,
-      );
+      const required = (schema["required"] as string[] | undefined) ?? [];
       const least = (schema["minProperties"] as number | undefined) ?? 0;
+      // An object that requires nothing and may not be empty keeps its choice.
+      const bare = options.optional === false && required.length >= least;
+      const properties = Object.entries(schema["properties"] as Json).filter(
+        ([name]) => required.includes(name) || (!bare && (name !== "packages" || depth < DEEPEST)),
+      );
       return fc
         .record(Object.fromEntries(properties.map(([name, child]) => [name, next(child)])), {
-          requiredKeys: (schema["required"] as string[] | undefined) ?? [],
+          requiredKeys: required,
           noNullPrototype: true,
         })
         .filter((value) => Object.keys(value).length >= least);
@@ -186,6 +191,44 @@ function packed(advice: Json): Json {
   };
 }
 
+/** A line of a receiving advice that says how much is accepted, where its reasons need it. */
+const received = (advice: Json): Json => ({
+  ...advice,
+  lines: (advice["lines"] as Json[]).map((line) => ({
+    acceptedQuantity: line["receivedQuantity"],
+    ...line,
+  })),
+});
+
+/** An order change that names its order, and whose lines are those its kind has. */
+function consistent(change: Json): Json {
+  const { lines, references, changeKind, ...rest } = change;
+  const all = {
+    ...rest,
+    references: [{ type: "order", value: "PO-1" }, ...(references as Json[])],
+  };
+  if (changeKind === "cancellation" || lines === undefined) {
+    return { ...all, changeKind: changeKind === "replacement" ? "cancellation" : changeKind };
+  }
+  const quantity = { value: "1" };
+  return {
+    ...all,
+    changeKind,
+    lines: (lines as Json[]).map(({ action, ...line }) =>
+      changeKind === "replacement"
+        ? { quantity, ...line }
+        : { quantity, ...line, action: action ?? "changed" },
+    ),
+  };
+}
+
+/** What makes true, for a type, what its schema says with a condition or cannot say. */
+const MADE_TRUE: { readonly [documentType: string]: (document: Json) => Json } = {
+  despatchAdvice: packed,
+  receivingAdvice: received,
+  orderChange: consistent,
+};
+
 /** Valid canonical documents of a type, at random. */
 export function canonicalDocuments(
   documentType: string,
@@ -203,5 +246,5 @@ export function canonicalDocuments(
       )
       .map(([invoice, amounts, rates]) => addedUp(invoice, amounts, rates));
   }
-  return documentType === "despatchAdvice" ? documents.map(packed) : documents;
+  return documents.map(MADE_TRUE[documentType] ?? ((document) => document));
 }

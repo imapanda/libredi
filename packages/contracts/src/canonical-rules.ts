@@ -181,27 +181,28 @@ const MOST_HALVES = 10;
 /**
  * What the tax of a rate should be, when the one given is not it; null when it agrees. A sender
  * computes it on the base and rounds it once, or for some parts of the invoice: half a unit for each
- * amount and for the total, five units at most. Or it rounds the tax of every line and adds
+ * amount and for the total, five units at most. Or it rounds the tax of every amount and adds
  * them, which ten thousand lines of 0.33 take further: then it is that sum, which is computed.
+ * What the amounts of the rate leave of its base, when some amount of the invoice does not say its
+ * rate, counts as one more amount: it widens nothing.
  */
 function refusedTax(
   subtotal: TaxSubtotal,
-  amounts: readonly Exact[] | null,
-  lines: number,
+  amounts: readonly Exact[],
   decimals: number,
 ): string | null {
   const percent = exact(subtotal.rate ?? "0");
   const given = exact(subtotal.taxAmount);
-  const due = taxOn(exact(subtotal.taxableAmount), percent);
+  const base = exact(subtotal.taxableAmount);
+  const due = taxOn(base, percent);
   // Nothing is rounded at a rate of zero.
   if (percent.units === 0n) return given.units === 0n ? null : written(due);
   const off = (from: Exact) => size(plus(given, from, -1n));
-  // Without the amounts of the rate, the lines are all that bounds the rounding.
-  const halves = amounts === null ? lines + 1 : Math.min(amounts.length + 1, MOST_HALVES);
+  const halves = Math.min(amounts.length + 1, MOST_HALVES);
   if (!over(off(due), halfUnits(halves, decimals))) return null;
-  const oneByOne = amounts === null ? [] : taxedOneByOne(amounts, percent, decimals);
-  if (oneByOne.some((sum) => off(sum).units === 0n)) return null;
-  return written(due);
+  const rest = amounts.reduce((left, amount) => plus(left, amount, -1n), base);
+  const oneByOne = taxedOneByOne([...amounts, rest], percent, decimals);
+  return oneByOne.some((sum) => off(sum).units === 0n) ? null : written(due);
 }
 
 /** The totals of an invoice against its lines, and its tax per rate against the lines' rates. */
@@ -289,8 +290,7 @@ function invoiceDisagreement(invoice: Invoice): Disagreement | null {
         };
       }
     }
-    const amounts = attributed ? (found?.amounts ?? []) : null;
-    const due = refusedTax(subtotal, amounts, lines.length, decimals);
+    const due = refusedTax(subtotal, found?.amounts ?? [], decimals);
     if (due !== null) {
       return {
         path: `${at}.taxAmount`,
