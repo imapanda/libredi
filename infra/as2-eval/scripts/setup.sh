@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prepares ./run: test certificates (self-signed, made here, never real ones), the configuration the
-# connectors would write for the gateway, and the test files. Run from infra/as2-eval, after
+# connectors would write for the gateway. Run from infra/as2-eval, after
 # `docker compose build` and with run/bin/as2-partner built (see README.md).
 set -eu
 cd "$(dirname "$0")/.."
@@ -17,7 +17,8 @@ chmod 777 run/certs run/files run/capture
 # Certificates: RSA 2048, one year, for these tests only.
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/run/certs:/out" -w /out "$TOOLS" sh -euc '
   for s in libredi libredi-old stranger '"$PARTNERS"'; do
-    [ -f "$s.pem" ] && continue
+    # Made once, and again a month before they end.
+    [ -f "$s.pem" ] && { [ "$s" = expired ] || openssl x509 -checkend 2592000 -noout -in "$s.pem" >/dev/null; } && continue
     id=$(echo "$s" | tr a-z A-Z)
     dates="-days 365"
     [ "$s" != expired ] || dates="-not_before 20240101000000Z -not_after 20250101000000Z"
@@ -31,7 +32,4 @@ for s in libredi libredi-old; do cp "run/certs/$s.pem" "run/certs/$s.key" run/co
 for s in $PARTNERS; do cp "run/certs/$s.pem" run/config/1/certificates/; done
 sh scripts/partnerships.sh > run/config/1/partnerships.xml
 echo 1 > run/config/current
-
-# A file for the measurements: random data of 50 MB.
-[ -f run/files/50mb.bin ] || head -c 52428800 /dev/urandom > run/files/50mb.bin
 echo "setup done"

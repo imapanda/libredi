@@ -3,8 +3,6 @@
 # capture server): decrypts it, verifies the LIBREDI signature, uncompresses it, and
 # compares the content with the file of the same name in /files.
 set -eu
-crlf() { printf '%s\r\n' "$@"; }
-headless() { awk 'BEGIN{b=0} b{print; next} /^\r?$/{b=1}' ORS='' RS='\n' "$1"; }
 for body in /capture/*-msg.body; do
   [ -e "$body" ] || continue
   w=$(mktemp -d)

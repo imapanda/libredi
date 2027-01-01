@@ -40,6 +40,7 @@ class Bench:
         table = subprocess.run(["sh", os.path.join(HERE, "scripts", "partnerships.sh"), "list"],
                                capture_output=True, text=True, check=True).stdout
         self.endpoints = {line.split()[1]: line.split()[0] for line in table.splitlines()}
+        self.modes = {line.split()[1]: line.split()[2].rsplit("/", 1)[-1] for line in table.splitlines()}
 
     def compose(self, *args, check=True, timeout=900):
         profiles = [x for s in self.stations for x in ("--profile", s)]
@@ -49,6 +50,9 @@ class Bench:
         if check and run.returncode != 0:
             sys.exit(f"docker compose {' '.join(args)} failed:\n{run.stdout}{run.stderr}")
         return run.stdout
+
+    def log(self, service="as2-gateway"):
+        return self.compose("logs", "--no-log-prefix", service)
 
     def json_line(self, service, *args, timeout=400):
         """Runs a command in a container and reads the JSON line it prints."""
@@ -68,7 +72,7 @@ class Bench:
     def hand_over(self, partner, name):
         """Gives the gateway a file to send: written aside, then renamed into the partner's outbox."""
         delivery = uuid.uuid4().hex
-        outbox = os.path.join(EXCHANGE, "outbox", self.endpoints[partner])
+        outbox = os.path.join(EXCHANGE, "outbox", self.endpoints.get(partner, partner))
         os.makedirs(outbox, exist_ok=True)
         hidden = os.path.join(outbox, "." + delivery)
         shutil.copyfile(os.path.join(FILES, name), hidden)
@@ -159,7 +163,7 @@ def received_by(bench, station, service):
     if station == "mendelson":
         out = bench.compose("exec", "-T", service, "station-received", check=False)
     else:
-        out = bench.compose("logs", "--no-log-prefix", service, check=False)
+        out = bench.compose("logs", "--no-log-prefix", service)
     lines = [line[line.index("{"):] for line in out.splitlines() if '"delivered"' in line and "{" in line]
     return [json.loads(line)["sha256"] for line in lines]
 
@@ -198,9 +202,9 @@ def interoperability(bench, station):
     bench.hand_over("openssl", "out-openssl.edi")
     checked = wait_for(lambda: [line for line in bench.compose(
         "exec", "-T", "tools", "sh", "/scripts/openssl-check.sh", check=False).splitlines() if "out-openssl.edi" in line], 30, 2)
+    ok = checked and checked[0].startswith("OK ") and "compressed=yes" in checked[0]
     bench.record("gateway to partner", station, "no MDN asked, compressed", "content received",
-                 "content identical" if checked and checked[0].startswith("OK ") else f"{checked}",
-                 checked and checked[0].startswith("OK "))
+                 "content identical" if ok else f"{checked}", ok)
 
 
 def large_files(bench, station):
@@ -232,8 +236,8 @@ def received_messages(bench):
          ["--recipient", "libredi-old", "--receiver-cert", "libredi-old"], True, "processed"),
         ("compressed after signing", ["--compress-after"], True, "processed"),
         ("signed with SHA-1, encrypted with 3DES (an old station)", ["--digest", "sha1", "--cipher", "des3"], True, "processed"),
-        ("an unknown sender", ["--from", "NOBODY"], False, ""),
-        ("a station that is not ours", ["--to", "NOBODY"], False, ""),
+        ("an unknown sender", ["--from", "NOBODY"], False, "http 500"),
+        ("a station that is not ours", ["--to", "NOBODY"], False, "http 500"),
     ]
     for n, (case, options, taken, word) in enumerate(cases):
         name = f"case-{n}.edi"
@@ -243,7 +247,8 @@ def received_messages(bench):
         stored = len(bench.received(sender, digest)) if sender in bench.endpoints else 0
         kept = holding(name.encode() + b"+9'")
         said = result.get("disposition") or f"HTTP {result.get('http')}"
-        ok = stored == int(taken) and len(kept) == int(taken) and word in said.lower() and result["ok"] == taken
+        logged = taken or wait_for(lambda: [line for line in bench.log().splitlines() if "A message was refused" in line and result["messageId"] in line], 10)
+        ok = stored == int(taken) and len(kept) == int(taken) and word in said.lower() and result["ok"] == taken and logged
         bench.record(group, "openssl", case, "taken" if taken else "refused, nothing stored",
                      f"{'taken' if stored else 'refused'}, {len(kept)} stored ({said})", ok, result.get("ms"))
 
@@ -277,8 +282,8 @@ def files_of(folder):
 
 
 def starts(bench):
-    """How many times the gateway started: a full heap stops it, and Compose starts it again."""
-    return bench.compose("logs", "--no-log-prefix", "as2-gateway", check=False).count("configuration 1 handed over")
+    """How many times the gateway started: a full heap stops it."""
+    return bench.log().count("waiting for the configuration of the connectors")
 
 
 def receipts(bench):
@@ -297,29 +302,35 @@ def receipts(bench):
         ("r-no-disposition", "a signed MDN that does not say what became of the message", "failed", "no disposition"),
         ("a-no-disposition", "the same, asynchronous", "failed", "no disposition"),
         ("r-other", "a signed MDN that names another message", "failed", "another message"),
-        ("r-bad-mic", "a signed MDN with the MIC of another content", "failed", ""),
-        ("a-bad-mic", "an asynchronous MDN with the MIC of another content", "failed", ""),
-        ("r-wrong-key", "an MDN signed with another key", "failed", ""),
-        ("a-wrong-key", "an asynchronous MDN signed with another key", "failed", ""),
-        ("expired", "an MDN signed with the partner's expired certificate", "failed", ""),
+        ("a-misnamed", "an asynchronous MDN that does not write our Message-ID as we do", "failed", "past max wait time"),
+        ("a-page", "a web page instead of an asynchronous MDN", "failed", "past max wait time"),
+        ("r-bad-mic", "a signed MDN with the MIC of another content", "failed", "MIC"),
+        ("a-bad-mic", "an asynchronous MDN with the MIC of another content", "failed", "MIC"),
+        ("r-wrong-key", "an MDN signed with another key", "failed", "Signature Verification failed"),
+        ("a-wrong-key", "an asynchronous MDN signed with another key", "failed", "past max wait time"),
+        ("expired", "an MDN signed with the partner's expired certificate", "failed", "xpired"),
         ("r-refused", "a negative MDN (processed/error: decryption-failed)", "failed", "decryption-failed"),
         ("r-lost", "the receipt is lost, and the partner refuses the same message again", "failed", "unexpected-processing-error"),
-        ("r-silent", "the partner takes the message and never answers", "failed", ""),
-        ("a-silent", "the asynchronous MDN never comes", "failed", ""),
-        ("r-empty", "HTTP 200 without an MDN", "failed", ""),
-        ("r-http-500", "HTTP 500", "failed", ""),
-        ("down", "nobody listens", "failed", ""),
+        ("r-silent", "the partner takes the message and never answers", "failed", "timed out"),
+        ("a-silent", "the asynchronous MDN never comes", "failed", "past max wait time"),
+        ("r-empty", "HTTP 200 without an MDN", "failed", "Missing start boundary"),
+        ("r-http-500", "HTTP 500", "failed", "Internal Server Error"),
+        ("down", "nobody listens", "failed", "refused"),
     ]
     new_file("receipt.edi")
     deliveries = [bench.hand_over(partner, "receipt.edi") for partner, *_ in cases]
     with concurrent.futures.ThreadPoolExecutor(len(cases)) as pool:
         outcomes = list(pool.map(lambda d: bench.wait_outcome(d, 150), deliveries))
-    for (partner, case, expected, word), outcome in zip(cases, outcomes):
-        said = outcome.get("receiptProblem") or (outcome.get("disposition") or "").split(";")[-1].strip()
-        bench.record(group, "openssl", case, expected, f"{outcome.get('outcome') or 'pending'} ({said or outcome.get('step')})",
-                     outcome.get("outcome") == expected and word in str(said))
-    log = bench.compose("exec", "-T", "tools", "cat", "/capture/receipts.log", check=False)
-    sends = [a["messageId"] for a in map(json.loads, log.splitlines()) if a["mode"] == "http-500"]
+    answered = [json.loads(line) for line in bench.compose("exec", "-T", "tools", "cat", "/capture/receipts.log").splitlines()]
+    reached = {(a["mode"], a.get("messageId")) for a in answered}
+    for (partner, case, expected, word), delivery, outcome in zip(cases, deliveries, outcomes):
+        disposition = (outcome.get("disposition") or "").split(";")[-1].strip()
+        said = outcome.get("receiptProblem") or (disposition if "/" in disposition else "") or outcome.get("detail") or disposition
+        # The partner had the message, and answered as it does in this case.
+        got_there = partner == "down" or (bench.modes[partner], f"<{delivery}@libredi>") in reached
+        bench.record(group, "openssl", case, expected, f"{outcome.get('outcome') or 'pending'} ({said.split(': /')[0]})",
+                     outcome.get("outcome") == expected and word in said and got_there)
+    sends = [a["messageId"] for a in answered if a["mode"] == "http-500"]
     bench.record(group, "openssl", "a message sent again", "the same Message-ID (rule 9)",
                  f"{len(sends)} attempts, {len(set(sends))} Message-ID", len(sends) == 2 and len(set(sends)) == 1)
 
@@ -359,6 +370,7 @@ def stops(bench):
             bench.record(group, "go", "the same file handed over again", "delivered, once",
                          f"{outcome.get('outcome') or 'pending'}, received {got} times", outcome.get("outcome") == "delivered" and got == 1)
 
+        ready()
         digest = new_file(name, 50 * MB)
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             sending = pool.submit(send_station, bench, "go", "goslow", name, False, False)
@@ -369,7 +381,7 @@ def stops(bench):
         acknowledged = result["ok"]
         bench.record(group, "go", f"receiving, SIG{signal}", "stored and acknowledged, or neither",
                      f"stored {stored}, {'acknowledged' if acknowledged else 'not acknowledged'}; up again: {bool(up)}",
-                     up and stored == int(acknowledged))
+                     up and stored == int(acknowledged) and (signal == "TERM" or not stored))  # killed halfway
         os.remove(os.path.join(FILES, name))
 
 
@@ -390,6 +402,93 @@ def report(bench, path):
         f.write("\n".join(lines).rstrip("\n") + "\n")
 
 
+def many_at_once(bench):
+    """More than the gateway has memory for: it takes turns, and stays up."""
+    group, before = "many at once", starts(bench)
+    small = new_file("case-crowd.edi")
+    result = bench.json_line("tools", "as2send.py", "/files/case-crowd.edi", "--crowd", "200")
+    bench.record(group, "openssl", "200 connections that announce 60 MB each and send nothing", "a message among them is taken (rule 10)",
+                 "taken" if result["ok"] else json.dumps(result), result["ok"] and result.get("crowd") == 200 and len(bench.received("openssl", small)) == 1)
+
+    names = [f"crowd-{n}.bin" for n in range(10)]
+    digests = [new_file(name, 50 * MB) for name in names]
+    with concurrent.futures.ThreadPoolExecutor(10) as pool:
+        results = list(pool.map(lambda n: bench.json_line("tools", "as2send.py", "/files/" + n, "--wait", "300"), names))
+    stored = sum(len(bench.received("openssl", digest)) for digest in digests)
+    bench.record(group, "openssl", "ten files of 50 MB received at once", "all acknowledged and stored, once",
+                 f"{sum(r['ok'] for r in results)} acknowledged, {stored} stored", all(r["ok"] for r in results) and stored == 10)
+
+    partners = (["gosync", "goasync", "gosyncz", "goasyncz"] if "go" in bench.stations else []) + ["r-good"]
+    deliveries = [bench.hand_over(partners[n % len(partners)], name) for n, name in enumerate(names)]
+    outcomes = [bench.wait_outcome(d, 300).get("outcome") for d in deliveries]
+    bench.record(group, "go, openssl", "ten files of 50 MB sent at once", "all delivered",
+                 f"{outcomes.count('delivered')} delivered", outcomes.count("delivered") == 10)
+    for name in names:
+        os.remove(os.path.join(FILES, name))
+
+    for case, options, status in (("headers of 1 MB, without an end", ["--head", "1000000"], 431),
+                                  ("a body that comes a byte a second", ["--drip", "--wait", "60"], 408)):
+        got = bench.json_line("tools", "as2send.py", "/files/case-crowd.edi", *options)["http"]
+        bench.record(group, "openssl", case, f"refused with HTTP {status} (rule 10)", f"HTTP {got}", got == status)
+    restarts = starts(bench) - before
+    bench.record(group, "openssl, go", "after all of them", "the gateway never stopped", f"{restarts} restarts", restarts == 0)
+
+
+def nothing_lost(bench):
+    """Each file handed over ends with an outcome, also where OpenAS2 says nothing of it."""
+    group = "what OpenAS2 does not say"
+    new_file("lost.edi")
+    for partner, case, word in (("nowhere", "a partner without an address", "as2_url"),
+                                ("999", "an endpoint without a partner", "no partner")):
+        outcome = bench.wait_outcome(bench.hand_over(partner, "lost.edi"), 120)
+        bench.record(group, "openssl", case, "failed, with the reason (rule 3)", f"{outcome.get('outcome') or 'pending'} ({outcome.get('detail')})",
+                     outcome.get("outcome") == "failed" and word in str(outcome.get("detail")))
+
+    # A version of the configuration that names a certificate it does not hold.
+    config = os.path.join(RUN, "config")
+    shutil.copytree(os.path.join(config, "1"), os.path.join(config, "2"), dirs_exist_ok=True)
+    os.remove(os.path.join(config, "2", "certificates", "expired.pem"))
+    say_current(config, "2")
+    refused = wait_for(lambda: "names the certificate expired" in bench.log(), 30, 2)
+    digest = new_file("case-config.edi")
+    ok = bench.json_line("tools", "as2send.py", "/files/case-config.edi")["ok"] and len(bench.received("openssl", digest)) == 1
+    say_current(config, "1")
+    bench.record(group, "openssl", "a configuration without one of its certificates", "refused, the one before stays in use",
+                 f"{'refused' if refused else 'NOT refused'}, a message is {'taken' if ok else 'NOT taken'}", refused and ok)
+
+    # The address an asynchronous receipt is asked for: it goes to the connectors, which compare it.
+    asked = "http://tools:8095/42/elsewhere"
+    bench.json_line("tools", "as2send.py", "/files/case-config.edi", "--async", "--receipt-to", asked, "--wait", "5")
+    posted = bench.compose("exec", "-T", "tools", "cat", "/capture/relay.log").splitlines()
+    expected = f"/{bench.endpoints['openssl']}?to=http%3A%2F%2Ftools%3A8095%2F42%2Felsewhere"
+    bench.record(group, "openssl", "an asynchronous MDN asked for at the relay itself", "only ever posted to the address of the endpoint (rule 8)",
+                 "posted there" if expected in posted else f"{posted[-3:]}", expected in posted and "/42/elsewhere" not in posted[:posted.index(expected) + 1])
+
+
+def say_current(config, version):
+    with open(os.path.join(config, ".current"), "w", encoding="utf-8") as f:
+        f.write(version)
+    os.rename(os.path.join(config, ".current"), os.path.join(config, "current"))
+
+
+def replicas(bench):
+    """Replicas that only receive, next to the one that sends."""
+    group = "a replica that only receives"
+    for case, options in (("sync MDN", []), ("async MDN", ["--async"])):
+        digest = new_file("case-replica.edi" if not options else "case-replica-async.edi")
+        result = bench.json_line("tools", "as2send.py", "/files/case-replica.edi" if not options else "/files/case-replica-async.edi",
+                                 "--url", "http://as2-receiver:10080/", *options)
+        stored = len(bench.received("openssl", digest))
+        bench.record(group, "openssl", case, "signed MDN with the right MIC, content stored",
+                     "acknowledged, content identical" if result["ok"] and stored == 1 else f"stored: {stored}, {json.dumps(result)}",
+                     result["ok"] and stored == 1, result.get("ms"))
+    digest = new_file("case-full.edi")
+    result = wait_for(lambda: (r := bench.json_line("tools", "as2send.py", "/files/case-full.edi", "--url", "http://as2-full:10080/"))["http"] and r, 60, 2) or {}
+    stored = len(bench.received("openssl", digest))
+    bench.record(group, "openssl", "a disk that is nearly full", "HTTP 503: the partner sends again later",
+                 f"HTTP {result.get('http')}, {stored} stored", result.get("http") == 503 and stored == 0)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--stations", default=",".join(ALL))
@@ -403,7 +502,8 @@ def main():
     bench = Bench(stations)
     bench.compose("down", "--volumes", "--remove-orphans", check=False)
     for folder in ("exchange", "capture", "config"):
-        shutil.rmtree(os.path.join(RUN, folder), ignore_errors=True)
+        if os.path.isdir(os.path.join(RUN, folder)):
+            shutil.rmtree(os.path.join(RUN, folder))
     if not a.no_build:
         bench.compose("build", timeout=1800)
     subprocess.run(["sh", "scripts/setup.sh"], cwd=HERE, check=True)
@@ -419,14 +519,17 @@ def main():
             large_files(bench, station)
         received_messages(bench)
         receipts(bench)
+        many_at_once(bench)
+        nothing_lost(bench)
+        replicas(bench)
         if "go" in stations:
             stops(bench)
     finally:
+        report(bench, a.report)  # also of a run that stops halfway
         with open(os.path.join(RUN, "as2-gateway.log"), "w", encoding="utf-8") as f:
             f.write(bench.compose("logs", "--no-log-prefix", "as2-gateway", check=False))
         if not a.keep:
             bench.compose("down", "--volumes", "--remove-orphans", check=False)
-    report(bench, a.report)
     failed = [r for r in bench.rows if not r["ok"]]
     print(f"{len(bench.rows) - len(failed)} of {len(bench.rows)} cases ended as expected; report: {a.report}")
     return 1 if failed else 0

@@ -16,6 +16,8 @@ import capture
 class Handler(capture.Handler):
     def do_POST(self):
         body = self.read_body()
+        with open("/capture/relay.log", "a", encoding="utf-8") as log:
+            log.write(self.path + "\n")
         asked = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)["to"][0]
         kept = ("content-type", "as2-", "message-id", "mime-version", "subject", "date")
         headers = {k: v for k, v in self.headers.items() if k.lower().startswith(kept)}

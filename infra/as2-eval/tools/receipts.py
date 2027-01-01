@@ -31,6 +31,8 @@ MODES = {
     "unsigned": lambda i, to, mic: as2kit.mdn(i, to, mic),
     "no-mic": lambda i, to, mic: as2kit.mdn(i, to, "", signer=ME),
     "no-disposition": lambda i, to, mic: as2kit.mdn(i, to, mic, "", signer=ME),
+    "misnamed": lambda i, to, mic: as2kit.mdn(i.replace("<", "<./"), to, mic, signer=ME),
+    "page": lambda i, to, mic: ("text/html", b"<html>Thank you</html>"),
     "other": lambda i, to, mic: as2kit.mdn("<another-message@libredi>", to, mic, signer=ME),
     "bad-mic": lambda i, to, mic: as2kit.mdn(i, to, as2kit.mic(b"another content"), signer=ME),
     "wrong-key": signed_by("stranger"),
@@ -65,7 +67,7 @@ class Handler(capture.Handler):
         if mode in ("empty", "silent-async"):  # accepted, and no receipt ever comes
             return self.answer(200)
         asynchronous = mode.startswith("async-")
-        part, _ = as2kit.signed_part(*as2kit.split_entity(as2kit.decrypt(body, ME)))
+        part, _ = as2kit.signed_part(*as2kit.split_entity(as2kit.decrypt(body, "expired" if mode == "expired" else ME)))
         content_type, report = MODES[mode.removeprefix("async-").removesuffix("-twice")](
             message_id, self.headers.get("AS2-To", ""), as2kit.mic(part))
         if not asynchronous:

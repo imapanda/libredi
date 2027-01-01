@@ -17,9 +17,9 @@ x-go: &go
     - ./run/certs:/certs:ro
     - ./run/files:/files:ro
 
+# An image is built by the first service that runs it: several at once would race for its name.
 x-phase2: &phase2
   profiles: [phase2]
-  build: ./phase2
   image: libredi-as2-eval/phase2:6.3.2
   volumes:
     - ./run/certs:/certs:ro
@@ -31,33 +31,51 @@ x-phase2: &phase2
 
 x-mendelson: &mendelson
   profiles: [mendelson]
-  build: ./mendelson
   image: libredi-as2-eval/mendelson:1.1b69
   init: true
   volumes:
     - ./run/certs:/certs:ro
     - ./run/files:/files:ro
 
+x-gateway: &gateway
+  image: libredi-as2-eval/as2-gateway:test
+  user: "${BENCH_UID:-1000}:${BENCH_GID:-1000}"
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:nosuid,nodev,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 1280m
+  memswap_limit: 1280m
+  environment: &settings
+    # Short here: the partner that never sends its receipt, a message sent again.
+    AS2_RECEIPT_WAIT_SECONDS: "40"
+    AS2_RESEND_SECONDS: "5"
+  volumes:
+    - ./run/config:/run/as2:ro
+    - ./run/exchange:/var/lib/libredi/as2
+  stop_grace_period: 40s
+
+
 services:
   as2-gateway:
+    <<: *gateway
     build: ../as2-gateway
-    image: libredi-as2-eval/as2-gateway:test
-    user: "${BENCH_UID:-1000}:${BENCH_GID:-1000}"
-    init: true
-    read_only: true
-    tmpfs: ["/tmp:nosuid,nodev,mode=1777"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 1g
-    memswap_limit: 1g
+
+  # Two more replicas, which only receive; the second one finds its disk full.
+  as2-receiver:
+    <<: *gateway
     environment:
-      # Short here: the partner that never sends its receipt, a message sent again.
-      AS2_RECEIPT_WAIT_SECONDS: "40"
-      AS2_RESEND_SECONDS: "5"
-    volumes:
-      - ./run/config:/run/as2:ro
-      - ./run/exchange:/var/lib/libredi/as2
-    stop_grace_period: 40s
+      <<: *settings
+      AS2_SENDS: "false"
+  as2-full:
+    <<: *gateway
+    environment:
+      <<: *settings
+      AS2_SENDS: "false"
+      AS2_MIN_FREE_BYTES: "1000000000000000000"
+    healthcheck:
+      disable: true # it says that it cannot work, and it is right
 
   gosync:
     <<: *go
@@ -93,6 +111,7 @@ services:
   # phase2 (formerly as2-lib), one station per variant: a for an asynchronous MDN, z for compressed.
   phase2:
     <<: *phase2
+    build: ./phase2
     environment:
       SELF: PHASE2
       CERT: /certs/phase2.pem
@@ -127,6 +146,7 @@ services:
   # mendelson opensource AS2, the same four variants: it chooses them for each partner.
   mendelson:
     <<: *mendelson
+    build: ./mendelson
     environment:
       SELF: MENDELSON
       ASYNC: "0"

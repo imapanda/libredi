@@ -1,59 +1,55 @@
 diff --git a/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java b/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
-index 3175609..a2af3f1 100644
+index 3175609..f3b151a 100644
 --- a/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
 +++ b/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
-@@ -518,7 +518,9 @@ public class BCCryptoHelper implements ICryptoHelper {
+@@ -93,6 +93,9 @@ import java.util.regex.Matcher;
+ import java.util.regex.Pattern;
+ 
+ public class BCCryptoHelper implements ICryptoHelper {
++    /** Libredi: the size the content being handled by this thread may expand to. */
++    public static final ThreadLocal<Long> EXPANDS_TO = ThreadLocal.withInitial(() -> 0L);
++
+     private Logger logger = LoggerFactory.getLogger(BCCryptoHelper.class);
+ 
+     public boolean isEncrypted(MimeBodyPart part) throws MessagingException {
+@@ -518,7 +521,7 @@ public class BCCryptoHelper implements ICryptoHelper {
              }
              SMIMECompressed compressed = new SMIMECompressed(msg.getData());
              // decompression step MimeBodyPart
 -            MimeBodyPart recoveredPart = SMIMEUtil.toMimeBodyPart(compressed.getContent(new ZlibExpanderProvider()));
-+            // Bounded: a small message can expand to any size
-+            long limit = Long.getLong("as2.max_expanded_bytes", 104857600L);
-+            MimeBodyPart recoveredPart = SMIMEUtil.toMimeBodyPart(compressed.getContent(new ZlibExpanderProvider(limit)));
++            MimeBodyPart recoveredPart = SMIMEUtil.toMimeBodyPart(compressed.getContent(new ZlibExpanderProvider(EXPANDS_TO.get())));
              // Update the message object
              msg.setData(recoveredPart);
          } catch (Exception ex) {
-diff --git a/Server/src/main/java/org/openas2/util/HTTPUtil.java b/Server/src/main/java/org/openas2/util/HTTPUtil.java
-index eeecfcc..1a70439 100644
---- a/Server/src/main/java/org/openas2/util/HTTPUtil.java
-+++ b/Server/src/main/java/org/openas2/util/HTTPUtil.java
-@@ -198,6 +198,7 @@ public class HTTPUtil {
-                         if (blocklen == 0) {
-                             break;
-                         }
-+                        checkBodySize((long) length + blocklen, outStream);
-                         // Ok, now read new chunk
-                         int newlen = length + blocklen;
-                         byte[] newdata = new byte[newlen];
-@@ -224,7 +225,9 @@ public class HTTPUtil {
-             }
-         } else {
-             // Receive the transmission's data
--            int contentSize = Integer.parseInt(headerCache.getHeader("Content-Length", ","));
-+            long announcedSize = Long.parseLong(headerCache.getHeader("Content-Length", ",").trim());
-+            checkBodySize(announcedSize, outStream);
-+            int contentSize = (int) announcedSize;
-             data = new byte[contentSize];
-             if (logger.isTraceEnabled()) {
-                 logger.trace("Reading fixed byte count from HTTP stream based on Content-Length: " + contentSize + " - Receiver will wait until full byte count is received unless an IO exception is triggered....");
-@@ -284,6 +287,20 @@ public class HTTPUtil {
-         }
-     }
+diff --git a/Server/src/main/java/org/openas2/util/ResponseWrapper.java b/Server/src/main/java/org/openas2/util/ResponseWrapper.java
+index 3f0d49b..0216241 100644
+--- a/Server/src/main/java/org/openas2/util/ResponseWrapper.java
++++ b/Server/src/main/java/org/openas2/util/ResponseWrapper.java
+@@ -2,13 +2,13 @@ package org.openas2.util;
  
-+    /**
-+     * Refuses a body over the limit before any memory is taken for it: the size a client announces is its
-+     * own claim. The limit is the system property as2.max_body_bytes, 100 MiB when it is not set.
-+     */
-+    private static void checkBodySize(long size, OutputStream outStream) throws IOException {
-+        long limit = Long.getLong("as2.max_body_bytes", 104857600L);
-+        if (size < 0 || size > limit) {
-+            if (outStream != null) {
-+                HTTPUtil.sendHTTPResponse(outStream, HttpURLConnection.HTTP_ENTITY_TOO_LARGE, null);
+ import org.apache.http.HttpEntity;
+ import org.apache.http.HttpResponse;
+-import org.apache.http.util.EntityUtils;
+ import org.openas2.OpenAS2Exception;
+ 
+ import jakarta.mail.internet.InternetHeaders;
+ import java.io.IOException;
+ 
+ public class ResponseWrapper {
++    private static final int MAX_BYTES = 1 << 20;
+     private String _transferTimeMs = "-1"; // amount of time in milliseconds taken to send a message and receive a response
+     private int _statusCode = 0;
+     private String _statusPhrase = null;
+@@ -31,7 +31,11 @@ public class ResponseWrapper {
+         }
+         byte[] data = null;
+         try {
+-            data = EntityUtils.toByteArray(entity);
++            // Libredi: an answer is a receipt at most
++            data = entity.getContent().readNBytes(MAX_BYTES + 1);
++            if (data.length > MAX_BYTES) {
++                throw new IOException("The answer is over " + MAX_BYTES + " bytes");
 +            }
-+            throw new IOException("The request announces " + size + " bytes, over the limit of " + limit);
-+        }
-+    }
-+
-     public static String[] readRequest(InputStream in) throws IOException {
-         int byteBuf = in.read();
-         StringBuffer strBuf = new StringBuffer();
+         } catch (IOException e) {
+             throw new OpenAS2Exception("Failed to read response content", e);
+         }

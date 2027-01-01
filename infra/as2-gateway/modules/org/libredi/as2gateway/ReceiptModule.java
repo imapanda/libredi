@@ -12,14 +12,19 @@ import org.openas2.processor.BaseProcessorModule;
 import org.openas2.processor.msgtracking.BaseMsgTrackingModule.FIELDS;
 import org.openas2.processor.storage.StorageModule;
 import org.openas2.util.AS2Util;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The last check of a receipt (MDN) before its message counts as delivered (ADR 13, rule 8): signed,
- * with the MIC of the content, naming the message that was sent and saying what became of it. OpenAS2
+ * with the MIC of the content, naming the message that was sent and saying what became of it, and coming
+ * from the partner it was sent to. OpenAS2
  * has checked what the receipt holds by then (its signature with the partner's certificate, its MIC,
  * its disposition), and lets pass what it does not hold; an error here makes the delivery fail.
  */
 public class ReceiptModule extends BaseProcessorModule implements StorageModule {
+    private static final Logger LOG = LoggerFactory.getLogger(ReceiptModule.class);
+
     @Override
     public String getModuleAction() {
         return DO_STOREMDN;
@@ -27,7 +32,7 @@ public class ReceiptModule extends BaseProcessorModule implements StorageModule 
 
     @Override
     public void handle(String action, Message msg, Map<String, Object> options) throws OpenAS2Exception {
-        if (!"SEND".equals(msg.getOption(FIELDS.DIRECTION))) {
+        if ("RECEIVE".equals(msg.getOption(FIELDS.DIRECTION))) {
             return; // the receipt of a message we received
         }
         MessageMDN mdn = msg.getMDN();
@@ -52,7 +57,14 @@ public class ReceiptModule extends BaseProcessorModule implements StorageModule 
         if (problem == null && !bare(msg.getMessageID()).equals(bare(mdn.getAttribute(AS2MessageMDN.MDNA_ORIG_MESSAGEID)))) {
             problem = "it names another message";
         }
+        Deliveries deliveries = Deliveries.current();
+        Object from = msg.getPartnership().getReceiverID("endpoint");
+        if (problem == null && (deliveries == null
+                || !String.valueOf(from).equals(deliveries.endpoint(msg.getAttribute("delivery"))))) {
+            problem = "it does not come from the partner the message was sent to";
+        }
         if (problem != null) {
+            LOG.warn("The receipt of{} does not count: {}", msg.getLogMsgID(), problem);
             msg.setAttribute("receipt_problem", problem);
             throw new OpenAS2Exception("The receipt does not count: " + problem + msg.getLogMsgID());
         }

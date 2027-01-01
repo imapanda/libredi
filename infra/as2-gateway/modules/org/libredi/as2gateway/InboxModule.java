@@ -57,12 +57,16 @@ public class InboxModule extends BaseProcessorModule implements StorageModule {
                 && "true".equals(msg.getPartnership().getAttribute("require_encryption"))) {
             throw new OpenAS2Exception("The message is not encrypted, as the endpoint requires" + msg.getLogMsgID());
         }
+        if (msg.isRequestingAsynchMDN() && msg.getPartnership().getAttribute("mdn_relay") == null) {
+            throw new OpenAS2Exception("No asynchronous receipt for this partner" + msg.getLogMsgID());
+        }
         Path inbox = folder.resolve(endpoint.toString());
         String name = UUID.randomUUID().toString();
         Path data = inbox.resolve(name + ".data");
+        Path described = inbox.resolve(name + ".json");
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            Exchange.write(data, out -> {
+            Exchange.write(data, true, out -> {
                 try (InputStream in = msg.getData().getInputStream()) {
                     in.transferTo(new DigestOutputStream(out, digest));
                 } catch (MessagingException e) {
@@ -79,12 +83,13 @@ public class InboxModule extends BaseProcessorModule implements StorageModule {
             fields.put("signedWith", msg.getSenderX509Alias());
             fields.put("encryptedTo", msg.getReceiverX509Alias());
             fields.put("receivedAt", Instant.now().toString());
-            Exchange.writeJson(inbox.resolve(name + ".json"), fields);
-        } catch (IOException | NoSuchAlgorithmException e) {
-            try {
+            Exchange.writeJson(described, fields, true);
+        } catch (IOException | NoSuchAlgorithmException | RuntimeException e) {
+            try { // the description first: the connectors never see one without its content
+                Files.deleteIfExists(described);
                 Files.deleteIfExists(data);
-            } catch (IOException ignored) {
-                // The connectors remove a content without its description after a while.
+            } catch (IOException left) { // the connectors remove a content without its description after a while
+                e.addSuppressed(left);
             }
             throw new WrappedException(e);
         }

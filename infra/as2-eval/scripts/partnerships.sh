@@ -1,6 +1,6 @@
 #!/bin/sh
 # Writes the gateway's partnerships.xml for the test bench, as the connectors write it in a deployment
-# (docs/as2-gateway.md): LIBREDI, our station, with each partner, both ways. One line per partner:
+# (infra/as2-gateway/README.md): LIBREDI, our station, with each partner, both ways. One line per partner:
 #   endpoint  alias  URL-of-the-partner  options...
 # The endpoint is the number of its folders (inbox/<n>, outbox/<n>); the AS2 id is the alias in
 # capitals. Options: z (compressed), async (asynchronous MDN), none (no MDN asked), timeout=MS (how
@@ -40,6 +40,7 @@ partners() {
 51  r-no-disposition  http://tools:8090/no-disposition  cert=openssl timeout=5000
 52  r-lost       http://tools:8090/lost              cert=openssl timeout=5000
 53  r-duplicate  http://tools:8090/duplicate         cert=openssl timeout=5000
+54  nowhere      -                                   cert=openssl
 61  a-good       http://tools:8090/async-good        cert=openssl async
 62  a-twice      http://tools:8090/async-good-twice  cert=openssl async
 63  a-unsigned   http://tools:8090/async-unsigned    cert=openssl async
@@ -48,6 +49,8 @@ partners() {
 66  a-bad-mic    http://tools:8090/async-bad-mic     cert=openssl async
 67  a-silent     http://tools:8090/silent-async      cert=openssl async
 68  a-no-disposition  http://tools:8090/async-no-disposition  cert=openssl async
+69  a-misnamed   http://tools:8090/async-misnamed    cert=openssl async
+70  a-page       http://tools:8090/async-page        cert=openssl async
 LIST
 }
 [ "${1:-}" != list ] || { partners; exit; }
@@ -77,12 +80,12 @@ partners | while read -r n alias url options; do
     <attribute name="protocol" value="as2"/>
     <attribute name="content_transfer_encoding" value="binary"/>
     <attribute name="subject" value="File \$attributes.filename\$"/>
-    <attribute name="as2_url" value="$url"/>
     <attribute name="encrypt" value="aes256"/>
     <attribute name="sign" value="SHA-256"/>
     <attribute name="sockettimeout" value="$timeout"/>
     <attribute name="as2_mdn_options" value="$asked"/>
 XML
+  [ "$url" = - ] || echo "    <attribute name=\"as2_url\" value=\"$url\"/>"
   [ "$asked" = none ] || echo '    <attribute name="as2_mdn_to" value="libredi@example.test"/>'
   [ -z "$z" ] || echo '    <attribute name="compression_type" value="ZLIB"/>'
   [ -z "$receipt" ] || echo "    <attribute name=\"as2_receipt_option\" value=\"$receipt\"/>"
