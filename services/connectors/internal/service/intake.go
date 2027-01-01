@@ -29,10 +29,16 @@ func newIntake(c *IntakeConfig, getenv func(string) string) (*intake.Client, err
 // endpoints of one name in both environments give a message in each. A refusal that retrying cannot change (422: the object is missing or of another
 // size) is permanent.
 func receive(ctx context.Context, in *intake.Client, environment, endpoint, partner, remoteName string, ref archive.Ref, size int64) error {
-	_, err := in.Record(ctx, intake.File{
+	return record(ctx, in, intake.File{
 		Ref: ref, Size: size, IdempotencyKey: "connectors:" + endpoint + ":" + string(ref),
 		EndpointID: endpoint, RemoteName: remoteName, PartnerID: partner, Environment: environment,
 	})
+}
+
+// record gives a file to the intake, and says what its answer means for the source: a file refused for
+// good (retry.Permanent), or a wait (retry.After).
+func record(ctx context.Context, in *intake.Client, f intake.File) error {
+	_, err := in.Record(ctx, f)
 	var refused *intake.StatusError
 	switch {
 	case errors.As(err, &refused) && refused.StatusCode == http.StatusTooManyRequests:

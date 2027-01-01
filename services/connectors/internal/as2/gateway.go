@@ -1,0 +1,277 @@
+package as2
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
+)
+
+// Gateway runs everything around the AS2 gateway, in each replica: it keeps the configuration up to
+// date, takes what was received, sends the deliveries and carries the requests to the partners. The
+// replicas share the work by leases; any of them may send.
+type Gateway struct {
+	Source    Source
+	Folders   Folders
+	Addresses Addresses
+	Leases    lease.Leaser
+	Owner     string
+	Outbox    Outbox
+	Inbox     *Inbox
+	Relay     *Relay
+	Log       *slog.Logger
+	Metrics   *Metrics
+	Now       func() time.Time
+
+	// ConfigEvery is how often a change is looked for (10 s), InboxEvery how often received files are
+	// (3 s).
+	ConfigEvery time.Duration
+	InboxEvery  time.Duration
+
+	mu       sync.RWMutex
+	byID     map[string]Endpoint
+	byName   map[string]Endpoint // environment/name
+	problems map[string]Problem  // by endpoint id
+	rendered *Rendered
+	certs    []Certificate
+	revision string
+	loaded   time.Time
+}
+
+// Metrics are the figures of the gateway; nil counts nothing.
+type Metrics struct {
+	Ready      *obs.Metric // endpoint, environment
+	Oldest     *obs.Metric // direction
+	ConfigFail *obs.Metric
+}
+
+// NewMetrics declares them.
+func NewMetrics(r *obs.Registry) *Metrics {
+	if r == nil {
+		return nil
+	}
+	return &Metrics{
+		Ready:      r.Gauge("libredi_as2_endpoint_ready", "1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why)", "endpoint", "environment"),
+		Oldest:     r.Gauge("libredi_as2_oldest_file_age_seconds", "Age of the oldest file waiting in the folders of the AS2 gateway: to_send (the gateway has not taken it) or received (not recorded yet)", "direction"),
+		ConfigFail: r.Counter("libredi_as2_configuration_errors_total", "Times the configuration of the AS2 gateway could not be read or written"),
+	}
+}
+
+func (g *Gateway) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+// Names of the leases, one replica at a time for each.
+const (
+	configLease  = "as2-config"
+	inboxLease   = "as2-inbox"
+	janitorLease = "as2-janitor"
+)
+
+// reloadEvery loads the configuration again even without a change: a certificate that expires gives
+// its place to the next one.
+const reloadEvery = 15 * time.Minute
+
+// Endpoint finds an endpoint by its id, disabled ones included.
+func (g *Gateway) Endpoint(id string) (Endpoint, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	e, ok := g.byID[id]
+	return e, ok
+}
+
+// Find finds the active endpoint of an environment with this name.
+func (g *Gateway) Find(environment, name string) (Endpoint, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	e, ok := g.byName[environment+"/"+name]
+	return e, ok
+}
+
+// Serves reports whether an active endpoint serves the environment.
+func (g *Gateway) Serves(environment string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, e := range g.byName {
+		if e.Environment == environment {
+			return true
+		}
+	}
+	return false
+}
+
+// Deliver sends a file through an endpoint: see Outbox.Deliver.
+func (g *Gateway) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt, error) {
+	g.mu.RLock()
+	problem, bad := g.problems[e.ID]
+	g.mu.RUnlock()
+	if bad {
+		return nil, fmt.Errorf("%w (%s)", ErrNotReady, problem.Code)
+	}
+	return g.Outbox.Deliver(ctx, e, d)
+}
+
+// Refresh loads the configuration if it changed, and gives it to the gateway. What was loaded before
+// stays in use when the database does not answer.
+func (g *Gateway) Refresh(ctx context.Context) error {
+	revision, err := g.Source.Revision(ctx)
+	if err != nil {
+		return fmt.Errorf("as2: the configuration could not be read: %w", err)
+	}
+	g.mu.RLock()
+	stale := g.rendered == nil || revision != g.revision || g.now().Sub(g.loaded) > reloadEvery
+	g.mu.RUnlock()
+	if stale {
+		if err := g.load(ctx); err != nil {
+			return err
+		}
+	}
+	g.mu.RLock()
+	rendered := g.rendered
+	g.mu.RUnlock()
+	err = lease.Hold(ctx, g.Leases, configLease, g.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
+		changed, err := rendered.Write(ctx, g.Folders)
+		if changed {
+			g.Log.Info("the AS2 gateway is given a new configuration", "version", rendered.Version, "endpoints", len(rendered.Ready))
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, lease.ErrHeld) {
+		return fmt.Errorf("as2: the configuration could not be written for the gateway: %w", err)
+	}
+	return nil
+}
+
+func (g *Gateway) load(ctx context.Context) error {
+	c, err := g.Source.Load(ctx)
+	if err != nil {
+		return fmt.Errorf("as2: the configuration could not be read: %w", err)
+	}
+	rendered, err := Render(c, g.Addresses, g.now())
+	if err != nil {
+		return err
+	}
+	byID, byName, problems := map[string]Endpoint{}, map[string]Endpoint{}, map[string]Problem{}
+	for _, e := range c.Endpoints {
+		byID[e.ID] = e
+		if e.Active {
+			byName[e.Environment+"/"+e.Name] = e
+		}
+	}
+	for _, p := range rendered.Problems {
+		problems[p.Endpoint.ID] = p
+	}
+	g.mu.Lock()
+	before, known := g.byID, g.problems
+	g.byID, g.byName, g.problems, g.rendered, g.certs = byID, byName, problems, &rendered, c.Certificates
+	g.revision, g.loaded = c.Revision, g.now()
+	g.mu.Unlock()
+	for id, p := range problems {
+		if was, said := known[id]; !said || was.Code != p.Code || was.Text != p.Text { // once, not at every load
+			g.Log.Error("an AS2 endpoint cannot exchange", "endpoint", p.Endpoint.Name, "environment", p.Endpoint.Environment,
+				"errorCode", p.Code, "reason", p.Text)
+		}
+	}
+	if g.Metrics != nil {
+		for id, e := range before {
+			if now, still := byID[id]; !still || now.Name != e.Name || !now.Active {
+				g.Metrics.Ready.Set(0, e.Name, e.Environment)
+			}
+		}
+		for _, e := range byName {
+			ready := 0.0
+			if rendered.Ready[e.ID] {
+				ready = 1
+			}
+			g.Metrics.Ready.Set(ready, e.Name, e.Environment)
+		}
+	}
+	return nil
+}
+
+// Run works until ctx is done. The configuration is loaded before the rest starts, so that the first
+// deliveries find their endpoint.
+func (g *Gateway) Run(ctx context.Context, listener net.Listener, grace time.Duration) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := g.Relay.Serve(ctx, listener, grace); err != nil {
+			obs.LogError(ctx, g.Log, "the relay of the AS2 gateway stopped", err)
+		}
+	})
+	wg.Go(func() {
+		loop(ctx, orDefault(g.ConfigEvery, 10*time.Second), func() {
+			if err := g.Refresh(ctx); err != nil && ctx.Err() == nil {
+				if g.Metrics != nil {
+					g.Metrics.ConfigFail.Inc()
+				}
+				obs.LogError(ctx, g.Log, "the configuration of the AS2 gateway is not up to date", err)
+			}
+		})
+	})
+	wg.Go(func() {
+		loop(ctx, orDefault(g.InboxEvery, 3*time.Second), func() { g.takeReceived(ctx) })
+	})
+	wg.Go(func() {
+		loop(ctx, 15*time.Second, func() {
+			if g.Metrics != nil {
+				toSend, received := Backlog(g.Folders, g.now())
+				g.Metrics.Oldest.Set(toSend.Seconds(), "to_send")
+				g.Metrics.Oldest.Set(received.Seconds(), "received")
+			}
+		})
+	})
+	wg.Go(func() {
+		loop(ctx, time.Hour, func() {
+			err := lease.Hold(ctx, g.Leases, janitorLease, g.Owner, 10*time.Minute, func(ctx context.Context, _ *lease.Held) error {
+				n, err := Clean(ctx, g.Folders, g.now())
+				if n > 0 {
+					g.Log.Info("old files of the AS2 gateway removed", "files", n)
+				}
+				return err
+			})
+			if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+				obs.LogWarn(ctx, g.Log, "could not clean the folders of the AS2 gateway", err)
+			}
+		})
+	})
+	wg.Wait()
+}
+
+// takeReceived scans the inbox when something is in it: an idle gateway costs the database nothing.
+func (g *Gateway) takeReceived(ctx context.Context) {
+	g.mu.RLock()
+	loaded := g.rendered != nil
+	g.mu.RUnlock()
+	if _, received := Backlog(g.Folders, g.now()); received == 0 || !loaded {
+		return
+	}
+	err := lease.Hold(ctx, g.Leases, inboxLease, g.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
+		_, err := g.Inbox.Scan(ctx, g.Endpoint)
+		return err
+	})
+	if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+		obs.LogError(ctx, g.Log, "the files of the AS2 gateway could not be taken", err)
+	}
+}
+
+func loop(ctx context.Context, every time.Duration, do func()) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		do()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}

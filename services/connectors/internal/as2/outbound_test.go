@@ -1,0 +1,231 @@
+package as2
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+)
+
+const testKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+// outboxTest is an outbox with a clock, and the gateway's part played by the test.
+type outboxTest struct {
+	t   *testing.T
+	o   *Outbox
+	now time.Time
+	// opened counts the times the file was read from the archive, which is how often it was handed over.
+	opened int
+}
+
+func newOutbox(t *testing.T) *outboxTest {
+	x := &outboxTest{t: t, now: time.Now()}
+	x.o = &Outbox{Folders: folders(t), Now: func() time.Time { return x.now }}
+	return x
+}
+
+func (x *outboxTest) deliver() (*Receipt, error) {
+	x.t.Helper()
+	return x.o.Deliver(x.t.Context(), testEndpoint(), Delivery{Key: testKey, FileName: "orders 1.edi",
+		Open: func(context.Context) (io.ReadCloser, error) {
+			x.opened++
+			return io.NopCloser(strings.NewReader("UNA:+.? '")), nil
+		}})
+}
+
+func (x *outboxTest) waiting() string {
+	return filepath.Join(x.o.Folders.outbox("12"), testKey[:32]+"|orders 1.edi")
+}
+
+// take is the gateway taking the file.
+func (x *outboxTest) take() {
+	x.t.Helper()
+	if err := os.Remove(x.waiting()); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+func (x *outboxTest) says(fields map[string]any) {
+	x.t.Helper()
+	if fields["at"] == nil {
+		fields["at"] = x.now.Format(time.RFC3339Nano)
+	}
+	writeJSON(x.t, x.o.Folders.outcome(testKey[:32]), fields)
+}
+
+func (x *outboxTest) busy(when string) {
+	x.t.Helper()
+	receipt, err := x.deliver()
+	if receipt != nil || !errors.Is(err, jobs.ErrBusy) {
+		x.t.Fatalf("%s: %+v, %v; want the delivery to wait", when, receipt, err)
+	}
+	if wait, ok := retry.AfterOf(err); !ok || wait < firstLook || wait > lookAtMost {
+		x.t.Errorf("%s: next look in %v", when, wait)
+	}
+}
+
+func TestADeliveryIsHandedOverOnceAndEndsWithItsReceipt(t *testing.T) {
+	x := newOutbox(t)
+	x.busy("handed over")
+	if b, err := os.ReadFile(x.waiting()); err != nil || string(b) != "UNA:+.? '" {
+		t.Fatalf("in the outbox: %q, %v", b, err)
+	}
+	x.busy("the gateway has not looked yet")
+	x.take()
+	x.busy("between the outbox and the first word of the gateway")
+	x.says(map[string]any{"step": "msg_send_start", "outcome": nil})
+	x.busy("being sent")
+	at := x.now.Add(-time.Second).UTC()
+	x.says(map[string]any{"step": "msg_sent_mdn_received_ok", "outcome": "delivered", "messageId": "<" + testKey[:32] + "@libredi>",
+		"disposition": "automatic-action/MDN-sent-automatically; processed", "mic": "abc=, sha-256", "at": at.Format(time.RFC3339Nano)})
+	// The replica that stops before it says so to the queue: the job comes back, and nothing is sent again.
+	for range 2 {
+		receipt, err := x.deliver()
+		if err != nil || receipt.MIC != "abc=, sha-256" || receipt.MessageID != "<"+testKey[:32]+"@libredi>" || !receipt.At.Equal(at) {
+			t.Fatalf("receipt %+v, %v", receipt, err)
+		}
+	}
+	if x.opened != 1 || exists(x.waiting()) {
+		t.Errorf("handed over %d times", x.opened)
+	}
+}
+
+func TestAnAttemptThatFailedSaysWhyAndTheNextOneStartsAgain(t *testing.T) {
+	const processed = "automatic-action/MDN-sent-automatically; processed"
+	for name, c := range map[string]struct {
+		outcome map[string]any
+		relayed string
+		want    error
+		text    string
+		forGood bool
+	}{
+		"refused, and would be again":     {map[string]any{"disposition": processed + "/error: decryption-failed"}, "done", ErrRefused, "decryption-failed", true},
+		"refused this time":               {map[string]any{"disposition": processed + "/Error: unexpected-processing-error"}, "done", ErrRefused, "unexpected-processing-error", false},
+		"failed":                          {map[string]any{"disposition": "automatic-action/MDN-sent-automatically; failed/Failure: unsupported format"}, "done", ErrRefused, "unsupported format", true},
+		"refused in words of its own":     {map[string]any{"disposition": processed + "/error: call Bob on 555-0100"}, "done", ErrRefused, "a reason of its own", false},
+		"a receipt that is not signed":    {map[string]any{"disposition": processed, "receiptProblem": "it is not signed"}, "done", ErrReceipt, "it is not signed", false},
+		"another MIC":                     {map[string]any{"disposition": processed, "mic": "x"}, "done", ErrReceipt, "MIC", false},
+		"a receipt that does not read":    {map[string]any{"step": "msg_sent_mdn_processing_error"}, "done", ErrReceipt, "", false},
+		"no receipt":                      {map[string]any{"step": "mdn_asyn_receive_fail"}, "done", ErrNoReceipt, "", false},
+		"a destination that is forbidden": {map[string]any{"step": "msg_send_fail"}, "forbidden destination", egress.ErrForbidden, "", true},
+		"a certificate not trusted":       {map[string]any{"step": "msg_send_fail"}, "certificate not trusted", ErrUntrusted, "", false},
+		"an HTTP error":                   {map[string]any{"step": "msg_send_fail"}, "HTTP 503", ErrAnswer, "HTTP 503", false},
+		"nobody there":                    {map[string]any{"step": "msg_send_exception"}, "not reachable", ErrUnreachable, "", false},
+		"cut off":                         {map[string]any{"outcome": "interrupted", "step": "msg_send_start"}, "", ErrInterrupted, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newOutbox(t)
+			x.busy("handed over")
+			x.take()
+			if c.outcome["outcome"] == nil {
+				c.outcome["outcome"] = "failed"
+			}
+			if c.relayed != "" {
+				writeFile(t, filepath.Join(x.o.Folders.relayed(), testKey[:32]), []byte(c.relayed))
+			}
+			x.says(c.outcome)
+			_, err := x.deliver()
+			if !errors.Is(err, c.want) || !strings.Contains(err.Error(), c.text) || retry.IsPermanent(err) != c.forGood || errors.Is(err, jobs.ErrBusy) {
+				t.Fatalf("error %v (for good: %v), want %v with %q (for good: %v)", err, retry.IsPermanent(err), c.want, c.text, c.forGood)
+			}
+			if strings.Contains(err.Error(), "555-0100") {
+				t.Error("the partner's words are in the error")
+			}
+			x.busy("the next attempt")
+			if x.opened != 2 || !exists(x.waiting()) {
+				t.Errorf("handed over %d times, want the file there again", x.opened)
+			}
+		})
+	}
+}
+
+func TestAWarningIsAMessageTaken(t *testing.T) {
+	for disposition, want := range map[string]bool{
+		"automatic-action/MDN-sent-automatically; processed":                             false,
+		"automatic-action/MDN-sent-automatically; processed/warning: duplicate-document": false,
+		"automatic-action/MDN-sent-automatically;processed/Error:authentication-failed":  true,
+		"manual-action/MDN-sent-manually; failed":                                        true,
+		"automatic-action/MDN-sent-automatically; deleted":                               true,
+		"": false,
+	} {
+		if _, refused := negative(disposition); refused != want {
+			t.Errorf("%q refused: %v", disposition, refused)
+		}
+	}
+}
+
+// A gateway that is down takes nothing: the file is taken back, and the attempt counts, so that a
+// person sees the delivery in the end.
+func TestAFileTheGatewayDoesNotTakeIsTakenBack(t *testing.T) {
+	x := newOutbox(t)
+	x.busy("handed over")
+	x.now = x.now.Add(DefaultGatewayWait - time.Minute)
+	x.busy("not for long")
+	x.now = x.now.Add(2 * time.Minute)
+	if _, err := x.deliver(); !errors.Is(err, ErrInterrupted) || retry.IsPermanent(err) {
+		t.Fatalf("error %v", err)
+	}
+	if exists(x.waiting()) {
+		t.Error("the file stays in the outbox: the gateway would send it while the next attempt hands it over")
+	}
+	x.now = x.now.Add(takenFor)
+	x.busy("the next attempt")
+	if x.opened != 2 {
+		t.Errorf("handed over %d times", x.opened)
+	}
+}
+
+func TestAGatewayThatSaysNothingMoreIsNotWaitedForForever(t *testing.T) {
+	x := newOutbox(t)
+	x.busy("handed over")
+	x.take()
+	x.says(map[string]any{"step": "msg_sent_await_async_mdn_response"})
+	x.now = x.now.Add(DefaultReceiptWait - time.Minute)
+	x.busy("a receipt may take an hour")
+	x.now = x.now.Add(2 * time.Minute)
+	if _, err := x.deliver(); !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("error %v", err)
+	}
+	// Taken, then stopped before it wrote a word: handed over again once the mark is old.
+	y := newOutbox(t)
+	y.busy("handed over")
+	y.take()
+	y.now = y.now.Add(takenFor + time.Second)
+	y.busy("again")
+	if y.opened != 2 {
+		t.Errorf("handed over %d times", y.opened)
+	}
+}
+
+func TestAnArchiveThatDoesNotAnswerLeavesNothing(t *testing.T) {
+	o := &Outbox{Folders: folders(t)}
+	gone := errors.New("the archive does not answer")
+	_, err := o.Deliver(t.Context(), testEndpoint(), Delivery{Key: testKey, FileName: "a.edi",
+		Open: func(context.Context) (io.ReadCloser, error) { return nil, gone }})
+	if !errors.Is(err, gone) {
+		t.Fatalf("error %v", err)
+	}
+	// Half a file: the reading fails on the way.
+	_, err = o.Deliver(t.Context(), testEndpoint(), Delivery{Key: testKey, FileName: "a.edi",
+		Open: func(context.Context) (io.ReadCloser, error) {
+			return io.NopCloser(io.MultiReader(strings.NewReader("UNB"), &failing{gone})), nil
+		}})
+	if !errors.Is(err, gone) {
+		t.Fatalf("error %v", err)
+	}
+	if left := listed(t, o.Folders.outbox("12")); len(left) != 0 {
+		t.Errorf("in the outbox: %v", left)
+	}
+}
+
+type failing struct{ err error }
+
+func (f *failing) Read([]byte) (int, error) { return 0, f.err }

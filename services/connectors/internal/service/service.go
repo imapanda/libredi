@@ -69,7 +69,8 @@ type Service struct {
 	closers  []func()
 	now      func() time.Time
 	metrics  *serviceMetrics
-	hook     http.Handler // SFTPGo's upload action, when configured
+	hook     http.Handler  // SFTPGo's upload action, when configured
+	as2      *as2Endpoints // the AS2 gateway's side, when the deployment has one
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
@@ -109,6 +110,8 @@ type Options struct {
 	// Secrets opens the endpoints' stored secrets ({"stored": "<field>"}); see
 	// NewSecretStore. Needed when an endpoint has one.
 	Secrets SecretOpener
+	// AS2 is where the folders of the AS2 gateway are, when the deployment has one (AS2FromEnv).
+	AS2 *AS2Options
 	// ForeignDelay is the least a job of an environment served by another deployment waits
 	// before it is claimed again; jobs.DefaultBusyDelay when zero.
 	ForeignDelay time.Duration
@@ -328,6 +331,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
+		}
+	}
+	if opt.AS2 != nil {
+		if err := s.addAS2(cfg, opt, getenv, in, leaser, owner); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	s.serves = map[string]bool{}
@@ -794,7 +802,13 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	}
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
-	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
+	if !ok && s.as2 != nil {
+		// The AS2 endpoints come from the database, and change while the service runs.
+		if send, ok = s.as2.sender(string(env.Environment), d.Endpoint, job.ID); !ok && s.as2.mayAppear(job.EnqueuedAt) {
+			return retry.After(fmt.Errorf("%w: %q may be an endpoint just added", jobs.ErrBusy, d.Endpoint), jobs.DefaultBusyDelay)
+		}
+	}
+	if !ok && !s.serves[string(env.Environment)] && !s.as2.serves(string(env.Environment)) && s.foreignDelay > 0 &&
 		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
@@ -805,7 +819,7 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	}
 	if !ok {
 		for _, other := range []string{"test", "production"} {
-			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
+			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere || s.as2.has(other, d.Endpoint) {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
 		}

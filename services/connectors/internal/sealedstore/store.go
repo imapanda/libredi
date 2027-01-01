@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -116,9 +117,11 @@ func (s *Store) Open(ctx context.Context, endpointID, field string) ([]byte, err
 
 // Failure is a stored value that could not be rewrapped.
 type Failure struct {
-	EndpointID string `json:"endpointId"`
-	Field      string `json:"field"`
-	Code       string `json:"code"`
+	EndpointID string `json:"endpointId,omitempty"`
+	// AS2Certificate is the id of the certificate whose private key it is.
+	AS2Certificate string `json:"as2CertificateId,omitempty"`
+	Field          string `json:"field"`
+	Code           string `json:"code"`
 }
 
 // RewrapReport counts what RewrapAll did. It holds no sealed value and no secret.
@@ -175,5 +178,43 @@ func (s *Store) RewrapAll(ctx context.Context) (RewrapReport, error) {
 			report.ChangedMeanwhile++
 		}
 	}
-	return report, nil
+	err = s.rewrapAS2(ctx, &report)
+	return report, err
+}
+
+// rewrapAS2 does the same for the private keys of our AS2 certificates (api.as2_certificates).
+func (s *Store) rewrapAS2(ctx context.Context, report *RewrapReport) error {
+	type row struct {
+		id                               int64
+		environment, fingerprint, sealed string
+	}
+	r, err := s.DB.Query(ctx, `SELECT id, environment, fingerprint, sealed_key FROM connectors.as2_keys_to_rewrap($1)`, s.Keyring.Current())
+	if err != nil {
+		return dbError(err)
+	}
+	rows, err := pgx.CollectRows(r, func(line pgx.CollectableRow) (row, error) {
+		var x row
+		err := line.Scan(&x.id, &x.environment, &x.fingerprint, &x.sealed)
+		return x, err
+	})
+	if err != nil {
+		return dbError(err)
+	}
+	for _, x := range rows {
+		renewed, err := s.Keyring.Rewrap(as2.KeyContext(x.environment, x.fingerprint), x.sealed)
+		if err != nil {
+			report.Failed = append(report.Failed, Failure{AS2Certificate: strconv.FormatInt(x.id, 10), Field: "privateKey", Code: secret.CodeOf(err)})
+			continue
+		}
+		var swapped bool
+		if err := s.DB.QueryRow(ctx, `SELECT connectors.rewrap_as2_key($1::bigint, $2, $3)`, x.id, x.sealed, renewed).Scan(&swapped); err != nil {
+			return dbError(err)
+		}
+		if swapped {
+			report.Rewrapped++
+		} else {
+			report.ChangedMeanwhile++
+		}
+	}
+	return nil
 }
