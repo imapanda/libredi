@@ -48,11 +48,11 @@ sent a valid one; the answer never says more than the table does.
 ## Who calls it
 
 The `worker` runs the mappings of the messages through it, and the `api` runs the fixtures of a
-promotion through it when `TRANSLATOR_URL` is set on the api (see the
-[development guide](development.md)): the api puts the input of each fixture in the archive, calls
-`POST /v1/mappings/run` with the mapping, and reads the output back from the same archive, so the two
-must share `ARCHIVE_DIR`. A 503 of the translator is tried again, up to three times, and a
-translator that stays unavailable makes the promotion answer 503 with the reason, never a pass.
+promotion through it when `TRANSLATOR_URL` is set on the api (see the [development
+guide](development.md)): the api puts the input of each fixture in the archive, calls `POST
+/v1/mappings/run` with the mapping, and reads the output back from the same archive, so the two must
+share `ARCHIVE_DIR`. A 503 of the translator is tried again, up to three times, and a translator
+that stays unavailable makes the promotion answer 503 with the reason, never a pass.
 
 ## Settings
 
@@ -77,8 +77,8 @@ body is limited to 1 MiB.
 
 A mapping is written by a user or an assistant, and a file comes from a partner. Whatever they hold,
 a document that goes past a limit **fails alone**: the other calls of the replica are answered, its
-memory does not grow, its place in the pool is free again, and its caller is told which limit it was,
-in a 422 that says not to send it again.
+memory does not grow, its place in the pool is free again, and its caller is told which limit it
+was, in a 422 that says not to send it again.
 
 | The document | What stops it | Answer |
 | --- | --- | --- |
@@ -100,18 +100,18 @@ each, with ordinary documents going through at the same time.
 
 ## Workers in processes
 
-Each worker is a child process of the replica, started when a document needs one, with its own
-heap limit (`--max-old-space-size`, `TRANSLATOR_MEMORY_MB`) and the only environment it needs: no
-secret. V8 aborts the process that holds a heap that has run out of memory, and a worker thread
-shares its process with the replica: a document that needed more memory than the limit aborted a
-whole replica in two runs out of six ([#233](https://github.com/imapanda/libredi/issues/233)), and
-a hostile mapping could do it every time, with `$count($keys($merge([1..999999].{$string($): 1})))`
-for example. In a process, the abort ends the worker, the document is answered with the code
+Each worker is a child process of the replica, started when a document needs one, with its own heap
+limit (`--max-old-space-size`, `TRANSLATOR_MEMORY_MB`) and the only environment it needs: no secret.
+V8 aborts the process that holds a heap that has run out of memory, and a worker thread shares its
+process with the replica: a document that needed more memory than the limit aborted a whole replica
+in two runs out of six ([#233](https://github.com/imapanda/libredi/issues/233)), and a hostile
+mapping could do it every time, with `$count($keys($merge([1..999999].{$string($): 1})))` for
+example. In a process, the abort ends the worker, the document is answered with the code
 `OUT_OF_MEMORY` (a 422), the next one starts a new worker, and the replica and its other documents
-go on. `services/translator/src/bundle.process.test.ts` runs the bundle that
-the image runs and shows it: the worker is `dist/worker-process.js` with the heap limit of the settings,
-a document that exhausts it is answered and the next one works, a worker that nothing uses is stopped
-after `TRANSLATOR_IDLE_MS`, and none of the processes it started is left when the replica stops.
+go on. `services/translator/src/bundle.process.test.ts` runs the bundle that the image runs and
+shows it: the worker is `dist/worker-process.js` with the heap limit of the settings, a document
+that exhausts it is answered and the next one works, a worker that nothing uses is stopped after
+`TRANSLATOR_IDLE_MS`, and none of the processes it started is left when the replica stops.
 
 What it costs, measured on 2026-12-01 (Node.js 26.13.1, AMD EPYC 9R45, 4 workers, a shared machine):
 
@@ -125,12 +125,13 @@ What it costs, measured on 2026-12-01 (Node.js 26.13.1, AMD EPYC 9R45, 4 workers
 | CSV rows to order response, 20 lines | 6,668 | 6,178 (−7 %) |
 | CSV rows to order response, 80 lines | 1,756 | 1,531 (−13 %) |
 
-(`pnpm --filter @libredi/mapping bench -- --seconds=3 --workers=4 --isolation=thread|process`. Two runs
-on a shared machine move by several per cent either way: read the throughput as "0 to 13 % less", and
-the memory as "about twice".) In ordinary use a replica takes about 100 MiB for each worker plus 85 MiB for the
-service: with 2 cores, as in `compose.yaml`, about 300 MiB. Size its container for the worst, with
-every worker at its limit: 288 MiB each (`TRANSLATOR_MEMORY_MB` + 160) plus 190 MiB for the service,
-which is the 768 MiB of `compose.yaml` for 2 workers. A third one needs 288 MiB more.
+(`pnpm --filter @libredi/mapping bench -- --seconds=3 --workers=4 --isolation=thread|process`. Two
+runs on a shared machine move by several per cent either way: read the throughput as "0 to 13 %
+less", and the memory as "about twice".) In ordinary use a replica takes about 100 MiB for each
+worker plus 85 MiB for the service: with 2 cores, as in `compose.yaml`, about 300 MiB. Size its
+container for the worst, with every worker at its limit: 288 MiB each (`TRANSLATOR_MEMORY_MB` + 160)
+plus 190 MiB for the service, which is the 768 MiB of `compose.yaml` for 2 workers. A third one
+needs 288 MiB more.
 
 **Idle workers are stopped.** A process held for nothing is memory held for nothing, and an idle
 replica is measured against the budget of 150 MiB (ADR 10). So a worker that has had nothing to do

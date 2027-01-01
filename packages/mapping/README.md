@@ -89,21 +89,20 @@ whole time.
 larger than what is left of it plus 16 MiB makes V8 abort the process, not just the thread. The
 limits above leave no known way for an expression to ask for so much at once, but ordinary growth
 can get there ([#233](https://github.com/imapanda/libredi/issues/233)). `isolation: "process"`
-closes the gap: each worker is a child process with its own `--max-old-space-size`. What lives outside
-the heap (the text that a built-in function encodes, the stack of a regular expression, the nesting of a
-JSON file) is bounded too: the pool looks at the resident memory of a worker every 25 ms while it
-has a document, and stops it past `residentMb`; and the kernel, if the container runs out of memory
-first, stops a worker rather than the service. When a worker
-reaches a limit of memory after other documents, or ends by itself, its document may not be the
-cause: it runs again, once, in a new worker. It costs memory:
-about 100 MiB of resident memory per process against about 55 MiB per thread once a worker has
-mapped a few hundred orders of 80 lines, and 0 to 13 % of the throughput (see [the
-translator](../../docs/translator.md#workers-in-processes)).
+closes the gap: each worker is a child process with its own `--max-old-space-size`. What lives
+outside the heap (the text that a built-in function encodes, the stack of a regular expression, the
+nesting of a JSON file) is bounded too: the pool looks at the resident memory of a worker every 25
+ms while it has a document, and stops it past `residentMb`; and the kernel, if the container runs
+out of memory first, stops a worker rather than the service. When a worker reaches a limit of memory
+after other documents, or ends by itself, its document may not be the cause: it runs again, once, in
+a new worker. It costs memory: about 100 MiB of resident memory per process against about 55 MiB per
+thread once a worker has mapped a few hundred orders of 80 lines, and 0 to 13 % of the throughput
+(see [the translator](../../docs/translator.md#workers-in-processes)).
 
-**A file stays a file.** `runJson(mappingSource(mapping), bytes)` is `run` for a document that is JSON
-in UTF-8: the worker reads it and writes the output, within the limits, and the process of the pool
-holds bytes only. Use it for a file that comes from outside: eight megabytes of brackets are a gigabyte
-of lists once read.
+**A file stays a file.** `runJson(mappingSource(mapping), bytes)` is `run` for a document that is
+JSON in UTF-8: the worker reads it and writes the output, within the limits, and the process of the
+pool holds bytes only. Use it for a file that comes from outside: eight megabytes of brackets are a
+gigabyte of lists once read.
 
 ### What an expression can reach
 
@@ -123,10 +122,10 @@ of lists once read.
 A worker starts when a document needs one, in a few tens of milliseconds; one that has not loaded
 its code after `startMs` (30 s) is given up and its document fails with `WORKER_FAILED`. The time of
 a document counts from the moment its worker has loaded. A worker that is stopped keeps its place in
-the pool until it has exited, so that there are never more than `size`, and `close()` waits for all. A worker that has had nothing to do for
-`idleMs` is stopped (30 s for processes, never for threads, 0 keeps them). A service bundled with
-esbuild gives the location of its bundled `worker-process.ts` as `processUrl`, or that of
-`worker.ts` as `workerUrl`. `heapUsed()` asks each worker for its heap.
+the pool until it has exited, so that there are never more than `size`, and `close()` waits for all.
+A worker that has had nothing to do for `idleMs` is stopped (30 s for processes, never for threads,
+0 keeps them). A service bundled with esbuild gives the location of its bundled `worker-process.ts`
+as `processUrl`, or that of `worker.ts` as `workerUrl`. `heapUsed()` asks each worker for its heap.
 
 ### What is refused before a run
 
@@ -211,6 +210,7 @@ the [EDIFACT benchmark](../edifact/README.md#benchmark).
 `pnpm --filter @libredi/mapping test` runs the equivalence tests above, each rule of the evaluation,
 and each limit, in the evaluator and in both kinds of pool: values that share their parts, a runaway
 recursion, a backtracking regular expression stopped by ending its worker while the next document
-goes on, a document that fails while another of its branches never ends, a worker over its heap.
-The functions the runner replaces are compared with those of JSONata on random values, and a worker
-process that tries the file system, another process, the network and the environment is refused each.
+goes on, a document that fails while another of its branches never ends, a worker over its heap. The
+functions the runner replaces are compared with those of JSONata on random values, and a worker
+process that tries the file system, another process, the network and the environment is refused
+each.
