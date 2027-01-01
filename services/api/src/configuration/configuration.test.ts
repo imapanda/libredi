@@ -126,6 +126,18 @@ export function describeConfigurationService(
       expect(await service.latestVersion(mapping.id)).toBe(2);
     });
 
+    it("finds no partner or endpoint for an id that can name no row (#480)", async () => {
+      const service = await makeService();
+      const partner = await service.createPartner("test", { name: "Sample Retail" });
+      expect(await service.partner("test", partner.id)).toBe(true);
+      // Past a bigint, or the same number written another way: no query, no 500, and never the
+      // partner under a second string (the intake locks and counts a partner by its id).
+      for (const id of ["99999999999999999999", "9223372036854775808", `0${partner.id}`, "0", ""]) {
+        expect(await service.partner("test", id), id).toBe(false);
+        expect(await service.endpoint("test", id), id).toBeUndefined();
+      }
+    });
+
     it("refuses an identifier that already names another partner", async () => {
       const service = await makeService();
       const identifiers = [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }];
@@ -694,6 +706,19 @@ describe("fixtures that would harm the api", () => {
     await expect(fixtures.run(mappingDocument())).rejects.toBeInstanceOf(FixturesBusy);
     expect((await slow)[0]?.error).toMatch(/^TIMEOUT/);
     expect(new FixturesBusy().statusCode).toBe(503);
+  }, 15_000);
+
+  it("keep a place for the fixtures of a promotion: runs by hand take the others only (#469)", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 300, maxPending: 2 });
+    onTestFinished(() => fixtures.close());
+    const document = runaway();
+    const input = document.fixtures[0]?.input;
+    const slow = fixtures.runInput(document, input);
+    await expect(fixtures.runInput(mappingDocument(), input)).rejects.toBeInstanceOf(FixturesBusy);
+    // The promotion still has its place.
+    const promotion = fixtures.run(mappingDocument());
+    expect((await slow).ok).toBe(false);
+    expect((await promotion)[0]?.passed).toBe(true);
   }, 15_000);
 });
 
