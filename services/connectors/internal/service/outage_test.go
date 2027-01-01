@@ -170,6 +170,15 @@ func TestDeliveriesPastTheirWindowEndTogether(t *testing.T) {
 	if tries != 0 {
 		t.Errorf("%d tries of the deliveries that end, want none", tries)
 	}
+	// Not while one tries the endpoint, which may answer.
+	later := clock.Add(time.Hour)
+	_, probe := s.outages.turn(senderKey("test", "partner"), later)
+	clock, later = later, clock
+	if err := deliver(old); !errors.Is(err, jobs.ErrBusy) {
+		t.Errorf("past its window, while another delivery tries the endpoint: %v, want it to wait", err)
+	}
+	s.outages.tried(probe)
+	clock = later
 	if err := deliver(clock); !errors.Is(err, jobs.ErrBusy) {
 		t.Errorf("a recent delivery: %v, want it to wait", err)
 	}
@@ -238,17 +247,20 @@ func TestTheTryOfAnEndpointThatIsDownIsShared(t *testing.T) {
 			t.Errorf("%s: %d connections for one try, want 1", name, connections)
 		}
 	}
-	// A handler that never returns does not hold the others back for ever.
+	// A handler that never returns does not hold the others back for ever, and the end of its try, if
+	// it comes, is not that of the one that followed it.
+	key := senderKey("test", "partner")
 	later(time.Hour)
-	hung := try()
+	_, hung := s.outages.turn(key, s.now())
 	later(deliveryTimeout)
 	second := try()
+	s.outages.tried(hung)
+	if err := deliver(); !errors.Is(err, jobs.ErrBusy) {
+		t.Errorf("a delivery while the second one tries the endpoint: %v, want it to wait", err)
+	}
 	goOn <- nil
-	goOn <- nil
-	for _, done := range []chan error{hung, second} {
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+	if err := <-second; err != nil {
+		t.Error(err)
 	}
 	// The server answers again: nobody waits any more.
 	last := try()

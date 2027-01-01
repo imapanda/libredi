@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,7 +47,7 @@ type Postgres struct {
 	// turn is held by the one call that uses the session: a pgx.Conn is not safe for concurrent use.
 	turn    chan struct{}
 	session *pgSession
-	closed  bool // no new session after Close
+	closed  atomic.Bool // no new session after Close
 }
 
 // pgSession is a connection of the leases. Its locks go with it.
@@ -61,6 +62,18 @@ type pgLease struct {
 	session *pgSession
 	key     string
 	lock    int64
+	// releasing is true from Release on: nobody holds the lease, and its lock is about to be freed.
+	releasing bool
+}
+
+// ask sends a statement whose answer is one value.
+func (s *pgSession) ask(ctx context.Context, answer any, statement string, args ...any) error {
+	sent := time.Now()
+	if err := s.conn.QueryRow(ctx, statement, args...).Scan(answer); err != nil {
+		return err
+	}
+	s.alive = sent
+	return nil
 }
 
 // Keepalives of the connection: a dead peer is noticed in about a minute.
@@ -100,7 +113,7 @@ func (p *Postgres) use(ctx context.Context, open bool, do func(ctx context.Conte
 		if !open {
 			return nil
 		}
-		if p.closed {
+		if p.closed.Load() {
 			return errClosed
 		}
 		s, err := p.connect(doCtx) // bounded too: every other lease waits for it
@@ -109,16 +122,11 @@ func (p *Postgres) use(ctx context.Context, open bool, do func(ctx context.Conte
 		}
 		p.session = s
 	}
-	sent := time.Now()
 	err := do(doCtx, p.session)
 	if err != nil {
 		p.end(doCtx)
-		return err
 	}
-	if p.session.alive.Before(sent) {
-		p.session.alive = sent
-	}
-	return nil
+	return err
 }
 
 // end closes the session and forgets its leases. The caller has the turn.
@@ -148,7 +156,7 @@ func (p *Postgres) connect(ctx context.Context) (*pgSession, error) {
 	cfg.DialFunc = (&net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: clientKeepAlive}).DialContext
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("lease: connect: %w", err)
+		return nil, fmt.Errorf("%w: %w", errConnect, err)
 	}
 	if _, err := conn.Exec(ctx, serverKeepAlive); err != nil {
 		_ = conn.Close(context.WithoutCancel(ctx))
@@ -156,6 +164,8 @@ func (p *Postgres) connect(ctx context.Context) (*pgSession, error) {
 	}
 	return &pgSession{conn: conn}, nil
 }
+
+var errConnect = errors.New("lease: connect")
 
 // Acquire implements Leaser: it tries the lock without waiting for its holder. A connection that
 // broke while it was idle is replaced once.
@@ -180,7 +190,7 @@ func (p *Postgres) Acquire(ctx context.Context, key, owner string, _ time.Durati
 	p.mu.Unlock()
 	var got bool
 	try := func(ctx context.Context, s *pgSession) error {
-		if err := s.conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", lock).Scan(&got); err != nil {
+		if err := s.ask(ctx, &got, "select pg_try_advisory_lock($1)", lock); err != nil {
 			return err
 		}
 		if got {
@@ -191,7 +201,7 @@ func (p *Postgres) Acquire(ctx context.Context, key, owner string, _ time.Durati
 		return nil
 	}
 	err := p.use(ctx, true, try)
-	if err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errConnect) {
 		got = false
 		err = p.use(ctx, true, try)
 	}
@@ -206,10 +216,14 @@ func (p *Postgres) Acquire(ctx context.Context, key, owner string, _ time.Durati
 	return true, nil
 }
 
+// lease is the lease a token holds, nil when it holds none.
 func (p *Postgres) lease(token string) *pgLease {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.leases[token]
+	if l := p.leases[token]; l != nil && !l.releasing {
+		return l
+	}
+	return nil
 }
 
 // Renew implements Leaser: it checks that the session that took the lock is alive, and with it every
@@ -231,7 +245,7 @@ func (p *Postgres) Renew(ctx context.Context, key, owner string, _ time.Duration
 		}
 		if s.alive.Before(asked) {
 			var pid uint32
-			if err := s.conn.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+			if err := s.ask(ctx, &pid, "select pg_backend_pid()"); err != nil {
 				return err
 			}
 			if pid != s.conn.PgConn().PID() {
@@ -250,7 +264,7 @@ func (p *Postgres) Renew(ctx context.Context, key, owner string, _ time.Duration
 	if err != nil || !held {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if l := p.leases[owner]; l != nil {
+		if l := p.leases[owner]; l != nil && !l.releasing {
 			p.forget(owner, l)
 		}
 		return false, nil
@@ -266,10 +280,14 @@ var errPooled = errors.New("lease: another session answers: the leases need Post
 // endpoint. Each turn before it is bounded (statementTimeout). A lock that cannot be freed ends the
 // session, which frees it.
 func (p *Postgres) Release(ctx context.Context, key, owner string) error {
-	l := p.lease(owner)
-	if l == nil || l.key != key {
+	p.mu.Lock()
+	l := p.leases[owner]
+	if l == nil || l.key != key || l.releasing {
+		p.mu.Unlock()
 		return nil
 	}
+	l.releasing = true
+	p.mu.Unlock()
 	freed := make(chan error, 1)
 	go func() {
 		err := p.use(context.WithoutCancel(ctx), false, func(ctx context.Context, s *pgSession) error {
@@ -277,7 +295,7 @@ func (p *Postgres) Release(ctx context.Context, key, owner string) error {
 				return nil // gone with its session
 			}
 			var freed bool
-			if err := s.conn.QueryRow(ctx, "select pg_advisory_unlock($1)", l.lock).Scan(&freed); err != nil {
+			if err := s.ask(ctx, &freed, "select pg_advisory_unlock($1)", l.lock); err != nil {
 				return err
 			}
 			if !freed {
@@ -300,19 +318,17 @@ func (p *Postgres) Release(ctx context.Context, key, owner string) error {
 	}
 }
 
-// Close ends the session, and with it the leases still held. Nothing is acquired after.
+// Close ends the session in its turn, and with it the leases still held. Nothing is acquired after.
 func (p *Postgres) Close() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = p.use(ctx, false, func(context.Context, *pgSession) error { return errClosed })
-	p.mu.Lock()
-	turn := p.turn
-	p.mu.Unlock()
+	p.closed.Store(true)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = p.use(context.Background(), false, func(context.Context, *pgSession) error { return errClosed })
+	}()
 	select {
-	case turn <- struct{}{}:
-		p.closed = true
-		<-turn
-	case <-ctx.Done():
+	case <-ended:
+	case <-time.After(5 * time.Second): // it ends after the statement that has the turn
 	}
 }
 

@@ -43,33 +43,41 @@ type outages struct {
 type outage struct {
 	since  time.Time
 	next   time.Time // no try before
-	trying time.Time // when the delivery that tries it started; zero when none does
+	trying *probe    // the delivery that tries it, if any
 	last   error     // what its last delivery failed with
+}
+
+// probe is the one try of an endpoint that is down.
+type probe struct {
+	outage *outage
+	since  time.Time
 }
 
 // turn is how long a delivery to the endpoint waits before it may try it. Zero lets it try: with a
 // probe when the endpoint is down, and then the others wait until it gives the probe back (tried).
-func (o *outages) turn(endpoint string, now time.Time) (wait time.Duration, probe *outage) {
+func (o *outages) turn(endpoint string, now time.Time) (wait time.Duration, try *probe) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	e := o.down[endpoint]
 	switch {
 	case e == nil:
 		return 0, nil
-	case !e.trying.IsZero() && now.Sub(e.trying) < deliveryTimeout: // beyond, its handler hangs
+	case e.trying != nil && now.Sub(e.trying.since) < deliveryTimeout: // beyond, its handler hangs
 		return minWait, nil
 	case now.Before(e.next):
 		return e.next.Sub(now), nil
 	}
-	e.trying = now
-	return 0, e
+	e.trying = &probe{e, now}
+	return 0, e.trying
 }
 
 // tried ends the try of a probe, whatever its outcome: a failure, a success, a panic.
-func (o *outages) tried(probe *outage) {
+func (o *outages) tried(try *probe) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	probe.trying = time.Time{}
+	if try.outage.trying == try { // another took its turn when it hangs
+		try.outage.trying = nil
+	}
 }
 
 func (o *outages) failed(endpoint string, now time.Time, err error) {
@@ -86,11 +94,12 @@ func (o *outages) failed(endpoint string, now time.Time, err error) {
 	e.next, e.last = now.Add(jobs.RetryDelayFor(err, now.Sub(e.since))), err
 }
 
-// lasted is the error of the last delivery to an endpoint down for endAfter or more, nil otherwise.
+// lasted is the error of the last delivery to an endpoint down for endAfter or more, nil otherwise, or
+// while a delivery tries it: the server may be about to answer.
 func (o *outages) lasted(endpoint string, now time.Time) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if e := o.down[endpoint]; e != nil && now.Sub(e.since) >= endAfter {
+	if e := o.down[endpoint]; e != nil && e.trying == nil && now.Sub(e.since) >= endAfter {
 		return e.last
 	}
 	return nil
@@ -103,7 +112,7 @@ func (o *outages) forget(now time.Time) []string {
 	defer o.mu.Unlock()
 	var forgotten []string
 	for endpoint, e := range o.down {
-		if e.trying.IsZero() && now.Sub(e.next) > quietOutage {
+		if e.trying == nil && now.Sub(e.next) > quietOutage {
 			forgotten = append(forgotten, endpoint)
 			delete(o.down, endpoint)
 		}
@@ -131,13 +140,13 @@ func (e unansweredError) Unwrap() error { return e.last }
 // that wait do not all come back at once; or to end, past retryFor, as each of a thousand deliveries
 // would otherwise try the dead server five times more, one after the other, for days. A probe is the
 // one try that the others wait for, to give back once it is over.
-func (s *Service) waitsFor(job jobs.ClaimedJob, environment, endpoint string) (probe *outage, err error) {
+func (s *Service) waitsFor(job jobs.ClaimedJob, environment, endpoint string) (try *probe, err error) {
 	now, key := s.clock(), senderKey(environment, endpoint)
-	wait, probe := s.outages.turn(key, now)
+	wait, try := s.outages.turn(key, now)
 	if wait <= 0 {
-		return probe, nil
+		return try, nil
 	}
-	// A queue that does not say when a job was sent has no retryFor.
+	// A job whose queue does not say when it was sent counts as an old one: it has no retryFor.
 	if job.EnqueuedAt.IsZero() || now.Sub(job.EnqueuedAt) >= s.retryFor {
 		if last := s.outages.lasted(key, now); last != nil {
 			return nil, retry.Permanent(unansweredError{last})

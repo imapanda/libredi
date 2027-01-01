@@ -219,7 +219,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		pollInterval:   r.Gauge("libredi_connector_poll_interval_seconds", "Interval between two polls of a source endpoint", "endpoint", "environment"),
 		intakeRefusals: r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment"),
 		mailsRefused:   r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
-		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it: an upload left in their in folder stays there"),
+		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
 		tooLarge:       r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined:    r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
 		disabled:       r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment"),
@@ -314,7 +314,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			Password: password,
 			Refused: func(user string, err error) {
 				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
-					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it stays in the user's in/ until the user is named, then the sweeper records it",
+					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it waits there until the user is named, then the sweeper records it",
 						"user", user)
 					return
 				}
@@ -960,12 +960,12 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
-	probe, err := s.waitsFor(job, string(env.Environment), d.Endpoint)
+	try, err := s.waitsFor(job, string(env.Environment), d.Endpoint)
 	if err != nil {
 		return err
 	}
-	if probe != nil {
-		defer s.outages.tried(probe)
+	if try != nil {
+		defer s.outages.tried(try)
 		ctx = retry.Once(ctx) // one connection, as the others wait for what it says
 	}
 	if err := send(ctx, d); err != nil {
@@ -1162,15 +1162,19 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Client: client},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: client},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
 		Archive: s.archive,
 		Log:     s.log.With("component", "sftp-gateway-sweep"),
 	}
-	if kept, ok := s.failures.(*quarantine.Postgres); ok {
-		sweeper.Known = &sftpgateway.PostgresUsers{Pool: kept.Pool}
+	if sw.Account == "" {
+		s.log.Warn("the sweeper of the SFTP gateway has no account of its own (sftpGateway.sweep.account), so it acts as each user: the addresses, the sessions and the logins a partner is allowed apply to it too, and can keep it from a file whose hook call failed; see docs/sftp-gateway.md, \"The sweeper's account\"")
+		// How SFTPGo takes each user, kept across restarts: with an account, it refuses none of them.
+		if kept, ok := s.failures.(*quarantine.Postgres); ok {
+			sweeper.Known = &sftpgateway.PostgresUsers{Pool: kept.Pool}
+		}
 	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {

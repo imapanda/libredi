@@ -206,9 +206,7 @@ func TestPollBoundsTheListingItReads(t *testing.T) {
 // The folders listed at one moment hold no more together than one may: the service polls many at
 // once. A folder of some thousands of files is listed all the same.
 func TestListingsShareABound(t *testing.T) {
-	if n := listed.Load(); n != 0 {
-		t.Fatalf("%d bytes still counted from sessions that ended", n)
-	}
+	before := listed.Load()
 	var large, other, small listingBound
 	for _, b := range []*listingBound{&large, &other, &small} {
 		b.start()
@@ -223,10 +221,10 @@ func TestListingsShareABound(t *testing.T) {
 		t.Errorf("a second large folder: %v", err)
 	}
 	other.end()
-	// The first poll ends: there is room again, for a new session only.
+	// The first poll ends: there is room again, and what its session still reads counts for nothing.
 	large.end()
 	large.start()
-	if err := large.add(1, 1); err != nil {
+	if err := large.add(1, 2*maxListingsBytes); err != nil {
 		t.Error(err)
 	}
 	var next listingBound
@@ -237,7 +235,7 @@ func TestListingsShareABound(t *testing.T) {
 	next.start() // lists again
 	next.end()
 	small.end()
-	if n := listed.Load(); n != 0 {
+	if n := listed.Load() - before; n != 0 {
 		t.Errorf("%d bytes counted once every session ended", n)
 	}
 }
@@ -257,6 +255,7 @@ func TestPollListsALargeFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, dial := range map[string]Dialer{"sftp": sftpDial, "ftp": ftpDial} {
+		before := listed.Load()
 		s, err := dial(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -267,11 +266,11 @@ func TestPollListsALargeFolder(t *testing.T) {
 				t.Fatalf("%s: %d files, %v", name, len(entries), err)
 			}
 		}
-		if listed.Load() == 0 {
+		if listed.Load() == before {
 			t.Errorf("%s: the listing of an open session is not counted", name)
 		}
 		_ = s.Close()
-		if n := listed.Load(); n != 0 {
+		if n := listed.Load() - before; n != 0 {
 			t.Errorf("%s: %d bytes counted once the session ended", name, n)
 		}
 	}

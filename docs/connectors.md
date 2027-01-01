@@ -23,7 +23,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
-| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
+| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `retryFor` (24 hours by default, 7 days at most) is how long a delivery to a server that is down is tried again; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `pollConcurrency` | How many endpoints a replica polls at once: 32 by default, 512 at most |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
@@ -567,8 +567,9 @@ service restarted; this check then reads the key the server presents and alerts 
   - by `PollTimeout` (10 minutes);
   - by the listing of the folder: 100,000 entries or 64 MiB at most, over SFTP and FTP. Beyond, the
     poll fails with `LISTING_TOO_LARGE` and takes nothing: archive or remove the files that stay in
-    the folder, or poll another one. The folders polled at one moment share 64 MiB too: a large one
-    that finds no room fails with `LISTINGS_TOO_LARGE`, and is listed again at the next poll. An FTP
+    the folder, or poll another one. The listings of the polls that run at one moment share
+    64 MiB too, those under 1 MiB (some thousands of files) apart: a larger one that finds no room
+    fails with `LISTINGS_TOO_LARGE`, and is listed again at the next poll. An FTP
     server's answer to one command is bounded too, 1 MiB;
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
     polls, each short, a second apart rather than an interval. Each poll starts after the last
@@ -593,8 +594,8 @@ service restarted; this check then reads the key the server presents and alerts 
   24 hours by default and 7 days at most:
   - it waits a fifth of the time it has failed for, 2 seconds at least and 5 minutes at most, and as
     much again at random, so it goes out within 10 minutes of the server's return or so. The
-    receiver of a webhook that answers 429 or 503 with `Retry-After` is not called before, an hour
-    at most;
+    receiver of a webhook that answers 408, 429 or 5xx with `Retry-After` is not called before, an
+    hour at most;
   - one delivery at a time tries an endpoint that is down, per replica, with one connection. The
     others wait until it is over, 30 seconds at least, without a connection of their own, so a
     thousand messages cost a server that comes back no more than one does. An endpoint is down once a
@@ -666,7 +667,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
-| `libredi_sftp_gateway_unswept_users` | gauge | none: the users SFTPGo refuses the sweeper as (alert `LibrediSftpGatewayUsersNotSwept`) |
+| `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
 `endpoint` is the name from the configuration, never a value a partner sends; a job type

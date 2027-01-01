@@ -213,37 +213,47 @@ func TestPostgresHoldsEveryLeaseOnOneConnection(t *testing.T) {
 			t.Fatalf("lease %d: renewed %v, %v", i, ok, err)
 		}
 	}
-	// A database that takes its time: the renewals of every endpoint at once share its answers,
-	// instead of a statement each, one after the other.
-	var slow sync.WaitGroup
-	slow.Go(func() {
-		_ = a.use(ctx, false, func(ctx context.Context, s *pgSession) error {
-			_, err := s.conn.Exec(ctx, "select pg_sleep(1)")
-			return err
-		})
-	})
-	time.Sleep(200 * time.Millisecond)
+	// A database that takes its time: the renewals of every endpoint at once, which wait for the
+	// statement that has the turn, share the answer of the next one.
+	a.turn <- struct{}{}
 	before := statements.Load()
+	var asked, renewed sync.WaitGroup
 	for i := range endpoints {
 		if i == 7 {
 			continue
 		}
-		slow.Go(func() {
+		asked.Add(1)
+		renewed.Go(func() {
+			asked.Done()
 			if ok, err := a.Renew(ctx, key(i), token(i), time.Minute); err != nil || !ok {
 				t.Errorf("lease %d behind a slow statement: %v, %v", i, ok, err)
 			}
 		})
 	}
-	slow.Wait()
-	if n := statements.Load() - before; n > 5 {
+	asked.Wait()
+	time.Sleep(300 * time.Millisecond) // for the last of them to wait
+	<-a.turn
+	renewed.Wait()
+	if n := statements.Load() - before; n > endpoints/10 {
 		t.Errorf("%d statements for the renewals of %d leases at once, want them shared", n, endpoints)
 	}
 	// A lease released by a caller that has no time left is released all the same.
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	_ = a.Release(gone, key(8), token(8))
+	a.turn <- struct{}{}
+	if err := a.Release(gone, key(8), token(8)); err == nil {
+		t.Error("released before its turn")
+	}
+	// Meanwhile nobody holds it: its lock is about to be freed.
+	if ok, _ := a.Renew(ctx, key(8), token(8), time.Minute); ok {
+		t.Error("renewed once released")
+	}
+	if ok, err := a.Acquire(ctx, key(8), token(8), time.Minute); ok || err != nil {
+		t.Errorf("acquired again before its lock is freed: %v, %v", ok, err)
+	}
+	<-a.turn
 	deadline := time.Now().Add(10 * time.Second)
-	for ok := false; !ok; {
+	for ok := false; !ok; time.Sleep(10 * time.Millisecond) {
 		if ok, err = b.Acquire(ctx, key(8), "b/2", time.Minute); err != nil || time.Now().After(deadline) {
 			t.Fatalf("another replica, after a release without time: %v, %v", ok, err)
 		}
