@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
@@ -352,7 +352,7 @@ describe("POST /messages and GET /messages/{id}", () => {
     const intake = new IntakeService({ archive });
     const { message } = await intake.receive({ environment: "test", bytes: FILE });
     archive.objects.set(message.fileSha256, OTHER);
-    await expect(intake.content(message.id)).rejects.toThrow(/damaged/);
+    await expect(intake.content(message)).rejects.toThrow(/damaged/);
   });
 
   it("answers 404 for an unknown message", async () => {
@@ -550,6 +550,38 @@ describe("POST /messages/archived", () => {
       const hidden = await app.inject({ url, headers: { authorization: `Bearer ${testOnly}` } });
       expect(hidden.statusCode, url).toBe(404);
     }
+  });
+
+  it("reads no byte of a message the token may not see", async () => {
+    const { app, archive, record, testOnly } = await setup();
+    await archive.put(FILE);
+    const created = (await record(reference({ environment: "production" }))).json();
+    const read = vi.spyOn(archive, "get");
+    const as = (url: string) =>
+      app.inject({ url, headers: { authorization: `Bearer ${testOnly}` } });
+    // The message is found and its environment checked first: the archive is not read for it.
+    const hidden = await as(`/messages/${created.id}/content`);
+    expect(hidden.statusCode).toBe(404);
+    expect(hidden.json().detail).toBe("There is no message with this id.");
+    // Nor for what is not the id of a message: the same answer.
+    const notAnId = await as("/messages/not-an-id/content");
+    expect(notAnId.statusCode).toBe(404);
+    expect(notAnId.json().detail).toBe("There is no message with this id.");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("looks up only what is the id of a message, on every route that takes one", async () => {
+    const { app, intake, viewer } = await setup();
+    const lookup = vi.spyOn(intake, "get");
+    for (const route of ["", "/content", "/history"]) {
+      const response = await app.inject({
+        url: `/messages/not-an-id${route}`,
+        headers: { authorization: `Bearer ${viewer}` },
+      });
+      expect(response.statusCode, route).toBe(404);
+    }
+    // PostgreSQL keeps ids as uuid: anything else would fail there rather than be not found.
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it("refuses a reference the archive does not hold, or with another size, with 422", async () => {
