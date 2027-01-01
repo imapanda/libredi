@@ -99,7 +99,7 @@ public class Station {
 
   static void setup() throws Exception {
     String self = env("SELF", "MENDELSON"), peer = env("PEER_ID", "LIBREDI");
-    String peerUrl = env("PEER_URL", "http://oas2:10080");
+    String peerUrl = env("PEER_URL", "http://as2-gateway:10080");
     String host = env("SELF_HOST", self.toLowerCase(Locale.ROOT));
     boolean async = "1".equals(env("ASYNC", "0")), compress = "1".equals(env("COMPRESS", "0"));
     Path certs = Path.of(env("CERTS", "/certs"));
@@ -141,6 +141,10 @@ public class Station {
         insertCertificate(c, id, fingerprint(cert), CERT_SIGN);
       }
       c.commit();
+      c.setAutoCommit(true);
+      try (Statement s = c.createStatement()) {
+        s.execute("CHECKPOINT"); // write the data files now: the program is stopped right after
+      }
     }
     System.out.println("configured " + self + " -> " + peer + " async=" + async + " compress=" + compress);
   }

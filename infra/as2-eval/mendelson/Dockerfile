@@ -25,7 +25,7 @@ RUN useradd --uid 1000 --gid 0 --home-dir /opt/mendelson --no-create-home --shel
     && chown -R 1000:0 /opt/mendelson && chmod -R g=u /opt/mendelson
 USER 1000
 WORKDIR /opt/mendelson
-ENV SELF=MENDELSON ASYNC=0 COMPRESS=0 PEER_ID=LIBREDI PEER_URL=http://oas2:10080
+ENV SELF=MENDELSON ASYNC=0 COMPRESS=0 PEER_ID=LIBREDI PEER_URL=http://as2-gateway:10080
 HEALTHCHECK --interval=5s --timeout=3s --start-period=60s --retries=30 CMD test -f /opt/mendelson/.ready
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

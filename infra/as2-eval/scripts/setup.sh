@@ -23,7 +23,8 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/run/certs:/out" -w /out "$TOOLS"
     [ "$s" != expired ] || dates="-not_before 20240101000000Z -not_after 20250101000000Z"
     openssl req -x509 -newkey rsa:2048 -nodes $dates -subj "/CN=$id AS2 test only/O=Libredi test" \
       -keyout "$s.key" -out "$s.pem" 2>/dev/null
-  done'
+  done
+  chmod 644 ./*.key' # test keys, which the stations read under users of their own
 
 # What the gateway reads: our two certificates with their keys, those of the partners, and who they are.
 for s in libredi libredi-old; do cp "run/certs/$s.pem" "run/certs/$s.key" run/config/1/certificates/; done
