@@ -19,6 +19,8 @@
 | [Research: languages](research/languages.md) | Language per service, benchmarks, rewrite triggers |
 | [Research: AS2 spike](research/as2-spike.md) | The Go AS2 prototype of the M8 interop gate, now the AS2 test partner: what it does, how it was tested, the risks |
 | [Research: AS4 and Peppol](research/as4-peppol.md) | AS4 on the wire, what Peppol adds, what it asks of an operator, open-source implementations, the French reform |
+| [Proposal: the archive in S3](research/archive-in-s3.md) | What the services miss to keep the archive in a bucket, and how to move to it without stopping the intake. Not built |
+| [Proposal: encryption of the archive](research/archive-encryption.md) | When an encrypted volume is not enough, and what encrypting each file would take. Not built |
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | Production on one Linux machine: requirements, the install script, DNS and HTTPS, a first partner, backups, upgrades, troubleshooting |
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
