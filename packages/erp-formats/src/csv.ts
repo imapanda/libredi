@@ -6,7 +6,7 @@ import {
   refuseBomLike,
   type TextEncoding,
 } from "./encoding.ts";
-import { FormatError, type Position } from "./errors.ts";
+import { FormatError, type Position, shown } from "./errors.ts";
 import {
   type Column,
   type ColumnConfig,
@@ -19,8 +19,16 @@ import {
   type ValueDefaults,
   validateSchema,
 } from "./layout.ts";
-import { assemble, type ReadRecord, renderRecords } from "./records.ts";
-import { type DecimalMark, type JsonObject, withMark, withoutMark } from "./values.ts";
+import {
+  assemble,
+  fromFileText,
+  type ReadLimits,
+  type ReadRecord,
+  renderRecords,
+  standsForNothing,
+  toFileText,
+} from "./records.ts";
+import { type DecimalMark, isBlank, type JsonObject, trimSpaces } from "./values.ts";
 
 /**
  * What a text value that a spreadsheet would read as a formula becomes: `quote` (the default) puts
@@ -29,30 +37,90 @@ import { type DecimalMark, type JsonObject, withMark, withoutMark } from "./valu
  */
 export type FormulaGuard = "quote" | "reject" | "none";
 
-/**
- * A text value that starts, after any apostrophes, with a character a spreadsheet reads as the
- * start of a formula (OWASP, "CSV injection"). The apostrophes are counted so that writing and
- * reading stay exact: `'=x` is written `''=x` and read back as `'=x`.
- */
-const FORMULA = /^'*[=+\-@\t\r]/;
+/** The characters a spreadsheet may split a line on, whatever the separator of the format is. */
+const SPLIT_CHARS = ",;|\t\r\n";
+/** The characters that start a formula, at the start of a cell. */
+const FORMULA_CHARS = "=+-@";
+/** At the start of the text itself, a tab or a carriage return is guarded too, as OWASP advises. */
+const START_CHARS = `${FORMULA_CHARS}\t\r`;
+/** What may come before them without a spreadsheet taking the cell for a text: blanks and quotes. */
+const PASSED = /['"\v\f \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
 
-/** Applies the guard of a format to a text value about to be written. */
-export function guardFormula(guard: FormulaGuard, text: string, where: Position): string {
-  if (guard === "none" || !FORMULA.test(text)) return text;
-  if (guard === "quote") return `'${text}`;
-  throw new FormatError(
-    `starts with ${describeCharacter(text, text.search(/[^']/))}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
-    where,
-  );
+/** A place of a text where a formula would start: the start of the cell, and its first character. */
+interface FormulaPlace {
+  readonly cell: number;
+  readonly char: number;
 }
 
 /**
- * The text value a guarded cell held before `quote`: one apostrophe less, and only in front of
- * apostrophes and then a character that starts a formula (`'=1+1`, `''@x`). Anything else is kept:
+ * The places of a text where a spreadsheet may see a cell that starts a formula (OWASP, "CSV
+ * injection"): the start of the text, and after every character that a spreadsheet may split on,
+ * since the one that opens the file has the separator of its own settings. Blanks, quotes and
+ * apostrophes before the formula are passed over. Each character is looked at once.
+ */
+function formulaPlaces(text: string): FormulaPlace[] {
+  const places: FormulaPlace[] = [];
+  /** Where the cell being looked at starts; -1 once it has started with something else. */
+  let cell = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index] as string;
+    if (cell >= 0) {
+      const starts = (cell === 0 ? START_CHARS : FORMULA_CHARS).includes(char);
+      if (starts) places.push({ cell, char: index });
+      if (starts || !PASSED.test(char)) cell = -1;
+    }
+    if (SPLIT_CHARS.includes(char)) cell = index + 1;
+  }
+  return places;
+}
+
+/** Applies the guard of a format to a text value about to be written. */
+export function guardFormula(guard: FormulaGuard, text: string, where: Position): string {
+  return guardCell(guard, text, () => where).text;
+}
+
+/** The guarded text of a cell, and whether it must be in quotes even if nothing else asks for it. */
+function guardCell(guard: FormulaGuard, text: string, where: () => Position): WrittenCell {
+  const places = guard === "none" ? [] : formulaPlaces(text);
+  const [first] = places;
+  if (first === undefined) return { text, quoted: false };
+  if (guard === "reject") {
+    throw new FormatError(
+      `${first.cell === 0 ? "starts with" : "holds, after a character that a spreadsheet may split on,"} ${describeCharacter(text, first.char)}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
+      where(),
+    );
+  }
+  // After its start, a place is guarded twice: quotes keep the value in one cell for a program that
+  // splits on several characters, and the apostrophe is for one that does not read them as quotes.
+  return { text: withApostrophes(text, places), quoted: places.some(({ cell }) => cell > 0) };
+}
+
+/** Puts an apostrophe at each place, which makes a text of what follows. */
+function withApostrophes(text: string, places: readonly FormulaPlace[]): string {
+  let guarded = "";
+  let from = 0;
+  for (const { cell } of places) {
+    guarded += `${text.slice(from, cell)}'`;
+    from = cell;
+  }
+  return guarded + text.slice(from);
+}
+
+/**
+ * The text value a guarded cell held before `quote`: one apostrophe less at each place where a
+ * formula would start (`'=1+1`, `''@x`, `A;'=1`). Writing counts the apostrophes that were there,
+ * so that reading is exact: `'=x` is written `''=x` and read back as `'=x`. Anything else is kept:
  * `'s-Hertogenbosch` stays as it is.
  */
 export function unguardFormula(text: string): string {
-  return text.startsWith("'") && FORMULA.test(text) ? text.slice(1) : text;
+  let plain = "";
+  let from = 0;
+  for (const { cell } of formulaPlaces(text)) {
+    if (text[cell] !== "'") continue;
+    plain += text.slice(from, cell);
+    from = cell + 1;
+  }
+  return plain + text.slice(from);
 }
 
 /** Whether the guard applies to a column: text from the document, not a constant or a number. */
@@ -152,17 +220,10 @@ export function loadCsvFormat(config: unknown): CsvFormat {
         message: "needs a header line (header: true), which names the columns",
       });
     }
-    if (!format.trimValues) return;
     file.records.forEach((record, r) => {
       record.columns.forEach((column, c) => {
-        for (const key of ["value", "emptyAs"] as const) {
-          const text = column[key];
-          if (text !== undefined && trimSpaces(text) !== text) {
-            problems.push({
-              path: `/files/${f}/records/${r}/columns/${c}/${key}`,
-              message: "starts or ends with a space, which a reader drops (trimValues)",
-            });
-          }
+        for (const [key, message] of cellProblems(format, file, column)) {
+          problems.push({ path: `/files/${f}/records/${r}/columns/${c}/${key}`, message });
         }
       });
     });
@@ -171,56 +232,92 @@ export function loadCsvFormat(config: unknown): CsvFormat {
   return format;
 }
 
-/** A text without the spaces around it: spaces only, and linear whatever the text. */
-function trimSpaces(text: string): string {
-  let start = 0;
-  let end = text.length;
-  while (start < end && text[start] === " ") start++;
-  while (end > start && text[end - 1] === " ") end--;
-  return text.slice(start, end);
+/** Why what a column always writes could not be read back, or not be written at all. */
+function cellProblems(format: CsvFormat, file: CsvFile, column: Column): [string, string][] {
+  const problems: [string, string][] = [];
+  const texts = [
+    ...(file.header ? [["name", column.name] as const] : []),
+    ...(["value", "emptyAs"] as const).map((key) => [key, column[key]] as const),
+  ];
+  for (const [key, text] of texts) {
+    if (text === undefined) continue;
+    if (format.trimValues && trimSpaces(text) !== text) {
+      problems.push([key, "starts or ends with a space, which a reader drops (trimValues)"]);
+    }
+    if (format.quoting === "none" && /[\r\n]/.test(text.replaceAll(format.separator, "\n"))) {
+      problems.push([key, "holds the separator or a line break, and the format never quotes"]);
+    }
+  }
+  if (format.quoting !== "none") return problems;
+  // The characters that the format puts inside its numbers and dates.
+  const number = column.type === "decimal" || column.type === "integer";
+  const inside: [string, string | undefined][] = [
+    ["decimalMark", column.type === "decimal" && !column.impliedDecimals ? column.decimalMark : ""],
+    ["thousandsSeparator", number ? column.thousandsSeparator : ""],
+    ["datePattern", column.date?.parts.filter((part) => typeof part === "string").join("")],
+  ];
+  for (const [key, text] of inside) {
+    if (text?.includes(format.separator)) {
+      problems.push([key, "writes the separator, and the format never quotes"]);
+    }
+  }
+  return problems;
+}
+
+/** What is written in a cell, and whether it must be in quotes even if nothing in it needs them. */
+interface WrittenCell {
+  text: string;
+  quoted: boolean;
 }
 
 /** The text of a value as the format writes it in a cell, before the quotes. */
-function cellText(format: CsvFormat, column: Column, cell: string, where: Position): string {
+function writtenCell(
+  format: CsvFormat,
+  column: Column,
+  cell: string,
+  where: () => Position,
+): WrittenCell {
   // What stands for no value is the format's own text, not a value of the document.
-  if (column.value !== undefined || cell === "" || cell === column.emptyAs) return cell;
-  if (column.type !== "string") return withoutMark(column, cell);
+  const own = column.value !== undefined || cell === "" || cell === column.emptyAs;
+  if (own || !isGuarded(column)) {
+    return { text: toFileText(column, cell, where), quoted: false };
+  }
   if (format.trimValues && trimSpaces(cell) !== cell) {
     throw new FormatError(
-      `${JSON.stringify(cell)} starts or ends with a space, which a reader would drop (trimValues)`,
-      where,
+      `${shown(cell)} starts or ends with a space, which a reader would drop (trimValues)`,
+      where(),
     );
   }
-  const text = guardFormula(format.formulaGuard, cell, where);
-  if (text === column.emptyAs) {
-    throw new FormatError(
-      `would be written ${JSON.stringify(text)}, which stands for no value (emptyAs)`,
-      where,
-    );
-  }
-  return text;
+  const guarded = guardCell(format.formulaGuard, cell, where);
+  if (guarded.text === column.emptyAs) throw standsForNothing(guarded.text, where());
+  return guarded;
 }
 
-function escapeValue(format: CsvFormat, text: string, where: Position): string {
+/** The text of a value in its cell, in quotes when it needs them or `quoted` asks for them. */
+function escapeValue(
+  format: CsvFormat,
+  { text, quoted }: WrittenCell,
+  where: () => Position,
+): string {
   const { separator, quote, quoting } = format;
   const bad = firstUnencodable(text, format.encoding);
   if (bad >= 0) {
     throw new FormatError(
       `${describeCharacter(text, bad)} cannot be written in ${format.encoding}`,
-      where,
+      where(),
     );
   }
   const special = text.includes(separator) || text.includes("\r") || text.includes("\n");
   if (quoting === "none") {
     if (special) {
       throw new FormatError(
-        `${JSON.stringify(text)} holds the separator or a line break, and the format never quotes`,
-        where,
+        `${shown(text)} holds the separator or a line break, and the format never quotes`,
+        where(),
       );
     }
     return text;
   }
-  if (quoting === "all" || special || text.includes(quote)) {
+  if (quoting === "all" || quoted || special || text.includes(quote)) {
     return `${quote}${text.replaceAll(quote, quote + quote)}${quote}`;
   }
   return text;
@@ -234,8 +331,8 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
   const eol = format.lineEnding === "crlf" ? "\r\n" : "\n";
   return format.files.map((file) => {
     const lines: string[] = [];
-    const add = (cells: string[], where: (index: number) => Position) => {
-      const line = cells.map((cell, index) => escapeValue(format, cell, where(index)));
+    const add = (cells: readonly WrittenCell[], where: (index: number) => Position) => {
+      const line = cells.map((cell, index) => escapeValue(format, cell, () => where(index)));
       // A record of one empty value would be an empty line, which a reader refuses.
       if (line.length === 1 && line[0] === "") {
         if (format.quoting === "none") {
@@ -249,7 +346,7 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
     if (file.header) {
       const columns = (file.records[0] as RecordType).columns;
       add(
-        columns.map((column) => column.name),
+        columns.map((column) => ({ text: column.name, quoted: false })),
         (index) => ({ file: file.name, line: 1, column: columns[index]?.name ?? "" }),
       );
     }
@@ -257,9 +354,9 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
       const where = (index: number) => rendered.cellWhere[index] ?? rendered.where;
       const columns = rendered.record.columns;
       const cells = rendered.cells.map((cell, index) =>
-        cellText(format, columns[index] as Column, cell, where(index)),
+        writtenCell(format, columns[index] as Column, cell, () => where(index)),
       );
-      if (format.blankLines === "skip" && cells.every((cell) => trimSpaces(cell) === "")) {
+      if (format.blankLines === "skip" && cells.every(({ text }) => isBlank(text))) {
         throw new FormatError(
           "holds no value: a reader would skip the line (blankLines: skip)",
           rendered.where,
@@ -311,11 +408,12 @@ function* parseRows(
       row.lineStarts.push(lineStart);
       let value = "";
       if (quote !== undefined && text[index] === quote) {
-        const opening = at(index, line, lineStart);
+        // Where it opens, for an error only: a position counts the characters before it (#703).
+        const opening = [index, line, lineStart] as const;
         index++;
         for (;;) {
           const next = text.indexOf(quote, index);
-          if (next < 0) throw new FormatError("a quoted value is never closed", opening);
+          if (next < 0) throw new FormatError("a quoted value is never closed", at(...opening));
           const chunk = text.slice(index, next);
           for (let i = chunk.indexOf("\n"); i >= 0; i = chunk.indexOf("\n", i + 1)) {
             line++;
@@ -374,12 +472,16 @@ function* parseRows(
   }
 }
 
-function matchRecord(file: CsvFile, row: Row, where: Position): RecordType {
+function matchRecord(
+  file: CsvFile,
+  cells: readonly string[],
+  where: () => Position,
+): RecordType {
   const records = file.records;
   if (records.length === 1) return records[0] as RecordType;
   const found = records.find((record) =>
     record.columns.every(
-      (column, index) => column.value === undefined || row.cells[index] === column.value,
+      (column, index) => column.value === undefined || cells[index] === column.value,
     ),
   );
   if (found) return found;
@@ -389,7 +491,7 @@ function matchRecord(file: CsvFile, row: Row, where: Position): RecordType {
     );
     return `${codes.join(" and ")} for ${record.name}`;
   });
-  throw new FormatError(`matches no record type: expected ${expected.join(", or ")}`, where);
+  throw new FormatError(`matches no record type: expected ${expected.join(", or ")}`, where());
 }
 
 /**
@@ -420,10 +522,8 @@ export function* readCsvRecords(
       index < row.starts.length
         ? at(row.starts[index] ?? 0, row.lines[index] ?? row.line, row.lineStarts[index] ?? 0)
         : at(row.end.index, row.end.line, row.end.lineStart);
-    const where = cellAt(0);
-    if (format.blankLines === "skip" && row.cells.every((cell) => trimSpaces(cell) === "")) {
-      continue;
-    }
+    const where = () => cellAt(0);
+    if (format.blankLines === "skip" && row.cells.every(isBlank)) continue;
     if (
       row.cells.length === 1 &&
       row.cells[0] === "" &&
@@ -433,7 +533,7 @@ export function* readCsvRecords(
         file: file.name,
         line: row.line,
         character: 1,
-        offset: where.offset ?? 0,
+        offset: where().offset ?? 0,
       });
     }
     let found = format.trimValues ? row.cells.map(trimSpaces) : row.cells;
@@ -453,7 +553,7 @@ export function* readCsvRecords(
       else checkHeader(named, found, cellAt);
       continue;
     }
-    const record = matchRecord(file, { ...row, cells: found }, where);
+    const record = matchRecord(file, found, where);
     const length = byName ? headerLength : record.columns.length;
     if (found.length > length || (found.length < length && format.shortRecords === "error")) {
       const extra = found.length === length + 1 && found[length] === "";
@@ -466,7 +566,15 @@ export function* readCsvRecords(
         byName
           ? `has ${found.length} values, the header ${length} names${hint}`
           : `has ${found.length} values, record type ${record.name} has ${length} columns${hint}`,
-        { ...where, record: record.name },
+        { ...where(), record: record.name },
+      );
+    }
+    if (found.length < length && row.end.index === text.length) {
+      // A line that stops early at the very end of the file, without a line end: nothing tells an
+      // empty value left out from a file that was cut.
+      throw new FormatError(
+        `has ${found.length} values of ${length} and no line end: the file may be cut`,
+        { ...cellAt(row.cells.length), record: record.name },
       );
     }
     const cellWhere = (index: number): Position => ({
@@ -478,11 +586,14 @@ export function* readCsvRecords(
       record,
       cells: record.columns.map((column, index) => {
         const cell = found[places?.[index] ?? index] ?? "";
-        if (column.value !== undefined || cell === "" || cell === column.emptyAs) return cell;
-        if (column.type !== "string") return withMark(column, cell, () => cellWhere(index));
-        return format.unquoteFormulaGuard ? unguardFormula(cell) : cell;
+        const own = column.value !== undefined || cell === column.emptyAs;
+        if (!own && format.unquoteFormulaGuard && isGuarded(column)) return unguardFormula(cell);
+        return fromFileText(column, cell, () => cellWhere(index));
       }),
-      where: { ...where, record: record.name },
+      line: row.line,
+      get where() {
+        return { ...where(), record: record.name };
+      },
       cellWhere,
     };
   }
@@ -536,13 +647,18 @@ function placesByName(
 /**
  * Reads the files of a CSV format back into documents, one per document they hold, in the order
  * of the first file. `files` maps the name of each file of the format to its bytes. Anything the
- * format does not allow is an error with its position; nothing is guessed.
+ * format does not allow is an error with its position; nothing is guessed. A file of more records than the limit
+ * is refused rather than read into a memory that it may fill.
  */
 export function readCsv(
   format: CsvFormat,
   files: Readonly<Record<string, Uint8Array>>,
+  limits: ReadLimits = {},
 ): JsonObject[] {
-  return assemble<Column, CsvFile>(format.files, files, (file, bytes) =>
-    readCsvRecords(format, file, bytes),
+  return assemble<Column, CsvFile>(
+    format.files,
+    files,
+    (file, bytes) => readCsvRecords(format, file, bytes),
+    limits,
   );
 }

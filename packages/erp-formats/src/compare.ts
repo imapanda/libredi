@@ -128,7 +128,10 @@ export function compareFiles(
   const differences: Difference[] = [];
   const pending: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
   const flush = () => {
-    differences.push(...pairUp(pending.ours, pending.theirs, ignored));
+    // One by one: a call takes about 100,000 arguments at most, and a file has more lines.
+    for (const difference of pairUp(pending.ours, pending.theirs, ignored)) {
+      differences.push(difference);
+    }
     pending.ours = [];
     pending.theirs = [];
   };
@@ -315,7 +318,7 @@ function sortRuns(lines: Line[], sortKeys: Map<string, number[]>): Line[] {
         return kx < ky ? -1 : kx > ky ? 1 : 0;
       });
     }
-    result.push(...run);
+    for (const line of run) result.push(line);
     index = end;
   }
   return result;
@@ -408,7 +411,7 @@ function align(a: readonly string[], b: readonly string[]): Step[] | undefined {
   }
   const steps: Step[] = [];
   for (let i = 0; i < prefix; i++) steps.push({ kind: "same", ours: i, theirs: i });
-  steps.push(...middle);
+  for (const step of middle) steps.push(step);
   for (let i = suffix; i > 0; i--) {
     steps.push({ kind: "same", ours: a.length - i, theirs: b.length - i });
   }
@@ -432,12 +435,17 @@ function lineByLine(n: number, m: number): Step[] {
  */
 function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>): Difference[] {
   const differences: Difference[] = [];
+  // How many records of each type are left on their side, counted once.
+  const left = new Map<string, number>();
+  for (const { read } of theirs) left.set(read.record.name, (left.get(read.record.name) ?? 0) + 1);
+  const passed = (line: Line) =>
+    left.set(line.read.record.name, (left.get(line.read.record.name) ?? 0) - 1);
   let i = 0;
   let j = 0;
   const only = (kind: RecordDifference["kind"], line: Line): RecordDifference => ({
     kind,
     record: line.read.record.name,
-    line: line.read.where.line ?? 0,
+    line: line.read.line,
     values: line.read.cells,
   });
   while (i < ours.length || j < theirs.length) {
@@ -447,15 +455,14 @@ function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>): Difference[
       differences.push(...fields(a, b, ignored));
       i++;
       j++;
-    } else if (
-      a &&
-      (!b || theirs.slice(j).every((line) => line.read.record.name !== a.read.record.name))
-    ) {
+      passed(b);
+    } else if (a && !left.get(a.read.record.name)) {
       differences.push(only("onlyOurs", a));
       i++;
     } else if (b) {
       differences.push(only("onlyTheirs", b));
       j++;
+      passed(b);
     }
   }
   return differences;
@@ -477,8 +484,8 @@ function fields(a: Line, b: Line, ignored: Set<string>): FieldDifference[] {
       record: record.name,
       column: column.name,
       columnNumber: index + 1,
-      ours: { line: a.read.where.line ?? 0, value: ours },
-      theirs: { line: b.read.where.line ?? 0, value: theirs },
+      ours: { line: a.read.line, value: ours },
+      theirs: { line: b.read.line, value: theirs },
       ...(grouping ? { reason: OTHER_MARK } : {}),
     });
   });

@@ -162,6 +162,16 @@ export interface RawFiles extends ValueDefaults {
   }[];
 }
 
+/** What is wrong with the patterns and marks of the format itself, used by a column or not. */
+export function formatProblems(raw: ValueDefaults): LayoutProblem[] {
+  const problems: LayoutProblem[] = [];
+  const pattern = datePatternOf({}, raw);
+  if (pattern instanceof DatePatternError) {
+    problems.push({ path: "/datePattern", message: pattern.message });
+  }
+  return problems;
+}
+
 const DECIMALS_ONLY = ["scale", "decimalMark", "impliedDecimals"] as const;
 const NUMBERS_ONLY = ["thousandsSeparator", "sign"] as const;
 const DATES_ONLY = ["datePattern", "twoDigitYearsFrom"] as const;
@@ -211,8 +221,11 @@ function columnProblems(column: Column, raw: ColumnConfig, defaults: RawFiles): 
   }
   if (column.type === "date") {
     const pattern = datePatternOf(raw, defaults);
-    if (pattern instanceof DatePatternError) problem("datePattern", pattern.message);
-    else if (raw.twoDigitYearsFrom !== undefined && !hasTwoDigitYear(pattern.text)) {
+    const own = raw.datePattern !== undefined || raw.twoDigitYearsFrom !== undefined;
+    if (pattern instanceof DatePatternError) {
+      // The pattern of the format is a problem of the format, said once: see formatProblems.
+      if (own) problem("datePattern", pattern.message);
+    } else if (raw.twoDigitYearsFrom !== undefined && !hasTwoDigitYear(pattern.text)) {
       problem("twoDigitYearsFrom", "applies to a pattern with a year of two digits (yy) only");
     }
   }
@@ -326,7 +339,7 @@ export function checkRecordFiles<C extends Column>(
   slot: (record: RecordType<C>, index: number) => string,
   config: RawFiles,
 ): LayoutProblem[] {
-  const problems: LayoutProblem[] = [];
+  const problems: LayoutProblem[] = formatProblems(config);
   const problem = (path: string, message: string) => problems.push({ path, message });
 
   for (const name of duplicates(files.map((file) => file.name))) {

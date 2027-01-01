@@ -87,12 +87,18 @@ of which a mapping needs twelve, or whose columns move from one version of the E
 column that the header does not have, or has twice, is still an error.
 
 **Formulas in cells.** The values of an ERP file come from partners: names, references, free
-text. A value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is a formula to a
-spreadsheet, which runs it when a person opens the file (CSV injection, OWASP). `formulaGuard`
-says what such a value of a **text column** (`type: string`, not a constant) becomes:
+text. A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@`, after blanks or quotes if
+any, when a person opens the file (CSV injection, OWASP). The rule is about the whole value: no
+formula at its start, nor after a character that a spreadsheet may split on (`,`, `;`, `|`, a tab
+or a line break), whatever the separator of the file, and no tab or carriage return at its start,
+after blanks or quotes either.
+`formulaGuard` says what a value of a **text column** (`type: string`, not a constant) that breaks
+the rule becomes:
 
-- `quote` (the default): an apostrophe is written in front of it, which a spreadsheet shows as
-  text. Apostrophes already in front are counted: `'=x` is written `''=x`.
+- `quote` (the default): an apostrophe is written at each place where a formula would start, which
+  a spreadsheet shows as text: `=1+1` is written `'=1+1`, and `A;=1` is written `"A;'=1"`.
+  Apostrophes already there are counted: `'=x` is written `''=x`. Ordinary text may meet the rule:
+  `Dock 7; -2 floors` is written `"Dock 7;' -2 floors"`.
 - `reject`: the document is refused, with the file, the record, the column and the field of the
   value.
 - `none`: the value is written as it is. Choose it only for an ERP that imports the file without
@@ -101,9 +107,10 @@ says what such a value of a **text column** (`type: string`, not a constant) bec
 The guard is for writing. A reader keeps every value as it is by default, because the files
 Libredi reads are written by the ERP: an apostrophe there is part of the value, as in
 `'s-Hertogenbosch`. For a file that Libredi wrote and reads back, `unquoteFormulaGuard: true`
-removes one apostrophe, and only in front of apostrophes and then one of the characters above
-(`'=1+1` is read `=1+1`, `'s-Hertogenbosch` stays as it is), so that writing then reading gives
-back the same text.
+removes one apostrophe at each of these places, and only there (`'=1+1` is read `=1+1`,
+`'s-Hertogenbosch` stays as it is), so that writing then reading gives back the same text. Files
+written by version 1.0.0-rc.1 were guarded at the start of a value only: one that held `A;'=1`
+as its own text is read `A;=1`.
 
 Decimal and integer columns are never changed (`-1.25` stays as it is), nor are constants: give a
 column that holds a number the type `decimal` or `integer`, or a negative value in it will be
@@ -152,17 +159,21 @@ format by decimal columns only, and an `integer` column sets its own.
 | --- | --- | --- |
 | `decimalMark` | `.` | `.` or `,`. |
 | `thousandsSeparator` | none | `.`, `,`, a space, a no-break space (`"\u00a0"`), a narrow one (`"\u202f"`), `'` or `’`, between the groups of three digits: `1.234.567,50`. A reader takes a number with all its separators or none. Groups that are not of three digits, or start with a zero, are an error: with `.` between thousands, `1.50` is a number of another format, not 150. |
-| `sign` | `leading` | `trailing` for `12.50-`. A reader accepts a plus sign at the same place. |
+| `sign` | `leading` | `trailing` for `12.50-`. |
 | `datePattern` | `yyyy-MM-dd` | How dates are written, such as `dd/MM/yyyy`, `yyyyMMdd` or `d.M.yyyy HH:mm`. |
 | `twoDigitYearsFrom` | | For a pattern with `yy`, and needed there: the first of the hundred years that two digits stand for. With `1980`, `80` is 1980 and `79` is 2079. |
+
+A reader also takes the other ways to write the same number: a plus sign where the minus sign would
+be, zeros in front (`007,50`), and a decimal mark without digits on one side (`,50`, `12,`).
 
 A pattern is made of `yyyy` or `yy`, `MM` or `M`, `dd` or `d`, and for a time `HH` or `H`, `mm` and
 `ss`. Upper and lower case differ: `mm` is the minute. `M`, `d` and `H` are one or two digits.
 Anything else that is not a letter stands for itself, and letters go between apostrophes:
 `yyyy-MM-dd'T'HH:mm:ss`. A date must exist (`31/02/2030` is an error). With a time, the document
-has `"2030-10-15T08:30:00"`, the local time of the file: a mapping adds the UTC offset that a
-[canonical document](../canonical/README.md) needs, and takes it off when writing, since a pattern
-writes none. What the pattern cannot write, a time or an offset, is an error, never dropped.
+has `"2030-10-15T08:30:00"`, seconds included, the local time of the file: a mapping adds the UTC
+offset that a [canonical document](../canonical/README.md) needs, and takes it off when writing,
+since a pattern writes none. What the pattern cannot write, a time or an offset, is an error, never
+dropped.
 
 ### Lines that are not as they should be
 
@@ -171,8 +182,11 @@ was cut or edited by hand. Two options accept what some tools do on every file:
 
 | Key | Accepts |
 | --- | --- |
-| `shortRecords: accept` | A line that stops before its last columns, as when a tool leaves out empty values or spaces at the end. The missing columns are read as empty, so a `required` one is an error. In fixed width, a line may not stop inside a value aligned to the right, which would have lost its last digits. |
-| `blankLines: skip` | Lines that are empty, or hold nothing but separators and spaces. A record whose every value is empty cannot be written then: it would be read as a blank line. |
+| `shortRecords: accept` | A line that stops before its last columns, as when a tool leaves out empty values or spaces at the end. The missing columns are read as empty, so a `required` one is an error. The last line of the file may stop early only if it has a line end: without one, the file may have been cut. In fixed width, a line may not stop inside a value aligned to the right, which would have lost its last digits. |
+| `blankLines: skip` | Lines that are empty, or hold nothing but separators and spaces (a tab is a character). A record whose every value is empty cannot be written then: it would be read as a blank line. |
+
+A file may have 250,000 records, and a CSV line 10,000 values: a reader refuses more, with the line,
+rather than fill the memory of the service that reads it. Split a larger export.
 
 ### Control records
 
@@ -189,7 +203,9 @@ A `count` column holds a number of records: `count: [line]` in a record at the e
 is the number of its lines; in a record of the file, the number of lines in the whole file. Several
 names are added up, and the record itself counts when it is named. The format writes the number,
 and a reader checks it against what it read. With such records, a file that was cut is an error
-and not a shorter order: the record that ends it is missing, or a count is not right.
+and not a shorter order: the record that ends it is missing, or a count is not right. A file
+without documents is written with its own records only, and not at all if one of their fields is
+`required`, since no document gives it.
 
 ```yaml
 records:
@@ -213,10 +229,10 @@ records:
 
 ### Several record types in one file
 
-When a file has several record types, each needs a column with a `value` at the same place,
-with a different value, so that a reader can tell which record a line is: `H` and `L` in the
-first column, for instance. A record type without source must come first, after the one of
-`file-start` if any: it opens each document. A header line (`header: true`) is only for a file with one record type.
+When a file has several record types, each needs a column with a `value` at the same place, with a
+different value, so that a reader can tell which record a line is: `H` and `L` in the first column,
+for instance. A record type without source must come first, after the one of `file-start` if any:
+it opens each document. A header line (`header: true`) is only for a file with one record type.
 
 ### Several documents in one file
 
@@ -287,7 +303,8 @@ file are told apart by constants at the same place, such as `01` and `02` in the
 characters.
 
 The padding is not part of the value, so a string that starts or ends with the padding
-character, on the side the padding fills, would lose it when read: writing it is an error.
+character, on the side the padding fills, would lose it when read: writing it is an error. So is a
+value with a line break, since a record is one line: a mapping replaces it with a space.
 When reading, every line must have the exact length of its record type (or less, with
 `shortRecords: accept`), and each value comes out of its padding before it is checked like a CSV
 value.

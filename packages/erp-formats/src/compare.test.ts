@@ -404,3 +404,41 @@ describe("compareFiles, fixed width", () => {
     });
   });
 });
+
+describe("large files", () => {
+  const format = loadCsvFormat({
+    formatVersion: 1,
+    format: "csv",
+    lineEnding: "lf",
+    files: [
+      {
+        name: "f.csv",
+        records: [
+          {
+            name: "line",
+            source: "lines",
+            columns: [
+              { name: "N", field: "n" },
+              { name: "V", field: "v" },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  /** More lines than a function takes arguments. */
+  const lines = 130_000;
+  const file = (value: (line: number) => string) =>
+    bytes(Array.from({ length: lines }, (_, i) => `${i},${value(i)}\n`).join(""));
+
+  it("are compared whether few of their lines differ, all of them, or their order", () => {
+    const ours = file(() => "a");
+    const few = compareFiles(format, "f.csv", ours, file((i) => (i % 10_000 === 0 ? "b" : "a")));
+    expect(few).toMatchObject({ result: "different", aligned: true });
+    expect(few.result === "different" && few.differences).toHaveLength(13);
+    const all = compareFiles(format, "f.csv", ours, file(() => "b"));
+    expect(all.result === "different" && all.differences).toHaveLength(lines);
+    const sorted = compareFiles(format, "f.csv", ours, ours, { sortKeys: { line: ["V", "N"] } });
+    expect(sorted).toMatchObject({ result: "identical" });
+  }, 60_000);
+});
