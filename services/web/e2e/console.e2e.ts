@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { expectNoViolation, expectStateWithin, openMessages, openPage, signIn } from "./support.ts";
 
 /*
  * The newest features of the console in a real browser, against the stack of
@@ -17,47 +17,6 @@ const PARTNER = "Sample Retail";
 const COUNTS = "Messages received in the last 7 days, per partner and state";
 
 test.describe.configure({ mode: "serial" });
-
-async function signIn(page: Page) {
-  const token = process.env["LIBREDI_E2E_TOKEN"];
-  if (token === undefined || token === "") throw new Error("LIBREDI_E2E_TOKEN is not set");
-  await page.goto("/");
-  await page.getByLabel("API token").fill(token);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
-}
-
-/** Opens a page from the navigation, by its name there, which is its heading too. */
-async function openPage(page: Page, name: string) {
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name }).click();
-  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
-}
-
-const openMessages = (page: Page) => openPage(page, "Messages");
-
-/** The state shown on the page of a message; the page is reloaded until it is the one expected. */
-async function expectStateWithin(page: Page, state: string, seconds: number) {
-  const shown = page.locator("dd", { hasText: new RegExp(`^${state}$`) });
-  await expect(async () => {
-    await page.reload();
-    await expect(shown).toBeVisible({ timeout: 3_000 });
-  }).toPass({ intervals: [2_000], timeout: seconds * 1_000 });
-}
-
-// WCAG 2.0 to 2.2, A and AA, in the real browser: the contrast of colours is measured there, which
-// jsdom cannot do.
-const WCAG = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"];
-
-async function expectNoViolation(page: Page, what: string) {
-  const { violations } = await new AxeBuilder({ page }).withTags(WCAG).analyze();
-  const found = violations.map(
-    (violation) =>
-      `${violation.id}: ${violation.help}\n${violation.nodes
-        .map((node) => `  ${node.target.join(" ")}\n    ${node.failureSummary ?? ""}`)
-        .join("\n")}`,
-  );
-  expect(found, `axe on ${what}`).toEqual([]);
-}
 
 test.beforeEach(async ({ page }) => {
   await signIn(page);
