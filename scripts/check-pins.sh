@@ -51,7 +51,7 @@ for dockerfile in services/api services/worker services/translator services/mcp 
   expect "esbuild target in $dockerfile/package.json" "--target=node$node_major" \
     "$(grep -o -e '--target=node[0-9]*' "$dockerfile/package.json")"
 done
-for dockerfile in services/connectors infra/caddy; do
+for dockerfile in services/connectors infra/caddy infra/postgres; do
   expect "Go image in $dockerfile/Dockerfile" "golang:$go-alpine" \
     "$(grep -o 'golang:[0-9.]*-alpine' "$dockerfile/Dockerfile" | sort -u)"
 done
