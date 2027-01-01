@@ -362,12 +362,13 @@ tells no one; without a file it says so at start (`no alert settings` in
   not use its entry.
 
 ```bash
-(umask 077 && read -rsp 'Admin token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
+(umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
 curl --fail-with-body -X PUT -H @.auth \
   -H 'Content-Type: application/json' https://edi.example.org/api/environments/production/alert-settings \
   -d '{"failed": true, "stuckAfterMinutes": 60, "acknowledgementWithinMinutes": 1440,
        "consoleUrl": "https://edi.example.org",
        "channels": [{"type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail"}]}'
+rm .auth
 ```
 
 The file:
@@ -952,7 +953,7 @@ cut at once: `"graceHours":0`, or revoke it. A revocation takes effect at once o
 
 ```bash
 # Your token, in a file only you can read: on a command line, every user of the machine sees it.
-(umask 077 && read -rsp 'Admin token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
+(umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
 curl -s -H @.auth -H 'content-type: application/json' \
   -d '{"graceHours":24}' http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
 # The tokens that expire within 30 days:
@@ -996,11 +997,12 @@ the command below prints it).
   Restart the connectors to use a new value:
 
   ```bash
-  # The header of your token in .auth, as for the tokens (above); the value is typed, not shown.
+  # Your token in a file, as for the tokens (above); the value is typed, and not shown.
+  (umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
   read -rsp 'The value: ' value && export value
   jq -n '{value: env.value}' | curl -s -X PUT -H @.auth -H 'content-type: application/json' -d @- \
     http://127.0.0.1:8080/api/environments/test/endpoints/<id>/secrets/password
-  unset value && docker compose restart connectors
+  unset value; rm .auth; docker compose restart connectors
   ```
 
 - **A new key pair**: a private key is 32 random bytes, `head -c 32 /dev/urandom | base64`, with

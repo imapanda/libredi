@@ -33,7 +33,7 @@ The command writes one file per directory, `d96a.json` and `d01b.json`, in the o
 | --- | --- |
 | `--out <dir>` | Output folder. Default: `$LIBREDI_REGISTRY_DIR`, else `$XDG_DATA_HOME/libredi/registry`, which is `~/.local/share/libredi/registry`: outside the repository. |
 | `--directory <id>` | Build only this directory (repeatable). Default: all. |
-| `--offline <dir>` | [Offline mode](#offline-mode). Default: `$LIBREDI_REGISTRY_OFFLINE_DIR`. |
+| `--offline <dir>` | [Offline mode](#offline-mode). Default: `$LIBREDI_REGISTRY_OFFLINE_DIR`. A relative folder, here and in the others, starts from where you run the command. |
 | `--cache <dir>` | Where downloaded archives are kept. Default: `<out>/.downloads`. |
 | `--sha256 <id>=<hex>` | Expect another checksum than the pinned one. |
 | `--force` | Build again even when the registry is up to date. |

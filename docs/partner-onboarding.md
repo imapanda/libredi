@@ -212,10 +212,11 @@ The worker runs the flows the api stores, in each environment, never files (#452
    answers with the version, a draft:
 
    ```bash
-   (umask 077 && read -rsp 'Admin token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
+   (umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
    curl -s -H @.auth -H 'content-type: application/yaml' \
      --data-binary @mappings/retailer-orders.mapping.yaml \
      http://127.0.0.1:8080/api/mappings/<id>/versions      # the id: GET /api/mappings
+   rm .auth
    ```
 
    Then the flow runs it once its chain names it: `PATCH /api/environments/test/flows/<id>` with

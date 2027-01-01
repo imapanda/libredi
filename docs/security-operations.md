@@ -103,7 +103,7 @@ The commands below read your admin token from `.auth`, a file only you can read 
 end): on a command line, every user of the machine would see it.
 
 ```bash
-(umask 077 && read -rsp 'Admin token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
+(umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
 # The audit log, newest first, a page at a time (nextCursor), as JSON lines:
 curl -s -H @.auth \
   "http://127.0.0.1:8080/api/audit?limit=100" | jq -c '.items[]'

@@ -103,8 +103,10 @@ service fail at start-up. `scripts/init-env.sh` writes a bootstrap admin token t
 it: create your own admin token first, then the others.
 
 ```bash
-curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: application/json' \
+(umask 077; sed -n 's/^LIBREDI_ADMIN_TOKEN=/Authorization: Bearer /p' .env >.auth)
+curl -H @.auth -H 'content-type: application/json' \
   -d '{"name":"alice","role":"admin"}' http://127.0.0.1:8080/api/tokens
+rm .auth
 ```
 
 Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last

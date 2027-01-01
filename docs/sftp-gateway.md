@@ -67,7 +67,7 @@ The `sftp-gateway` service of `compose.yaml` is off by default. To turn it on:
    `sftpgo-data` volume.
 
 For a PostgreSQL data directory created before the password was set, create the role and
-database once by hand, with the password of `.env`:
+database once by hand, with the password of `.env` (hexadecimal, as `install.sh` writes it):
 
 ```sh
 { printf "\\set password '%s'\n" "$(sed -n 's/^SFTPGO_DB_PASSWORD=//p' .env)"; cat <<'SQL'; } |
