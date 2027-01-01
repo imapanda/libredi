@@ -105,7 +105,7 @@ answers; that does not say that its database does.
 | worker: `a consumer stopped`, and it restarts | PostgreSQL went away, or one job took more than 5 minutes | PostgreSQL's logs; else the `"msg":"job"` lines before it name the message |
 | worker: `PostgreSQL has fewer connections free than this replica takes` | Too many replicas for `max_connections` | [Connections](operations.md#connections) |
 | connectors: `invalid configuration` | `config/connectors/connectors.json`, whose errors are all in the line | Correct them all, then `docker compose restart connectors` ([connectors](connectors.md)) |
-| connectors: `LIBREDI_SEAL_PUBLIC_KEY is not the public key of the current key` | The two halves of the sealing key pair do not match | Set it to what `docker compose run --rm --no-deps connectors seal-public-key` prints, then `docker compose up --detach api connectors` |
+| connectors: `LIBREDI_SEAL_PUBLIC_KEY is not the public key of the current key` | The two halves of the sealing key pair do not match | Replace the line of `.env` with the one that `docker compose run --rm --no-deps connectors seal-public-key` prints, then `docker compose up --detach api connectors` |
 | connectors: `cannot start the connectors`, `stored secret "password" (NOT_STORED)` | The endpoint names a secret that nobody stored | Store it in the console (*Endpoints*, *Secrets*), then restart the connectors |
 | The same with `MALFORMED` or `UNKNOWN_KEY` | It was sealed by a version before 1.0, or to a private key that is no longer in `LIBREDI_SEAL_PRIVATE_KEYS` | Put the old key back after the new one, or store the secret again ([the sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
 | The same with `OTHER_ENVIRONMENT` | The `id` of the entry is that of an endpoint of the other environment | Give it the id of the endpoint of its own environment |
@@ -140,19 +140,20 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 The file is ready and did not leave. The message is `failed` with one of these codes, and its
 delivery is in the dead-letter queue. **Once the cause is fixed, [send the delivery
 again](operations.md#the-dead-letter-queue)**, rather than replay the message: a replay makes a new
-file with a new number, and the other side may then get two.
+file with a new number, and the other side may then get two. A delivery sent again is the same as it
+was, its file name included: after a change of the flow or of its ERP format, replay.
 
 | Code | What happened | What to do |
 | --- | --- | --- |
 | `UNREACHABLE` | The server did not answer, at any attempt | *Endpoints*, *Test the connection*: it says at which step. Then the partner, the firewall, the DNS |
 | `REJECTED` | The server answered and refused: a wrong password, a changed host key, a missing folder, a mail or a webhook refused, an ERP that keeps answering an error | The connectors' log has the cause (`docker compose logs connectors \| grep '"level":"error"'`), and the connection test |
-| `CONFLICT` | Another file has that name at the destination, with other content | Look at both: the connectors never overwrite. Move the one that is there, or change the file name in the ERP format |
+| `CONFLICT` | Another file has that name at the destination, with other content | Look at both: the connectors never overwrite. Move the one that is there and send the delivery again; or change the file name in the ERP format, and replay |
 | `UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT` | `connectors.json` has no endpoint of that name, or only one of the other environment | Add the endpoint, with the `environment` of the message, and restart the connectors |
 | `DESTINATION_FORBIDDEN` | The address is inside your network | `egress.allow`, if it is meant ([connectors](connectors.md)) |
 | `FILE_UNAVAILABLE` | The file is missing from the archive, or damaged | [Get it out of a backup](day-2.md#one-file-out-of-a-backup), and find out why: the disk, or a folder restored by hand |
 | `NOT_TEXT` | A mail endpoint that sends the file as its text got a file that is no UTF-8 text, or too large | Send it as an attachment |
 | `WORKER_STOPPED` | The delivery stopped its service at every attempt | The connectors' log and memory, then an issue: this is a bug |
-| `INVALID_JOB` | The job breaks its contract: services of two versions, or a file name that partners' systems do not keep (`: * ? " < > \|`, a space at the end, more than 200 bytes) | One version for every service; the file name in the ERP format |
+| `INVALID_JOB` | The job breaks its contract: services of two versions, or a file name that partners' systems do not keep (`: * ? " < > \|`, a space at the end, more than 200 bytes) | One version for every service; or another file name in the ERP format, and replay |
 | `DELIVERY_FAILED` | It failed without a reason | The connectors' log |
 
 ## A file that never became a message
@@ -168,8 +169,8 @@ The partner says it sent it, and *Messages* does not show it.
 | `a file set aside`, code `TOO_LARGE`, or `a file over the maximum of its endpoint` | Over `maxFileBytes` of the endpoint (50 MiB) | Raise it, or ask for smaller files |
 | `polling stopped: fix the endpoint's configuration and restart` | The server refused the login or the host key: the connectors stop rather than lock the account | Test the connection, correct it, `docker compose restart connectors` |
 | `mail refused`, code `SENDER_NOT_ALLOWED` | The sender is not in `allowedSenders`. The mail is with the processed ones | Add it, restart the connectors, mark the mail as unread (or move it back) |
-| `mail refused`, code `SENDER_NOT_AUTHENTICATED` | Your mail server did not say that the mail passed DMARC (or DKIM), or `authServId` is not its name. The mail is in the error mailbox | Compare the mail's first `Authentication-Results` header with `authServId` ([email](connectors.md#files-in)) |
-| `poll failed`, code `FILE_REFUSED` | The api refused a file of the mail for good. The mail is in the error mailbox | As `REFUSED` |
+| `mail refused`, code `SENDER_NOT_AUTHENTICATED` | Your mail server did not say that the mail passed DMARC (or DKIM), or `authServId` is not its name. The mail is in `errorMailbox`, or marked as read when the endpoint names none | Compare the mail's first `Authentication-Results` header with `authServId` ([email](connectors.md#files-in)) |
+| `poll failed`, code `FILE_REFUSED` | The api refused a file of the mail for good. The mail is in `errorMailbox`, or marked as read | As `REFUSED` |
 | A `duplicate` in *Messages* | The same file was received before | Nothing, or [replay the first one](operations.md#a-failed-message-and-replay) |
 
 An answer **429** or **503** of the intake is a wait, not a loss: the connectors keep the file and

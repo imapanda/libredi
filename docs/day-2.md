@@ -27,9 +27,9 @@ token **of your own** ([sign in](install.md#sign-in)) read from a file, so that 
 line:
 
 ```bash
-cd ~/libredi
+cd ~/libredi && umask 077                                      # the files below are for you only
 api=http://127.0.0.1:8080/api
-(umask 077 && read -rsp 'Your admin token: ' token && printf 'Authorization: Bearer %s\n' "$token" >.auth)
+read -rsp 'Your admin token: ' token && printf 'Authorization: Bearer %s\n' "$token" >.auth; unset token
 get() { curl -sf -H @.auth "$api/$1"; }
 send() { curl -sS --fail-with-body -X "$1" -H @.auth -H 'content-type: application/json' -d "$3" "$api/$2"; }
 get auth/me | jq -c '{name, role, environments, expiresAt}'    # the token works, and until when
@@ -43,17 +43,17 @@ A token keeps its name, role and environments; only its secret changes. The old 
 for the hours you give (24 here, 168 at most), so that its program takes the new one without a gap.
 
 ```bash
-get tokens | jq -r '.items[] | select(.revokedAt == null) | "\(.expiresAt) \(.id) \(.role) \(.name)"' | sort
+get tokens | jq -r '.items[] | select(.revokedAt == null) | "\(.expiresAt) \(.id) \(.role) \(.name) \(if .retiresAt then "replaced, works until \(.retiresAt)" else "" end)"' | sort
 ```
 
 ```bash
 id=0123456789abcdef                       # the one to rotate, from the list
-(umask 077 && send POST "tokens/$id/rotation" '{"graceHours":24}' | jq -er .secret >new-token)
+send POST "tokens/$id/rotation" '{"graceHours":24}' | jq -er .secret >new-token
 ```
 
 Give `new-token` to its program or its person, by a channel you trust, then delete the file.
-**Check**: the list shows the old one with an end within the hours you gave (`retiresAt`), and the
-audit log both ([below](#who-changed-what-the-audit-log)). The console does the same: *API tokens*.
+**Check**: run the list again: it has both, the old one *replaced* until the hours you gave are over,
+as the console's *API tokens* page says too (it does not rotate a token itself).
 
 ## Rotate the connectors' intake token
 
@@ -64,7 +64,7 @@ receive. **When it expires, nothing comes in any more**: put its date in your ca
 ```bash
 id=$(get tokens | jq -er '[.items[] | select(.name == "connectors intake" and .revokedAt == null
   and .retiresAt == null)][0].id')
-(umask 077 && send POST "tokens/$id/rotation" '{"graceHours":24}' | jq -er .secret >config/secrets/intake-token.new) &&
+send POST "tokens/$id/rotation" '{"graceHours":24}' | jq -er .secret >config/secrets/intake-token.new &&
   mv config/secrets/intake-token.new config/secrets/intake-token
 docker compose restart connectors
 docker compose logs --tail 20 connectors
@@ -95,24 +95,25 @@ change too.
 ## Rotate the sealing keys
 
 The private keys that open the endpoints' stored secrets are in `.env`. A new one goes first, the
-stored values are sealed again to it, then the old one goes:
+stored values are sealed again to it, then the old one goes. Stopped at any line, it can be taken up
+again: until the last block, both keys are in `.env`, and every secret opens with one of them.
 
 ```bash
-set_env() { KEY=$1 VALUE=$2 awk 'index($0, ENVIRON["KEY"] "=") == 1 { print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next }
-  { print }' .env >.env.new && chmod 600 .env.new && mv .env.new .env; }
-old=$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=//p' .env)
-new="$(date +%Y-%m-%d):$(head -c 32 /dev/urandom | base64)"
-set_env LIBREDI_SEAL_PRIVATE_KEYS "$new,$old"
-set_env LIBREDI_SEAL_PUBLIC_KEY "$(docker compose run --rm --no-deps connectors seal-public-key)"
+set_env() { umask 077; grep -q "^$1=" .env && KEY=$1 VALUE=$2 awk 'index($0, ENVIRON["KEY"] "=") == 1 {
+  print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next } { print }' .env >.env.new && mv .env.new .env; }
+keys=$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=//p' .env)
+set_env LIBREDI_SEAL_PRIVATE_KEYS "$(date +%Y-%m-%d):$(head -c 32 /dev/urandom | base64),$keys"
+set_env LIBREDI_SEAL_PUBLIC_KEY "$(docker compose run --rm --no-deps -T connectors seal-public-key | cut -d= -f2-)"
 docker compose up --detach --wait api connectors
 docker compose run --rm connectors rewrap-secrets
 ```
 
-`rewrap-secrets` says how many it sealed again: run it until it says none. Then keep the new
-private key apart, as the old one was (a password manager, and paper), and remove the old one:
+`rewrap-secrets` says how many it sealed again: run it until it says none. Copy the new private key,
+the first of `LIBREDI_SEAL_PRIVATE_KEYS` in `.env`, where the old one is kept (a password manager,
+and paper). **Then** remove the old one from `.env`:
 
 ```bash
-set_env LIBREDI_SEAL_PRIVATE_KEYS "$new"
+set_env LIBREDI_SEAL_PRIVATE_KEYS "$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=\([^,]*\).*/\1/p' .env)"
 docker compose up --detach --wait connectors
 ```
 
@@ -197,12 +198,12 @@ delivered **again**: the ERP or the partner gets it twice. A `duplicate` cannot 
 
 ```bash
 curl -sS --fail-with-body -X POST -H @.auth -H 'content-type: application/json' \
-  -H "Idempotency-Key: replay-$id" -d '{}' "$api/environments/production/messages/$id/replay" |
+  -H "Idempotency-Key: replay-$id-1" -d '{}' "$api/environments/production/messages/$id/replay" |
   jq -c '{id, state, replayOf}'
 ```
 
-The key makes a command run twice give the same replay; give another one to replay a second time on
-purpose. **Check**: the new message goes to `delivered` ([a failed
+The key makes this command, run twice, give the same replay: change it (`-2`) to replay again on
+purpose, after another fix. **Check**: the new message goes to `delivered` ([a failed
 message](operations.md#a-failed-message-and-replay) says what to do when it does not).
 
 ## One file out of a backup
