@@ -196,9 +196,10 @@ callers that leave and a wait that is too long.
 - `workers`: a worker has started and answered. It is checked with a small document at start, and
   again when three workers in a row end by themselves. Otherwise no worker is woken up for it.
 
-The health check of the container reads `/readyz`, so `docker compose up --wait` and `docker compose
-ps` tell a translator that cannot work from one that can. Compose restarts nothing for it; on
-Kubernetes, `/readyz` is the readiness probe and `/healthz` the liveness probe.
+Whoever chooses between replicas reads `/readyz`: on Kubernetes it is the readiness probe, and
+`/healthz` the liveness probe. The health check of the container is `/healthz`, as for the other
+services: Compose chooses nothing by it, and a volume that is gone is not mended by another
+container.
 
 **Stopping** (`SIGTERM`): `/readyz` turns to 503; the calls that wait for their turn, and the new
 ones, get a 503 at once, for another replica; the documents that have a place are mapped and

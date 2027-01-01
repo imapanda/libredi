@@ -33,7 +33,7 @@ import { BodyTooLargeError, parseRunMappingRequest, readBody } from "./request.t
 
 export const SERVICE = "translator";
 const RUN_PATH = "/v1/mappings/run";
-export const READY_PATH = "/readyz";
+const READY_PATH = "/readyz";
 /** What the metrics and the spans name: any other path is `other`. */
 export const ROUTES: readonly string[] = [RUN_PATH, READY_PATH];
 

@@ -18,7 +18,7 @@ export interface ReadinessReport {
 /** No file has this address: what is asked is an answer, not a file. */
 const NOWHERE = "0".repeat(64);
 
-/** How long a check may take, under the 3 s that Docker and Kubernetes give a probe. */
+/** How long a check may take, under the 3 s a probe is usually given. */
 const PROBE_MS = 2_000;
 /** How long an answer holds: probes come from several places, and cost the archive a call each. */
 const FRESH_MS = 1_000;
@@ -135,16 +135,5 @@ export class Readiness {
       service: this.#service,
       checks: { archive: result(archive), workers: result(workers) },
     };
-  }
-}
-
-/** Whether the replica at `url` says it is ready, in time for the 3 s of a container's probe. */
-export async function isReady(url: string, timeoutMs = 2_500): Promise<boolean> {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    await response.body?.cancel();
-    return response.ok;
-  } catch {
-    return false;
   }
 }

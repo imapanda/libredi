@@ -85,7 +85,11 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
   });
 
   it("stopped, answers the documents it has, gives the others back at once, and exits with 0", async () => {
-    const service = await start({ TRANSLATOR_TIMEOUT_MS: "2000" });
+    // A wait longer than the test: those that wait come back because the service stops.
+    const service = await start({
+      TRANSLATOR_TIMEOUT_MS: "2000",
+      TRANSLATOR_MAX_WAIT_MS: "25000",
+    });
     const { sha256 } = await service.archive.put(input);
     const release = await hold(service, sha256);
     // One worker and two places: two documents have one, and six wait.
@@ -105,6 +109,7 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
         });
       }
     });
+    expect(performance.now() - stopped).toBeLessThan(5_000);
     release();
     const results = await Promise.all(answers);
     const refused = results.filter((result) => typeof result !== "string");

@@ -646,10 +646,11 @@ describe("the turn of a document", () => {
         }),
       );
       await settled();
-      const response = await post(replica, body(one("1"), sha256));
-      expect(response.status).toBe(200);
-      // Those that had a place already, and one or two more: never the twenty.
-      expect(before).toBeLessThan(10);
+      const others = Array.from({ length: 8 }, () => post(replica, body(one("1"), sha256)));
+      for (const response of await Promise.all(others)) expect(response.status).toBe(200);
+      // Those that had a place already, and one or two more, since each has cost its flow what it took:
+      // not the twenty, and not one between two of the others.
+      expect(before).toBeLessThan(6);
     } finally {
       await replica.stop();
       await Promise.allSettled(flood);
@@ -705,6 +706,34 @@ describe("the turn of a document", () => {
       for (const { answer } of callers) expect(await answer).toBe("left");
     } finally {
       open();
+      await replica.stop();
+    }
+  });
+
+  it("is not used when it comes as the caller leaves", async () => {
+    const { working, archive, reads } = gated(() => false);
+    const replica = await startReplica(archive);
+    try {
+      const { sha256 } = await working.put(encode({}));
+      const leave = vi.fn();
+      vi.spyOn(replica.app.places, "enter").mockImplementationOnce(async (_ask, left) => {
+        await new Promise((resolve) => left.addEventListener("abort", resolve));
+        return leave;
+      });
+      const caller = new AbortController();
+      const answer = fetch(`${replica.base}/v1/mappings/run`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: body(one("1"), sha256),
+        signal: caller.signal,
+      }).catch(() => "left");
+      await vi.waitFor(() => expect(replica.app.places.enter).toHaveBeenCalled());
+      caller.abort();
+      expect(await answer).toBe("left");
+      await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+      expect(reads).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
       await replica.stop();
     }
   });
