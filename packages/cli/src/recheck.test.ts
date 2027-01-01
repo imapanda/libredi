@@ -20,7 +20,8 @@ interface Message {
   readonly environment?: string;
   readonly state?: string;
   readonly direction?: "inbound" | "outbound";
-  readonly mappedBy: readonly (readonly [mapping: string, version: number])[];
+  /** Null for an acknowledgement, which no mapping reads. */
+  readonly mappedBy: readonly (readonly [mapping: string, version: number])[] | null;
   /** Retention removed it between the list and its history. */
   readonly gone?: true;
   readonly documents: readonly { edifact?: unknown; canonical?: unknown; gone?: true }[];
@@ -87,7 +88,7 @@ async function instance(
       const form = (position: number, name: "edifact" | "canonical", value: unknown) =>
         value === undefined ? null : { sha256: shaOf(position, name), size: 1 };
       return json(200, {
-        processedWith: {
+        processedWith: found.mappedBy && {
           mappings: found.mappedBy.map(([mappingId, version]) => ({ mappingId, version })),
         },
         documents: found.documents.map((document, i) => ({
@@ -312,6 +313,22 @@ describe("libredi recheck", () => {
       // In the three lists of the two environments, which the instance of this test answers alike.
       expect(ran.out).toContain("Messages: 100 documents of 1 messages");
       expect(ran.out).toContain("Left out: 3 documents beyond the first 100 of their message.");
+    });
+
+    it("gives the acknowledgements no place among the messages it checks (audit)", async () => {
+      const orders = await mappingOf("orders-to-csv/orders.mapping.yaml");
+      const input = { edifact: orders.fixtures[0]?.input };
+      const contrls = ["c1", "c2", "c3"].map(
+        (id): Message => ({ id, mappedBy: null, documents: [] }),
+      );
+      const mapped = ["m1", "m2", "m3"].map(
+        (id): Message => ({ id, direction: "inbound", mappedBy: [["1", 2]], documents: [input] }),
+      );
+      const ran = await recheck([...contrls, ...mapped], { "1": orders }, "--messages", "2");
+      expect(ran.status).toBe(0);
+      expect(ran.out).toContain("Messages: 2 documents of 2 messages");
+      expect(ran.out).not.toContain("Left out");
+      expect(ran.calls).not.toContain("/api/messages/m3/history");
     });
 
     it("names the message whose file is damaged, and the chain that gives no canonical document", async () => {

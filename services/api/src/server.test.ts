@@ -1,7 +1,8 @@
 import { ApiError, createApiClient } from "@libredi/api-client";
 import { type RunningService, startService } from "@libredi/service-kit";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type ApiServer, createApiServer, SERVICE } from "./server.ts";
+import { buildApp } from "./app.ts";
+import { type ApiServer, createApiServer, logOptions, SERVICE } from "./server.ts";
 
 // The api as it runs in its container: service-kit listens, the generated client calls it.
 let api: ApiServer;
@@ -85,5 +86,20 @@ describe("the api service over HTTP, through the generated client", () => {
     await expect(createApiServer({ LIBREDI_ADMIN_TOKEN: "secret" }, false)).rejects.toThrow(
       /LIBREDI_ADMIN_TOKEN is invalid/,
     );
+  });
+});
+
+describe("the request log", () => {
+  it("names the route asked for, never what its query holds", async () => {
+    const lines: string[] = [];
+    const app = buildApp({
+      logger: { ...logOptions({}), stream: { write: (line: string) => lines.push(line) } },
+    });
+    await app.inject("/messages?environment=test&fileName=Order%20of%20Example%20Retail.edi");
+    await app.close();
+    const requests = lines.map((line) => JSON.parse(line)).filter((line) => line.req !== undefined);
+    expect(requests.map((line) => line.req.url)).toEqual(["/messages"]);
+    expect(requests[0].req).toMatchObject({ method: "GET", remoteAddress: "127.0.0.1" });
+    expect(lines.join("")).not.toContain("Example");
   });
 });

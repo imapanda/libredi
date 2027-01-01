@@ -164,6 +164,26 @@ describe("EDIFACT to an ERP file", () => {
     );
   });
 
+  it.each([
+    ["orders-to-csv", "po-0100", "RFF+CT:CONTRACT-X1'", "RFF+CT'"],
+    ["invoic-to-csv", "inv-2030-0001", "RFF+AAK:DES-0100'", "RFF+AAK'"],
+    ["desadv-to-csv", "des-0002", "RFF+ON:PO-0002'", "RFF+ON:PO-0002'\nRFF+ON'"],
+    ["ordrsp-to-csv", "ors-0100", "RFF+ON:PO-0100'", "RFF+ON:PO-0100'\nRFF+ON'"],
+  ])(
+    "%s: takes a reference without its number, which refers to nothing (audit)",
+    async (name, file, from, to) => {
+      const edi = (await at(`${name}/fixtures/${file}.edi`)).toString("latin1");
+      expect(edi).toContain(from);
+      const segments = edi.replace(from, to);
+      const count = segments
+        .slice(segments.indexOf("UNH+"), segments.indexOf("UNT+"))
+        .split("'").length;
+      const bytes = Buffer.from(segments.replace(/UNT\+[0-9]+\+/, `UNT+${count}+`), "latin1");
+      const [written] = await convertInbound(await flowWith(name), bytes, corpusRegistries, pool);
+      expect(written?.bytes.length).toBeGreaterThan(100);
+    },
+  );
+
   it("refuses it too when the ERP format reads the canonical document itself", async () => {
     const flow = await flowWith("orders-to-csv", 0, (fields) => {
       const line = fields["lines"]?.fields as Record<string, Field>;
