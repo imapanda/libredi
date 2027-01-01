@@ -206,6 +206,11 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);
 - a CONTRL that only says it was received changes nothing;
+- a file is read whole or not at all (#651). One that holds a CONTRL and other messages, in any
+  order, fails with `CONTRL_MIXED`: no acknowledgement is applied, and the other interchanges are
+  rejected to the partner when they ask for a CONTRL. One damaged or cut fails with the place of the
+  damage, and applies nothing either: what is left of it may accept an interchange and no longer
+  name the message of it that it rejects;
 - the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
   `failed` when it is not a CONTRL or names an interchange that was not sent and delivered
   (nothing else is touched).

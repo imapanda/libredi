@@ -1,4 +1,5 @@
 import {
+  type Acknowledged,
   acknowledge,
   buildInterchange,
   checkParties,
@@ -143,6 +144,24 @@ function documentReference(reference: string | undefined): { reference?: string 
 /** At most 20 characters of a value of a file, to quote it in an error among other words. */
 const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
 
+/**
+ * The error of a file that holds acknowledgements and other messages (#651). A file is one message
+ * of the lifecycle, which ends acknowledged, as a CONTRL does, or delivered, as an order: reading
+ * one kind would leave the other behind without a word. Undefined for a file of one kind.
+ */
+function mixed(start: Survey): { code: string; message: string } | undefined {
+  if (start.contrl === null || start.business === null) return undefined;
+  return {
+    code: "CONTRL_MIXED",
+    message: `The file holds acknowledgements and other messages: interchange ${start.contrl + 1} of the file is an acknowledgement (CONTRL) and interchange ${start.business + 1} is not. None of it is processed: no acknowledgement is applied, and its other messages are rejected. Ask the partner to send its acknowledgements in files of their own, and to send both again.`,
+  };
+}
+
+/** Whether an interchange holds only CONTRL messages, which no CONTRL answers. */
+const isAcknowledgement = (interchange: InterchangeSummary): boolean =>
+  interchange.messages.length > 0 &&
+  interchange.messages.every((message) => message.identifier[0] === "CONTRL");
+
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
 
@@ -175,8 +194,10 @@ const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
 interface Survey {
   /** It holds more interchanges, groups and messages than that: it is read no further. */
   readonly tooMany: boolean;
-  /** The type of its first message (UNH), null when none was read. */
-  readonly firstMessage: string | null;
+  /** The first interchange that holds a CONTRL, from 0; null when none was read. */
+  readonly contrl: number | null;
+  /** The first interchange that holds a message of another type; null when none was read. */
+  readonly business: number | null;
   /** The sender (UNB) of each interchange read that names one, those without messages too. */
   readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
@@ -190,7 +211,8 @@ interface Survey {
  */
 function survey(bytes: Uint8Array, most: number): Survey {
   let parts = 0;
-  let firstMessage: string | null = null;
+  let contrl: number | null = null;
+  let business: number | null = null;
   let last = -1;
   const senders: { index: number; sender: string[] }[] = [];
   try {
@@ -202,18 +224,19 @@ function survey(bytes: Uint8Array, most: number): Survey {
       }
       if (item.kind === "message") {
         parts += 1;
-        firstMessage ??= item.unh.text(2, 1) ?? "";
+        if (item.unh.text(2, 1) === "CONTRL") contrl ??= index;
+        else business ??= index;
       } else {
         for (const segment of item.segments) {
           if (segment.tag === "UNB" || segment.tag === "UNG") parts += 1;
         }
       }
-      if (parts > most) return { tooMany: true, firstMessage, senders };
+      if (parts > most) return { tooMany: true, contrl, business, senders };
     }
   } catch (error) {
     if (!cannotBeRead(error)) throw error;
   }
-  return { tooMany: false, firstMessage, senders };
+  return { tooMany: false, contrl, business, senders };
 }
 
 /**
@@ -503,10 +526,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
+    // A file that holds other messages too is not one (#651): it goes the way of those, and fails.
     const start = survey(bytes, mostMessages);
-    if (start.firstMessage === "CONTRL") {
+    if (start.contrl !== null && start.business === null) {
       if (start.tooMany) return tooManyMessages(client, message);
-      return receiveContrl(job, client);
+      return receiveContrl(job, client, start);
     }
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
@@ -604,13 +628,15 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
     // First without numbers: only the interchanges that will be answered take one.
+    const answers = (given: Acknowledged) =>
+      given.contrl !== null && !isAcknowledgement(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
       rejected,
       refusedMessage,
       refusedInterchange,
-    }).interchanges.filter((interchange) => interchange.contrl !== null);
+    }).interchanges.filter(answers);
     if (asked.length === 0) return;
     if (dependencies.references === undefined)
       throw new PermanentError("the worker has no numbering of interchanges");
@@ -620,7 +646,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     let given = 0;
     const answered = acknowledge(bytes, {
-      reference: () => references[given++] as string,
+      reference: (interchange) =>
+        isAcknowledgement(interchange) ? "PROVISIONAL" : (references[given++] as string),
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
       rejected,
@@ -629,7 +656,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
     let sent = 0;
     for (const interchange of answered.interchanges) {
-      if (interchange.contrl === null) continue;
+      if (interchange.contrl === null || !answers(interchange)) continue;
       const reference = references[sent++] as string;
       const output: OutputFile = {
         name: `${reference}.contrl.edi`,
@@ -774,6 +801,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(unreadable, unreadable.length),
       });
+      return "failed";
+    }
+    const mixture = mixed(start);
+    if (mixture !== undefined) {
+      await moved(client, message.id, "received", "parsed", { component });
+      await moved(client, message.id, "parsed", "failed", { component, error: mixture });
       return "failed";
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
@@ -1103,12 +1136,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
    * `failed` when it names nothing that was sent.
    */
-  async function receiveContrl(job: Job, client: SqlClient): Promise<void> {
+  async function receiveContrl(job: Job, client: SqlClient, read?: Survey): Promise<void> {
     const contrlMessage = await store.get(client, messageIdOf(job));
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
     const bytes = await archive.get(contrlMessage.fileSha256);
+    const mixture = mixed(read ?? survey(bytes, mostMessages));
+    if (mixture !== undefined) {
+      await moved(client, contrlMessage.id, "received", "failed", { component, error: mixture });
+      return;
+    }
+    // Read whole or not at all, as any file (#651): cut in the middle, it may still name an
+    // interchange it accepts, and no longer the message of it that it rejects.
+    const damage = validate(bytes).issues.filter(
+      (issue) =>
+        issue.severity === "error" && (issue.layer === "tokenizer" || issue.layer === "envelope"),
+    );
     const reading = readContrl(bytes);
     if (reading.acknowledgements.length === 0) {
       await moved(client, contrlMessage.id, "received", "failed", {
@@ -1117,6 +1161,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
           code: "NOT_A_CONTRL",
           message: "The file holds no CONTRL acknowledgement that can be read.",
         },
+      });
+      return;
+    }
+    if (damage.length > 0) {
+      await moved(client, contrlMessage.id, "received", "failed", {
+        component,
+        error: validationError(damage, damage.length),
       });
       return;
     }
