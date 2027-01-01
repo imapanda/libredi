@@ -49,15 +49,20 @@ const readLength = (left: number): number =>
   left >= 0 ? Math.min(READ_CHUNK, left + 1) : READ_CHUNK;
 
 /**
- * Says that an object was stored again: its date is that of the last time. The clean-up of files that
- * nothing refers to goes by it. An object that an operator put there may be another user's, whose date
- * is not ours to change: it keeps its own.
+ * Dates an object from now, since it was stored again: the clean-up of files that nothing refers to
+ * goes by it. False when the object went meanwhile. A file system without dates, or a file that an
+ * operator put there as another user, keeps the date it has: nothing that is referred to depends on
+ * it.
  */
-async function renew(path: string): Promise<void> {
+async function renew(path: string): Promise<boolean> {
   const now = new Date();
-  await utimes(path, now, now).catch((error: unknown) => {
-    if (!isCode(error, "EPERM", "EACCES")) throw error;
-  });
+  try {
+    await utimes(path, now, now);
+  } catch (error) {
+    if (isCode(error, "ENOENT")) return false;
+    if (!isCode(error, "EPERM", "EACCES", "EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS")) throw error;
+  }
+  return true;
 }
 
 /** The files whose size a listing asks for at the same time. */
@@ -245,7 +250,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     const path = this.pathOf(sha256);
     if ((await hashFile(path).catch(() => undefined)) !== sha256) return false;
     if (!this.#flushed.has(sha256.slice(0, 4))) await this.#prepareFolder(dirname(path), sha256);
-    await renew(path);
+    if (!(await renew(path))) return false;
     await flushFolder(dirname(path)); // whoever wrote it may have stopped before this
     return true;
   }
@@ -264,8 +269,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
       // Already there: the bytes are the same unless the stored copy is damaged, or cannot be
       // read, in which case the good copy just written replaces it.
       const stored = await hashFile(target).catch(() => undefined);
-      if (stored !== sha256) await rename(temporary, target);
-      else await renew(target);
+      if (stored !== sha256 || !(await renew(target))) await rename(temporary, target);
     }
     // For an object that was there too: whoever wrote it may have stopped before this.
     await flushFolder(dirname(target));
@@ -366,6 +370,16 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
         if (answer instanceof ArchiveError && answer.code === "NOT_FOUND") return undefined;
         throw answer;
       }
+    });
+  }
+
+  async storedAt(sha256: Sha256): Promise<Date | undefined> {
+    const path = this.pathOf(sha256);
+    return answering("look for the object", sha256, async () => {
+      const found = await this.#listed(sha256);
+      if (found === "stray") throw damaged(sha256, "it is not a file");
+      if (found === undefined && !(await this.#isThere())) await lstat(path);
+      return found?.storedAt;
     });
   }
 

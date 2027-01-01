@@ -74,6 +74,10 @@ export class MemoryArchive implements RemovableArchive, ListableArchive {
     }
   }
 
+  async storedAt(sha256: Sha256): Promise<Date | undefined> {
+    return this.#objects.has(checkAddress(sha256)) ? this.#storedAt.get(sha256) : undefined;
+  }
+
   async remove(sha256: Sha256): Promise<boolean> {
     return this.#objects.delete(checkAddress(sha256));
   }

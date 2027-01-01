@@ -176,8 +176,10 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
         const addresses = [...stored.keys()].sort();
         const listed = await all();
         expect(listed.map((object) => object.sha256)).toEqual(addresses);
+        expect(await listable.storedAt("0".repeat(64))).toBeUndefined();
         for (const { sha256, size, storedAt } of listed) {
           expect(size).toBe(stored.get(sha256));
+          expect(await listable.storedAt(sha256)).toEqual(storedAt);
           // The clock of a store is not this one, and its dates may have no fraction of a second.
           expect(Math.abs(storedAt.getTime() - before)).toBeLessThan(120_000);
         }

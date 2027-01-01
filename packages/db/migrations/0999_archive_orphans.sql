@@ -11,8 +11,8 @@
 SET LOCAL ROLE libredi_owner;
 
 -- When the last sweep looked at the archive, and the part that the next one looks at: one row, none
--- before the first. `place` is where the database then was: another timeline (a recovery to a point in
--- time) or another table (a dump restored) is another place.
+-- before the first. `place` is where the database then was: another server, another timeline (a
+-- recovery to a point in time) or another table (a dump restored) is another place.
 CREATE TABLE worker.archive_watch (
   only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
   last_sweep timestamptz NOT NULL,
@@ -43,8 +43,8 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   last worker.archive_watch;
-  here text := format('%s/%s', left(pg_walfile_name(pg_current_wal_lsn()), 8),
-    'worker.archive_watch'::regclass::oid);
+  here text := format('%s/%s/%s', (SELECT c.system_identifier FROM pg_control_system() c),
+    left(pg_walfile_name(pg_current_wal_lsn()), 8), 'worker.archive_watch'::regclass::oid);
   this_part integer;
 BEGIN
   IF NOT pg_try_advisory_xact_lock(hashtext('libredi.archive.watch')) THEN
@@ -136,11 +136,14 @@ GRANT EXECUTE ON FUNCTION api.worker_archive_orphans(text, text[], timestamptz[]
   TO libredi_worker;
 
 -- As in 0021, where a file is kept when a row refers to it again; now when a delivery does too: the
--- text of an alert may be that of another, sent again since its removal was planned.
-CREATE OR REPLACE FUNCTION api.worker_archive_removals_due(
+-- text of an alert may be that of another, sent again since its removal was planned. It also says when
+-- that was: a file that the archive stored again since is not for this plan to remove (a database that
+-- was restored has the plan, and not the message that came after it).
+DROP FUNCTION api.worker_archive_removals_due(text, text, integer);
+CREATE FUNCTION api.worker_archive_removals_due(
   p_environment text, p_after text, p_limit integer
 )
-RETURNS TABLE (file text, keep boolean)
+RETURNS TABLE (file text, keep boolean, planned_at timestamptz)
 LANGUAGE plpgsql VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -148,7 +151,7 @@ AS $$
 BEGIN
   RETURN QUERY
     WITH batch AS (
-      SELECT r.sha256,
+      SELECT r.sha256, r.planned_at,
         EXISTS (SELECT 1 FROM api.archive_objects o WHERE o.sha256 = decode(r.sha256, 'hex'))
           OR r.sha256 IN (SELECT api.files_to_deliver()) AS referenced
       FROM worker.archive_removals r
@@ -162,6 +165,8 @@ BEGIN
       DELETE FROM worker.archive_removals r USING batch b
       WHERE r.sha256 = b.sha256 AND b.referenced
     )
-    SELECT b.sha256, b.referenced FROM batch b ORDER BY b.sha256;
+    SELECT b.sha256, b.referenced, b.planned_at FROM batch b ORDER BY b.sha256;
 END
 $$;
+REVOKE ALL ON FUNCTION api.worker_archive_removals_due(text, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.worker_archive_removals_due(text, text, integer) TO libredi_worker;

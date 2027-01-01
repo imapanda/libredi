@@ -20,9 +20,16 @@ const BUDGET_MS = 60_000;
 /** Files asked about in one statement. */
 const BATCH = 500;
 
+/** What a sweep looks at. */
+export interface Turn {
+  /** The part of the archive, from 1, and how many there are. */
+  readonly part: number;
+  readonly parts: number;
+  /** The time of the database. */
+  readonly now: Date;
+}
+
 export interface Orphans {
-  /** The part of the archive looked at, from 1; none when another sweep was at it. */
-  part: number | undefined;
   /** False when the time of a sweep was up before the end of the part. */
   whole: boolean;
   /** Files of the part that are old enough to be asked about. */
@@ -36,31 +43,36 @@ export interface OrphanOptions {
   readonly environment: string;
   /** Plan the removal of what is found; only look otherwise. */
   readonly apply: boolean;
-  /** For tests: how many sweeps go through the archive, and how long one looks. */
-  readonly parts?: number;
+  /** For tests: how long it looks. */
   readonly budgetMs?: number;
 }
 
-/**
- * Looks for the files that nothing refers to in the next part of the archive, and plans their removal
- * with `apply`. In the transaction of the sweep.
- */
-export async function findOrphans(
+/** Notes the sweep in the database, and gives its turn; none when another sweep is noting one. */
+export async function nextTurn(
   client: SqlClient,
-  archive: ListableArchive,
-  { environment, apply, parts = ORPHAN_PARTS, budgetMs = BUDGET_MS }: OrphanOptions,
-): Promise<Orphans> {
-  const found: Orphans = { part: undefined, whole: true, asked: 0, files: 0, bytes: 0 };
+  parts: number = ORPHAN_PARTS,
+): Promise<Turn | undefined> {
   const { rows } = await client.query<{ at_time: Date; part: number }>(
     "SELECT at_time, part FROM api.worker_archive_watch($1)",
     [parts],
   );
   const [watch] = rows;
-  // Another sweep is at it: that of the other environment, for the same archive.
-  if (watch === undefined) return found;
-  found.part = watch.part;
-  const range = addressesOfPart(watch.part, parts);
-  const old = watch.at_time.getTime() - ORPHAN_AGE_DAYS * 24 * 3_600_000;
+  return watch === undefined ? undefined : { part: watch.part, parts, now: watch.at_time };
+}
+
+/**
+ * Looks for the files that nothing refers to in a part of the archive, and plans their removal with
+ * `apply`. In the transaction of the sweep.
+ */
+export async function findOrphans(
+  client: SqlClient,
+  archive: ListableArchive,
+  turn: Turn,
+  { environment, apply, budgetMs = BUDGET_MS }: OrphanOptions,
+): Promise<Orphans> {
+  const found: Orphans = { whole: true, asked: 0, files: 0, bytes: 0 };
+  const range = addressesOfPart(turn.part, turn.parts);
+  const old = turn.now.getTime() - ORPHAN_AGE_DAYS * 24 * 3_600_000;
   const end = performance.now() + budgetMs;
 
   const batch: ListedObject[] = [];

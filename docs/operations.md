@@ -773,7 +773,7 @@ data is removed.
 | --- | --- | --- |
 | Messages, their transitions, interchanges, documents and outputs (`api.*`) | Their retention, from when they were received: production 6 years, 10 for invoices; test 90 days ([policy](../contracts/retention/README.md)). Longer while on legal hold, or while a later duplicate of them stays | The [retention](#retention) sweep of the worker, every hour, once `LIBREDI_RETENTION_APPLY=on`; until then it only reports them |
 | The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
-| Archive files | As long as a message refers to them; a month when none ever did | The retention sweep, an hour after the last message that referred to them went |
+| Archive files | As long as a message refers to them; a month when none ever did, unless they were there before the first sweep | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
@@ -856,10 +856,22 @@ What a sweep that applies does:
   record; not while a delivery or its dead letter names one. Each hour, the sweep looks at the next
   of 720 parts of the archive, so that a month goes through all of it, and plans their removal
   (`files that nothing refers to: their removal is planned`, and `retention.orphans` in the audit
-  log); they go an hour later. A dry run only counts them ([the check of the
-  archive](#the-check-of-the-archive) lists them). After a restore, the files received since the
-  backup are of no message either: the database sees that it missed sweeps, and never removes what
-  was stored then, nor what was there before its first sweep.
+  log); they go an hour later, unless they are stored again by then. A dry run only counts them
+  ([the check of the archive](#the-check-of-the-archive) lists them).
+
+  After a restore, the files received since the backup are of no message either. The database sees
+  that it missed sweeps or that it is in another place, and never removes what was stored in the
+  time between, nor, for the same reason, what was there before its first sweep: an installation
+  older than this has to say that its database was never restored, to have the files that were left
+  before removed too:
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi -c "DELETE FROM worker.archive_blind_times WHERE from_time = '-infinity';"
+  ```
+
+  **One archive has one database.** A copy of the database (a staging installation, a restore beside
+  the one in use) whose worker applies retention on the same folder would remove, in time, the files
+  it does not know: give it a folder of its own.
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold

@@ -43,7 +43,8 @@ each object:
 5. Link the file to its address (`link`, never a rename, which would replace an object). When the
    address is taken, read the stored object: if it is damaged, the new file replaces it (`rename`).
 6. Date the object from now when it was already there and whole (`utimes`): retention removes the
-   files that nothing refers to a month after they were last stored.
+   files that nothing refers to a month after they were last stored. Nothing else goes by this date,
+   which a file system without dates, or a file of another user, does not take.
 7. Flush the folder of the object, also when the object was already there: the process that wrote it
    may have stopped before doing so.
 8. Remove the name in `tmp/`, and answer.

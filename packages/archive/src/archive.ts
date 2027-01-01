@@ -107,13 +107,15 @@ export interface Archive {
   has(sha256: Sha256): Promise<boolean>;
 }
 
-/** An archive whose objects can be listed: for what goes through all of them, never for a job. */
+/** An archive whose objects can be listed: for what looks after all of them, never for a job. */
 export interface ListableArchive extends Archive {
   /**
    * Every object, by address, a few thousand at most in memory whatever their number. What is
    * stored or removed while the listing goes on may be in it or not.
    */
   list(options?: ListOptions): AsyncIterable<ListedObject>;
+  /** When an object was stored, as a listing says it; undefined when there is none. */
+  storedAt(sha256: Sha256): Promise<Date | undefined>;
 }
 
 /**

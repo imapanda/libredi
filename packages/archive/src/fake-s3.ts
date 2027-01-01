@@ -102,7 +102,8 @@ export class FakeS3 implements S3Client {
     await this.#call(`headObject ${input.Key}`, options);
     const bytes = this.objects.get(input.Key);
     if (!bytes) throw s3Error("NotFound", 404);
-    return { ContentLength: bytes.length };
+    const LastModified = this.#storedAt.get(input.Key) ?? new Date(0);
+    return { ContentLength: bytes.length, LastModified };
   }
 
   async listObjectsV2(input: Input<"listObjectsV2">, options?: { abortSignal?: AbortSignal }) {

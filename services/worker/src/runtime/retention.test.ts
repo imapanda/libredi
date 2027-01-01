@@ -602,6 +602,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
             yield recent.has(object.sha256) ? object : { ...object, storedAt: daysAgo(days) };
           }
         },
+        storedAt: async () => daysAgo(days),
       });
     const run = async (from: MemoryArchive, apply: boolean, payload = {}, parts = 1) => {
       logs.length = 0;
@@ -740,6 +741,21 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(rows[0].from_time).toBe("-infinity");
     });
 
+    it("stay when they were stored again since their removal was planned", async () => {
+      // A restored database has the plan of its backup, and not the message that came after it.
+      const again = await stored("an order refused once, then received again");
+      await run(aged(40), true);
+      expect(await planned(again)).toBe(true);
+      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await stored("an order refused once, then received again");
+      await run(archive, true);
+      expect(await archive.has(again)).toBe(true);
+      expect(await planned(again)).toBe(false);
+      expect(logs).toContainEqual(
+        expect.objectContaining({ msg: "retention applied", filesStoredAgain: 1 }),
+      );
+    });
+
     it("are left to the sweep that is at it, when two start together", async () => {
       const refused = await stored("a file two sweeps find");
       const other = await worker.connect();
@@ -769,6 +785,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         "SELECT sum((details ->> 'files')::int)::int AS files FROM api.audit_log WHERE action = 'retention.orphans'",
       );
       expect(rows[0].files).toBeGreaterThanOrEqual(40);
+    });
+
+    it("are looked for in the next part when one cannot be read", async () => {
+      const files = [];
+      for (let i = 0; i < 40; i++) files.push(await stored(`a file beside a bad folder ${i}`));
+      const from = aged(40);
+      const { list } = from;
+      let lists = 0;
+      from.list = async function* (given?: ListOptions) {
+        if (lists++ === 2) throw new ArchiveError("UNAVAILABLE", "EIO: i/o error");
+        yield* list.call(from, given);
+      };
+      for (let sweep = 0; sweep < 8; sweep++) await run(from, true, {}, 8);
+      const found = (await Promise.all(files.map(planned))).filter(Boolean).length;
+      expect(found).toBeGreaterThan(20);
+      expect(found).toBeLessThan(40);
     });
 
     it("stay while a delivery names them, one given up included", async () => {
