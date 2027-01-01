@@ -69,7 +69,7 @@ type Service struct {
 	hook     http.Handler // SFTPGo's upload action, when configured
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
-	// foreignDelay to twice that.
+	// foreignBackoff.
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
@@ -374,6 +374,18 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.consumer = c
 	}
 	return s, nil
+}
+
+// maxForeignDelay bounds the wait of a job given back for another deployment.
+const maxForeignDelay = time.Minute
+
+// foreignBackoff is how long a job given back for another deployment waits before it is offered
+// again: base at first, then a tenth of how long it has waited, a minute at most, with as much
+// again at random. A backlog of the other environment's jobs, while its deployment is stopped,
+// then takes this deployment's workers and database less and less often.
+func foreignBackoff(base, waited time.Duration) time.Duration {
+	d := max(base, min(waited/10, maxForeignDelay))
+	return d + rand.N(d)
 }
 
 // senderKey names a destination: its environment and its name (#437).
@@ -728,7 +740,7 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		// counted; it fails here once no deployment took it for foreignWait, or at once when the
 		// queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
-			s.foreignDelay+rand.N(s.foreignDelay))
+			foreignBackoff(s.foreignDelay, time.Since(job.EnqueuedAt)))
 	}
 	if !ok {
 		for _, other := range []string{"test", "production"} {

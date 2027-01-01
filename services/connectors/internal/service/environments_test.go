@@ -306,3 +306,23 @@ func TestAJobNoDeploymentTakesFailsInTheEnd(t *testing.T) {
 		}
 	}
 }
+
+// A job given back for another deployment waits longer the longer it has waited, a minute at
+// most, so a backlog of the other environment's jobs is not offered again every few seconds.
+func TestTheWaitOfAJobForAnotherDeploymentGrows(t *testing.T) {
+	for _, c := range []struct {
+		base, waited, from time.Duration
+	}{
+		{5 * time.Second, 0, 5 * time.Second},
+		{5 * time.Second, 10 * time.Second, 5 * time.Second},
+		{5 * time.Second, 5 * time.Minute, 30 * time.Second},
+		{5 * time.Second, 29 * time.Minute, time.Minute},
+		{2 * time.Minute, time.Minute, 2 * time.Minute}, // a base over the bound is kept
+	} {
+		for range 50 {
+			if got := foreignBackoff(c.base, c.waited); got < c.from || got >= 2*c.from {
+				t.Fatalf("base %v, waited %v: %v, want from %v to twice that", c.base, c.waited, got, c.from)
+			}
+		}
+	}
+}

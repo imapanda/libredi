@@ -24,7 +24,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
-| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
@@ -193,10 +193,13 @@ endpoint it delivers to) of a job's environment gives the job back, its attempt 
 (`deferred` in `libredi_jobs_total`), and the deployment that serves that environment takes it.
 A job that no deployment takes for `deliver.foreignWait` (30 minutes by default) fails where it
 is, as above (`WRONG_ENVIRONMENT`, or `UNKNOWN_ENDPOINT`): set it longer than the other deployment
-may be stopped, or replay the messages it failed. A given-back job comes back every 5 to 10
-seconds and takes a worker for a moment each time. Two deployments serving the same environment
-with different endpoints would still fail each other's jobs. The log line `connectors running`
-names the environments a deployment serves. Names are unique within an environment.
+may be stopped, or replay the messages it failed. A given-back job comes back after 5 to 10
+seconds at first, then after a tenth of how long it has waited (a minute at most, with as much
+again at random), and takes a worker for a moment each time. So a job of an environment no
+deployment serves, a production endpoint missing from the configuration for instance, shows as a
+dead letter only after `deliver.foreignWait`. Two deployments serving the same environment with
+different endpoints would still fail each other's jobs. The log line `connectors running` names
+the environments a deployment serves. Names are unique within an environment.
 
 ```json
 "endpoints": [

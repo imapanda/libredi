@@ -60,7 +60,11 @@ type Queue interface {
 	// Defer gives the job back for delay as if this claim had not happened: the attempt is
 	// not counted. For a job its handler could not start (its endpoint busy), which must not
 	// run out of attempts while it waits. The next claim has the same attempt as this one: the
-	// claim must not be used after Defer (the consumer stops its heartbeat before).
+	// claim must not be used after Defer (the consumer stops its heartbeat, and waits for it,
+	// before). So the fence is weaker after a Defer: a holder whose lease ran out before another
+	// claim was deferred matches again, until the job is claimed once more. Its late Complete,
+	// Release, DeadLetter or Extend is what it would have done had it kept its lease (Complete
+	// comes after the delivery), so the job still ends once.
 	Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error)
 	DeadLetter(ctx context.Context, c Claim, reason string, then ...Outgoing) (bool, error)
 	Stats(ctx context.Context, queue string) (Stats, error)
