@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { MAPPING_ENGINE } from "@libredi/mapping";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { withoutTrailingSlashes } from "./recheck.ts";
 import { cli } from "./testing.ts";
 
 const example = fileURLToPath(
@@ -154,5 +155,19 @@ describe("libredi recheck", () => {
     });
     expect(empty.status).toBe(3);
     expect(empty.err).toContain("no promoted mapping version, so nothing was checked");
+  });
+
+  it("drops the trailing slashes of the URL in one pass, however many (CodeQL)", () => {
+    expect(withoutTrailingSlashes("https://edi.example.test/api///")).toBe(
+      "https://edi.example.test/api",
+    );
+    expect(withoutTrailingSlashes("https://edi.example.test/api")).toBe(
+      "https://edi.example.test/api",
+    );
+    const many = `https://edi.example.test/${"/".repeat(200_000)}x`;
+    const started = performance.now();
+    expect(withoutTrailingSlashes(many)).toBe(many);
+    expect(withoutTrailingSlashes(`${many}${"/".repeat(200_000)}`)).toBe(many);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });

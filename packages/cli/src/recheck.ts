@@ -54,7 +54,17 @@ function parseArguments(
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new UsageError("--timeout must be a whole number of milliseconds");
   }
-  return { api: api.replace(/\/+$/, ""), timeoutMs };
+  return { api: withoutTrailingSlashes(api), timeoutMs };
+}
+
+/**
+ * The URL without its trailing slashes, in one pass: `/\/+$/` takes a time quadratic in the
+ * slashes of a URL that has many of them before another character (CodeQL, polynomial ReDoS).
+ */
+export function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 0x2f) end--;
+  return url.slice(0, end);
 }
 
 /** `libredi recheck`: the fixtures of the promoted versions an instance stores, on this engine. */
