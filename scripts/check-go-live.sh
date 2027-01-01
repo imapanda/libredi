@@ -61,10 +61,11 @@ confirm() {
   [ ] $*"
 }
 # Text from outside (the database, a file name, curl, check-stack.sh) without control characters,
-# those of C1 (U+0080 to U+009F, in UTF-8) and the bidirectional ones (U+202A to U+202E, U+2066 to
-# U+2069) included, so that what it holds can neither rewrite the terminal nor hide a line.
+# those of C1 (U+0080 to U+009F, in UTF-8), the bidirectional ones and those that show nothing
+# (U+200B to U+200F, U+2028 to U+202E, U+2060 to U+206F, U+061C, U+FEFF) included, so that what it
+# holds can neither rewrite the terminal nor hide a line.
 c1=$(printf '\302[\200-\237]')
-bidi=$(printf '\342\200[\252-\256]|\342\201[\246-\251]')
+bidi=$(printf '\342\200[\213-\217\250-\256]|\342\201[\240-\257]|\330\234|\357\273\277')
 clean() {
   LC_ALL=C tr -d '\001-\011\013-\037\177' |
     LC_ALL=C awk -v c1="$c1" -v bidi="$bidi" '{ gsub(c1, ""); gsub(bidi, ""); print }'

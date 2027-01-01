@@ -59,6 +59,7 @@ cd "$repo"
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 tab=$(printf '\t')
@@ -72,10 +73,10 @@ failed=0
 # report pass|warn|fail <check> <what was found> [<what to do>]
 #
 # Text from outside (a container, the database, a server) goes without control characters, those of
-# C1 and the bidirectional ones included, as in check-go-live.sh: it can neither rewrite the
-# terminal nor hide a line.
+# C1, the bidirectional ones and those that show nothing included, as in check-go-live.sh: it can
+# neither rewrite the terminal nor hide a line. U+200B-200F, 2028-202E, 2060-206F, 061C, FEFF.
 c1=$(printf '\302[\200-\237]')
-bidi=$(printf '\342\200[\252-\256]|\342\201[\246-\251]')
+bidi=$(printf '\342\200[\213-\217\250-\256]|\342\201[\240-\257]|\330\234|\357\273\277')
 report() {
   case "$1" in
     pass) passed=$((passed + 1)) ;;
@@ -133,7 +134,8 @@ setting() {
   sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d '\r' |
     sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/" -e 's/[[:space:]][[:space:]]*#.*$//'
 }
-version=$(setting LIBREDI_VERSION | LC_ALL=C tr -d '\001-\037\177')
+# What a tag or a digest of an image can hold, and nothing else.
+version=$(setting LIBREDI_VERSION | LC_ALL=C tr -cd 'A-Za-z0-9._+:@/-')
 # Every call to Docker or PostgreSQL has a time limit, as in check-stack.sh.
 limit=${CHECK_STACK_TIMEOUT:-20}
 compose() { timeout "$limit" docker compose "$@"; }
@@ -204,7 +206,7 @@ if [ -f .libredi-install ]; then
       "run the same install.sh command again: it takes up where it stopped (docs/install.md#install-with-the-script)"
   elif [ -n "$version" ] && [ "${installed#v}" != "$version" ] && [ "${installed#images:}" != "$version" ]; then
     report fail installation "the files are those of $installed, and .env runs the images of $version" \
-      "set LIBREDI_VERSION back, and change versions with install.sh --upgrade (docs/upgrades.md)"
+      "run install.sh --upgrade with the version you want: it changes the files and the images together, which LIBREDI_VERSION changed by hand does not (docs/upgrades.md)"
   else
     report pass installation "$installed, installed with install.sh"
   fi
@@ -244,6 +246,7 @@ else
   wrong=""
   renewed=""
   built=""
+  unknown=""
   while IFS='|' read -r service _ _ image image_id _; do
     [ -n "$service" ] || continue
     expected=$(awk -F '|' -v s="$service" '$1 == s { print $2; exit }' "$work/expected")
@@ -253,7 +256,11 @@ else
       wrong="$wrong $service ($image)"
     else
       now=$(bounded image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
-      [ -z "$now" ] || [ "$now" = "$image_id" ] || renewed="$renewed $service"
+      if [ -z "$now" ]; then
+        unknown="$unknown $service"
+      elif [ "$now" != "$image_id" ]; then
+        renewed="$renewed $service"
+      fi
     fi
   done <"$work/containers"
   if [ -n "$wrong" ]; then
@@ -261,6 +268,9 @@ else
       "docker compose up --detach --wait, after the checks of docs/upgrades.md when the version changed"
   elif [ -n "$renewed" ]; then
     report warn images "an image pulled since is not the one that runs:$renewed" "docker compose up --detach --wait"
+  elif [ -n "$unknown" ]; then
+    report warn images "the image that these services run is not on this machine under its name, or Docker did not say:$unknown" \
+      "docker image ls; docker compose pull, then docker compose up --detach --wait"
   elif [ -n "$version" ]; then
     report pass images "every container runs the image of Libredi $version"
   else
@@ -270,7 +280,9 @@ else
   # A container keeps the settings it was created with: an .env or an override changed since is not
   # applied. Compose writes the hash of them on the container.
   stale=""
-  if hashes=$(compose config --hash '*' 2>/dev/null); then
+  compared=""
+  if hashes=$(compose config --hash '*' 2>/dev/null) && [ -n "$hashes" ]; then
+    compared=1
     while IFS='|' read -r service _ _ _ _ hash _; do
       [ -n "$service" ] || continue
       now=$(printf '%s\n' "$hashes" | awk -v s="$service" '$1 == s { print $2; exit }')
@@ -280,6 +292,9 @@ else
   stale=$(printf '%s' "$stale" | tr ' ' '\n' | sort -u | tr '\n' ' ')
   if [ -n "${stale# }" ]; then
     report warn settings "the settings changed since these services started:${stale% }" "docker compose up --detach --wait"
+  elif [ -z "$compared" ]; then
+    report fail settings "Compose did not say within $limit s with which settings each service should run: not compared" \
+      "docker compose config --hash '*'; give Docker more time with CHECK_STACK_TIMEOUT=60 scripts/diagnose.sh"
   else
     report pass settings "every container runs with the settings of .env and the Compose files"
   fi
