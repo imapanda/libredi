@@ -430,7 +430,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 		return true, fmt.Errorf("%w: %w", errConnectionCut, why)
 	}
 	conn.Allow(replies.Reply + maxMailHeader)
-	head, err := fetchHead(client, uids)
+	head, err := fetchHead(client, conn, uids)
 	switch {
 	case errors.Is(err, errHeaders), err != nil && conn.Exceeded():
 		return cut(errors.Join(errHeaders, err))
@@ -470,7 +470,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	// RFC822.SIZE is its own word. They are handed over once it was read to its end, so that a mail
 	// that does not parse, holds no file or too many delivers none.
 	conn.Allow(limit + limit/8 + replies.Reply) // with what TLS adds
-	files, count, err := p.fetchFiles(ctx, client, uids, limit)
+	files, count, err := p.fetchFiles(ctx, client, conn, uids, limit)
 	where := "marked as seen"
 	if p.Config.ErrorMailbox != "" {
 		where = "moved to " + p.Config.ErrorMailbox
@@ -565,8 +565,8 @@ type head struct {
 }
 
 // fetchHead reads the envelope, the size and the header of a message, errHeaders when the header is
-// over its limit: nothing more of the answer is then read.
-func fetchHead(client *imapclient.Client, uids imap.UIDSet) (head, error) {
+// over its limit: the connection is then closed, and nothing more of the answer read.
+func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head, error) {
 	var h head
 	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
 	fetch := client.Fetch(uids, &imap.FetchOptions{Envelope: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{section}})
@@ -582,6 +582,7 @@ func fetchHead(client *imapclient.Client, uids imap.UIDSet) (head, error) {
 					continue
 				}
 				if item.Literal.Size() > maxMailHeader {
+					abandon(conn, fetch)
 					return h, errHeaders
 				}
 				h.raw = make([]byte, item.Literal.Size())
@@ -600,6 +601,13 @@ func fetchHead(client *imapclient.Client, uids imap.UIDSet) (head, error) {
 	return h, nil
 }
 
+// abandon closes the connection in the middle of an answer, then ends its reading, in that order: the
+// client's own Close waits for the answer to be read to its end, which would never come.
+func abandon(conn net.Conn, fetch *imapclient.FetchCommand) {
+	_ = conn.Close()
+	_ = fetch.Close()
+}
+
 // connectionError is an error of reading from the server, not of what was read.
 type connectionError struct{ err error }
 
@@ -607,8 +615,9 @@ func (c connectionError) Error() string { return c.err.Error() }
 func (c connectionError) Unwrap() error { return c.err }
 
 // fetchFiles puts the files of a message in the archive as it comes (readMail), and reads it to its end.
-// A message over the limit is read no further: a connectionError with archive.ErrTooLarge.
-func (p *Poller) fetchFiles(ctx context.Context, client *imapclient.Client, uids imap.UIDSet, limit int64) ([]file, int, error) {
+// A message over the limit is read no further, and the connection closed: a connectionError with
+// archive.ErrTooLarge.
+func (p *Poller) fetchFiles(ctx context.Context, client *imapclient.Client, conn net.Conn, uids imap.UIDSet, limit int64) ([]file, int, error) {
 	fetch := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{{Peek: true}}})
 	msg := fetch.Next()
 	if msg == nil {
@@ -625,6 +634,7 @@ func (p *Poller) fetchFiles(ctx context.Context, client *imapclient.Client, uids
 	case literal == nil:
 		return nil, 0, connectionError{errors.Join(errors.New("no body"), fetch.Close())}
 	case literal.Size() > limit:
+		abandon(conn, fetch)
 		return nil, 0, connectionError{fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, literal.Size(), limit)}
 	}
 	source := &failing{r: archive.AtMost(literal, limit)}
@@ -633,6 +643,7 @@ func (p *Poller) fetchFiles(ctx context.Context, client *imapclient.Client, uids
 		_, _ = io.Copy(io.Discard, source) // what the parsers did not need
 	}
 	if source.err != nil {
+		abandon(conn, fetch)
 		return nil, 0, connectionError{source.err}
 	}
 	if closeErr := fetch.Close(); closeErr != nil {

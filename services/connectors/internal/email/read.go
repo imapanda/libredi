@@ -77,7 +77,7 @@ func readMail(ctx context.Context, r io.Reader, a archive.Archive) (files []file
 	}
 	entity, err := gomessage.New(h, br)
 	w := walk{ctx: ctx, m: m, archive: a}
-	err = w.entity(entity, err, 0)
+	err = m.why(w.entity(entity, err, 0))
 	return w.files, w.count, err
 }
 
@@ -91,6 +91,11 @@ type walk struct {
 
 // entity reads a mail or a part of one, made with the error err; depth multiparts are around it.
 func (w *walk) entity(e *gomessage.Entity, err error, depth int) error {
+	// An encoding that go-message cannot decode is an error even when that of the charset hides it:
+	// the bytes would be taken undecoded. It ignores the one of a multipart, which has none.
+	if enc := token(e.Header.Get("Content-Transfer-Encoding")); !encodings[enc] && e.MultipartReader() == nil {
+		return fmt.Errorf("unknown transfer encoding %q", enc)
+	}
 	// A text in a charset other than UTF-8 or US-ASCII comes with an "unknown charset" error and its
 	// bytes as sent, which is what an interchange in ISO 8859-1 (UNOC) needs: Libredi registers no
 	// charset converter, and that error is not one.
@@ -134,11 +139,6 @@ func (w *walk) entity(e *gomessage.Entity, err error, depth int) error {
 var encodings = map[string]bool{"": true, "7bit": true, "8bit": true, "binary": true, "base64": true, "quoted-printable": true}
 
 func (w *walk) leaf(e *gomessage.Entity) error {
-	// An encoding that go-message cannot decode is an error even when that of the charset hides it:
-	// the bytes would be taken undecoded.
-	if enc := token(e.Header.Get("Content-Transfer-Encoding")); !encodings[enc] {
-		return fmt.Errorf("unknown transfer encoding %q", enc)
-	}
 	name, ok := filePart(e.Header)
 	if !ok {
 		return nil
@@ -190,8 +190,9 @@ func (f *failing) Read(b []byte) (int, error) {
 type meter struct {
 	r            failing
 	inHeader     bool
-	bytes, lines int // left for the headers
-	room, rows   int // left for the header being read
+	bytes, lines int  // left for the headers
+	room, rows   int  // left for the header being read
+	over         bool // a header went over what was left
 }
 
 // ahead is the most a parser takes of what follows a header, and the room for a boundary line.
@@ -213,9 +214,18 @@ func (m *meter) Read(b []byte) (int, error) {
 	m.room -= n
 	m.rows -= bytes.Count(b[:n], []byte("\n"))
 	if m.room < 0 || m.rows < 0 {
+		m.over = true
 		return 0, errHeaders
 	}
 	return n, err
+}
+
+// why is the error to give for err, of a parser: some do not say what stopped their reading.
+func (m *meter) why(err error) error {
+	if m.over {
+		return errHeaders
+	}
+	return err
 }
 
 // charge takes a header that was read from what is left for them.
@@ -237,7 +247,7 @@ func (m *meter) topHeader(br *bufio.Reader) (gomessage.Header, error) {
 	m.leaveHeader()
 	header := gomessage.Header{Header: h}
 	if err != nil {
-		return header, err
+		return header, m.why(err)
 	}
 	return header, m.charge(header)
 }
