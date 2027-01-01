@@ -19,6 +19,7 @@ export function ProblemMessage({ error, message }: { error: unknown; message: Me
     <p role="alert">
       {t(message)}
       {known?.status === 0 && ` ${t("problem.unreachable")}`}
+      {known?.status === 429 && ` ${t("problem.tooMany")}`}
       {detail !== undefined && (
         <>
           {" "}

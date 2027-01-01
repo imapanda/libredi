@@ -1,9 +1,11 @@
+import { ApiError } from "@libredi/api-client";
 import { createMemoryHistory, type RouterHistory } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import { localDay } from "./local-midnight.ts";
+import { retries, retryDelay } from "./retry.ts";
 import { environmentSearch, messagesSearch, parseSearch, stringifySearch } from "./search.ts";
 import type { ApiToken } from "./session.tsx";
 import { fakeApi } from "./test-api.ts";
@@ -111,10 +113,11 @@ describe("the filters of the messages", () => {
   });
 
   it("start from nothing for the next person who signs in", async () => {
-    const { api, user, history } = await open("/messages?environment=production&q=bad", seed);
-    await screen.findByRole("link", { name: "bad.edi" });
+    const { api, user } = await open("/messages?environment=production&q=bad", seed);
+    await user.click(await screen.findByRole("link", { name: "bad.edi" }));
+    const before = await screen.findByRole("link", { name: "Back to the messages" });
+    expect(before.getAttribute("href")).toBe("/messages?environment=production&q=bad");
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-    history.push(`/messages/${api.messages[0]?.id}`);
     await user.type(await screen.findByLabelText("API token"), api.add("next", "viewer"));
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     const back = await screen.findByRole("link", { name: "Back to the messages" });
@@ -245,6 +248,59 @@ describe("the dashboard at night", () => {
 });
 
 describe("an error at night", () => {
+  it("waits as long as it is asked when there are too many requests, then shows the page", async () => {
+    const api = fakeApi();
+    api.config.partners.push({
+      id: "1",
+      environment: "test",
+      name: "Bakery",
+      active: true,
+      identifiers: [],
+      ...stamp,
+    });
+    let refused = 0;
+    const limited = (async (input: string, init?: RequestInit) => {
+      if (String(input).endsWith("/partners") && refused < 2) {
+        refused += 1;
+        return new Response("Too many requests", { status: 429, headers: { "retry-after": "0" } });
+      }
+      return api.fetch(input, init);
+    }) as typeof globalThis.fetch;
+    const history = createMemoryHistory({ initialEntries: ["/partners"] });
+    render(<App baseUrl="/api" fetch={limited} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(
+      await screen.findByRole("rowheader", { name: "Bakery" }, { timeout: 5_000 }),
+    ).toBeTruthy();
+    expect(refused).toBe(2);
+  }, 10_000);
+
+  it("retries what a wait can change, and no longer than a person would wait", () => {
+    const answer = (status: number, seconds?: number) =>
+      new ApiError("…", status, undefined, undefined, undefined, seconds);
+    expect([0, 1, 2].map((count) => retries(count, answer(503)))).toEqual([true, true, false]);
+    expect([0, 2, 3].map((count) => retries(count, answer(429, 5)))).toEqual([true, true, false]);
+    expect(retries(0, answer(429, 3_600))).toBe(false);
+    expect(retries(0, answer(409))).toBe(false);
+    expect(retryDelay(0, answer(429, 5), 0.5)).toBe(5_250);
+    expect([0, 1, 2].map((count) => retryDelay(count, answer(503)))).toEqual([1_000, 2_000, 4_000]);
+  });
+
+  it("says in a form which of its lists did not come", async () => {
+    const { api, user } = await open("/flows", () => {}, "admin");
+    await screen.findByText("No flow in this environment.");
+    api.setFailing(400);
+    await user.click(screen.getByRole("link", { name: "Endpoints" }));
+    await screen.findAllByRole("alert");
+    await user.click(screen.getByRole("link", { name: "Flows" }));
+    await user.click(await screen.findByRole("button", { name: "New flow" }));
+    const form = screen.getByRole("form", { name: "New flow" });
+    expect(await within(form).findByText(/^The mappings could not be loaded\./)).toBeTruthy();
+    expect(await within(form).findByText(/^The endpoints could not be loaded\./)).toBeTruthy();
+  });
+
   it("gives the id of the request of an api in trouble, and says when nothing answers", async () => {
     const { api, user } = await open("/partners");
     await screen.findByRole("rowheader", { name: "Bakery" });

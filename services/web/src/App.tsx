@@ -4,6 +4,7 @@ import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { I18nProvider, type Language, useI18n } from "./i18n/i18n.tsx";
 import { LoginPage } from "./LoginPage.tsx";
+import { retries, retryDelay } from "./retry.ts";
 import { createAppRouter } from "./router.tsx";
 import { rememberMessagesSearch } from "./search.ts";
 import { type ApiToken, SessionProvider, useSession } from "./session.tsx";
@@ -30,8 +31,8 @@ function Gate({ history }: { history: RouterHistory | undefined }) {
       mutationCache: new MutationCache({ onError }),
       defaultOptions: {
         queries: {
-          retry: (count, error) =>
-            !(error instanceof ApiError && error.status >= 400 && error.status < 500) && count < 2,
+          retry: retries,
+          retryDelay,
         },
       },
     });

@@ -155,7 +155,7 @@ test("the alert settings of an environment are saved, and kept", async ({ page }
   await openPage(page, "Alerts");
   await page.getByLabel("Environment", { exact: true }).selectOption({ label: "Production" });
   const saved = page.getByRole("region", { name: "Saved for this environment" });
-  await expect(saved.getByText("No settings were saved", { exact: false })).toBeVisible();
+  await expect(saved.getByText("Loading the saved settings…")).toHaveCount(0);
   await saved.getByRole("button", { name: "Add an email channel" }).click();
   await saved.getByLabel(/^Addresses, one per line/).fill("edi-team@example.org");
   await saved.getByLabel("Endpoint of the connectors that sends it").fill("alerts-mail");

@@ -259,6 +259,10 @@ export function FlowForm({
           })}
         </p>
       )}
+      {/* A list that did not come is said: its empty menu would look like there is nothing. */}
+      {partners.isError && <ProblemMessage error={partners.error} message="partners.error" />}
+      {endpoints.isError && <ProblemMessage error={endpoints.error} message="endpoints.error" />}
+      {mappings.isError && <ProblemMessage error={mappings.error} message="replay.mappingsError" />}
       <label htmlFor={`${id}-name`}>{t("flows.column.name")}</label>
       <input {...field("name")} required maxLength={200} />
       {flow === undefined && (
