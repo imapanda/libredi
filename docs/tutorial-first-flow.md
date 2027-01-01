@@ -34,8 +34,8 @@ pnpm install
 pnpm --filter @libredi/cli libredi --help
 ```
 
-The last command lists the commands: `inspect`, `convert`, `compare`, `test`, `flow import` and
-`registry build`. There is no package to install yet: the program runs from the clone, and every
+The last command lists the commands: `inspect`, `convert`, `compare`, `test`, `pilot day`,
+`recheck`, `flow import` and `registry build`. There is no package to install yet: the program runs from the clone, and every
 command below is run from its root folder.
 
 ## 2. Build the D.96A registry

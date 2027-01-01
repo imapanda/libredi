@@ -10,6 +10,10 @@ Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next
 provider it would replace, on the same traffic, while the provider stays the one the business
 relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes after the pilot.
 
+This page is the one of `main`, and some of its steps are newer than the last release. For the
+release you install, follow its own copy: `docs/install.md` in the folder `install.sh` makes, or
+[the page of 1.0.0-rc.1](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/install.md).
+
 | Step | Section |
 | --- | --- |
 | A machine with Docker, a DNS name, open ports | [Requirements](#requirements) |
@@ -198,9 +202,10 @@ itself, and promoting the flow to production, are in [partner onboarding](partne
 port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set the public address of the
 machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-gateway`. Open that
 port in the cloud's security group to your partners' addresses only, when you know them: as for
-HTTPS, the host firewall does not filter it, and the gateway has no protection of its own against
-password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
-which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
+HTTPS, the host firewall does not filter it. The gateway takes keys only, and bans an address whose
+logins fail ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give partners the
+fingerprints of its host keys, one per type of key, which they pin:
+`ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and in the
@@ -329,6 +334,10 @@ mkdir -p data/erp/in
 docker compose up --detach --wait connectors && docker compose logs --tail 20 connectors
 ```
 
+The connectors write the ERP's files as your user, readable by its group (mode 640), in a folder
+that only you may open after the `umask` above: an ERP that reads it as another user needs access
+to both (`chmod 750 data/erp data/erp/in`, and that user in your group).
+
 **5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
 rules that hand every file uploaded under `in/`, or renamed into it, to the connectors and then
 move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`). With the `call` of step 4 (its admin
@@ -338,7 +347,8 @@ token lasts 20 minutes: run step 4's `token` and `printf` lines again if it has 
 jq -n --arg key "$(cat ~/retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
   public_keys: [$key], max_sessions: 2,
   permissions: {"/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename_files", "download"]},
-  filters: {denied_login_methods: ["password-over-SSH", "keyboard-interactive"], allow_api_key_auth: true}}' |
+  filters: {denied_login_methods: ["password-over-SSH", "keyboard-interactive"], allow_api_key_auth: true,
+    max_upload_file_size: 52428800}}' |
   call users
 docker compose exec sftp-gateway mkdir -p /srv/sftpgo/retail/in    # its in/ folder, made for it
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
@@ -352,15 +362,18 @@ jq -c '.event_rules[]' infra/sftpgo/upload-rule.json |
 outside the installation, and delete both halves after: `ssh-keygen -t ed25519 -N '' -f ~/retail`).
 The partner logs in as `retail` with its key only (`denied_login_methods`: `password-over-SSH`
 and `keyboard-interactive`, which asks for the same password; not `password`, which SFTPGo
-applies to the sweeper's API key too: both checked on v2.7.6), and uploads into `in/`, made for it
+applies to the sweeper's API key too: both checked on v2.8.0), and uploads into `in/`, made for it
 above, with two sessions at once at most (`max_sessions`). It may do nothing outside `in/`, not
 even create a folder. In `in/` it may rename its files (a client that uploads under a temporary
 name, `.filepart` or `.tmp`, then renames) and download them. The connectors' sweeper needs both:
 it reads and moves the files a failed hook call left there as the partner's user
 (`allow_api_key_auth`), through SFTPGo's API, which refuses it (403) what the user may not do. To
-limit the user further, SFTPGo has `filters.allowed_ip` (the partner's addresses). The gateway
-takes keys only, bans an address whose logins fail, and caps connections
-([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to name its key
+limit the user further, SFTPGo has `filters.allowed_ip` (the partner's addresses; add the one the
+connectors reach the gateway from, or the sweeper is refused too:
+[#660](https://github.com/imapanda/libredi/issues/660)). A file of more than 50 MiB, which the
+intake would refuse, fails while it is sent (`max_upload_file_size`). Nothing empties
+`in/.processed/` by itself: watch the disk ([storage](operations.md#storage)). Tell the partner to
+name its key
 (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins. Before real
 traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a session
 limit, and the sweeper's access.
@@ -467,15 +480,19 @@ another machine, from the addresses of the [registry generator](registry-generat
 archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
 
 **7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
-`in/`, here the fictitious order of the reference flow, sent by the GLN of
-step 3; the first connection asks to accept the host key, to compare with the
-fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
-its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
+`in/`, here the fictitious order of the reference flow, sent by the GLN of step 3. The first
+connection asks to accept the host key: compare it with the fingerprints of step 1.
 
 ```bash
-printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
-  sftp -b - -P 2022 -i ~/retail retail@edi.example.org
-curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
+echo 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
+  sftp -P 2022 -o IdentitiesOnly=yes -i ~/retail retail@edi.example.org
+```
+
+The file moves to `in/.processed/`, the console's **Messages** page shows its message, from
+`received` to `delivered`, and the ERP's file is in `data/erp/in/`. A few seconds later:
+
+```bash
+curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'    # delivered
 ```
 
 A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
@@ -636,7 +653,11 @@ What runs, and how it is protected:
   processes. So do PostgreSQL (as `postgres`), the SFTP gateway (as `sftpgo`) and the proxy (as
   65532, which opens port 80 without a capability); the `tls` proxy runs as root, without any
   capability either ([operations](operations.md#how-the-containers-run)). Only the
-  connectors reach the Internet; the translator cannot reach the database. The `api` and the
+  connectors connect to partners, and check each destination first; PostgreSQL, the worker and the
+  translator have no way out to the Internet, which the network does not yet refuse to the api, the
+  MCP server and the console
+  ([#612](https://github.com/imapanda/libredi/issues/612)). The translator cannot reach the
+  database. The `api` and the
   `connectors` share the internal `db` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).
 - **PostgreSQL** keeps its data in the volume `libredi_postgres-data`, and every service logs in
