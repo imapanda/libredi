@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -103,6 +104,8 @@ func TestAuthenticated(t *testing.T) {
 		{"a quoted header.from", mx + `; dmarc=pass header.from="partner.test"`, "partner.test", AuthDMARC, ""},
 		{"a quoted string with a semicolon before", mx + `; spf=pass smtp.mailfrom="a;b"@partner.test; dmarc=pass header.from=partner.test`, "partner.test", AuthDMARC, ""},
 		{"a signature ending with = before header.d", mx + "; dkim=pass header.b=abc= header.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"an empty property before header.d", mx + "; dkim=pass header.b= header.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"words without a result", mx + "; a b c; dkim pass; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ""},
 		{"empty parts", mx + ";; dkim=pass header.d=partner.test;", "partner.test", AuthDKIM, ""},
 
 		// Text of the sender that a server copied into its header, and headers cut short.
@@ -171,6 +174,30 @@ func TestAuthenticatedReadsOneHeaderPerCheck(t *testing.T) {
 				t.Errorf("%s: %s: got %v, %q; want %q", c.name, method, ok, reason, want)
 			}
 		}
+	}
+}
+
+// A mail may hold megabytes of header, which are read before its sender is checked: a long header
+// is refused unread, and the longest one read costs what its length does, not its square.
+func TestAuthenticatedIsBoundedOnLongHeaders(t *testing.T) {
+	for _, start := range []string{testMX + "; ", "x; ", testMX + "; dkim=pass ", testMX + "; " + strings.Repeat("(", 1000)} {
+		for _, word := range []string{"a ", "a=", "= ", "a;", "( ", "\"\" ", "a = "} {
+			header := start + strings.Repeat(word, (maxResultsHeader-len(start))/len(word))
+			fields := []Field{resultsField(header), signature("partner.test")}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			if ok, _ := Authenticated(fields, "partner.test", testMX, AuthDKIM); ok {
+				t.Errorf("%.40q… is a pass", header)
+			}
+			runtime.ReadMemStats(&after)
+			if took := after.TotalAlloc - before.TotalAlloc; took > 400*maxResultsHeader {
+				t.Errorf("%.40q… of %d bytes took %d bytes of memory", header, len(header), took)
+			}
+		}
+	}
+	long := resultsField(testMX + "; dkim=pass header.d=partner.test (" + strings.Repeat("a", maxResultsHeader) + ")")
+	if ok, reason := Authenticated([]Field{long, signature("partner.test")}, "partner.test", testMX, AuthDKIM); ok || reason != ReasonUnreadable {
+		t.Errorf("a header over the limit: %v, %q; want %q", ok, reason, ReasonUnreadable)
 	}
 }
 

@@ -1,6 +1,7 @@
 package email
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -27,18 +28,19 @@ const (
 	ReasonSeveralSenders = "several_senders" // not one From header with one address
 )
 
-// results are the results of RFC 8601, section 2.7, that are not a pass: ReasonResult names no other.
-var results = map[string]bool{"none": true, "fail": true, "policy": true, "neutral": true,
-	"temperror": true, "permerror": true}
-
 // ReasonResult is the reason for a result of the check that is not a pass: "result_fail",
-// "result_temperror" and so on, or "result_other" for one RFC 8601 does not know.
+// "result_temperror" and so on, or "result_other" for one that RFC 8601, section 2.7, does not know.
 func ReasonResult(result string) string {
-	if !results[result] {
-		result = "other"
+	switch result {
+	case "none", "fail", "policy", "neutral", "temperror", "permerror":
+		return "result_" + result
 	}
-	return "result_" + result
+	return "result_other"
 }
+
+// maxResultsHeader is the longest Authentication-Results header read: servers write a few hundred
+// bytes, and a mail may hold megabytes of header.
+const maxResultsHeader = 64 << 10
 
 // Authenticated reports whether the receiving server authServID vouches for fromDomain with the
 // given method, in its Authentication-Results headers (RFC 8601), and why not. fields is the
@@ -54,7 +56,9 @@ func ReasonResult(result string) string {
 //
 // Two things are left to the receiving server, which RFC 8601 asks of it (sections 4.1 and 5): to
 // remove the headers with its own id that come from outside, and to report the method for every
-// mail. Without both, a header the sender wrote may be the topmost one.
+// mail. Either one is enough to keep the sender's headers out; without both, a header the sender
+// wrote may be the topmost one to report the method, as a server that writes its headers below its
+// own Received leaves nothing between them and the mail's.
 //
 // For DMARC, the one result must be a pass for the From domain. For DKIM, one signature that
 // passes is enough, whatever the others give (RFC 6376, section 6.1: a bad signature is no
@@ -70,11 +74,14 @@ func Authenticated(fields []Field, fromDomain, authServID, method string) (bool,
 	}
 	ours := false
 	for _, f := range fields {
-		switch {
-		case ours && strings.EqualFold(f.Name, "Received"):
-			return false, ReasonNotChecked
-		case !strings.EqualFold(f.Name, "Authentication-Results"):
+		if ours && strings.EqualFold(f.Name, "Received") {
+			break
+		}
+		if !strings.EqualFold(f.Name, "Authentication-Results") {
 			continue
+		}
+		if len(f.Value) > maxResultsHeader {
+			return false, ReasonUnreadable
 		}
 		id, infos, readable := parseResults(f.Value)
 		if !strings.EqualFold(id, authServID) {
@@ -223,16 +230,14 @@ func parseResults(v string) (id string, infos []resinfo, readable bool) {
 		return id, nil, false
 	}
 	for _, w := range parts[1:] {
-		// "dkim / 1 = pass" is the same as "dkim/1=pass".
-		for len(w) > 1 && !strings.Contains(w[0], "=") {
-			w = append([]string{w[0] + w[1]}, w[2:]...)
-		}
-		if len(w) == 0 {
+		// The method goes up to the first "=": "dkim / 1 = pass" is the same as "dkim/1=pass". A part
+		// without one is "none" (nothing was checked), or nothing this knows.
+		n := slices.IndexFunc(w, func(word string) bool { return strings.Contains(word, "=") })
+		if n < 0 {
 			continue
 		}
-		if method, result, ok := strings.Cut(w[0], "="); ok { // else "none": nothing was checked
-			infos = append(infos, resinfo{method, strings.TrimSuffix(result, "("), w[1:]})
-		}
+		method, result, _ := strings.Cut(strings.Join(w[:n+1], ""), "=")
+		infos = append(infos, resinfo{method, strings.TrimSuffix(result, "("), w[n+1:]})
 	}
 	return id, infos, true
 }
@@ -299,15 +304,15 @@ func words(v string) (parts [][]string, ended bool) {
 }
 
 // joinEquals joins "dkim", "=", "pass" (or "dkim=", "pass", or "dkim", "=pass") into
-// "dkim=pass". Only a side without an "=" of its own is joined, so that a value that ends with
-// "=", such as the base64 of a header.b, never takes the next property in.
+// "dkim=pass". Only a side without an "=" of its own is joined, so that a value that is empty or
+// ends with "=", such as the base64 of a header.b, never takes the next property in.
 func joinEquals(words []string) []string {
 	var out []string
 	for _, w := range words {
 		if n := len(out); n > 0 {
 			prev := out[n-1]
 			if (w == "=" || strings.HasPrefix(w, "=")) && !strings.Contains(prev, "=") ||
-				strings.HasSuffix(prev, "=") && strings.Count(prev, "=") == 1 && !strings.HasPrefix(w, "=") {
+				strings.HasSuffix(prev, "=") && strings.Count(prev, "=") == 1 && !strings.Contains(w, "=") {
 				out[n-1] = prev + w
 				continue
 			}
@@ -317,6 +322,7 @@ func joinEquals(words []string) []string {
 	return out
 }
 
+// domainOf is what follows the last @ of an address, or nothing without one.
 func domainOf(address string) string {
 	if i := strings.LastIndexByte(address, '@'); i >= 0 {
 		return address[i+1:]

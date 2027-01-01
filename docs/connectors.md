@@ -322,12 +322,14 @@ The check relies on that server, which must do three things:
 - write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
   `AuthservIDWithJobID`). A server that writes no id at all cannot be used with the check.
 
-Without the first two, a header the sender wrote could be the topmost one. To see what your server
-writes, open the source of a mail it received, and read its headers from the top.
+Either of the first two keeps out the headers a sender wrote; a server that does neither for some
+mail lets one of them be the topmost. Check both: each protects when the other fails, for example
+while the filter that writes the headers is stopped. To see what your server writes, open the source
+of a mail it received, and read its headers from the top.
 
 For `dmarc`, the header must hold one DMARC result, a pass whose `header.from` is the From domain. For
 `dkim`, one signature that passes is enough, whatever the other signatures of the mail give; its
-domain is `header.d`, or the domain of `header.i` from a server that reports only that one, and the
+domain is `header.d`, or from a server that reports only `header.i`, the domain of that, and the
 mail must hold a `DKIM-Signature` of such a domain.
 
 A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
@@ -340,8 +342,8 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 | `sender_not_allowed` | Its From address is not in `allowedSenders` | Add the partner's address or domain, if it is theirs |
 | `no_verdict` | The server added no `Authentication-Results` header | Turn the checks on in the mail server |
 | `other_server` | The topmost header has another id | Set `authServId` to the id the server writes |
-| `not_checked` | The server's headers do not report the chosen check | Turn that check on in the mail server, or choose the other one |
-| `unreadable`, `ambiguous` | The server's header does not follow RFC 8601, or holds more than one DMARC result | Look at the header, in the source of the mail |
+| `not_checked` | The server's headers at the top do not report the chosen check | Turn that check on in the mail server, or choose the other one. If a first server checks and passes the mail on to a second, which adds its own headers, the check must be in those of the second |
+| `unreadable`, `ambiguous` | The server's header does not follow RFC 8601, is over 64 KiB, or holds more than one DMARC result | Look at the header, in the source of the mail |
 | `result_none` | Nothing to check: no DMARC policy, or no signature | `dkim` for a partner who signs without a DMARC policy; otherwise the partner has to set one up |
 | `result_fail`, `result_policy`, `result_neutral`, `result_permerror`, `result_other` | The check did not pass | The partner has to fix its SPF, DKIM or DMARC records, or a server in between changes its mails |
 | `result_temperror` | The server could not finish the check, often for a DNS error | Ask the partner to send the mail again; if it lasts, look at the DNS of the mail server |
