@@ -79,6 +79,13 @@ const decimal: Column = {
 };
 
 describe("normalizeValue", () => {
+  it("never takes a text for what it makes of another value", () => {
+    const column = { name: "TOTAL", field: "total", type: "decimal", decimalMark: "." } as Column;
+    // 1,500 is kept behind a NUL, as its comma may group thousands: a text with one is not it.
+    expect(normalizeValue(column, "\u00001,500")).not.toBe(normalizeValue(column, "1,500"));
+    expect(normalizeValue(column, "\u00001,500")).toBe(normalizeValue(column, "\u00001,500"));
+  });
+
   it.each([
     ["162,36", "162.36"],
     ["162.36", "162.36"],

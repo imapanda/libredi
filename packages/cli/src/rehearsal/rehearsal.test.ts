@@ -103,6 +103,7 @@ describe("a rehearsal of the pilot, two weeks", () => {
       "qualified-order",
       "separators",
       "trailing-separators",
+      "writing",
     ]);
   });
 

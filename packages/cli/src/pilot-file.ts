@@ -1,8 +1,9 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
+import { COMPARE_RULES } from "@libredi/erp-formats";
 import { parse, YAMLParseError } from "yaml";
 import { parseTarget, TargetError } from "./edifact-compare.ts";
-import { isRule, RULE_NAMES } from "./edifact-rules.ts";
+import { isRule, RULE_NAMES, RULES } from "./edifact-rules.ts";
 import { isDay, WEEKDAYS } from "./pilot-days.ts";
 import { reason } from "./plain.ts";
 
@@ -131,24 +132,38 @@ function place(value: unknown, where: string): string {
   return written;
 }
 
+/** The rules of a comparison turned on or off, each with its reason. */
+function switches(
+  value: unknown,
+  where: string,
+  names: readonly string[],
+  isOn: (name: string) => boolean,
+): PilotRule[] {
+  return reasoned(value, where, ["rule", "on"]).map(({ entry, where, reason }) => {
+    const name = text(entry["rule"], `${where}.rule`);
+    if (!names.includes(name)) {
+      throw new PilotError(`${where}.rule: no rule is named ${name}: ${names.join(", ")}`);
+    }
+    const on = entry["on"] ?? true;
+    if (typeof on !== "boolean") throw new PilotError(`${where}.on is true or false`);
+    if (on === isOn(name)) {
+      throw new PilotError(`${where}: the rule ${name} is ${on ? "on" : "off"} as it is`);
+    }
+    return {
+      rule: `${name} ${on ? "on" : "off"}`,
+      option: `--${on ? "" : "no-"}rule=${name}`,
+      reason,
+    };
+  });
+}
+
 function edifactRules(flow: Record<string, unknown>, where: string): PilotRule[] {
   if (flow["sort"] !== undefined) {
     throw new PilotError(`${where}.sort is for ERP files: EDIFACT has the rule qualified-order`);
   }
+  const isOn = (name: string) => isRule(name) && RULES[name].on;
   return [
-    ...reasoned(flow["rules"], `${where}.rules`, ["rule", "on"]).map(({ entry, where, reason }) => {
-      const name = text(entry["rule"], `${where}.rule`);
-      if (!isRule(name)) {
-        throw new PilotError(`${where}.rule: no rule is named ${name}: ${RULE_NAMES.join(", ")}`);
-      }
-      const on = entry["on"] ?? true;
-      if (typeof on !== "boolean") throw new PilotError(`${where}.on is true or false`);
-      return {
-        rule: `${name} ${on ? "on" : "off"}`,
-        option: `--${on ? "" : "no-"}rule=${name}`,
-        reason,
-      };
-    }),
+    ...switches(flow["rules"], `${where}.rules`, RULE_NAMES, isOn),
     ...reasoned(flow["ignore"], `${where}.ignore`, ["place"]).map(({ entry, where, reason }) => {
       const ignored = place(entry["place"], `${where}.place`);
       return { rule: `ignore ${ignored}`, option: `--ignore=${ignored}`, reason };
@@ -157,10 +172,8 @@ function edifactRules(flow: Record<string, unknown>, where: string): PilotRule[]
 }
 
 function erpRules(flow: Record<string, unknown>, where: string): PilotRule[] {
-  if (flow["rules"] !== undefined) {
-    throw new PilotError(`${where}.rules is for EDIFACT messages: ERP files have sort and ignore`);
-  }
   return [
+    ...switches(flow["rules"], `${where}.rules`, Object.keys(COMPARE_RULES), () => true),
     ...reasoned(flow["sort"], `${where}.sort`, ["records"]).map(({ entry, where, reason }) => {
       const records = text(entry["records"], `${where}.records`);
       return { rule: `sort ${records}`, option: `--sort=${records}`, reason };

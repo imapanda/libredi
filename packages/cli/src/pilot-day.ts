@@ -100,7 +100,7 @@ export interface FlowSummary {
   readonly error?: string;
   /** The rules of the pilot for this flow, each with its reason. */
   readonly rules: readonly { readonly rule: string; readonly reason: string }[];
-  /** EDIFACT: how often each rule took two values as equal; the report has the values. */
+  /** How often each rule took two values as equal; the report has the values. */
   readonly absorbed?: Readonly<Record<string, number>>;
   /**
    * EDIFACT: messages in these folders of types that no flow of the pilot compares there, unless the

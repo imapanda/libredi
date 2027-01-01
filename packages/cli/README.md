@@ -307,7 +307,8 @@ environment, is the numbering of M3.
 
 ```text
 libredi compare <ours> <theirs> (--flow <flow> | --format <format>) [--file <name>]
-                [--sort <record>=<column>,...]... [--ignore <column>]... [--pair-by <how>]
+                [--sort <record>=<column>,...]... [--ignore <column>]... [--no-rule <name>]...
+                [--pair-by <how>]
                 [--allow-empty] [--json] [--limit <n>]
 ```
 
@@ -324,6 +325,9 @@ normalized before it is compared, so that only what changes a value is a differe
   three): in a format with a decimal comma, `1.500` is fifteen hundred to some tools and one and a
   half to others, so it is not read as a number, and `1.500` against `1,500` is a difference whose
   reason says so (#536);
+- the first and the third are rules, `writing` and `numbers`: the report says how often each took
+  two things as equal, its JSON has every pair (`absorbed`), and `--no-rule` turns one off, which
+  makes them differences;
 - `--sort line=GTIN` sorts, on both sides, the records of type `line` that follow each other, by
   the columns given, for records whose order carries no meaning; records of other types stay
   where they are;

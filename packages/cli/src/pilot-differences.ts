@@ -54,6 +54,12 @@ export function* erpDifferences(report: ErpReport): Generator<FoundDifference> {
       yield { of, place, text: `${side}: ${why}`, identity: ["unreadable", side, why] };
     }
     for (const difference of file.differences ?? []) {
+      if (difference.kind === "writing") {
+        const { what, ours, theirs } = difference;
+        const text = `${what}: ours ${ours}, theirs ${theirs}`;
+        yield { of, place: what, text, identity: ["writing", what, ours, theirs] };
+        continue;
+      }
       const { record } = difference;
       if (difference.kind === "field") {
         const { column, ours, theirs } = difference;

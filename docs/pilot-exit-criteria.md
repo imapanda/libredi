@@ -56,7 +56,9 @@ echo $?   # 0: identical; 1: differences; 2, 3 or 4: the check itself did not ru
   zeros that do not count are never differences. Anything else is, and one exception: a number
   written with the other decimal mark where it may also be a thousands separator (`1.500` in a
   format with a decimal comma) is not read as a number, so `1.500` against `1,500` is a
-  difference, with its reason in the report: it goes in the log like any other (#536).
+  difference, with its reason in the report: it goes in the log like any other (#536). The report
+  counts what was taken as equal and lists it (`absorbed`), and `--no-rule numbers` or
+  `--no-rule writing` makes it a difference.
 - **Nothing compared is not a clean day.** Links to files are followed; subfolders and hidden
   entries are listed as not compared. Two folders with no file to compare end with status 1
   ("Nothing was compared"); a day without traffic is compared with `--allow-empty`, and its
