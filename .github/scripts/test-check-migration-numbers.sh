@@ -54,16 +54,18 @@ files 7 "added:$m/0035_mine.sql" "modified:README.md"
 open 7 2 "$m/0035_mine.sql" README.md
 open 8 1 "$m/0036_other.sql"
 open 9 1 services/api/0035_not_a_migration.sql
-expect pass "a number of its own" "No other open pull request uses migration 0035"
+expect pass "a number of its own" "No other open pull request uses the number"
 
 open 10 2 README.md "$m/0035_theirs.sql"
-expect fail "the number of another pull request" "Migration 0035 is also in #10 (0035_theirs.sql)"
+expect fail "the number of another pull request" "0035_mine.sql has the number of 0035_theirs.sql in #10"
 
 start
 open 7 1 "$m/0035_mine.sql"
+open 12 2 "$m/0035_mine.sql" "$m/0036_next.sql"
+expect pass "the same file in a pull request stacked on this one" "No other open pull request uses the number"
 open 11 101 README.md
 files 11 "added:docs/a.md" "added:$m/0035_far.sql"
-expect fail "one past the 100 files that the list gives" "also in #11 (0035_far.sql)"
+expect fail "one past the 100 files that the list gives" "0035_mine.sql has the number of 0035_far.sql in #11"
 files 11 "added:docs/a.md" "removed:$m/0035_far.sql"
 expect pass "a file that the other one removes" "No other open pull request"
 

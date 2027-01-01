@@ -7,13 +7,14 @@
 # two pull requests that take the same number both pass, and the second breaks once the first is
 # merged. Run by the job `changes` of ci.yml, as it needs the network and the token of the run. A pull
 # request that adds no migration asks for its own files only. Drafts count: migrations wait as drafts
-# for their turn. Of two that collide, both fail: renumber the one that merges last.
+# for their turn. Of two that collide, both fail: renumber the one that merges last. The same file in
+# both is not a collision: one of the two is stacked on the other.
 set -euo pipefail
 
 repository=${GITHUB_REPOSITORY:?}
 number=${PR_NUMBER:?}
 # Only names of this shape are read, so nothing else of another pull request reaches the log.
-migration='^packages/db/migrations/(?<number>[0-9]{4})_[a-z0-9_]+\\.sql$'
+migration='^packages/db/migrations/[0-9]{4}_[a-z0-9_]+\\.sql$'
 
 # files <pull request>: its migration files that are not removed, one per line.
 files() {
@@ -22,7 +23,7 @@ files() {
 }
 
 mine=$(gh api --paginate "repos/$repository/pulls/$number/files?per_page=100" \
-  --jq ".[] | select(.status == \"added\" or .status == \"renamed\") | .filename | capture(\"$migration\").number")
+  --jq ".[] | select(.status == \"added\" or .status == \"renamed\") | .filename | select(test(\"$migration\"))")
 if [ -z "$mine" ]; then
   echo "This pull request adds no migration."
   exit 0
@@ -42,13 +43,13 @@ while read -r other changed; do
       '.[] | select(.number == $other) | .files[].path | select(test($migration))' <<<"$others")
   fi
   while read -r file; do
-    for taken in $mine; do
-      [[ $file == packages/db/migrations/"$taken"_* ]] || continue
-      echo "::error::Migration $taken is also in #$other (${file##*/}): one of the two takes the next free number"
+    for own in $mine; do
+      [ "$file" != "$own" ] && [ "${file%%_*}" = "${own%%_*}" ] || continue
+      echo "::error::${own##*/} has the number of ${file##*/} in #$other: one of the two takes the next free number"
       status=1
     done
   done <<<"$theirs"
 done <<<"$list"
 
-[ "$status" -ne 0 ] || echo "No other open pull request uses migration $(tr '\n' ' ' <<<"$mine")"
+[ "$status" -ne 0 ] || echo "No other open pull request uses the number of a migration added here."
 exit "$status"
