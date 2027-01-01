@@ -8,6 +8,7 @@ import type {
   MappingVersionInfo,
   Partner,
   PartnerIdentifier,
+  RoutedMessage,
 } from "../configuration/model.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import { change, inOpenTransaction, sharedPool } from "./transaction.ts";
@@ -465,6 +466,19 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   listFlows(environment: string) {
     return this.#flows("WHERE e.key = $1", [environment]);
+  }
+
+  async flowsFor({ environment, direction, partnerId, endpointId }: RoutedMessage) {
+    const flows = await this.#flows(
+      `WHERE e.key = $1 AND f.enabled AND f.direction = $2
+          AND (f.partner_id = $3::bigint OR ($3 IS NULL AND f.source_endpoint_id = $4::bigint))`,
+      [
+        environment,
+        direction,
+        ...[partnerId, endpointId].map((id) => (id !== null && isRowId(id) ? id : null)),
+      ],
+    );
+    return flows.sort((a, b) => Number(a.id) - Number(b.id));
   }
 
   async getFlow(environment: string, id: string) {

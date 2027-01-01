@@ -7,6 +7,7 @@ import {
   type MappingVersion,
   type MappingVersionInfo,
   type Partner,
+  type RoutedMessage,
 } from "./model.ts";
 
 /**
@@ -58,6 +59,8 @@ export interface ConfigurationRepository {
 
   listFlows(environment: string): Promise<Flow[]>;
   getFlow(environment: string, id: string): Promise<Flow | undefined>;
+  /** The enabled flows that could handle a message, by id: see `ConfigurationService.flowsFor`. */
+  flowsFor(message: RoutedMessage): Promise<Flow[]>;
   /** Inside a transaction: another change of the flow waits until it ends (#699). */
   lockFlow(id: string): Promise<void>;
   saveFlow(flow: Flow): Promise<void>;
@@ -167,6 +170,18 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
 
   async listFlows(environment: string) {
     return [...this.#flows.values()].filter((f) => f.environment === environment).sort(byName);
+  }
+  async flowsFor({ environment, direction, partnerId, endpointId }: RoutedMessage) {
+    return [...this.#flows.values()]
+      .filter(
+        (flow) =>
+          flow.environment === environment &&
+          flow.enabled &&
+          flow.direction === direction &&
+          (flow.partnerId === partnerId ||
+            (partnerId === null && endpointId !== null && flow.sourceEndpointId === endpointId)),
+      )
+      .sort((a, b) => Number(a.id) - Number(b.id));
   }
   async getFlow(environment: string, id: string) {
     const flow = this.#flows.get(id);

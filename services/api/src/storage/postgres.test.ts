@@ -307,6 +307,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         reason: "mapping fixed",
         idempotencyKey: "replay-1",
         deliverAgain: true,
+        flowId: null,
         at: new Date(),
         ...extra,
       });
@@ -1148,6 +1149,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           reason: null,
           idempotencyKey,
           deliverAgain,
+          flowId: null,
           at: new Date(),
         });
       await owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");

@@ -39,6 +39,7 @@ export const RECEIVED_IN_PART = "INTERCHANGE_RECEIVED_ALREADY";
 
 /** A message of a file, as the question "would this deliver it again?" reads it. */
 export interface Delivering extends TakenOver {
+  readonly duplicateOf: string | null;
   /** Whether some of its output files were delivered: the delivery of another failed it. */
   readonly inPart: boolean;
 }
@@ -51,8 +52,11 @@ export interface Delivering extends TakenOver {
  */
 export function deliversAgain(
   message: Delivering & { readonly errorCode: string | undefined },
-  others: readonly Delivering[],
+  others: readonly Omit<Delivering, "duplicateOf">[],
 ): string | undefined {
+  if (message.state === "duplicate") {
+    return `Its interchanges have the references of message ${message.duplicateOf}, received before.`;
+  }
   if (message.state !== "failed") return `The message was ${message.state}.`;
   if (message.inPart) return "Some of its files were delivered before it failed.";
   const other = others.find(({ state, inPart }) => state !== "failed" || inPart);
@@ -99,7 +103,19 @@ export class ContentTaken extends Error {
 }
 
 /** The states a message is replayed from: it has ended, one way or the other. */
-export const REPLAYABLE_STATES: readonly MessageState[] = ["failed", "delivered", "acknowledged"];
+export const REPLAYABLE_STATES: readonly MessageState[] = [
+  "failed",
+  "delivered",
+  "acknowledged",
+  "duplicate",
+];
+
+/**
+ * Whether a message is a partner's acknowledgement (CONTRL) that could not be read: the worker
+ * reads one without a flow, so it is replayed without one (#680).
+ */
+export const isUnreadAcknowledgement = (message: Pick<StoredMessage, "error">): boolean =>
+  message.error?.code.startsWith("CONTRL") ?? false;
 
 /**
  * A replay the rules refuse: no such message (404), a key used for another message or a state that
@@ -119,13 +135,33 @@ export class ReplayRefused extends Error {
   }
 }
 
+/** Refuses the replay of a message that is still in progress. */
+export function checkReplayable({ state }: Pick<StoredMessage, "state">): void {
+  if (REPLAYABLE_STATES.includes(state)) return;
+  throw new ReplayRefused(
+    409,
+    `A message is replayed once failed, delivered, acknowledged or found a duplicate; this one is ${state}.`,
+  );
+}
+
 /** A replay that would deliver again what was delivered, and does not say that it wants to. */
 export class WouldDeliverAgain extends ReplayRefused {
-  constructor(why: string) {
+  constructor(why: string, state: MessageState = "failed") {
+    const twice = state === "duplicate" ? "its orders, new or not" : "the same file again";
     super(
       409,
-      `${why} Replaying this one delivers the same file again: ask for it with deliverAgain.`,
+      `${why} Replaying this one delivers ${twice}: ask for it with deliverAgain.`,
       "WOULD_DELIVER_AGAIN",
+    );
+  }
+}
+
+/** A replay of a duplicate with the bytes of its original: that one is the message to replay. */
+export class SameFile extends ReplayRefused {
+  constructor(originalId: string) {
+    super(
+      409,
+      `The message is a copy of message ${originalId}, with the same bytes: replay that one.`,
     );
   }
 }
@@ -151,6 +187,8 @@ export interface ReplayRecord {
   readonly idempotencyKey: string | null;
   /** Whether the caller wants the file delivered again, when it was already (WouldDeliverAgain). */
   readonly deliverAgain: boolean;
+  /** The flow of the message, or for one that had none the flow that handles it now (#680). */
+  readonly flowId: string | null;
   readonly at: Date;
 }
 
@@ -425,9 +463,9 @@ export class MemoryMessageRepository implements MessageRepository {
   }
 
   /** The same, as it is delivered: some of its output files may be. */
-  #delivering({ id, state }: StoredMessage): Delivering {
+  #delivering({ id, state, duplicateOf }: StoredMessage): Delivering {
     const files = (this.#histories.get(id)?.outputs ?? []).flatMap((output) => output.files);
-    return { id, state, inPart: files.some((file) => file.deliveredAt !== null) };
+    return { id, state, duplicateOf, inPart: files.some((file) => file.deliveredAt !== null) };
   }
 
   /** Why a replay of a message would deliver again: see {@link deliversAgain}. */
@@ -464,14 +502,17 @@ export class MemoryMessageRepository implements MessageRepository {
         return { message: earlier, replayed: true };
       }
     }
-    if (!REPLAYABLE_STATES.includes(original.state)) {
-      throw new ReplayRefused(
-        409,
-        `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
-      );
-    }
+    checkReplayable(original);
+    const first =
+      original.duplicateOf === null ? undefined : this.#messages.get(original.duplicateOf);
+    if (first?.fileSha256 === original.fileSha256) throw new SameFile(first.id);
     const again = this.#deliversAgain(original);
-    if (again !== undefined && !record.deliverAgain) throw new WouldDeliverAgain(again);
+    if (again !== undefined && !record.deliverAgain) {
+      throw new WouldDeliverAgain(again, original.state);
+    }
+    if (record.flowId === null && !isUnreadAcknowledgement(original)) {
+      throw new ReplayRefused(422, "The message has no flow: name the one that handles it.");
+    }
     const draft = record.versions.find((version) => version.status === "draft");
     if (record.production && draft !== undefined) {
       throw new ReplayRefused(
@@ -486,9 +527,11 @@ export class MemoryMessageRepository implements MessageRepository {
       duplicateOf: null,
       replayOf: original.id,
       receivedAt: record.at,
+      error: undefined,
     };
     try {
       await this.insert(message, record.idempotencyKey ?? undefined);
+      if (record.flowId !== null) this.setFlow(message.id, record.flowId);
     } catch (error) {
       // Two requests with the same key at the same moment: the one that lost gives the winner's.
       if (!(error instanceof IdempotencyKeyTaken)) throw error;

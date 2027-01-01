@@ -23,6 +23,7 @@ import {
   type MappingVersionInfo,
   type Partner,
   type PartnerIdentifier,
+  type RoutedMessage,
 } from "./model.ts";
 import { type ConfigurationRepository, InMemoryConfigurationRepository } from "./repository.ts";
 
@@ -657,6 +658,20 @@ export class ConfigurationService {
   }
 
   // Flows
+
+  /** One flow of an environment, or undefined: for the replay of its messages. */
+  flow(environment: string, id: string): Promise<Flow | undefined> {
+    return this.#repository.getFlow(environment, id);
+  }
+
+  /**
+   * The enabled flows that could handle a message that has none, by id (#680): those of its
+   * partner in its direction, or when its partner is not known, those that take the files of its
+   * endpoint.
+   */
+  flowsFor(message: RoutedMessage): Promise<Flow[]> {
+    return this.#repository.flowsFor(message);
+  }
 
   listFlows(environment: string): Promise<Flow[]> {
     return this.#repository.listFlows(this.environment(environment).key);

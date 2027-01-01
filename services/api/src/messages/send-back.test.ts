@@ -158,14 +158,114 @@ describe("sending back a message with the versions of its flow", () => {
     expect(queue.sent).toHaveLength(1);
   });
 
-  it("refuses a message without a flow, and says to choose the versions", async () => {
-    const { bulk, audit, queue } = await setup();
-    const result = (await bulk("test", { messageIds: [ACKNOWLEDGED] })).json();
+  it("finds the flow of a message that had none, as its file would have it today (#680)", async () => {
+    const { bulk, replay, audit, queue, messages, flow, mappingId } = await setup();
+    const refused = async (id: string, body: object, detail: RegExp, code?: string) => {
+      const answer = await replay(id, { ...body }, `${id}-${Math.random()}`);
+      expect(answer.statusCode, answer.body).toBe(422);
+      expect(answer.json().detail).toMatch(detail);
+      expect(answer.json().code).toBe(code);
+    };
+    const LATE = "01900000-0000-7000-8000-000000000011";
+    const error = { code: "FLOW_NOT_CONFIGURED", message: "The message has no flow." };
+    const partnerId = flow.partnerId;
+    await messages.insert(message({ id: LATE, partnerId, endpointId: null, error }));
+    // Of a partner that has no flow.
+    await refused(ACKNOWLEDGED, { deliverAgain: true }, /^No flow handles this message/);
+    const result = (await bulk("test", { messageIds: [ACKNOWLEDGED], deliverAgain: true })).json();
     expect(result.items[0]).toMatchObject({ outcome: "refused", status: 422 });
-    expect(result.items[0].detail).toMatch(/has no flow: choose the mapping versions/);
     const [entry] = (await audit.list({ action: "message.replay", limit: 5 })).items;
     expect(entry).toMatchObject({ outcome: "refused", details: { versions: "flow" } });
+
+    // Its flow is disabled, then there are two, then one takes the files of its endpoint.
+    await configuration?.updateFlow("test", flow.id, { enabled: false });
+    await refused(LATE, {}, /^No flow handles this message/);
+    await configuration?.updateFlow("test", flow.id, { enabled: true });
+    const other = await configuration?.createFlow("test", {
+      partnerId,
+      name: "Invoices",
+      direction: "inbound",
+      messageType: "INVOIC",
+      messageVersion: "D96A",
+      mappings: [{ mappingId, version: 1 }],
+    });
+    await refused(
+      LATE,
+      {},
+      new RegExp(
+        `Name one .*: ${flow.id} \\(Orders from the retailer\\), ${other?.id} \\(Invoices\\)`,
+      ),
+      "FLOW_AMBIGUOUS",
+    );
+    await refused(LATE, { flowId: "999" }, /Flow 999 cannot handle this message/);
+    await refused(FAILED, { flowId: other?.id }, /is of flow \d+, not of flow/);
     expect(queue.sent).toEqual([]);
+    const named = await replay(LATE, { flowId: other?.id }, "named");
+    expect(named.statusCode, named.body).toBe(201);
+    expect(await messages.flowOf(named.json().id)).toBe(other?.id);
+    expect((await audit.list({ limit: 1 })).items[0]?.details).toMatchObject({
+      flowId: other?.id,
+      versions: [`${mappingId}@1`],
+    });
+    // Sent again with its key, it is given back, though nothing says which flow any more.
+    expect((await replay(LATE, {}, "named")).json().id).toBe(named.json().id);
+
+    const endpoint = await configuration?.createEndpoint("test", {
+      name: "drop",
+      kind: "local-folder",
+    });
+    const endpointId = endpoint?.id ?? null;
+    await configuration?.updateFlow("test", flow.id, { sourceEndpointId: endpointId });
+    const DROPPED = "01900000-0000-7000-8000-000000000012";
+    await messages.insert(message({ id: DROPPED, partnerId: null, endpointId, error }));
+    const routed = await replay(DROPPED, {}, "routed");
+    expect(routed.statusCode, routed.body).toBe(201);
+    expect(await messages.flowOf(routed.json().id)).toBe(flow.id);
+  });
+
+  it("replays an acknowledgement that could not be read, which needs no flow (#680)", async () => {
+    const { replay, messages, queue } = await setup();
+    const CONTRL = "01900000-0000-7000-8000-000000000013";
+    const error = { code: "CONTRL_SENDER_NOT_PARTNER", message: "Not the partner's." };
+    await messages.insert(message({ id: CONTRL, endpointId: null, error }));
+    const answer = await replay(CONTRL, {});
+    expect(answer.statusCode, answer.body).toBe(201);
+    expect(await messages.flowOf(answer.json().id)).toBeNull();
+    expect(answer.json().error).toBeNull();
+    expect(queue.sent).toHaveLength(1);
+  });
+
+  it("replays a duplicate whose bytes are others, once somebody says that its orders are new (#680)", async () => {
+    const { bulk, replay, messages, queue, flow } = await setup();
+    const COPY = "01900000-0000-7000-8000-000000000014";
+    const NEW = "01900000-0000-7000-8000-000000000015";
+    const duplicate = { state: "duplicate" as const, duplicateOf: DELIVERED };
+    await messages.insert(message({ id: COPY, ...duplicate }));
+    await messages.insert(message({ id: NEW, ...duplicate, fileSha256: "c".repeat(64) }));
+    for (const id of [COPY, NEW]) messages.setFlow(id, flow.id);
+    const copy = await replay(COPY, { deliverAgain: true });
+    expect(copy.statusCode).toBe(409);
+    expect(copy.json().detail).toMatch(
+      new RegExp(`copy of message ${DELIVERED}, with the same bytes: replay that one`),
+    );
+    const asked = await replay(NEW, {});
+    expect(asked.json()).toMatchObject({
+      status: 409,
+      code: "WOULD_DELIVER_AGAIN",
+      detail: expect.stringMatching(
+        new RegExp(
+          `references of message ${DELIVERED}, received before\\..*its orders, new or not`,
+        ),
+      ),
+    });
+    // Not from a list, where nobody looks at each of them.
+    const all = (await bulk("test", { messageIds: [COPY, NEW], deliverAgain: true })).json();
+    expect(all).toMatchObject({ replayed: 0, refused: 2 });
+    expect(all.items[1].detail).toMatch(/^A duplicate is replayed by itself/);
+    expect(queue.sent).toEqual([]);
+    const done = await replay(NEW, { deliverAgain: true });
+    expect(done.statusCode, done.body).toBe(201);
+    expect(done.json()).toMatchObject({ state: "received", replayOf: NEW, duplicateOf: null });
   });
 
   it("sends back several messages at once, each with its own flow's versions", async () => {

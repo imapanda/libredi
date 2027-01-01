@@ -18,7 +18,9 @@ import {
 } from "./ports.ts";
 import {
   ContentTaken,
+  checkReplayable,
   IdempotencyKeyTaken,
+  isUnreadAcknowledgement,
   MemoryMessageRepository,
   type MessageFilter,
   type MessageHistory,
@@ -144,6 +146,8 @@ export interface ReplayRequest {
   readonly reason?: string | undefined;
   /** Whether the file may be delivered again, when it was already (WouldDeliverAgain). */
   readonly deliverAgain?: boolean | undefined;
+  /** The flow that handles a message that had none, when several could (#680). */
+  readonly flowId?: string | undefined;
   readonly idempotencyKey?: string | undefined;
   /** The token that asks for the replay. */
   readonly tokenId: string;
@@ -157,6 +161,19 @@ export interface ReplayPolicy {
   version(mappingId: string, version: number): Promise<ReplayVersion | undefined>;
   /** The mapping versions a flow runs now, in order, or undefined when there is no such flow. */
   flowMappings(environment: string, flowId: string): Promise<readonly FlowStep[] | undefined>;
+  /**
+   * The enabled flows that could handle a message that has none (#680): those of its partner, and
+   * those that take the files of its endpoint.
+   */
+  flowsFor(message: StoredMessage): Promise<readonly CandidateFlow[]>;
+}
+
+/** A flow that could handle a message. */
+export interface CandidateFlow {
+  readonly id: string;
+  readonly name: string;
+  /** Whether it takes the files of the endpoint the message came through. */
+  readonly ofEndpoint: boolean;
 }
 
 /** A mapping version to run, as a replay names it. */
@@ -598,27 +615,74 @@ export class IntakeService {
   }
 
   /**
+   * The flow a replay of a message runs: the one it had, or for a message that had none (it came
+   * before its flow, or while the flow was disabled) the one the caller names, else the one its file
+   * would have today, by the rule of the intake. Null for an acknowledgement that could not be read,
+   * which needs none. Refuses (ReplayRefused, 422) a message that no flow handles, or several.
+   */
+  async #flowOfReplay(
+    message: StoredMessage,
+    policy: ReplayPolicy,
+    named: string | undefined,
+  ): Promise<string | null> {
+    checkReplayable(message);
+    const own = await this.#messages.flowOf(message.id);
+    if (own != null) {
+      if (named === undefined || named === own) return own;
+      throw new ReplayRefused(422, `The message is of flow ${own}, not of flow ${named}.`);
+    }
+    const flows = await policy.flowsFor(message);
+    if (named !== undefined) {
+      if (flows.some((flow) => flow.id === named)) return named;
+      throw new ReplayRefused(
+        422,
+        `Flow ${named} cannot handle this message: name an enabled flow of its partner, in its environment and direction.`,
+      );
+    }
+    // The files of an endpoint go to its flow, the first if it has several.
+    const ofEndpoint = flows.find((flow) => flow.ofEndpoint);
+    if (ofEndpoint !== undefined) return ofEndpoint.id;
+    const [only, ...others] = flows;
+    if (only !== undefined && others.length === 0) return only.id;
+    if (isUnreadAcknowledgement(message)) return null;
+    throw only === undefined
+      ? new ReplayRefused(
+          422,
+          "No flow handles this message: create or enable the flow of its partner, then replay it.",
+        )
+      : new ReplayRefused(
+          422,
+          `Several flows could handle this message. Name one (flowId): ${flows
+            .slice(0, 20)
+            .map(({ id, name }) => `${id} (${name})`)
+            .join(", ")}.`,
+          "FLOW_AMBIGUOUS",
+        );
+  }
+
+  /**
    * The mapping versions the flow of a message runs now: what "send it back" replays with, when
    * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
-   * environment (404), or whose flow is unknown or runs no mapping (422).
+   * environment (404), or that no flow handles, or whose flow runs no mapping (422). None for an
+   * acknowledgement, which is read without a flow.
    */
   async flowVersions(
     environment: string,
     messageId: string,
     policy: ReplayPolicy,
+    named?: string,
   ): Promise<readonly FlowStep[]> {
     const message = await this.#messages.findById(messageId);
     if (message === undefined || message.environment !== environment) {
       throw new ReplayRefused(404, "There is no message with this id in this environment.");
     }
-    const flowId = await this.#messages.flowOf(messageId);
-    const steps = flowId == null ? undefined : await policy.flowMappings(environment, flowId);
+    const flowId = await this.#flowOfReplay(message, policy, named);
+    if (flowId === null) return [];
+    const steps = await policy.flowMappings(environment, flowId);
     if (steps === undefined || steps.length === 0) {
       throw new ReplayRefused(
         422,
-        flowId == null
-          ? "The message has no flow: choose the mapping versions to replay it with."
-          : `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
+        `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
       );
     }
     return steps;
@@ -643,6 +707,18 @@ export class IntakeService {
       }
       versions.push(found);
     }
+    // A retry of a replay made already gives it back, whatever handles the message now.
+    const earlier = await this.earlierReplay(
+      request.environment,
+      request.messageId,
+      request.idempotencyKey,
+    );
+    if (earlier !== undefined) return { message: earlier, replayed: true };
+    const original = await this.#messages.findById(request.messageId);
+    const flowId =
+      original === undefined || original.environment !== request.environment
+        ? null // not there: the repository says so
+        : await this.#flowOfReplay(original, policy, request.flowId);
     const now = this.#now();
     return this.#unit.run(async (ports) => {
       const result = await ports.messages.replay({
@@ -655,6 +731,7 @@ export class IntakeService {
         reason: request.reason ?? null,
         idempotencyKey: request.idempotencyKey ?? null,
         deliverAgain: request.deliverAgain ?? false,
+        flowId,
         at: now,
       });
       const { message } = result;

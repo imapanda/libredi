@@ -313,6 +313,84 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
     expect(await sqlState(() => replay(inProgress, [ids["orders1"], ids["erp1"]]))).toBe("55000");
   });
 
+  it("replays a message that had no flow with the one given, of its partner only (#680)", async () => {
+    const test = ids["test"] as number;
+    const stuck = async (code: string) => {
+      const id = await receivedMessage(test);
+      await pool.query("UPDATE api.messages SET partner_id = $2 WHERE id = $1", [
+        id,
+        ids["partner-test"],
+      ]);
+      await pool.query(
+        "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, $2)",
+        [id, { code }],
+      );
+      return id;
+    };
+    const given = (id: string, versions: unknown[] | null, flow: unknown) =>
+      as("libredi_api", "SELECT api.replay_message($1, 'token', 'x', $2, NULL, NULL, $3) AS id", [
+        id,
+        versions,
+        flow,
+      ]);
+    const id = await stuck("FLOW_NOT_CONFIGURED");
+    const versions = [ids["orders1"], ids["erp1"]];
+    await expect(given(id, versions, null)).rejects.toThrow("has no flow: name the one");
+    await expect(given(id, versions, ids["flow-prod"])).rejects.toThrow("is not one that could");
+    await expect(given(id, [ids["orders1"]], ids["flow-test"])).rejects.toThrow("runs 2 mappings");
+    const [row] = await given(id, versions, ids["flow-test"]);
+    expect(
+      await one(
+        "SELECT flow_id, partner_id, replay_mapping_version_ids FROM api.messages WHERE id = $1",
+        [row?.id],
+      ),
+    ).toEqual({
+      flow_id: String(ids["flow-test"]),
+      partner_id: String(ids["partner-test"]),
+      replay_mapping_version_ids: versions.map(String),
+    });
+    expect(
+      (await one("SELECT details FROM api.audit_log WHERE entity_id = $1", [id]))["details"],
+    ).toMatchObject({ flowId: ids["flow-test"] });
+    // A message that has its flow keeps it.
+    const own = await failedMessage(test, ids["flow-test"] as number);
+    await expect(given(own, versions, ids["flow-prod"])).rejects.toThrow("not of flow");
+
+    const contrl = await stuck("CONTRL_INVALID");
+    await expect(given(contrl, versions, null)).rejects.toThrow("runs 0 mappings, not 2");
+    const [read] = await given(contrl, null, null);
+    expect(
+      await one("SELECT flow_id, replay_mapping_version_ids FROM api.messages WHERE id = $1", [
+        read?.id,
+      ]),
+    ).toEqual({ flow_id: null, replay_mapping_version_ids: null });
+  });
+
+  it("replays a duplicate whose bytes are not its original's (#680)", async () => {
+    const test = ids["test"] as number;
+    const original = await failedMessage(test, ids["flow-test"] as number);
+    const duplicate = async () => {
+      const id = await receivedMessage(test);
+      await pool.query(
+        "SELECT api.record_transition($1, 'received', 'duplicate', 'worker', NULL, $2, NULL, NULL, $3)",
+        [id, ids["flow-test"], original],
+      );
+      return id;
+    };
+    const versions = [ids["orders1"], ids["erp1"]];
+    const other = await duplicate();
+    const [row] = await replay(other, versions);
+    expect(
+      await one("SELECT state, duplicate_of, replay_of FROM api.messages WHERE id = $1", [row?.id]),
+    ).toEqual({ state: "received", duplicate_of: null, replay_of: other });
+    const copy = await duplicate();
+    await pool.query(
+      "UPDATE api.messages m SET file_sha256 = o.file_sha256 FROM api.messages o WHERE m.id = $1 AND o.id = $2",
+      [copy, original],
+    );
+    await expect(replay(copy, versions)).rejects.toThrow(`is a copy of message ${original}`);
+  });
+
   it("leaves the interchanges of an inbound replay out of the reference key, not those of an outbound one", async () => {
     const interchange = (message: string, direction: string) =>
       pool.query(

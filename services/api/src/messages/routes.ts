@@ -65,6 +65,7 @@ const NO_REPLAY: ReplayPolicy = {
   isProduction: () => true,
   version: async () => undefined,
   flowMappings: async () => undefined,
+  flowsFor: async () => [],
 };
 
 export function messageView(
@@ -715,6 +716,7 @@ export function registerMessageRoutes(
             versions: order.mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow",
             reason: order.reason ?? null,
             ...(order.deliverAgain === true ? { deliverAgain: true } : {}),
+            ...(order.flowId === undefined ? {} : { flowId: order.flowId }),
             ...details,
           },
         });
@@ -737,7 +739,12 @@ export function registerMessageRoutes(
           order.idempotencyKey,
         );
         if (earlier !== undefined) return { message: earlier, replayed: true };
-        const mappings = await intake.flowVersions(order.environment, order.id, replayPolicy);
+        const mappings = await intake.flowVersions(
+          order.environment,
+          order.id,
+          replayPolicy,
+          order.flowId,
+        );
         order = { ...order, mappings };
       }
       const result = await intake.replay(
@@ -747,6 +754,7 @@ export function registerMessageRoutes(
           mappings: order.mappings ?? [],
           reason: order.reason,
           deliverAgain: order.deliverAgain,
+          flowId: order.flowId,
           idempotencyKey: order.idempotencyKey,
           tokenId: request.token?.id ?? "",
           traceparent: traceparentOf(request.traceContext),
@@ -790,6 +798,7 @@ export function registerMessageRoutes(
         mappings: request.body.mappings,
         reason: request.body.reason,
         deliverAgain: request.body.deliverAgain,
+        flowId: request.body.flowId,
         idempotencyKey: request.headers["idempotency-key"],
       };
       const refusal = roleRefusal(request, environment);
@@ -856,6 +865,13 @@ export function registerMessageRoutes(
       try {
         for (const id of ids) {
           try {
+            // Each is looked at before its orders are delivered: a list of them is not.
+            if ((await intake.get(id))?.state === "duplicate") {
+              throw new ReplayRefused(
+                409,
+                "A duplicate is replayed by itself, once its orders are known to be new.",
+              );
+            }
             // One key per message, made from the action's: the same action sent again gives
             // back the replays it made, and makes those it did not.
             const { message, replayed } = await replayOne(request, {
@@ -947,6 +963,8 @@ interface ReplayOrder {
   readonly reason: string | undefined;
   /** Whether the file may be delivered again, when it was already. */
   readonly deliverAgain: boolean | undefined;
+  /** The flow that handles it, for a message that had none. */
+  readonly flowId?: string | undefined;
   readonly idempotencyKey: string | undefined;
 }
 

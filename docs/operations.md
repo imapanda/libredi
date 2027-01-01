@@ -622,7 +622,8 @@ segment and what to do (#335); the codes and what to do are in
    mapping version (#271; from the console, #370; many at once from *Messages*, #124). A replay
    is a **new message**, linked to the original, which keeps its state and history;
    it is recorded in the audit log and delivered on purpose, with its own idempotency key. A failed,
-   delivered or acknowledged message can be replayed, not one still in progress. In production,
+   delivered or acknowledged message can be replayed, and a duplicate with other bytes than its
+   original, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
 
@@ -645,7 +646,9 @@ segment and what to do (#335); the codes and what to do are in
 A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow.
+the job would find the same flow. A message that had no flow, because its file came before the flow
+or while it was disabled, is replayed with the one that handles it now. When the partner has several
+and none takes the files of the endpoint, the replay asks which one.
 
 ## Interchanges received again
 
@@ -662,8 +665,10 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   first was processed.
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was. A replay claims nothing: replay each such message once.
+  compare each with its original; replay those that are new, one by one, from the page of each (the
+  api asks to confirm, and refuses one whose bytes are those of its original), and ask the partner to
+  number its interchanges on from where it was. A replay claims nothing: replay each such message
+  once.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
   later message of the partner with the same interchange. A replay of a duplicate claims nothing

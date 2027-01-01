@@ -1205,20 +1205,27 @@ paths:
       description: |
         Records a new message from the same archived file, linked to the original by `replayOf`,
         with the mapping versions chosen, and starts its processing (decided for #98 on
-        2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or
-        `acknowledged` message is replayed (409 otherwise).
+        2026-12-04). The original stays as it is, with its history. A `failed`, `delivered`,
+        `acknowledged` or `duplicate` message is replayed (409 otherwise). A `duplicate` whose bytes
+        are those of its original is not: that one is the message to replay (409).
 
         A replay that would deliver again what was delivered, or is on its way, has to ask for it
         (`deliverAgain: true`), else it is refused with 409 (`WOULD_DELIVER_AGAIN`): the message was
-        delivered or acknowledged, another message of the same file, by replays, did not fail, or
-        some of the interchanges of the file were received already in another message
-        (`INTERCHANGE_RECEIVED_ALREADY`).
+        delivered or acknowledged, another message of the same file, by replays, did not fail, some
+        of its files were delivered before it failed, or the interchanges of the file, some of them
+        (`INTERCHANGE_RECEIVED_ALREADY`) or all (`duplicate`), carry references received already in
+        another message.
+
+        A message that had no flow, because its file came before the flow or while it was disabled, is
+        replayed with the one that handles it now: the flow of its endpoint, else the only enabled
+        flow of its partner. When several could, the answer is 422 (`FLOW_AMBIGUOUS`) until the
+        request names one (`flowId`). An acknowledgement (CONTRL) that could not be read needs none.
 
         Operators replay in test; in production, admins of production, with promoted versions only
         (403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions
-        the message's flow runs now (422 when it has no flow, or a flow without mappings): the
-        way to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as
-        `message.replay`. The `Idempotency-Key` is required: a repeated request returns the same
+        its flow runs now (422 when no flow handles it, or a flow without mappings): the way to send
+        back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the
+        audit log as `message.replay`. The `Idempotency-Key` is required: a repeated request returns the same
         replay (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
@@ -1274,8 +1281,8 @@ paths:
       description: |
         Replays the messages named, at most 100, one after the other, as `replayMessage` does
         each: a new message linked to its original, the same mapping versions for all, and the
-        same rules (states, roles, promoted versions in production). A message the rules refuse
-        is reported with its status and reason, and the others go on. Each replay is in the audit
+        same rules (states, roles, promoted versions in production), but for a `duplicate`, which is
+        replayed by itself. A message the rules refuse is reported with its status and reason, and the others go on. Each replay is in the audit
         log as `message.replay`, and the action as `message.bulk-replay`, with the messages named
         and the replays made. The `Idempotency-Key` is required: each message is replayed with
         `<key>:<its id>`, so the same action sent again gives back the replays it made
@@ -3024,6 +3031,11 @@ components:
       description: How a message is replayed.
       additionalProperties: false
       properties:
+        flowId:
+          type: string
+          description: |
+            The flow that handles a message that had none, when several could (422,
+            `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
         deliverAgain:
           type: boolean
           description: |
@@ -3890,7 +3902,8 @@ components:
             (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
             `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
             `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-            twice has `WOULD_DELIVER_AGAIN` (409).
+            twice has `WOULD_DELIVER_AGAIN` (409). A replay that several flows could run has
+            `FLOW_AMBIGUOUS` (422).
         detail:
           type: string
         instance:

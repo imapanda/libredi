@@ -31,6 +31,7 @@ import {
   REPLAYABLE_STATES,
   type ReplayRecord,
   ReplayRefused,
+  SameFile,
   type StateCount,
   type StoredIssue,
   type StoredMessage,
@@ -332,11 +333,20 @@ export class PgMessageRepository implements MessageRepository {
             return;
           }
         }
-        // One still in progress, or a duplicate, is refused by the function below.
+        if (original.duplicateOf !== null) {
+          const first = await client.query(
+            "SELECT FROM api.messages WHERE id = $1 AND encode(file_sha256, 'hex') = $2",
+            [original.duplicateOf, original.fileSha256],
+          );
+          if (first.rowCount !== 0) throw new SameFile(original.duplicateOf);
+        }
+        // One still in progress is refused by the function below.
         const again = REPLAYABLE_STATES.includes(original.state)
           ? await this.#deliversAgain(client, original.id)
           : undefined;
-        if (again !== undefined && !record.deliverAgain) throw new WouldDeliverAgain(again);
+        if (again !== undefined && !record.deliverAgain) {
+          throw new WouldDeliverAgain(again, original.state);
+        }
         const versions = (
           await client.query<{ id: string | null }>(
             `SELECT v.id::text AS id
@@ -356,13 +366,14 @@ export class PgMessageRepository implements MessageRepository {
         }
         const [replay] = (
           await client.query<{ id: string }>(
-            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5) AS id",
+            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5, $6::bigint) AS id",
             [
               original.id,
               record.actor.id,
               versions.map((row) => row.id),
               record.reason,
               record.idempotencyKey,
+              rowId(record.flowId),
             ],
           )
         ).rows;
@@ -418,6 +429,7 @@ export class PgMessageRepository implements MessageRepository {
     const { rows } = await client.query<{
       id: string;
       state: MessageState;
+      duplicateOf: string | null;
       errorCode: string | undefined;
       inPart: boolean;
     }>(
@@ -426,7 +438,7 @@ export class PgMessageRepository implements MessageRepository {
           UNION ALL
           SELECT m.id FROM family f JOIN api.messages m ON m.replay_of = f.id
         )
-        SELECT m.id, m.state, m.error->>'code' AS "errorCode", EXISTS (
+        SELECT m.id, m.state, m.duplicate_of AS "duplicateOf", m.error->>'code' AS "errorCode", EXISTS (
             SELECT FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
               WHERE o.message_id = m.id AND f.delivered_at IS NOT NULL) AS "inPart"
           FROM family JOIN api.messages m USING (id) ORDER BY m.id DESC`,
