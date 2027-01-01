@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   type EnvironmentKey,
+  rememberEnvironment,
   useAllowedEnvironments,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
@@ -13,7 +14,7 @@ import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { localMidnight } from "../local-midnight.ts";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { usePartners } from "../partners.ts";
 import {
   MESSAGE_STATES,
@@ -90,11 +91,12 @@ export function MessagesPage() {
   const [capped, setCapped] = useState(false);
   useEffect(() => {
     setDraft(filters);
+    if (search.environment !== undefined) rememberEnvironment(filters.environment);
     // Whatever changed them, the back button included: what was chosen in a list stays in it.
     setSelection(new Set());
     setCapped(false);
     rememberMessagesSearch(messagesSearch({ ...filters }));
-  }, [filters]);
+  }, [filters, search.environment]);
   const messages = useInfiniteQuery({
     queryKey: ["messages", filters],
     queryFn: ({ pageParam }) => api.listMessages({ query: query(filters, pageParam) }),
@@ -211,9 +213,10 @@ export function MessagesPage() {
         <button type="submit">{t("messages.apply")}</button>
       </form>
 
+      <StaleNotice query={messages} />
       {messages.isPending ? (
         <p role="status">{t("messages.loading")}</p>
-      ) : messages.isError ? (
+      ) : messages.data === undefined ? (
         <p role="alert">{t("messages.error")}</p>
       ) : items.length === 0 ? (
         <p role="status">{t("messages.empty")}</p>

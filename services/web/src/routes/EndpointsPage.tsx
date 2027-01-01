@@ -12,7 +12,7 @@ import { looksSecret } from "../features/endpoints/settings.ts";
 import { useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { EndpointConnectionTest, TESTABLE_KINDS } from "./EndpointConnectionTest.tsx";
 import { EndpointSecrets } from "./EndpointSecrets.tsx";
@@ -119,9 +119,10 @@ export function EndpointsPage() {
         </p>
       )}
       <div role="status">{sealing === undefined ? null : notice && <p>{notice}</p>}</div>
+      <StaleNotice query={endpoints} />
       {endpoints.isPending ? (
         <p role="status">{t("endpoints.loading")}</p>
-      ) : endpoints.isError ? (
+      ) : endpoints.data === undefined ? (
         <ProblemMessage error={endpoints.error} message="endpoints.error" />
       ) : endpoints.data.items.length === 0 ? (
         <p>{t("endpoints.empty")}</p>

@@ -125,6 +125,16 @@ export function SessionProvider({
     setMe(undefined);
   }, []);
 
+  // Signing out forgets the token of the device: the other tabs that had it are signed out too.
+  useEffect(() => {
+    const forgotten = (event: StorageEvent) => {
+      if (event.key !== TOKEN_KEY || event.newValue !== null || event.oldValue === null) return;
+      if (token !== undefined && event.oldValue.includes(JSON.stringify(token))) signOut();
+    };
+    globalThis.addEventListener("storage", forgotten);
+    return () => globalThis.removeEventListener("storage", forgotten);
+  }, [token, signOut]);
+
   const expire = useCallback(() => {
     signOut();
     setEnded("expired");

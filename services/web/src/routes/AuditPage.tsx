@@ -6,40 +6,45 @@ import { ENVIRONMENTS } from "../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
 
 type Action = Components["schemas"]["AuditAction"];
 type Via = Components["schemas"]["AuditVia"];
 type Entry = Components["schemas"]["AuditEntry"];
 
-export const AUDIT_ACTIONS: readonly Action[] = [
-  "token.create",
-  "token.revoke",
-  "token.rotate",
-  "partner.create",
-  "partner.update",
-  "endpoint.create",
-  "endpoint.update",
-  "endpoint.test",
-  "endpoint-secret.set",
-  "endpoint-secret.delete",
-  "mapping.create",
-  "mapping.run",
-  "mapping-version.create",
-  "flow.create",
-  "flow.update",
-  "flow.promote",
-  "alert-settings.save",
-  "alert-settings.test",
-  "sample.validate",
-  "mcp.call",
-  "message.replay",
-  "message.receive",
-  "message.bulk-replay",
-  "alert.acknowledge",
-  "message.refused",
-];
+/** Every action of the contract: one that the filter lacks is a type error here. */
+const EVERY_ACTION: Readonly<Record<Action, true>> = {
+  "token.create": true,
+  "token.revoke": true,
+  "token.rotate": true,
+  "partner.create": true,
+  "partner.update": true,
+  "endpoint.create": true,
+  "endpoint.update": true,
+  "endpoint.test": true,
+  "endpoint-secret.set": true,
+  "endpoint-secret.delete": true,
+  "mapping.create": true,
+  "mapping.run": true,
+  "mapping-version.create": true,
+  "flow.create": true,
+  "flow.update": true,
+  "flow.promote": true,
+  "alert-settings.save": true,
+  "alert-settings.test": true,
+  "sample.validate": true,
+  "mcp.call": true,
+  "message.replay": true,
+  "message.receive": true,
+  "message.bulk-replay": true,
+  "alert.acknowledge": true,
+  "message.refused": true,
+  "specification.ingest": true,
+  "specification.read": true,
+  "specification.delete": true,
+};
+export const AUDIT_ACTIONS = Object.keys(EVERY_ACTION) as Action[];
 const VIAS: readonly Via[] = ["console", "api", "mcp"];
 
 interface Filters {
@@ -150,9 +155,10 @@ export function AuditPage() {
         <button type="submit">{t("messages.apply")}</button>
       </form>
 
+      <StaleNotice query={entries} />
       {entries.isPending ? (
         <p role="status">{t("audit.loading")}</p>
-      ) : entries.isError ? (
+      ) : entries.data === undefined ? (
         <ProblemMessage error={entries.error} message="audit.error" />
       ) : items.length === 0 ? (
         <p role="status">{t("audit.empty")}</p>

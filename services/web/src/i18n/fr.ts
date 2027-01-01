@@ -6,6 +6,7 @@ export const fr: Messages = {
   "app.skipToContent": "Aller au contenu",
   "app.pageTitle": "{page} – Libredi",
   "problem.unreachable": "L’API est injoignable, ou n’a pas répondu à temps.",
+  "problem.stale": "Ceci n’a pas pu être relu\u00A0: ce qui est affiché peut ne plus être à jour.",
   "problem.tooMany": "Trop de requêtes en peu de temps\u00A0: attendez un moment, puis réessayez.",
   "problem.request": "Requête {id}",
   "session.unreachable": "L’API est injoignable. Votre session reste ouverte.",
@@ -15,6 +16,7 @@ export const fr: Messages = {
   "nav.mappings": "Mappings",
   "nav.tokens": "Jetons d’API",
   "nav.about": "À propos et licences",
+  "app.timeZone": "Les heures sont celles de ce navigateur ({zone}).",
   "licences.sftpgo.short":
     "Les transferts de fichiers en SFTP et FTPS sont servis par SFTPGo, de Nicola Murino et ses contributeurs (GNU AGPL v3.0)\u00A0; Libredi n’est ni affilié au projet SFTPGo ni approuvé par lui.",
   "licences.sftpgo.source": "Code source de SFTPGo {version}",
@@ -252,6 +254,8 @@ export const fr: Messages = {
   "replay.reason": "Pourquoi (facultatif)",
   "replay.submit": "Rejouer en {environment}",
   "replay.done": "Rejoué comme un nouveau message :",
+  "replay.unknown":
+    "Le résultat n’est pas connu\u00A0: aucune réponse n’est arrivée à temps. Le message a peut-être été rejoué\u00A0: voyez son historique, ou renvoyez le même rejeu, qui n’en crée pas un second.",
   "replay.mappingsError": "Les mappings n’ont pas pu être chargés.",
   "replay.error": "Le message n’a pas pu être rejoué.",
   "message.sha256": "SHA-256",

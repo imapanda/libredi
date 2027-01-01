@@ -4,6 +4,7 @@ export const en = {
   "app.skipToContent": "Skip to content",
   "app.pageTitle": "{page} – Libredi",
   "problem.unreachable": "The API cannot be reached, or did not answer in time.",
+  "problem.stale": "This could not be read again: what is shown may be out of date.",
   "problem.tooMany": "Too many requests in a short time: wait a moment, then try again.",
   "problem.request": "Request {id}",
   "session.unreachable": "The API cannot be reached. You are still signed in.",
@@ -13,6 +14,7 @@ export const en = {
   "nav.mappings": "Mappings",
   "nav.tokens": "API tokens",
   "nav.about": "About and licences",
+  "app.timeZone": "The times are those of this browser ({zone}).",
   "licences.sftpgo.short":
     "File transfers over SFTP and FTPS are served by SFTPGo, by Nicola Murino and contributors (GNU AGPL v3.0); Libredi is not affiliated with or endorsed by the SFTPGo project.",
   "licences.sftpgo.source": "Source code of SFTPGo {version}",
@@ -247,6 +249,8 @@ export const en = {
   "replay.reason": "Why (optional)",
   "replay.submit": "Replay in {environment}",
   "replay.done": "Replayed as a new message:",
+  "replay.unknown":
+    "The outcome is not known: no answer came in time. The message may have been replayed: see its history, or send the same replay again, which does not make a second one.",
   "replay.mappingsError": "The mappings could not be loaded.",
   "replay.error": "The message could not be replayed.",
   "message.sha256": "SHA-256",

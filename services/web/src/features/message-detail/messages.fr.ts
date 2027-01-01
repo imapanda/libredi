@@ -46,6 +46,8 @@ export const detailFr: DetailMessages = {
     "Seuls les {count} premiers passages sont affichés : le message en a d’autres, dans la base de données.",
   "detail.worker.scope":
     "Trouvés par le worker, avec les règles du flux, quand il a traité le message.",
+  "detail.documents.cut":
+    "Les {count} premiers documents sont listés\u00A0: le fichier en a peut-être d’autres, traités eux aussi.",
   "detail.documents.none":
     "Aucun document enregistré pour l’instant : ils apparaissent une fois le fichier lu par le worker.",
   "detail.documents.intro":
@@ -62,6 +64,8 @@ export const detailFr: DetailMessages = {
   "detail.documents.error": "Le document n’a pas pu être chargé.",
   "detail.documents.notJson": "Ce document n’est pas du JSON : il est affiché comme texte.",
   "detail.download": "Télécharger {name}",
+  "detail.outputs.cut":
+    "Les {count} premiers fichiers sont listés\u00A0: le message en a peut-être d’autres.",
   "detail.outputs.none":
     "Pas encore de sortie : les fichiers apparaissent une fois les mappings exécutés.",
   "detail.outputs.heading": "Sortie {version}, écrite le {date}",

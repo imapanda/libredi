@@ -4,9 +4,11 @@ import { useId, useMemo, useState } from "react";
 import { saveBytes } from "../../download.ts";
 import { decodeFile, decodeStart } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
+import { FILE_CALL } from "../../slow-calls.ts";
 import { FileProblem } from "./FileProblem.tsx";
 import { JsonTree } from "./JsonTree.tsx";
 import { type DetailKey, useDetailText } from "./messages.ts";
+import { MOST_LISTED } from "./timeline.ts";
 
 type Message = Components["schemas"]["Message"];
 type History = Components["schemas"]["MessageHistory"];
@@ -50,7 +52,8 @@ function DocumentForm({
   const file = document[form];
   const content = useQuery({
     queryKey: ["message-file", message.id, file?.sha256],
-    queryFn: () => api.getMessageFile({ params: { id: message.id, sha256: file?.sha256 ?? "" } }),
+    queryFn: () =>
+      api.getMessageFile({ params: { id: message.id, sha256: file?.sha256 ?? "" } }, FILE_CALL),
     enabled: file !== null,
     // The bytes of an archived file never change.
     staleTime: Number.POSITIVE_INFINITY,
@@ -171,6 +174,9 @@ export function DocumentsPanel({ message, history }: { message: Message; history
       ) : (
         <>
           <p className="hint">{dt("detail.documents.intro")}</p>
+          {history.documents.length >= MOST_LISTED && (
+            <p>{dt("detail.documents.cut", { count: MOST_LISTED })}</p>
+          )}
           <ul className="documents">
             {history.documents.map((document) => (
               <DocumentItem

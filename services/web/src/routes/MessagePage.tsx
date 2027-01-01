@@ -21,6 +21,7 @@ import { usePartners } from "../partners.ts";
 import { lastMessagesSearch } from "../search.ts";
 import { splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
+import { FILE_CALL } from "../slow-calls.ts";
 import { ReplayPanel } from "./ReplayPanel.tsx";
 
 type History = Components["schemas"]["MessageHistory"];
@@ -211,7 +212,7 @@ function MessageDetail({ id }: { id: string }) {
   }, [state, readHistory]);
   const content = useQuery({
     queryKey: ["message-content", id],
-    queryFn: () => api.getMessageContent({ params: { id } }),
+    queryFn: () => api.getMessageContent({ params: { id } }, FILE_CALL),
     // The bytes of a message never change.
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -253,7 +254,8 @@ function MessageDetail({ id }: { id: string }) {
   );
 
   if (message.isPending) return <p role="status">{t("message.loading")}</p>;
-  if (message.isError) return <ProblemMessage error={message.error} message="message.error" />;
+  if (message.data === undefined)
+    return <ProblemMessage error={message.error} message="message.error" />;
   const m = message.data;
   const replays = history.data?.replays ?? [];
   const processed = history.data?.processedWith;

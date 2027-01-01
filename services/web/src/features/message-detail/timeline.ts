@@ -6,6 +6,9 @@ type Message = Components["schemas"]["Message"];
 type History = Components["schemas"]["MessageHistory"];
 type State = Message["state"];
 
+/** The documents, and the files of the outputs, the api lists of a message at most (HISTORY_LIMITS). */
+export const MOST_LISTED = 1_000;
+
 /** One line of what happened to a message, in the order it happened. */
 export type TimelineEvent =
   | { readonly kind: "received"; readonly at: string; readonly duplicate: boolean }

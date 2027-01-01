@@ -6,7 +6,7 @@ import { useEndpointsText } from "../features/endpoints/messages.ts";
 import { SECRET_FIELD, storedSecrets } from "../features/endpoints/settings.ts";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Endpoint = Components["schemas"]["Endpoint"];
@@ -98,9 +98,10 @@ export function EndpointSecrets({
       </h2>
       <p className="hint">{t("endpointSecrets.hint")}</p>
 
+      <StaleNotice query={secrets} />
       {secrets.isPending ? (
         <p role="status">{t("endpointSecrets.loading")}</p>
-      ) : secrets.isError ? (
+      ) : secrets.data === undefined ? (
         <ProblemMessage error={secrets.error} message="endpointSecrets.error" />
       ) : secrets.data.items.length === 0 ? (
         <p>{t("endpointSecrets.empty")}</p>

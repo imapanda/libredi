@@ -11,6 +11,10 @@ export function LicenceFooter({ about }: { about: boolean }) {
   const { t } = useI18n();
   return (
     <footer className="app-footer">
+      {/* The api and the emails of the alerts give UTC: the two are an hour or more apart. */}
+      {about && (
+        <p>{t("app.timeZone", { zone: Intl.DateTimeFormat().resolvedOptions().timeZone })}</p>
+      )}
       <p>
         {t("licences.sftpgo.short")}{" "}
         <a href={SFTPGO_SOURCE}>{t("licences.sftpgo.source", { version: SFTPGO_VERSION })}</a>

@@ -27,3 +27,7 @@ export function retryDelay(count: number, error: unknown, random = Math.random()
   const seconds = Math.min(Math.max(asked ?? 2 ** count, 1), MOST_SECONDS);
   return Math.round(seconds * 1_000 * (1 + random / 2));
 }
+
+/** Whether what was asked may have been done all the same: no answer, or an api in trouble. */
+export const isUnknownOutcome = (error: unknown): boolean =>
+  error instanceof ApiError && (error.status === 0 || error.status >= 500);

@@ -6,8 +6,10 @@ import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { randomId } from "../../random-id.ts";
+import { isUnknownOutcome } from "../../retry.ts";
 import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
+import { SLOW_CALL } from "../../slow-calls.ts";
 import { FileProblem } from "../message-detail/FileProblem.tsx";
 import { useBulkText } from "./messages.ts";
 
@@ -72,6 +74,8 @@ export function BulkReplayPanel({
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [review, setReview] = useState<Review | undefined>();
+  /** The last action reviewed, until the api says what became of it. */
+  const unsettled = useRef<{ readonly order: string; readonly key: string } | undefined>(undefined);
   const redelivers = selected.some((message) => message.state !== "failed");
   const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
   const nameOfEnvironment = (key: string) =>
@@ -79,23 +83,27 @@ export function BulkReplayPanel({
 
   const replay = useMutation({
     mutationFn: (order: Review) =>
-      api.replayMessages({
-        params: { environment: order.environment },
-        headers: { "Idempotency-Key": order.key },
-        body: {
-          // Never empty: a review needs a selection.
-          messageIds: order.messages.map((message) => message.id) as [string, ...string[]],
-          ...(order.mapping === undefined
-            ? {}
-            : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
-          ...(order.reason === "" ? {} : { reason: order.reason }),
+      api.replayMessages(
+        {
+          params: { environment: order.environment },
+          headers: { "Idempotency-Key": order.key },
+          body: {
+            // Never empty: a review needs a selection.
+            messageIds: order.messages.map((message) => message.id) as [string, ...string[]],
+            ...(order.mapping === undefined
+              ? {}
+              : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
+            ...(order.reason === "" ? {} : { reason: order.reason }),
+          },
         },
-      }),
+        SLOW_CALL,
+      ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["messages"] }),
   });
 
   // Given to the call, which comes after the outcome is on the page, for the focus to go to it.
   const done = (_result: unknown, order: Review) => {
+    unsettled.current = undefined;
     setReview(undefined);
     setConfirmed(false);
     setFocus("outcome");
@@ -130,8 +138,18 @@ export function BulkReplayPanel({
           onSubmit={(event) => {
             event.preventDefault();
             replay.reset();
+            // The key of the action stays while its outcome is not known and the order is the same:
+            // the messages it replayed already are then not replayed a second time (#686).
+            const order = JSON.stringify([
+              environment,
+              mode === "flow" ? null : [mappingId, Number(version)],
+              selected.map((message) => message.id).sort(),
+            ]);
+            if (unsettled.current?.order !== order) {
+              unsettled.current = { order, key: `bulk-${randomId()}` };
+            }
             setReview({
-              key: `bulk-${randomId()}`,
+              key: unsettled.current.key,
               environment,
               mapping:
                 mode === "flow"
@@ -234,7 +252,12 @@ export function BulkReplayPanel({
           </p>
         </div>
       )}
-      {replay.isError && <FileProblem error={replay.error} text={bt("bulk.error")} />}
+      {replay.isError && (
+        <FileProblem
+          error={replay.error}
+          text={bt(isUnknownOutcome(replay.error) ? "bulk.unknown" : "bulk.error")}
+        />
+      )}
       {replay.isSuccess && (
         <div className="bulk-result" ref={outcome} tabIndex={-1}>
           <p>

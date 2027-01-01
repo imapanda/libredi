@@ -37,3 +37,17 @@ export function ProblemMessage({ error, message }: { error: unknown; message: Me
     </p>
   );
 }
+
+/**
+ * A list or a page that was read, and could not be read again: what is shown stays, with what was
+ * loaded and chosen in it, and this says that it may be out of date (#689).
+ */
+export function StaleNotice({
+  query,
+}: {
+  query: { readonly isError: boolean; readonly error: unknown; readonly data: unknown };
+}) {
+  return query.isError && query.data !== undefined ? (
+    <ProblemMessage error={query.error} message="problem.stale" />
+  ) : null;
+}
