@@ -597,7 +597,7 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   all the same, and its `summary` is there to log.
 - It takes the service characters of the interchange answered, and its character set and syntax
   version unless `characterSet` and `syntaxVersion` say otherwise, and is marked as a test when the
-  interchange is one (`test`); the date and time are UTC and
+  interchange is one (`testIndicator`), or with `test: true`; the date and time are UTC and
   come from `now`; one line feed follows each segment, as in the corpus (`lineBreak`). Values taken
   from the interchange answered are copied as they came, with `?` for a character that the set of
   the CONTRL cannot hold. The `reference` of the CONTRL and `now` are checked: a reference that the

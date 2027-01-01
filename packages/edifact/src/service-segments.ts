@@ -30,7 +30,8 @@ interface ValueRule {
   readonly mandatory: boolean;
   /**
    * The value names something: the interchange, a party, the message or its type. One that is too
-   * long is an error (`an14!`): another system cuts it, and two names become one. The others are
+   * long is an error (`an14!`): another system cuts it, and two names become one. A partner's rule on
+   * the code does not change that: it is written for the long texts of its messages. The others are
    * read as they are, and too long is a warning.
    */
   readonly key: boolean;
@@ -289,7 +290,7 @@ class ServiceSegmentCheck {
         this.#add({
           ...at,
           code: "VALUE_TOO_LONG",
-          ...(key ? {} : { severity: "warning" as const }),
+          ...(key ? { fixed: true } : { severity: "warning" as const }),
           name: `the ${name}`,
           expected: plural(max, "character"),
           found: plural(lengthOf(text), "character"),

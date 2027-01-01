@@ -69,8 +69,9 @@ export interface ContrlOptions {
   /** Syntax version of the CONTRL. Default: that of the interchange answered, 3 if unknown. */
   readonly syntaxVersion?: "3" | "4";
   /**
-   * Mark the CONTRL as a test (UNB 0035 is 1). Default: when the interchange answered is one, so
-   * that a partner never takes the answer to a test for a real one.
+   * Mark the CONTRL as a test (UNB 0035 is 1), as a writer that sends nothing but tests does. The
+   * CONTRL of an interchange that is a test always is one, so that a partner never takes the answer
+   * to a test for a real one. Default false.
    */
   readonly test?: boolean;
   /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
@@ -364,7 +365,7 @@ export function contrlData(
           party(sender),
           [date, time],
           options.reference,
-          ...((options.test ?? summary.test) ? [[], "", "", "", "", "1"] : []),
+          ...(options.test === true || summary.testIndicator ? [[], "", "", "", "", "1"] : []),
         ],
       },
       ...body,

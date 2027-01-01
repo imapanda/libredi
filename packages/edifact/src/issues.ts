@@ -483,7 +483,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A value is longer than its element allows",
     meaning:
-      "A value has more characters than the maximum length of its data element. In the envelope segments, which are checked without a registry, it is an error for a value that names the interchange, a party, a group, the message or its type, and a warning for the others.",
+      "A value has more characters than the maximum length of its data element. In the envelope segments, which are checked without a registry, it is an error for a value that names the interchange, a party, a group, the message or its type, which no partner rule changes, and a warning for the others.",
     message:
       "The {tag} segment has {found} in {name}, where the element allows {expected} at most.",
     hint: "Shorten the value to the length of the data element. In a message, a longer element may take it; a reference or an identifier of the envelope has to be a shorter one.",
@@ -554,6 +554,8 @@ export interface IssueDraft {
   /** Layer and severity where they differ from the default of the code. */
   readonly layer?: ValidationLayer;
   readonly severity?: Severity;
+  /** A partner's rule on the code does not change the severity here. */
+  readonly fixed?: boolean;
   /** The message and the hint, when the finder has better ones than the catalogue's. */
   readonly message?: string;
   readonly hint?: string;
