@@ -264,7 +264,7 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 
 ## When more comes than a replica can handle
 
-On `main` since #PRNUMBER. A replica past its capacity goes on doing as much as it can, and refuses
+On `main` since #795. A replica past its capacity goes on doing as much as it can, and refuses
 the rest at once rather than start everything and finish nothing. In the api, each kind of request
 has places of its own, so that a flood of one does not stop the others:
 
