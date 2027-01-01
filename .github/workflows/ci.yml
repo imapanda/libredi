@@ -311,8 +311,10 @@ jobs:
               # The tests of the worker and the api on PostgreSQL run there too.
               - 'services/worker/**'
               - 'services/api/**'
-              # What the last release stored, which a test of the api reads.
+              # What the last release stored, which a test of the api reads, and the contracts that
+              # its answers and documents must follow.
               - 'packages/compatibility/**'
+              - 'packages/contracts/**'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'

@@ -41,7 +41,6 @@ func newSender(t *testing.T, srv *httptest.Server) *Sender {
 	return s
 }
 
-// The Sender and the Receiver agree end to end, through a retry.
 // The receivers check this signature with code of their own (docs/compatibility.md): this value was
 // computed with another implementation, and never changes.
 func TestSignatureIsTheOneReceiversCheck(t *testing.T) {
@@ -56,6 +55,7 @@ func TestSignatureIsTheOneReceiversCheck(t *testing.T) {
 	}
 }
 
+// The Sender and the Receiver agree end to end, through a retry.
 func TestSendToReceiverWithRetry(t *testing.T) {
 	a := &archive.Memory{}
 	var keys []string

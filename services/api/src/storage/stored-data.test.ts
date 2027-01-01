@@ -71,7 +71,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
     const text = await response.text();
     expect(response.status, `GET ${path}: ${text.slice(0, 500)}`).toBe(200);
     const schema = contract.paths[template]?.get?.responses["200"]?.content?.["application/json"];
-    if (schema === undefined) return text;
+    if (schema === undefined) {
+      // A file, as it is. Any other answer has its schema.
+      expect(template).toBe("/messages/{id}/files/{sha256}");
+      return text;
+    }
     const body = JSON.parse(text) as Body;
     const pointed = JSON.parse(
       JSON.stringify(schema.schema).replaceAll('"#/components/', '"contract#/components/'),
@@ -98,8 +102,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
     const rows = await readFile(new URL("src/generated/data.sql", compatibility), "utf8");
     await withClient(database.url, async (client) => {
       const { rows: tables } = await client.query<{ name: string }>(
-        `SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables
-         WHERE schemaname IN ('api', 'worker', 'connectors')`,
+        "SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname IN ('api', 'worker', 'connectors')",
       );
       await client.query("BEGIN");
       // The rows come in any order, and as they were: no foreign key nor trigger looks at them.
@@ -147,6 +150,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
     if (work !== undefined) await rm(work, { recursive: true, force: true });
   });
 
+  // A migration that removes rows on purpose changes this test, where its reviewer sees it: what is
+  // stored is never lost (docs/compatibility.md).
   it("is all there after the migrations", async () => {
     for (const [table, rows] of Object.entries(before)) {
       expect(rows, table).toBeGreaterThan(0);
@@ -202,9 +207,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
           if (file !== null)
             await read("/messages/{id}/files/{sha256}", { id, sha256: file.sha256 });
         }
-        // Outbound, it is what was read from the ERP file, before the mapping that makes it canonical.
-        if (canonical !== null && message.direction === "inbound") {
-          documents.push({ id, sha256: canonical.sha256 });
+        if (canonical === null) continue;
+        if (message.direction === "inbound") documents.push({ id, sha256: canonical.sha256 });
+        // Outbound, it is what was read from the ERP file, before the mapping that makes it
+        // canonical (#840): the rows of the CSV format.
+        else {
+          const rows = await read("/messages/{id}/files/{sha256}", { id, sha256: canonical.sha256 });
+          expect(JSON.parse(rows), id).toEqual({ rows: expect.any(Array) });
         }
       }
       for (const { sha256 } of history.outputs.flatMap(({ files }: Body) => files)) {
@@ -259,6 +268,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
     expect(entries).toBe(before["api.audit_log WHERE details->>'recordedBy' = 'api'"]);
   }, 60_000);
 
+  // Last: it adds a message to those that the tests above count.
   it("can be replayed", async () => {
     const all = await messages();
     const { id } = all.find(

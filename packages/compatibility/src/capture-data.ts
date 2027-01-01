@@ -13,10 +13,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { baseline } from "./baseline.ts";
 
 /*
  * Writes what a release stores, for the test that reads it with the code of today (README.md, "What
@@ -40,6 +41,13 @@ if (checkout === undefined) {
 const folder = resolve(process.env["INIT_CWD"] ?? process.cwd(), checkout);
 const at = (path: string) => join(folder, path);
 const generated = new URL("generated/", import.meta.url);
+
+// The rows are read on the schema of the release that baseline.json names.
+const commit = execFileSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+if (commit !== baseline.commit) {
+  console.error(`${folder} is at ${commit}, and the baseline at ${baseline.commit}: capture it first`);
+  process.exit(1);
+}
 
 const work = mkdtempSync(join(tmpdir(), "libredi-capture-"));
 const container = `libredi-capture-${process.pid}`;
@@ -92,6 +100,8 @@ function start(name: string, command: string, args: string[], env: Record<string
     stdio: ["ignore", log, log],
   });
   closeSync(log);
+  // It did not start: the wait for its health says so, with the logs.
+  child.once("error", (error) => console.error(`${name}: ${error.message}`));
   children.push(child);
 }
 
@@ -325,16 +335,27 @@ async function capture(): Promise<void> {
   const noise = /^(--|SET |\\|SELECT pg_catalog\.set_config|$)/;
   // A message says where its file came from: the folders of the run become those of an installation.
   const lines = dump.replaceAll(work, "/srv").split("\n");
-  const rows = lines.filter((line) => !noise.test(line));
-  writeFileSync(new URL("data.sql", generated), `${rows.join("\n")}\n`);
+  const rows = lines
+    .filter((line) => !noise.test(line))
+    .map((line) => line.replace(/^\t\(/, "  ("));
   const files = readdirSync(archive, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name).slice(archive.length + 1))
     .sort();
   // One character per byte: the files are EDIFACT, CSV and JSON, and stay readable.
   const texts = files.map((file) => [file, readFileSync(join(archive, file)).toString("latin1")]);
-  const content = `${JSON.stringify(Object.fromEntries(texts), null, 2)}\n`;
-  writeFileSync(new URL("archive.json", generated), content);
+  const written = {
+    "data.sql": `${rows.join("\n")}\n`,
+    "archive.json": `${JSON.stringify(Object.fromEntries(texts), null, 2)}\n`,
+  };
+  for (const [name, content] of Object.entries(written)) {
+    const own = [work, homedir()].find((path) => content.includes(path));
+    if (own !== undefined) throw new Error(`${name} would hold a path of this machine: ${own}`);
+  }
+  // Both, or none.
+  for (const [name, content] of Object.entries(written)) {
+    writeFileSync(new URL(name, generated), content);
+  }
   console.info(`${rows.length} lines of data.sql, ${files.length} files in archive.json`);
 }
 
@@ -372,22 +393,32 @@ async function stop(): Promise<void> {
   );
 }
 
+/** Removes what the run made, once. */
+let cleaned: Promise<void> | undefined;
+const clean = (): Promise<void> => {
+  cleaned ??= stop().then(() => {
+    try {
+      docker("rm", "--force", "--volumes", container);
+    } catch {
+      // It never started.
+    }
+    rmSync(work, { recursive: true, force: true });
+  });
+  return cleaned;
+};
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => void clean().finally(() => process.exit(130)));
+}
+
 try {
   await capture();
 } catch (error) {
   for (const name of existsSync(work) ? readdirSync(work).filter((f) => f.endsWith(".log")) : []) {
-    console.error(
-      `--- ${name}\n${readFileSync(join(work, name), "utf8").split("\n").slice(-15).join("\n")}`,
-    );
+    const last = readFileSync(join(work, name), "utf8").split("\n").slice(-15);
+    console.error(`--- ${name}\n${last.join("\n")}`);
   }
   console.error(error);
   process.exitCode = 1;
 } finally {
-  await stop();
-  try {
-    docker("rm", "--force", "--volumes", container);
-  } catch {
-    // It never started.
-  }
-  rmSync(work, { recursive: true, force: true });
+  await clean();
 }

@@ -28,9 +28,11 @@ func TestConfigurationKeysOfTheLastRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The keys that a person decided to refuse since, and the upgrade note that says so.
+	accepted := map[string]string{}
 	for _, key := range strings.Fields(string(text)) {
-		if !slices.Contains(now, key) {
-			t.Errorf("the key %s of the last release is refused now: read it still, with a warning (docs/compatibility.md)", key)
+		if !slices.Contains(now, key) && accepted[key] == "" {
+			t.Errorf("the key %s of the last release is refused now: read it still, with a warning (docs/compatibility.md), or accept it here", key)
 		}
 	}
 }

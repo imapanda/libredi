@@ -89,7 +89,7 @@ pnpm --filter @libredi/compatibility capture-data ../libredi-release
 The first command writes `baseline.json`, what only running the release shows
 (`src/generated/programs.json`: the inputs of the MCP tools, the help of the program, its JSON) and
 the copies of the connectors' files. The keys of the connectors' configuration come from their own
-test, in the same checkout:
+test, in the same checkout (1.0.0-rc.1 did not have it yet):
 
 ```bash
 (cd ../libredi-release/services/connectors && LIBREDI_CAPTURE_KEYS=/tmp/keys.txt \
