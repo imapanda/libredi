@@ -121,8 +121,7 @@ function countDocument(
 ): void {
   for (const record of file.records) {
     if (isFileRecord(record)) continue;
-    const records =
-      record.source === undefined ? 1 : itemsOf(document, record.source, at).length;
+    const records = record.source === undefined ? 1 : itemsOf(document, record.source, at).length;
     counts.set(record.name, (counts.get(record.name) ?? 0) + records);
   }
 }
