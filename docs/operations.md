@@ -886,11 +886,17 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, stat
 ```
 
 No service can take them all: the login of the api, of the worker and of the connectors may open three
-quarters of them each, and the SFTP gateway's a tenth. `migrate` sets these shares at each start, from
+quarters of them each, and the SFTP gateway's a tenth (147 and 19 of 197). `migrate` sets these shares at each start, from
 the budget of that moment. A service past its share is refused (`53300`, `too many connections for
 role`) while the others go on: raise `LIBREDI_POSTGRES_MAX_CONNECTIONS`, then run
 `docker compose up --detach`. On a server whose owner may not change the gateway's role, its share is
-yours to set (`ALTER ROLE sftpgo CONNECTION LIMIT ...`).
+yours to set, and `migrate` says so: `ALTER ROLE sftpgo CONNECTION LIMIT 19; ALTER ROLE sftpgo SET
+idle_in_transaction_session_timeout = '10min';`. Two installations on one server share these roles,
+and so their connections. The shares as they are:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT rolname, rolconnlimit, rolconfig FROM pg_roles WHERE rolname LIKE 'libredi%login' OR rolname = 'sftpgo';"
+```
 
 More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
 about 300, give the postgres service more memory in an override file.

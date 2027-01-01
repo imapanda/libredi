@@ -45,8 +45,16 @@ try {
   for (const key of environments.markedProduction) {
     process.stdout.write(`environment ${key} marked as production, as the api treats it\n`);
   }
-  await ensureLogins(url, logins);
+  const { connections, unlimited } = await ensureLogins(url, logins);
   for (const login of logins) process.stdout.write(`login role ${login.role} ready\n`);
+  for (const [role, most] of Object.entries(connections)) {
+    process.stdout.write(`role ${role} may open ${most} connections\n`);
+  }
+  if (unlimited !== undefined) {
+    process.stdout.write(
+      `role ${unlimited} left as it is: this role may not change it. Give it a limit by hand (docs/operations.md#connections)\n`,
+    );
+  }
 } catch (error) {
   process.stderr.write(
     `libredi-migrate: ${error instanceof Error ? error.message : String(error)}\n`,

@@ -15,6 +15,7 @@ type claiming struct {
 	*Memory
 	fails, hangs atomic.Bool
 	claims       atomic.Int32
+	hanging      atomic.Int32 // claims under way that hang
 	// Renewals and releases hang too, as on a database that stops answering.
 	stuck              atomic.Bool
 	renewals, releases atomic.Int32
@@ -41,6 +42,8 @@ func (q *claiming) Release(ctx context.Context, c Claim, delay time.Duration) (b
 func (q *claiming) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
 	q.claims.Add(1)
 	if q.hangs.Load() {
+		q.hanging.Add(1)
+		defer q.hanging.Add(-1)
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -102,7 +105,7 @@ func TestStopDoesNotWaitForAClaimThatHangs(t *testing.T) {
 	}, func(o *Options) { o.Lease = time.Minute })
 	c.Start()
 	<-started
-	eventually(t, "a claim that hangs", func() bool { return q.claims.Load() >= 2 })
+	eventually(t, "a claim that hangs", func() bool { return q.hanging.Load() == 1 })
 	time.AfterFunc(600*time.Millisecond, func() { close(finish) })
 	report := stopsWithin(t, c, 2*time.Second, 1900*time.Millisecond)
 	if report.Finished != 1 || report.Released != 0 {
@@ -157,10 +160,15 @@ func TestHeartbeatIsTriedAgainWhenARenewalHangs(t *testing.T) {
 	q.stuck.Store(true)
 	send(t, q, `{}`)
 	done := make(chan struct{})
-	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { <-done; return nil },
+	var runs atomic.Int32
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { runs.Add(1); <-done; return nil },
 		func(o *Options) { o.Lease, o.Heartbeat = 3*time.Second, 50*time.Millisecond })
 	c.Start()
 	eventually(t, "a second renewal", func() bool { return q.renewals.Load() >= 2 })
+	// By the same run: once the lease has run out, the job is claimed again, and renewed by another.
+	if n := runs.Load(); n != 1 {
+		t.Errorf("the lease ran out before the second renewal: the job ran %d times", n)
+	}
 	q.stuck.Store(false)
 	close(done)
 	stopsWithin(t, c, time.Second, 4*time.Second)
