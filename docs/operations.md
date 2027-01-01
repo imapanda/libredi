@@ -668,6 +668,63 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 - **The private key is lost**: the backups made with it cannot be opened. Make a new key pair at
   once, put the new public key in the recipients file, and take a backup.
 
+## The check of the archive
+
+The database says which files it refers to; the archive holds them. `scripts/check-archive.sh` checks
+one against the other, on the running stack, and changes neither:
+
+```bash
+scripts/check-archive.sh
+```
+
+It looks for every file the database refers to, compares its size, and counts the files that nothing
+refers to. A few minutes for a million files, in little memory, without a long transaction. Run it
+after a restore, after a move of the archive, and after any trouble with its volume.
+
+With `--read`, it reads every file too and checks its bytes, at 20 MiB a second at most (`--rate`): the
+only way to find a file that the disk damaged before someone needs it. `--part 3/30` takes a thirtieth
+of the archive, so that a month of nights reads all of it:
+
+```cron
+30 3 * * * cd /srv/libredi && scripts/check-archive.sh --read --part $(( $(date +\%s) / 86400 \% 30 + 1 ))/30 >/var/log/libredi-archive-check.log 2>&1 || logger -p user.err -t libredi "the check of the archive failed: see /var/log/libredi-archive-check.log"
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every file the database refers to is there, with its size; intact too, with `--read` |
+| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it |
+| 2 | The check could not be made to its end (the archive or the database does not answer, a wrong option, an interruption): it says from where to go on, with `--after` |
+
+What a line says, and what to do:
+
+| Line | What it is | What to do |
+| --- | --- | --- |
+| `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
+| `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | Move it away, then as above. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
+| `UNREADABLE` | The disk gave an error instead of the file | Look at the disk first, then as above |
+| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: it takes room, and no more |
+| `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
+
+Files stored in the last day that nothing refers to, and those that retention is about to remove, are
+counted apart: both are normal. With `--database <name>`, the check is made against another database of
+the same server: a copy restored beside the one in use, before it takes its place.
+
+**To bring one file back from a backup**, without touching the database (`restore.sh` replaces it): the
+files of the archive are in `archive.tar.age`, each at its place. Where the private key is, and `age`:
+
+```bash
+file=objects/2c/f2/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+age -d -i ~/libredi-backup.key /backups/libredi-2030-10-15/archive.tar.age | tar -x -O "$file" >/tmp/file
+sha256sum /tmp/file   # must be the last part of the name: then the file is the one
+```
+
+Then put it in its place, as the user that owns the archive, and check again:
+
+```bash
+install -D -m 0440 /tmp/file "./data/archive/$file"
+scripts/check-archive.sh --read
+```
+
 ## Storage
 
 On `main` (#402). `scripts/check-storage.sh`, from cron every 10 minutes, measures the volume of the

@@ -164,6 +164,16 @@ await applyRetention(plan, archive, { dryRun: false });
 - Removing is the only change an archive allows after a write: the backends implement
   `RemovableArchive.remove`, and nothing but retention calls it.
 
+## The check against the database
+
+`checkArchive(archive, options)` reads the list of the objects and that of the files the database
+refers to side by side, by address, and tells each thing that does not match: missing, damaged
+(another size or, with `read: true`, other bytes), unreadable, or that nothing refers to. It holds a
+page of each list, asks again about whatever does not match before it tells it, since both go on
+changing, and changes nothing. `after` goes on from an address and `addressesOfPart(k, n)` cuts the
+archive in equal parts. The api's `src/check-archive.ts` runs it on PostgreSQL, and
+`scripts/check-archive.sh` on a stack ([operations](../../docs/operations.md#the-check-of-the-archive)).
+
 ## Other backends
 
 `Archive` is the interface every backend implements; `MemoryArchive` keeps objects in memory for
