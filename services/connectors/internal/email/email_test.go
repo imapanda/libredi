@@ -26,6 +26,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
+	gomessage "github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
@@ -400,17 +401,16 @@ func nested(depth int) string {
 	return b.String()
 }
 
-// A mail whose parts are nested up to maxNesting is read; one part deeper, it is refused before
-// its parts are read.
-func TestCountFilesBoundsTheNestingOfParts(t *testing.T) {
-	mail := func(depth int) []byte {
-		return []byte(strings.ReplaceAll("From: orders@partner.test\nMIME-Version: 1.0\n"+nestedHeader+"\n\n"+nested(depth), "\n", "\r\n"))
+// A mail whose parts are nested up to maxNesting is read; one part deeper, it is refused.
+func TestReadMailBoundsTheNestingOfParts(t *testing.T) {
+	mail := func(depth int) io.Reader {
+		return strings.NewReader(strings.ReplaceAll("From: orders@partner.test\nMIME-Version: 1.0\n"+nestedHeader+"\n\n"+nested(depth), "\n", "\r\n"))
 	}
-	if n, err := countFiles(mail(maxNesting)); n != 1 || err != nil {
+	if files, n, err := readMail(t.Context(), mail(maxNesting), &archive.Memory{}); n != 1 || len(files) != 1 || err != nil {
 		t.Fatalf("%d parts deep: %d files, %v; want its file", maxNesting, n, err)
 	}
-	if n, err := countFiles(mail(maxNesting + 1)); n != 0 || !errors.Is(err, errNesting) {
-		t.Fatalf("%d parts deep: %d files, %v; want %v", maxNesting+1, n, err, errNesting)
+	if _, _, err := readMail(t.Context(), mail(maxNesting+1), &archive.Memory{}); !errors.Is(err, errNesting) {
+		t.Fatalf("%d parts deep: %v; want %v", maxNesting+1, err, errNesting)
 	}
 }
 
@@ -429,6 +429,12 @@ func TestFilePart(t *testing.T) {
 		{"Content-Type: text/csv\nContent-Disposition: inline; filename=\"o.csv\"", "o.csv", true},
 		{"Content-Type: image/png\nContent-Disposition: attachment; filename=\"scan.png\"\nContent-ID: <s@x>", "scan.png", true},
 		{"Content-Type: text/plain; charset=utf-8", "", false},
+		// The signature of a signed mail, which says nothing of its files.
+		{"Content-Type: application/pkcs7-signature; name=\"smime.p7s\"\nContent-Disposition: attachment; filename=\"smime.p7s\"", "", false},
+		{"Content-Type: application/pgp-signature; name=\"signature.asc\"", "", false},
+		// Taken as they are, not opened: a mail attached to the mail, an archive of files.
+		{"Content-Type: message/rfc822", "", true},
+		{"Content-Type: application/zip; name=\"orders.zip\"", "orders.zip", true},
 		{"Content-Type: text/html", "", false},
 		{"Content-Type: application/pdf\nContent-Disposition: inline", "", false},
 		{"Content-Type: image/png; name=\"logo.png\"\nContent-Disposition: inline\nContent-ID: <l@x>", "", false},
@@ -438,15 +444,11 @@ func TestFilePart(t *testing.T) {
 		{"Content-Type: text/plain\nContent-Disposition: inline; filename=\"a b\"; broken", "", false},
 		{"Content-Type: application/octet-stream\nContent-Disposition: attachment; broken", "", true},
 	} {
-		r, err := gomail.CreateReader(bytes.NewReader(mime822("a@partner.test", "1@x", c.headers, "body")))
+		e, err := gomessage.Read(bytes.NewReader(mime822("a@partner.test", "1@x", c.headers, "body")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		part, err := r.NextPart()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if name, ok := filePart(part); name != c.name || ok != c.ok {
+		if name, ok := filePart(e.Header); name != c.name || ok != c.ok {
 			t.Errorf("%q: got %q, %v, want %q, %v", c.headers, name, ok, c.name, c.ok)
 		}
 	}
