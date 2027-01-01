@@ -205,12 +205,10 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
         try {
           again = serializeData(data, { checkCharacters: false });
         } catch (error) {
-          // ISA is the one segment whose values can hold a delimiter, since it is read by its widths.
+          // ISA is the one segment whose characters are always checked.
           expect(error).toBeInstanceOf(X12WriteError);
           expect((error as X12WriteError).position.tag).toBe("ISA");
-          expect(["DELIMITER_IN_VALUE", "INVALID_CHARACTER"]).toContain(
-            (error as X12WriteError).code,
-          );
+          expect((error as X12WriteError).code).toBe("INVALID_CHARACTER");
           return;
         }
         // The segments as they are in the file, with the line break after the first one after each.

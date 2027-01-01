@@ -89,7 +89,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The ISA segment cannot be read",
     meaning:
-      "ISA is the one segment with fixed widths, 106 characters with its terminator, and declares the delimiters by using them. An element is shorter or longer than its width, a line break stands inside the segment, or a delimiter is a letter, a digit, a space or a character used twice.",
+      "ISA is the one segment with fixed widths, 106 characters with its terminator, and declares the delimiters by using them. An element is shorter or longer than its width, a line break stands inside the segment, a delimiter is a letter, a digit, a space or a character used twice, or a value holds one of the delimiters.",
     message:
       "The ISA segment cannot be read: ISA06 (the sender) has 9 characters, and always takes 15: fill it with spaces.",
     hint: "Ask the sender to fill every element of ISA with spaces up to its width. A file whose lines were all cut at the same length went through a tool that wraps lines: get it without.",
@@ -311,18 +311,17 @@ function sentence(text: string): string {
 
 const MAX_SHOWN = 32;
 
+/** Characters that act on the text around them: control, format (direction, width zero), line breaks. */
+const ACTING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
 /**
- * Text from the file, fit to be quoted in a message: control characters shown as "?" and cut after 32
- * characters. A control number in a file can hold anything, and must not forge a line of a log.
+ * Text from the file, fit to be quoted in a message: cut after 32 characters, with "?" for what acts on a
+ * terminal or on the text around it. A control number in a file can hold anything, and must not forge a
+ * line of a log or reorder one.
  */
 export function shown(text: string): string {
   const cut = text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text;
-  let out = "";
-  for (const character of cut) {
-    const code = character.codePointAt(0) as number;
-    out += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? "?" : character;
-  }
-  return out;
+  return cut.replace(ACTING, "?");
 }
 
 /** Makes an issue of a draft: the position, the text of the catalogue, and where in the file. */

@@ -27,6 +27,9 @@ it("knows its codes, and nothing that objects have of their own", () => {
 
 it("shows text of a file without its control characters, and not all of it", () => {
   expect(shown("A\nB\x1b[0m\u0085")).toBe("A?B?[0m?");
+  // Right-to-left override, line separator, zero-width space, soft hyphen.
+  expect(shown("A\u202eB\u2028C\u200bD\u00adE")).toBe("A?B?C?D?E");
+  expect(shown("É漢😀 x")).toBe("É漢😀 x");
   expect(shown("A".repeat(33))).toBe(`${"A".repeat(32)}...`);
   expect(shown("A".repeat(32))).toBe("A".repeat(32));
 });

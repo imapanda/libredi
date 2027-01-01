@@ -233,5 +233,26 @@ export function readIsa(bytes: Uint8Array, at: number): IsaReading {
     const { offset, element } = OF_ROLE[wrong.role];
     return fail(at + offset, element, wrong.reason);
   }
+  // A reader that goes by the delimiters and not by the widths would cut the segment there, and find other
+  // segments in the file than this one does.
+  for (let i = 0; i < ISA_FIELDS.length; i++) {
+    const { width, name } = ISA_FIELDS[i] as IsaField;
+    const element = i + 1;
+    if (element === ISA_REPETITION || element === ISA_COMPONENT) {
+      continue;
+    }
+    const start = at + (ISA_STARTS[i] as number);
+    for (let offset = start; offset < start + width; offset++) {
+      const byte = bytes[offset] as number;
+      const role = ROLES.find((one) => delimiters[one] === byte);
+      if (role !== undefined) {
+        return fail(
+          offset,
+          element,
+          `${elementName("ISA", element)} (${name}) holds ${describeByte(byte)}, which is the ${ROLE_NAMES[role]}`,
+        );
+      }
+    }
+  }
   return { ok: true, delimiters };
 }

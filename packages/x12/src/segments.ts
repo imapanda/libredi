@@ -69,7 +69,8 @@ export interface Segment extends Span {
   element(n: number): Element | undefined;
   /**
    * The text of component `c` (default 1) of element `n`, in its first repetition. Undefined when
-   * there is none: the segment is shorter than that, or the element is empty.
+   * there is none: the segment is shorter than that, or the element is empty. Each call reads the element
+   * again: to go over many components, take the list of `element(n)` once.
    */
   text(n: number, c?: number): string | undefined;
 }
