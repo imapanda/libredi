@@ -213,6 +213,8 @@ export const fr: Messages = {
     "En production, un message est rejoué par un administrateur de la production, avec une version de mapping promue seulement.",
   "replay.redeliver":
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
+  "replay.redeliverPart":
+    "Des interchanges de ce fichier ont déjà été traités\u00A0: un rejeu les livre une seconde fois. Je confirme le rejeu.",
   "replay.versions": "Versions de mapping",
   "replay.fromFlow": "Celles que son flux exécute aujourd’hui",
   "replay.choose": "Une version que je choisis",
@@ -675,7 +677,7 @@ export const fr: Messages = {
     "Transforme le fichier d’expéditions d’un ERP en avis d’expédition attendu par un distributeur.",
   "firstRun.message.title": "Un message de test",
   "firstRun.message.text":
-    "Envoyez le fichier d’exemple à la réception de l’environnement de test, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
+    "Envoyez le fichier d’exemple à la réception de l’environnement de test, avec l’identifiant du partenaire comme expéditeur, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
   "firstRun.message.textErp":
     "Un fichier de l’ERP arrive comme en production : par le point d’échange de l’ERP qui est la source du flux. Déposez-y le fichier d’exemple, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
   "firstRun.message.putInto": "Déposez {file} là où le point d’échange {endpoint} le lit.",
@@ -687,6 +689,10 @@ export const fr: Messages = {
   "firstRun.message.send": "Envoyer le fichier d’exemple {file}",
   "firstRun.message.for": "Pour le partenaire {partner}.",
   "firstRun.message.sent": "Le fichier {file} a été envoyé.",
+  "firstRun.message.duplicate":
+    "Le fichier {file} a déjà été reçu\u00A0: celui-ci est seulement enregistré comme son doublon. Ouvrez le premier message, et rejouez-le s’il a échoué.",
+  "firstRun.message.noIdentifier":
+    "Le partenaire {partner} n’a pas d’identifiant, et un fichier est refusé quand son expéditeur n’est pas un des identifiants de son partenaire. Ajoutez-en un d’abord.",
   "firstRun.message.link": "Ouvrir le message",
   "firstRun.message.error": "Le fichier n’a pas pu être envoyé.",
   "firstRun.message.failed": "Le dernier message de test a échoué.",

@@ -7,7 +7,14 @@ import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { identifierProblem } from "../../routes/PartnersPage.tsx";
 import { roleAllows, useMe, useSession } from "../../session.tsx";
 import { readSetting, writeSetting } from "../../storage.ts";
-import { canonicalJson, EXAMPLES, type ExampleFlow, exampleOf, readMapping } from "./examples.ts";
+import {
+  canonicalJson,
+  EXAMPLES,
+  type ExampleFlow,
+  exampleOf,
+  readMapping,
+  sentBy,
+} from "./examples.ts";
 
 type Identifier = Components["schemas"]["PartnerIdentifier"];
 type Partner = Components["schemas"]["Partner"];
@@ -123,6 +130,8 @@ function GuideBody({
 
   const testEndpoints = endpoints.data?.items ?? [];
   const recent = messages.data?.items ?? [];
+  // A duplicate is not processed: what happened is told by the message it repeats (#666).
+  const last = recent.find((message) => message.state !== "duplicate");
   const done = [
     (partners.data?.items.length ?? 0) > 0,
     // A flow needs both: the partner's endpoint and the ERP's (an endpoint of no partner).
@@ -248,9 +257,9 @@ function GuideBody({
               endpoints={testEndpoints}
               firstMessageId={
                 recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
-                recent[0]?.id
+                last?.id
               }
-              lastFailed={recent[0]?.state === "failed" ? recent[0].id : undefined}
+              lastFailed={last?.state === "failed" ? last.id : undefined}
               onProgress={progressed}
             />,
           )}
@@ -708,17 +717,22 @@ function MessageStep({
   const queryClient = useQueryClient();
   const [status, setStatus] = useState("");
   const [sent, setSent] = useState<string | undefined>();
+  // The identifier the file names as its sender: the worker refuses any other than the partner's.
+  const sender =
+    partner?.identifiers.find(({ scheme }) => scheme === "gln" || scheme === "edifact") ??
+    partner?.identifiers[0];
   // One key per intake, kept until it succeeds: a click again after a lost answer is the same
-  // intake, not a second message. Another flow or example is another intake.
+  // intake, not a second message. Another flow, example or sender is another intake.
   const key = useRef<string | null>(null);
   useEffect(() => {
     key.current = null;
-  }, [flow?.id, example?.flowName]);
+  }, [flow?.id, example?.flowName, sender?.value, sender?.qualifier]);
 
   // A file sent to the intake is a partner's, inbound (#480): the partner of the flow. A file of
   // the ERP comes in through the ERP's endpoint that is the flow's source, which finds its flow: it
   // is never sent here as the partner's.
   const fromErp = example?.direction === "outbound";
+  const inbound = example !== undefined && !fromErp;
   const source = endpoints.find((endpoint) => endpoint.id === flow?.sourceEndpointId);
   const send = useMutation({
     mutationFn: ({
@@ -738,9 +752,13 @@ function MessageStep({
     onSuccess: async (message, { file }) => {
       key.current = null;
       onProgress();
-      setSent(message.id);
+      setSent(message.duplicateOf ?? message.id);
       await queryClient.invalidateQueries({ queryKey: ["messages"] });
-      setStatus(t("firstRun.message.sent", { file: file.fileName }));
+      setStatus(
+        t(message.duplicateOf === null ? "firstRun.message.sent" : "firstRun.message.duplicate", {
+          file: file.fileName,
+        }),
+      );
     },
   });
   const messageId = sent ?? firstMessageId;
@@ -775,7 +793,13 @@ function MessageStep({
           </p>
         </>
       )}
-      {state === "current" && example !== undefined && !fromErp && (
+      {state === "current" && inbound && partner !== undefined && sender === undefined && (
+        <p>
+          {t("firstRun.message.noIdentifier", { partner: partner.name })}{" "}
+          <Link to="/partners">{t("firstRun.partner.link")}</Link>
+        </p>
+      )}
+      {state === "current" && inbound && sender !== undefined && (
         <p>
           <button
             type="button"
@@ -784,7 +808,12 @@ function MessageStep({
               if (flow === undefined) return;
               setStatus("");
               key.current ??= newKey();
-              send.mutate({ key: key.current, partnerId: flow.partnerId, file: example.fixture });
+              const { fileName, text } = example.fixture;
+              send.mutate({
+                key: key.current,
+                partnerId: flow.partnerId,
+                file: { fileName, text: sentBy(text, sender) },
+              });
             }}
           >
             {t("firstRun.message.send", { file: example.fixture.fileName })}

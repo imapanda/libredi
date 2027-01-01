@@ -208,6 +208,8 @@ export const en = {
     "In production, an admin of production replays a message, with a promoted mapping version only.",
   "replay.redeliver":
     "This message was delivered: its file will be delivered again. I confirm the replay.",
+  "replay.redeliverPart":
+    "Some interchanges of this file were processed before: a replay delivers them again. I confirm the replay.",
   "replay.versions": "Mapping versions",
   "replay.fromFlow": "Those its flow runs now",
   "replay.choose": "A version I choose",
@@ -656,7 +658,7 @@ export const en = {
     "Turns the despatch file of an ERP into the despatch advice a distributor expects.",
   "firstRun.message.title": "A test message",
   "firstRun.message.text":
-    "Send the example file to the intake of the test environment, then open the message to see what happened to it, or why it failed.",
+    "Send the example file to the intake of the test environment, with the partner's own identifier as its sender, then open the message to see what happened to it, or why it failed.",
   "firstRun.message.textErp":
     "A file of the ERP comes in as in production: through the ERP's endpoint that is the flow's source. Put the example file there, then open the message to see what happened to it, or why it failed.",
   "firstRun.message.putInto": "Put {file} where the endpoint {endpoint} reads it.",
@@ -668,6 +670,10 @@ export const en = {
   "firstRun.message.send": "Send the example file {file}",
   "firstRun.message.for": "For the partner {partner}.",
   "firstRun.message.sent": "The file {file} was sent.",
+  "firstRun.message.duplicate":
+    "The file {file} was received before, so this one is only recorded as its duplicate. Open the first message, and replay it if it failed.",
+  "firstRun.message.noIdentifier":
+    "The partner {partner} has no identifier, and a file is refused when its sender is not one of its partner's identifiers. Add one first.",
   "firstRun.message.link": "Open the message",
   "firstRun.message.error": "The file could not be sent.",
   "firstRun.message.failed": "The last test message failed.",
