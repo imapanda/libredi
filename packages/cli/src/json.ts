@@ -42,7 +42,7 @@ function interchangeOf(one: InterchangeSummary) {
     characterSet: one.characterSet,
     una: one.una,
     acknowledgementRequest: one.acknowledgementRequest,
-    test: one.test,
+    test: one.testIndicator,
     closed: one.closed,
     errorCount: one.errorCount,
     firstError: note(one.firstError),

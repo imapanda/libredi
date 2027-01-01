@@ -561,7 +561,8 @@ the decimals in its UNA string.
 
 A value has more characters than the maximum length of its data element. In the envelope segments,
 which are checked without a registry, it is an error for a value that names the interchange, a
-party, a group, the message or its type, and a warning for the others.
+party, a group, the message or its type, which no partner rule changes, and a warning for the
+others.
 
 Message: The BGM segment has 36 characters in document identifier (1004), where the element allows
 35 characters at most.

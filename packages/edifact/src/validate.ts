@@ -150,7 +150,7 @@ class Collector implements IssueSink {
 
   /** `summarised` is false for an issue that the summary has already counted (see `Summaries.pending`). */
   add(original: IssueDraft, locate: (offset: number) => LineColumn, summarised = true): void {
-    const rule = this.#severities.get(original.code);
+    const rule = original.fixed === true ? undefined : this.#severities.get(original.code);
     if (rule === "off") {
       return;
     }

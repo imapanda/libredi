@@ -312,14 +312,16 @@ describe("what UNB asks for", () => {
 });
 
 describe("a CONTRL as partners write them", () => {
-  const read = (...says: string[]) => {
-    const reading = readContrl(
+  const reading = (...says: string[]) =>
+    readContrl(
       bytesOf(
         `UNB+UNOA:3+THEM:14+US:14+301015:0900+C1'UNH+1+CONTRL:D:3:UN'${says.map((s) => `${s}'`).join("")}UNT+${says.length + 2}+1'UNZ+1+C1'`,
       ),
     );
-    expect(reading.complete).toBe(true);
-    return reading.acknowledgements;
+  const read = (...says: string[]) => {
+    const { complete, acknowledgements } = reading(...says);
+    expect(complete).toBe(true);
+    return acknowledgements;
   };
   const sent = (messages: string[] = ["1", "2"]): SentInterchange => ({
     reference: "IC1",
@@ -424,10 +426,57 @@ describe("a CONTRL as partners write them", () => {
     expect(pending).toEqual([sent()]);
   });
 
-  it("is odd in ways that change nothing: lower segments first, empty values, other segments", () => {
-    expect(
-      read("UCS+1+13", "UCD+13+2", `${UCM(1)}+7`, `${UCF("G1")}+4`, `${UCI}+7`, "FTX+AAI"),
-    ).toMatchObject([{ reference: "IC1", outcome: "accepted", groups: [], messages: [] }]);
+  it("is not whole when a part of it is about nothing: it could be a rejection", () => {
+    for (const [says, tag] of [
+      [[`${UCM(1)}+4+12`, `${UCI}+7`], "UCM"],
+      [[`${UCF("G1")}+4`, `${UCI}+7`], "UCF"],
+      [["UCS+1+13", `${UCI}+7`], "UCS"],
+      [["UCD+13+2", `${UCI}+7`], "UCD"],
+      [[`${UCI}+7`, "UCS+3+15"], "UCS"],
+      [[`${UCI}+7`, `${UCM(1)}+4`, "UCD+13+2"], "UCD"],
+      [[`${UCI}+7`, `${UCM(1)}+4`, "UCS+3", `${UCF("G1")}+7`, "UCS+3+15", "UCD+13+2"], "UCS"],
+      [["FTX+AAI"], "UNH"],
+      [[], "UNH"],
+    ] as const) {
+      const { complete, stopped, acknowledgements } = reading(...says);
+      expect(complete, says.join()).toBe(false);
+      expect(stopped, says.join()).toMatchObject({ code: "RESPONSE_OF_NOTHING", tag });
+      expect(acknowledgements).toHaveLength(says.some((one) => one.startsWith("UCI")) ? 1 : 0);
+    }
+  });
+
+  it("rejects in part an interchange only received when a part of it is rejected", () => {
+    const outcome = (...says: string[]) => read(...says)[0]?.outcome;
+    expect(outcome(`${UCI}+8`, `${UCM(1)}+7`)).toBe("received");
+    expect(outcome(`${UCI}+8`, `${UCM(1)}+4+12`)).toBe("partially_rejected");
+    expect(outcome(`${UCI}+8`, `${UCF("G1")}+4+29+UNE+2`)).toBe("partially_rejected");
+    const { correlations, pending } = correlate(read(`${UCI}+8`, `${UCM(1)}+4`), [sent()]);
+    expect(correlations).toMatchObject([{ sent: sent(), problems: [] }]);
+    expect(pending).toEqual([]);
+  });
+
+  it("is unknown when an action that decides is not one of the standard, and is then no answer", () => {
+    for (const says of [
+      [`${UCI}+5`],
+      [`${UCI}`],
+      [`${UCI}+7`, `${UCM(1)}+5`],
+      [`${UCI}+7`, `${UCF("G1")}+5`],
+    ]) {
+      const acknowledgements = read(...says);
+      expect(acknowledgements[0]?.outcome).toBe("unknown");
+      expect(correlate(acknowledgements, [sent()]).pending).toEqual([sent()]);
+    }
+    // What is rejected is known, whatever else is not.
+    expect(read(`${UCI}+7`, `${UCM(1)}+5`, `${UCM(2)}+4+12`)[0]?.outcome).toBe(
+      "partially_rejected",
+    );
+    expect(read(`${UCI}+4`, `${UCM(1)}+5`)[0]?.outcome).toBe("rejected");
+  });
+
+  it("is odd in ways that change nothing: empty values, other segments", () => {
+    expect(read(`${UCI}+7`, "FTX+AAI")).toMatchObject([
+      { reference: "IC1", outcome: "accepted", groups: [], messages: [] },
+    ]);
     expect(read("UCI")).toMatchObject([
       {
         reference: "",

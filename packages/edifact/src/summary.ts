@@ -78,7 +78,7 @@ export interface InterchangeSummary {
    * UNB says that the interchange is a test, of whatever kind: its element 0035 is there and is not
    * 0. Its messages are not to be processed as real ones.
    */
-  readonly test: boolean;
+  readonly testIndicator: boolean;
   readonly start: number;
   readonly end: number;
   /** The interchange was read to its UNZ. False for one that is cut off or has no UNZ. */
@@ -290,8 +290,8 @@ export class Summaries {
       una,
       acknowledgementRequest: false,
       receiptRequest: false,
+      testIndicator: false,
       groups: [],
-      test: false,
       start,
       end,
       closed: false,
@@ -324,8 +324,8 @@ export class Summaries {
       una: interchange.una !== null,
       acknowledgementRequest: unb?.excerpt(9, 1, MAX_KEPT_TEXT) === "1",
       receiptRequest: unb?.excerpt(9, 1, MAX_KEPT_TEXT) === "2",
+      testIndicator: !["", "0"].includes(unb?.excerpt(11, 1, MAX_KEPT_TEXT) ?? ""),
       groups: [],
-      test: !["", "0"].includes(unb?.excerpt(11, 1, MAX_KEPT_TEXT) ?? ""),
       start: interchange.una?.start ?? item.start,
       end: item.end,
       closed: false,

@@ -68,7 +68,9 @@ the same tag at the same level of a message (the two `UNS` of a message): it cha
   no effect there unless the document also sets `closed` to true.
 - **A severity is changed wherever the code is found.** `MISSING_MANDATORY_ELEMENT` and
   `INVALID_DATA_TYPE` are also found in the envelope segments (UNB, UNT...): turning them off to
-  relax an element rule relaxes those too.
+  relax an element rule relaxes those too. One error of these segments stays, whatever
+  `VALUE_TOO_LONG` is made: a name that is too long (the reference of an interchange or a message,
+  the identification of a party, the type of a message).
 - **Severity `off`** drops the issue: it is not counted, not listed and not in the summary a CONTRL
   is written from. The severity of the codes of a file that cannot be read (layer `tokenizer`: a bad
   UNA string, a cut-off file, a character the set does not allow, a message too large) cannot be

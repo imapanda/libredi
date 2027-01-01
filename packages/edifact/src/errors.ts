@@ -75,9 +75,11 @@ export const ParseErrorCode = {
   TooManyRecords: "TOO_MANY_RECORDS",
   /** A CONTRL message has no UNT, as the validator says with the same code (`readContrl`). */
   MessageNotClosed: "MISSING_ENVELOPE_SEGMENT",
+  /** A CONTRL message says something of no interchange, or of no message (`readContrl`). */
+  ResponseOfNothing: "RESPONSE_OF_NOTHING",
   /** A validation has found more issues than are worth counting. */
   TooManyIssues: "TOO_MANY_ISSUES",
-  /** A file has more UCI, UCM, UCS and UCD segments than `readContrl` reads. */
+  /** A file has more UCI, UCF, UCM, UCS and UCD segments than `readContrl` reads. */
   TooManyAcknowledgements: "TOO_MANY_ACKNOWLEDGEMENTS",
 } as const;
 

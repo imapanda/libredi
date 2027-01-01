@@ -4,6 +4,7 @@ import {
   type IssueCode,
   parseInterchanges,
   parseMessages,
+  type RegistryView,
   readContrl,
   readMessage,
   type ValidationIssue,
@@ -128,6 +129,20 @@ describe("the length of a value of an envelope segment", () => {
       ]);
     },
   );
+
+  it("stays an error for a name when a partner's rule lets long values through", () => {
+    const [registry] = corpusRegistries;
+    const overrides = [
+      {
+        directory: registry?.directory as RegistryView["directory"],
+        severity: { VALUE_TOO_LONG: "off" },
+      } as const,
+    ];
+    const left = (text: string) =>
+      validate(bytesOf(text), { overrides }).issues.map((i) => [i.code, i.severity]);
+    expect(left(withValue("UNB", 5, 1, "X".repeat(15)))).toEqual([["VALUE_TOO_LONG", "error"]]);
+    expect(left(withValue("UNB", 7, 1, "X".repeat(15)))).toEqual([]);
+  });
 
   it("counts characters, not bytes", () => {
     const utf8 = (reference: string) =>
@@ -332,14 +347,20 @@ describe("flags of UNB", () => {
   };
 
   it("tell a test interchange, whatever the kind of test", () => {
-    expect(summaryOf(SOUND.UNB).test).toBe(false);
-    expect(summaryOf(put(SOUND.UNB, 11, 1, "0"))).toMatchObject({ test: false, codes: [] });
+    expect(summaryOf(SOUND.UNB).testIndicator).toBe(false);
+    expect(summaryOf(put(SOUND.UNB, 11, 1, "0"))).toMatchObject({
+      testIndicator: false,
+      codes: [],
+    });
     for (const indicator of ["1", "2", "5"]) {
-      expect(summaryOf(put(SOUND.UNB, 11, 1, indicator))).toMatchObject({ test: true, codes: [] });
+      expect(summaryOf(put(SOUND.UNB, 11, 1, indicator))).toMatchObject({
+        testIndicator: true,
+        codes: [],
+      });
     }
     // Not what the syntax allows, and not to be taken for a real order either.
     expect(summaryOf(put(SOUND.UNB, 11, 1, "T"))).toMatchObject({
-      test: true,
+      testIndicator: true,
       codes: ["warning INVALID_DATA_TYPE"],
     });
   });
@@ -360,7 +381,8 @@ describe("flags of UNB", () => {
     expect(unbOf(SOUND.UNB)).toBe(`${plain}'`);
     expect(unbOf(put(SOUND.UNB, 11, 1, "1"))).toBe(`${plain}++++++1'`);
     expect(unbOf(SOUND.UNB, true)).toBe(`${plain}++++++1'`);
-    expect(unbOf(put(SOUND.UNB, 11, 1, "1"), false)).toBe(`${plain}'`);
+    // A test is never answered as if it were real.
+    expect(unbOf(put(SOUND.UNB, 11, 1, "1"), false)).toBe(`${plain}++++++1'`);
   });
 
   it("ask for an acknowledgement with 1 only, and say when they are something else", () => {
