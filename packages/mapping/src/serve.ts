@@ -1,18 +1,24 @@
-import { type MappingErrorData, toMappingError } from "./errors.ts";
+import { MappingError, type MappingErrorData, toMappingError } from "./errors.ts";
 import { type CompiledMapping, compileMapping, type Limits, type Mapping } from "./evaluate.ts";
 
-/** A document to map, as the pool sends it. */
-export interface Job {
+interface AnyJob {
   readonly id: number;
   /** Names the mapping, the SHA-256 of its JSON as written: the same key is always the same `source`. */
   readonly key: string;
   /** The mapping as JSON, parsed and compiled once per worker. */
   readonly source: string;
-  readonly input: unknown;
 }
 
+/** A document to map, as the pool sends it: a value, or the bytes of a JSON file. */
+export type Job =
+  | (AnyJob & { readonly input: unknown })
+  | (AnyJob & { readonly json: Uint8Array });
+
+/** What a document gives: a value for a value, JSON in UTF-8 for a file. */
+export type Output = Record<string, unknown> | Uint8Array;
+
 export type Reply =
-  | { readonly id: number; readonly ok: true; readonly output: Record<string, unknown> }
+  | { readonly id: number; readonly ok: true; readonly output: Output }
   | { readonly id: number; readonly ok: false; readonly error: MappingErrorData };
 
 /** Asks a worker process for the heap it uses; it answers with a {@link HeapReply}. */
@@ -49,6 +55,22 @@ export interface Handler {
 export const isStatsRequest = (message: unknown): message is StatsRequest =>
   typeof message === "object" && message !== null && "stats" in message;
 
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+function parseJson(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(UTF8.decode(bytes));
+  } catch {
+    // Without the reason, which quotes the document.
+    throw new MappingError({
+      code: "INVALID_INPUT",
+      message: "The input is not a JSON document in UTF-8.",
+      field: null,
+      position: null,
+    });
+  }
+}
+
 /** What a worker does with each job, a thread or a process alike. */
 export function createHandler(limits: Limits): Handler {
   const cache = new Map<string, CompiledMapping>();
@@ -68,6 +90,11 @@ export function createHandler(limits: Limits): Handler {
   return {
     async run(job) {
       try {
+        if ("json" in job) {
+          const input = parseJson(job.json);
+          const text = await compiled(job).runToJson(input);
+          return { id: job.id, ok: true, output: new TextEncoder().encode(text) };
+        }
         return { id: job.id, ok: true, output: await compiled(job).run(job.input) };
       } catch (thrown) {
         return { id: job.id, ok: false, error: toMappingError(thrown, null).toData() };

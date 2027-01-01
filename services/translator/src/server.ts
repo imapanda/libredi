@@ -9,6 +9,7 @@ import {
   InputTooLargeError,
   readInput,
   storeOutput,
+  withinTime,
 } from "./archive.ts";
 import { type Config, MAX_REQUEST_BYTES, readConfig } from "./config.ts";
 import { type Problem, sendJson, sendProblem } from "./problem.ts";
@@ -167,6 +168,17 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
         },
       };
     }
+    if (error.code === "INVALID_INPUT") {
+      return {
+        unexpected: false,
+        problem: {
+          type: "input-not-json",
+          title: "Input is not JSON",
+          status: 422,
+          detail: "The input file is not a JSON document in UTF-8.",
+        },
+      };
+    }
     return {
       unexpected: false,
       problem: {
@@ -196,11 +208,15 @@ class Refusal extends Error {
   }
 }
 
-const UTF8 = new TextDecoder("utf-8", { fatal: true });
-
+/**
+ * One call. The document stays a file here: a worker, which has limits, reads it and writes its
+ * output, and this process, which has every other call, only carries the bytes. `held` receives the
+ * calls to the archive, which may outlast the answer.
+ */
 async function runMapping(
   app: App,
   request: IncomingMessage,
+  held: Promise<unknown>[],
 ): Promise<{ sha256: string; size: number }> {
   const contentType = request.headers["content-type"];
   if (contentType === undefined || !JSON_MEDIA_TYPE.test(contentType)) {
@@ -211,19 +227,7 @@ async function runMapping(
       detail: "The request must be application/json.",
     });
   }
-  const body = await readBody(request, MAX_REQUEST_BYTES);
-  let json: unknown;
-  try {
-    json = JSON.parse(body.toString("utf8"));
-  } catch {
-    throw new Refusal({
-      type: "invalid-request",
-      title: "Invalid request",
-      status: 400,
-      detail: "The request is not valid JSON.",
-    });
-  }
-  const parsed = parseRunMappingRequest(json);
+  const parsed = parseRunMappingRequest(await readBody(request, MAX_REQUEST_BYTES));
   if (!parsed.ok) {
     throw new Refusal({
       type: "invalid-request",
@@ -243,21 +247,13 @@ async function runMapping(
       detail: "This replica has no archive: set ARCHIVE_DIR.",
     });
   }
-  const bytes = await readInput(archive, parsed.value.input.sha256, app.config.maxInputBytes);
-  let input: unknown;
-  try {
-    input = JSON.parse(UTF8.decode(bytes));
-  } catch {
-    throw new Refusal({
-      type: "input-not-json",
-      title: "Input is not JSON",
-      status: 422,
-      detail: "The input file is not a JSON document in UTF-8.",
-    });
-  }
-
-  const output = await app.pool.run(parsed.value.mapping, input);
-  return storeOutput(archive, Buffer.from(JSON.stringify(output), "utf8"));
+  const { mapping, input } = parsed.value;
+  const { maxInputBytes, archiveTimeoutMs } = app.config;
+  const bytes = await withinTime(archiveTimeoutMs, held, (signal) =>
+    readInput(archive, input.sha256, maxInputBytes, signal),
+  );
+  const output = await app.pool.runJson(mapping, bytes);
+  return withinTime(archiveTimeoutMs, held, () => storeOutput(archive, output));
 }
 
 function routes(app: App) {
@@ -287,8 +283,9 @@ function routes(app: App) {
       return true;
     }
     inFlight += 1;
+    const held: Promise<unknown>[] = [];
     try {
-      sendJson(response, 200, { output: await runMapping(app, request) });
+      sendJson(response, 200, { output: await runMapping(app, request, held) });
     } catch (error) {
       const { problem, unexpected } =
         error instanceof Refusal ? { problem: error.problem, unexpected: false } : problemOf(error);
@@ -297,7 +294,11 @@ function routes(app: App) {
       }
       sendProblem(response, problem);
     } finally {
-      inFlight -= 1;
+      // Once its calls to the archive have ended too: those of a volume that hangs still hold their
+      // memory, and calls that kept coming would add theirs without end.
+      void Promise.allSettled(held).then(() => {
+        inFlight -= 1;
+      });
     }
     return true;
   };

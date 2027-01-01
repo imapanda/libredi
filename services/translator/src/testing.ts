@@ -47,6 +47,7 @@ export const testConfig = (changes: Partial<Config> = {}): Config => ({
   poolSize: 2,
   timeoutMs: 300,
   memoryMb: 32,
+  archiveTimeoutMs: 5000,
   // Threads: quicker to start, for the many replicas of the tests. The bundle test runs processes.
   isolation: "thread",
   idleMs: 0,

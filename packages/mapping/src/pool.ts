@@ -5,7 +5,16 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { MappingError, type MappingErrorCode } from "./errors.ts";
 import { DEFAULT_LIMITS, type Limits, type Mapping } from "./evaluate.ts";
-import type { HeapReply, HeapRequest, Job, Reply, StatsReply, StatsRequest } from "./serve.ts";
+import { residentBytes, stopFirst } from "./resident.ts";
+import type {
+  HeapReply,
+  HeapRequest,
+  Job,
+  Output,
+  Reply,
+  StatsReply,
+  StatsRequest,
+} from "./serve.ts";
 
 export interface PoolOptions {
   /** Most worker threads. Default: one per core the process may use. */
@@ -14,6 +23,13 @@ export interface PoolOptions {
   readonly limits?: Partial<Limits>;
   /** Most heap of a worker, in MiB (`resourceLimits.maxOldGenerationSizeMb`). Default 128. */
   readonly memoryMb?: number;
+  /**
+   * Most memory of a worker process as a whole, in MiB: its heap, and all that lives outside it,
+   * which `memoryMb` does not count. Past it the process is stopped and its document fails with
+   * `OUT_OF_MEMORY`. Default: {@link processMemoryMb} of `memoryMb`. Isolation `process` on Linux
+   * only: the memory of a thread is that of the whole service.
+   */
+  readonly residentMb?: number;
   /**
    * How long after `timeoutMs` a worker that has not answered is terminated, in milliseconds.
    * JSONata checks the time limit between two steps and reports it first; this stops a single step
@@ -48,6 +64,36 @@ export interface PoolOptions {
   readonly idleMs?: number;
 }
 
+/**
+ * What a worker process may hold besides its heap, in MiB: Node.js and the code (about 80), the young
+ * generation of V8 (48), the document on its way in and out, the stack of a regular expression.
+ */
+const OUTSIDE_THE_HEAP_MB = 192;
+
+/** The most a worker process of a pool takes, in MiB, for a heap of `memoryMb`: to size a service. */
+export const processMemoryMb = (memoryMb: number): number => memoryMb + OUTSIDE_THE_HEAP_MB;
+
+/** A document this quick is not worth a look at its memory: most end within a few milliseconds. */
+const WATCH_EVERY_MS = 25;
+
+/**
+ * A mapping as the workers receive it: its JSON as written, and the SHA-256 of it that names it in
+ * their caches. It is all a caller needs to keep of a mapping between two documents.
+ */
+export interface MappingSource {
+  readonly key: string;
+  readonly source: string;
+}
+
+/**
+ * The source of a mapping. As written: the order of the fields is the order of the output (#533), so
+ * two orders are two mappings, compiled and cached apart.
+ */
+export function mappingSource(mapping: Mapping): MappingSource {
+  const source = JSON.stringify(mapping);
+  return { key: createHash("sha256").update(source).digest("hex"), source };
+}
+
 /** Runs mappings in worker threads that can be stopped: Node.js only. */
 export interface MappingPool {
   /**
@@ -55,6 +101,13 @@ export interface MappingPool {
    * first given: changing the object afterwards changes nothing.
    */
   run(mapping: Mapping, input: unknown): Promise<Record<string, unknown>>;
+  /**
+   * The same for a document that is still a file: `input` is JSON in UTF-8, and so is the output.
+   * The worker reads the one and writes the other, within the limits of the document, so that the
+   * process of the pool never holds more of a document than its bytes, whatever they say: a few
+   * megabytes of brackets are gigabytes of lists. Bytes that are not JSON fail with `INVALID_INPUT`.
+   */
+  runJson(mapping: MappingSource, input: Uint8Array): Promise<Uint8Array>;
   /**
    * Stops every worker, and resolves once each has exited. The documents not mapped yet fail with
    * `WORKER_FAILED`. Called again, it gives the same promise: every caller waits for the workers.
@@ -68,7 +121,12 @@ export interface MappingPool {
 
 interface Pending {
   readonly job: Job;
-  readonly resolve: (output: Record<string, unknown>) => void;
+  /**
+   * The worker that ran it reached its memory limit after other documents: whose memory it was is not
+   * known, so the document runs again, in a worker that has done nothing else.
+   */
+  alone?: true;
+  readonly resolve: (output: Output) => void;
   readonly reject: (error: MappingError) => void;
 }
 
@@ -84,10 +142,12 @@ interface Runner {
   heapUsed(): Promise<number>;
   /** How many mappings the worker keeps compiled. */
   compiledMappings(): Promise<number>;
+  /** The whole memory of the worker, in bytes, where it has one of its own and the system says. */
+  residentBytes?(): number | undefined;
 }
 
 /** What V8 writes when a process runs out of heap. */
-const HEAP_EXHAUSTED = /heap limit|heap out of memory/i;
+const HEAP_EXHAUSTED = /heap limit|out of memory/i;
 
 const isStatsReply = (message: unknown): message is StatsReply =>
   typeof message === "object" && message !== null && "stats" in message;
@@ -102,12 +162,16 @@ interface Slot {
   readonly worker: Runner;
   current: Pending | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** Looks at the memory of the worker while it has a document. */
+  watch: ReturnType<typeof setInterval> | undefined;
   /** Stops the worker when it has been idle for `idleMs`. */
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** Questions that the pool has put to the worker (its heap, its compiled mappings), not answered. */
   asking: number;
   /** The worker has loaded its code: until then, the time it takes to start does not count. */
   ready: boolean;
+  /** Documents given to it. */
+  given: number;
 }
 
 /**
@@ -153,6 +217,8 @@ function notJson(value: unknown): string | undefined {
   return undefined;
 }
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 const failure = (code: MappingErrorCode, message: string): MappingError =>
   new MappingError({ code, message, field: null, position: null });
 
@@ -160,6 +226,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const size = options.size ?? availableParallelism();
   const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   const memoryMb = options.memoryMb ?? 128;
+  const residentMb = options.residentMb ?? processMemoryMb(memoryMb);
   const graceMs = options.graceMs ?? 100;
   const maxQueue = options.maxQueue ?? Number.POSITIVE_INFINITY;
   const isolation = options.isolation ?? "thread";
@@ -170,15 +237,15 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     throw new RangeError(`The pool needs at least one worker, not ${size}`);
   }
 
-  // The mapping as JSON, taken when it is first given, and a key for the workers' caches.
-  // The key is the SHA-256 of that JSON, as written: it names the content and its order (the order
-  // of the fields is the order of the output, #533), not the object. A service that parses its
-  // mapping again for each document (the translator, from each request) still gets one compiled
-  // copy per worker, as long as the mapping is written in one order. Keyed by object, each worker compiled and kept a copy per
-  // document, until its heap ran out and the document in hand failed with OUT_OF_MEMORY.
-  const sources = new WeakMap<Mapping, { key: string; source: string }>();
+  // The mapping as JSON, taken when it is first given, and a key for the workers' caches: it names
+  // the content, not the object. A caller that parses its mapping again for each document still gets
+  // one compiled copy per worker. Keyed by object, each worker compiled and kept a copy per document,
+  // until its heap ran out and the document in hand failed with OUT_OF_MEMORY.
+  const sources = new WeakMap<Mapping, MappingSource>();
   let nextJob = 0;
   const slots = new Set<Slot>();
+  /** Workers told to stop that have not exited yet: they still hold their memory. */
+  const stopping = new Set<Promise<void>>();
   const queue: Pending[] = [];
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -186,9 +253,24 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const settle = (slot: Slot): Pending | undefined => {
     const pending = slot.current;
     clearTimeout(slot.timer);
+    clearInterval(slot.watch);
     slot.current = undefined;
     slot.timer = undefined;
+    slot.watch = undefined;
     return pending;
+  };
+
+  /**
+   * Stops a worker. Its place in the pool is free once it has exited, not before: a worker that is
+   * stopped for its memory holds it until then, and the next one would add its own.
+   */
+  const stop = (slot: Slot): void => {
+    const gone = slot.worker.terminate().catch(() => undefined);
+    stopping.add(gone);
+    void gone.then(() => {
+      stopping.delete(gone);
+      dispatch();
+    });
   };
 
   /** Stops a worker that has had nothing to do for a while: a process is memory held for nothing. */
@@ -203,23 +285,30 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         retireWhenIdle(slot, 100);
         return;
       }
-      if (slots.delete(slot)) void slot.worker.terminate();
+      if (slots.delete(slot)) stop(slot);
     }, after);
     // An idle worker must not keep the process of the service alive either.
     slot.idleTimer.unref();
   };
 
-  /** Removes a worker that cannot go on, fails its document, and starts the next one. */
+  /** Removes a worker that cannot go on and fails its document; another one takes its place. */
   const discard = (slot: Slot, error: MappingError): void => {
     if (!slots.delete(slot)) return;
     clearTimeout(slot.idleTimer);
-    settle(slot)?.reject(error);
-    void slot.worker.terminate();
-    dispatch();
+    const pending = settle(slot);
+    // A document fails for its memory only, which the documents before it may have left behind: a
+    // caller that is told OUT_OF_MEMORY does not send the document again.
+    if (error.code === "OUT_OF_MEMORY" && slot.given > 1 && pending !== undefined && !closed) {
+      pending.alone = true;
+      queue.unshift(pending);
+    } else {
+      pending?.reject(error);
+    }
+    stop(slot);
   };
 
-  const outOfMemory = () =>
-    failure("OUT_OF_MEMORY", `The document needed more than ${memoryMb} MiB of memory.`);
+  const outOfMemory = (mb = memoryMb) =>
+    failure("OUT_OF_MEMORY", `The document needed more than ${mb} MiB of memory.`);
 
   const thread = (events: Events): Runner => {
     const worker = new Worker(workerUrl, {
@@ -236,7 +325,8 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       events.failure(
         error.code === "ERR_WORKER_OUT_OF_MEMORY"
           ? outOfMemory()
-          : failure("WORKER_FAILED", `The worker stopped: ${error.message}`),
+          : // Its name only: the text of an error can quote the document (ADR 14).
+            failure("WORKER_FAILED", `The worker stopped: ${error.name}.`),
       );
     });
     worker.on("exit", (code) => {
@@ -266,6 +356,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
+    if (child.pid !== undefined) stopFirst(child.pid);
     // Whether the process ran out of heap, read from its standard error as it comes. V8 writes
     // the message before a native trace that can be long (it holds the path of node), so a window
     // over the end of the output can miss it; the last bytes of each chunk are carried over, so
@@ -299,7 +390,13 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     child.on("error", (error) => {
       events.failure(failure("WORKER_FAILED", `The worker process failed: ${error.message}`));
     });
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+      // A process that could not be started (the limit of processes, no memory) has no exit.
+      child.once("error", () => {
+        if (child.pid === undefined) resolve();
+      });
+    });
     // Classified on close, once its standard error has been read to the end: exit can come first.
     child.on("close", (code, signal) => {
       events.failure(
@@ -316,7 +413,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         child.send(job);
       },
       terminate: async () => {
-        if (child.exitCode === null && child.signalCode === null) {
+        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
           // Held, so that the event loop waits for the exit of an idle (unreferenced) process.
           child.ref();
           child.kill("SIGKILL");
@@ -333,6 +430,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       },
       heapUsed: () => ask(heapAsked, "heap"),
       compiledMappings: () => ask(statsAsked, { stats: true }),
+      residentBytes: () => (child.pid === undefined ? undefined : residentBytes(child.pid)),
     };
   };
 
@@ -352,9 +450,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       worker,
       current: undefined,
       timer: undefined,
+      watch: undefined,
       idleTimer: undefined,
       asking: 0,
       ready: false,
+      given: 0,
     };
     self = slot;
     slots.add(slot);
@@ -380,57 +480,95 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     slot.timer = setTimeout(() => {
       discard(slot, failure("TIMEOUT", `The document took longer than ${limits.timeoutMs} ms.`));
     }, limits.timeoutMs + graceMs);
+    if (slot.worker.residentBytes === undefined) return;
+    slot.watch = setInterval(() => {
+      if ((slot.worker.residentBytes?.() ?? 0) > residentMb * 1024 * 1024) {
+        discard(slot, outOfMemory(residentMb));
+      }
+    }, WATCH_EVERY_MS);
   };
 
   const send = (slot: Slot, pending: Pending): void => {
     clearTimeout(slot.idleTimer);
     slot.current = pending;
+    slot.given += 1;
     slot.worker.ref();
     if (slot.ready) arm(slot);
     try {
       slot.worker.post(pending.job);
-    } catch (thrown) {
-      // The input cannot be copied to a worker (a function, a symbol): the worker is fine.
-      settle(slot)?.reject(failure("WORKER_FAILED", `The input cannot be sent: ${String(thrown)}`));
+    } catch {
+      // The input cannot be copied to a worker, which is fine: a document nested too deeply, which
+      // it would be again at the next try.
+      settle(slot)?.reject(
+        failure("INVALID_INPUT", "The input cannot be given to a worker: it nests too deeply."),
+      );
       slot.worker.unref();
       retireWhenIdle(slot);
     }
   };
 
+  /** Takes the next document that one of the workers, or a new one, can run now. */
   const dispatch = (): void => {
-    while (queue.length > 0) {
-      let slot = [...slots].find((candidate) => candidate.current === undefined);
+    for (let i = 0; i < queue.length; ) {
+      const pending = queue[i] as Pending;
+      let slot = [...slots].find(
+        ({ current, given }) => current === undefined && (given === 0 || !pending.alone),
+      );
       if (slot === undefined) {
-        if (slots.size >= size) return;
-        slot = start();
+        if (slots.size + stopping.size >= size) {
+          // No place for a worker of its own yet: those behind it can use the idle ones.
+          if (!pending.alone) return;
+          i += 1;
+          continue;
+        }
+        try {
+          slot = start();
+        } catch {
+          // The system refuses a worker (no memory, too many processes or files). The document is
+          // given back, to be sent again later; the next one tries again.
+          queue.splice(i, 1);
+          pending.reject(failure("WORKER_FAILED", "The system could not start a worker."));
+          continue;
+        }
       }
-      send(slot, queue.shift() as Pending);
+      queue.splice(i, 1);
+      send(slot, pending);
     }
   };
 
+  /** Why a document cannot be taken at all, before anything is spent on it. */
+  const refusal = (): MappingError | undefined => {
+    if (closed) return failure("WORKER_FAILED", "The pool is closed.");
+    if (queue.length < maxQueue) return undefined;
+    return failure("BUSY", `${queue.length} documents are already waiting.`);
+  };
+
+  const enqueue = (job: DistributiveOmit<Job, "id">): Promise<Output> =>
+    new Promise((resolve, reject) => {
+      queue.push({ job: { ...job, id: nextJob++ }, resolve, reject });
+      dispatch();
+    });
+
   return {
-    run(mapping, input) {
-      if (closed) return Promise.reject(failure("WORKER_FAILED", "The pool is closed."));
-      if (queue.length >= maxQueue) {
-        return Promise.reject(failure("BUSY", `${queue.length} documents are already waiting.`));
-      }
+    async run(mapping, input) {
+      const refused = refusal();
+      if (refused !== undefined) throw refused;
       const problem = notJson(input);
       if (problem !== undefined) {
-        return Promise.reject(failure("INVALID_INPUT", `The input is not JSON data: ${problem}.`));
+        throw failure("INVALID_INPUT", `The input is not JSON data: ${problem}.`);
       }
       let known = sources.get(mapping);
       if (known === undefined) {
-        // As written: the order of the fields is the order of the output (#533), so two orders
-        // are two mappings, compiled and cached apart.
-        const source = JSON.stringify(mapping);
-        known = { key: createHash("sha256").update(source).digest("hex"), source };
+        known = mappingSource(mapping);
         sources.set(mapping, known);
       }
-      const job: Job = { id: nextJob++, key: known.key, source: known.source, input };
-      return new Promise((resolve, reject) => {
-        queue.push({ job, resolve, reject });
-        dispatch();
-      });
+      return (await enqueue({ ...known, input })) as Record<string, unknown>;
+    },
+
+    async runJson({ key, source }, json) {
+      const refused = refusal();
+      if (refused !== undefined) throw refused;
+      return (await enqueue({ key, source, json })) as Uint8Array;
     },
 
     async heapUsed() {
@@ -473,12 +611,13 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         for (const pending of queue.splice(0)) {
           pending.reject(failure("WORKER_FAILED", "The pool is closed."));
         }
-        const stopping = [...slots].map((slot) => {
+        for (const slot of slots) {
           slots.delete(slot);
           clearTimeout(slot.idleTimer);
           settle(slot)?.reject(failure("WORKER_FAILED", "The pool is closed."));
-          return slot.worker.terminate();
-        });
+          stop(slot);
+        }
+        // With those stopped before, for a document that reached a limit as the service was closing.
         await Promise.all(stopping);
       })();
       return closing;

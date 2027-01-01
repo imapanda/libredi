@@ -10,6 +10,8 @@ export interface Config {
   readonly timeoutMs: number;
   /** Most heap of one worker, in MiB. */
   readonly memoryMb: number;
+  /** Most time for one read or one write of the archive, in milliseconds. */
+  readonly archiveTimeoutMs: number;
   /**
    * Where a worker runs: `process` (the default), a process of its own, which V8 can abort for a
    * document that exhausts its heap without taking the replica down; or `thread`, lighter but
@@ -24,16 +26,32 @@ export interface Config {
   readonly maxInputBytes: number;
 }
 
-export const MAX_REQUEST_BYTES = 1024 * 1024;
+const MIB = 1024 * 1024;
+export const MAX_REQUEST_BYTES = MIB;
 
-function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, least: number): number {
+/**
+ * The longest a limit of time may be set to. The worker gives a call up after 30 s and sends it
+ * again: a document that could run for longer would be running twice, then three times.
+ */
+const LONGEST_MS = 25_000;
+const MOST_WORKERS = 64;
+
+/** The least and the most a setting may be, both allowed. */
+type Bounds = readonly [least: number, most: number];
+
+function integer(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  [least, most]: Bounds,
+): number {
   const raw = env[name];
   if (raw === undefined || raw === "") {
     return fallback;
   }
   const value = /^\d{1,9}$/.test(raw) ? Number(raw) : Number.NaN;
-  if (!Number.isSafeInteger(value) || value < least) {
-    throw new Error(`${name} must be a whole number of at least ${least}, got "${raw}"`);
+  if (!Number.isSafeInteger(value) || value < least || value > most) {
+    throw new Error(`${name} must be a whole number from ${least} to ${most}, got "${raw}"`);
   }
   return value;
 }
@@ -51,16 +69,18 @@ function isolation(env: NodeJS.ProcessEnv): "process" | "thread" {
 
 /** Reads the settings; a wrong one stops the service at start, not on the first document. */
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const poolSize = integer(env, "TRANSLATOR_POOL_SIZE", availableParallelism(), 1);
+  const cores = Math.min(availableParallelism(), MOST_WORKERS);
+  const poolSize = integer(env, "TRANSLATOR_POOL_SIZE", cores, [1, MOST_WORKERS]);
   const archiveDir = env["ARCHIVE_DIR"];
   return {
     archiveDir: archiveDir === undefined || archiveDir === "" ? undefined : archiveDir,
     poolSize,
-    timeoutMs: integer(env, "TRANSLATOR_TIMEOUT_MS", 1000, 1),
-    memoryMb: integer(env, "TRANSLATOR_MEMORY_MB", 128, 16),
+    timeoutMs: integer(env, "TRANSLATOR_TIMEOUT_MS", 1000, [10, LONGEST_MS]),
+    memoryMb: integer(env, "TRANSLATOR_MEMORY_MB", 128, [16, 2048]),
+    archiveTimeoutMs: integer(env, "TRANSLATOR_ARCHIVE_TIMEOUT_MS", 10_000, [10, LONGEST_MS]),
     isolation: isolation(env),
-    idleMs: integer(env, "TRANSLATOR_IDLE_MS", 30_000, 0),
-    maxInFlight: integer(env, "TRANSLATOR_MAX_IN_FLIGHT", poolSize * 8, 1),
-    maxInputBytes: integer(env, "TRANSLATOR_MAX_INPUT_BYTES", 8 * 1024 * 1024, 1),
+    idleMs: integer(env, "TRANSLATOR_IDLE_MS", 30_000, [0, 24 * 3600 * 1000]),
+    maxInFlight: integer(env, "TRANSLATOR_MAX_IN_FLIGHT", poolSize * 8, [1, 1024]),
+    maxInputBytes: integer(env, "TRANSLATOR_MAX_INPUT_BYTES", 8 * MIB, [1, 64 * MIB]),
   };
 }

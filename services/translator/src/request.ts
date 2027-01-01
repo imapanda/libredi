@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Mapping } from "@libredi/mapping";
+import { type MappingSource, mappingSource } from "@libredi/mapping/pool";
 import { z } from "zod";
 
 // What contracts/openapi/translator.yaml says a request is. The contract is the source of truth,
@@ -26,8 +27,9 @@ const runMappingRequest = z.looseObject({
   input: reference,
 });
 
+/** What is kept of a request while its document waits: the mapping as text, not as objects. */
 export interface RunMappingRequest {
-  readonly mapping: Mapping;
+  readonly mapping: MappingSource;
   readonly input: { readonly sha256: string };
 }
 
@@ -37,11 +39,55 @@ export type Parsed =
 
 const MOST_ERRORS = 20;
 
-export function parseRunMappingRequest(body: unknown): Parsed {
-  const result = runMappingRequest.safeParse(body);
+/**
+ * Most lists and objects one inside the other in a request: 250 levels of groups of fields. Everything
+ * that reads a mapping calls itself for each level, and would run out of stack on a request made of
+ * brackets, which would then look like a failure of the service, worth sending again.
+ */
+export const MAX_REQUEST_NESTING = 512;
+
+const [QUOTE, BACKSLASH, LIST, LIST_END, OBJECT, OBJECT_END] = Buffer.from('"\\[]{}');
+
+/** Whether a JSON text nests deeper than `most`, read in one pass, before anything is built. */
+export function nestsDeeperThan(json: Uint8Array, most: number): boolean {
+  let depth = 0;
+  let text = false;
+  for (let i = 0; i < json.length; i++) {
+    const byte = json[i];
+    if (text) {
+      if (byte === BACKSLASH) i++;
+      else if (byte === QUOTE) text = false;
+    } else if (byte === QUOTE) text = true;
+    else if (byte === LIST || byte === OBJECT) {
+      depth += 1;
+      if (depth > most) return true;
+    } else if (byte === LIST_END || byte === OBJECT_END) depth -= 1;
+  }
+  return false;
+}
+
+/** Reads the body of a request: see the contract for what it must be. */
+export function parseRunMappingRequest(body: Uint8Array): Parsed {
+  if (nestsDeeperThan(body, MAX_REQUEST_NESTING)) {
+    const message = `nests more than ${MAX_REQUEST_NESTING} lists and objects`;
+    return { ok: false, errors: [{ path: "(request)", message }] };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(Buffer.from(body.buffer, body.byteOffset, body.length).toString("utf8"));
+  } catch {
+    return { ok: false, errors: [{ path: "(request)", message: "is not valid JSON" }] };
+  }
+  const result = runMappingRequest.safeParse(json);
   if (result.success) {
-    // The schema above is the one of Mapping, and `looseObject` keeps what the runner ignores.
-    return { ok: true, value: result.data as unknown as RunMappingRequest };
+    // The schema above is the one of Mapping. Only what the runner reads goes to the workers: a
+    // mapping document comes with its fixtures, which would be copied with each document.
+    const { lookups, fields } = result.data.mapping;
+    const mapping = { ...(lookups === undefined ? {} : { lookups }), fields } as Mapping;
+    return {
+      ok: true,
+      value: { mapping: mappingSource(mapping), input: { sha256: result.data.input.sha256 } },
+    };
   }
   return {
     ok: false,

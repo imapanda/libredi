@@ -68,6 +68,8 @@ interface CompiledNode {
 export interface CompiledMapping {
   /** The output for one input document, as JSON data. Throws a {@link MappingError}. */
   run(input: unknown): Promise<Record<string, unknown>>;
+  /** The same output as JSON text, for a caller that writes it to a file. */
+  runToJson(input: unknown): Promise<string>;
 }
 
 /**
@@ -521,6 +523,11 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
 
   return {
     async run(input) {
+      // As JSON: no undefined, no function, no reference into the input.
+      return JSON.parse(await this.runToJson(input)) as Record<string, unknown>;
+    },
+
+    async runToJson(input) {
       const deadline = Date.now() + limits.timeoutMs;
       const budget: Budget = { left: limits.maxOutputSize };
 
@@ -589,9 +596,18 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
         return objects.length > 0 ? objects : undefined;
       };
 
-      const output = (await build(root, "", input, 0)) ?? {};
-      // As JSON: no undefined, no function, no reference into the input.
-      return JSON.parse(JSON.stringify(output)) as Record<string, unknown>;
+      const text = JSON.stringify((await build(root, "", input, 0)) ?? {});
+      // `measure` counts characters as they are: written as JSON, a quote takes two and a control
+      // character six.
+      if (text.length > limits.maxOutputSize) {
+        throw new MappingError({
+          code: "TOO_LONG",
+          message: `The output may have at most ${limits.maxOutputSize} characters as JSON.`,
+          field: null,
+          position: null,
+        });
+      }
+      return text;
     },
   };
 }
