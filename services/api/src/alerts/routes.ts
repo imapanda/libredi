@@ -18,18 +18,34 @@ import type { AlertSettingsService } from "./service.ts";
 
 const Params = z.strictObject({ environment: z.enum(["test", "production"]) });
 
-/** The settings as the api answers them: each channel with its endpoint, and no secret. */
-export function settingsView(saved: {
-  settings: AlertSettings;
-  savedAt: Date | null;
-}): z.input<typeof AlertSettingsView> {
+/** Where a webhook goes, without its path, which is often its credential. */
+function maskedUrl(url: string): string {
+  try {
+    return `${new URL(url).origin}/…`;
+  } catch {
+    return "…";
+  }
+}
+
+/**
+ * The settings as the api answers them: each channel with its endpoint, and no secret. Only an
+ * administrator, who may change them, reads the whole address of a webhook (#149).
+ */
+export function settingsView(
+  saved: { settings: AlertSettings; savedAt: Date | null },
+  admin: boolean,
+): z.input<typeof AlertSettingsView> {
   const { settings } = saved;
   return {
     ...settings,
     channels: settings.channels.map((channel) =>
       channel.type === "email"
         ? { type: "email" as const, to: [...channel.to], endpoint: channel.endpoint ?? "" }
-        : { type: "webhook" as const, url: channel.url, endpoint: channel.endpoint ?? "" },
+        : {
+            type: "webhook" as const,
+            url: admin ? channel.url : maskedUrl(channel.url),
+            endpoint: channel.endpoint ?? "",
+          },
     ),
     savedAt: saved.savedAt === null ? null : saved.savedAt.toISOString(),
   };
@@ -62,7 +78,11 @@ export function registerAlertRoutes(
       config: { access: "viewer" },
       schema: { params: Params, response: { 200: AlertSettingsView } },
     },
-    async (request) => settingsView(await alerts.view(request.params.environment)),
+    async (request) =>
+      settingsView(
+        await alerts.view(request.params.environment),
+        request.token !== null && roleAllows(request.token.role, "admin"),
+      ),
   );
 
   api.put(
@@ -98,7 +118,7 @@ export function registerAlertRoutes(
           consoleHost: new URL(saved.consoleUrl).host,
         },
       });
-      return settingsView(result);
+      return settingsView(result, true);
     },
   );
 

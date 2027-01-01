@@ -12,7 +12,7 @@ export const openapi: { readonly [key: string]: unknown } = {
     "title": "Libredi API",
     "version": "0.0.0",
     "summary": "REST API of the Libredi EDI gateway.",
-    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only).\n`x-libredi-production-role` names the least role an operation needs in a production\nenvironment, when it is higher (sending a file as a partner). Tokens are seen and revoked\nonly by an admin token that has all their environments.\n",
+    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only).\n`x-libredi-production-role` names the least role an operation needs in a production\nenvironment, when it is higher, to send a file as a partner: the 403 sweep of the api's\ncontract test checks it where the environment is in the path or the query.\n`x-libredi-role-in-production` names it for an operation that writes its refusal in\nproduction to the audit log, so checks it once the request is valid (a replay, acknowledging\nan alert): the api's permission rules test runs each one with a valid request. Tokens are\nseen and revoked only by an admin token that has all their environments.\n",
     "license": {
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
@@ -161,6 +161,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "The token of the caller",
         "description": "Who is calling, with which role, until when.",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: the token reads itself, environments included.",
         "responses": {
           "200": {
             "description": "The token used for this request.",
@@ -187,6 +188,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "List the API tokens",
         "description": "Every token, revoked and expired ones included. Secrets are never returned.",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "The tokens whose every environment the caller's token has.",
         "responses": {
           "200": {
             "description": "The tokens, newest first.",
@@ -211,6 +213,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Create an API token",
         "description": "The secret is in this response only: the service keeps a SHA-256 hash of it, so it cannot\nbe shown again. Store it at once. Creating an admin token with the bootstrap token of\n`.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "Only environments the caller's token has (403 otherwise); test only by default.",
         "x-libredi-audit": "token.create",
         "requestBody": {
           "required": true,
@@ -248,6 +251,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Revoke an API token",
         "description": "The token stops working at once. Revoking a revoked token changes nothing. The last\nactive admin token cannot be revoked (409): create another admin token first.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "A token whose every environment the caller's token has (404 otherwise).",
         "x-libredi-audit": "token.revoke",
         "parameters": [
           {
@@ -333,6 +337,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "List the environments",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: the names of the environments.",
         "responses": {
           "200": {
             "description": "The environments, test first.",
@@ -1203,6 +1208,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "List the mappings",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "responses": {
           "200": {
             "description": "Every mapping, by name.",
@@ -1226,6 +1232,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Create a mapping",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "x-libredi-audit": "mapping.create",
         "requestBody": {
           "required": true,
@@ -1262,6 +1269,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "List the versions of a mapping",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "parameters": [
           {
             "name": "id",
@@ -1296,6 +1304,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Add a version to a mapping",
         "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`: one document, unique keys, at most 100 aliases, only values that\nJSON holds), which is read into the same document and checked the same way; a YAML body\nthat cannot be read is refused (400) with its line and column only.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "None: a new version is a draft; it reaches production by promotion.",
         "x-libredi-audit": "mapping-version.create",
         "parameters": [
           {
@@ -1348,6 +1357,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Read a version of a mapping",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "parameters": [
           {
             "name": "id",
@@ -1629,6 +1639,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Replay a message, as a new message",
         "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. The `Idempotency-Key` is required: a repeated request returns the same\nreplay (200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
         "x-libredi-audit": "message.replay",
         "parameters": [
           {
@@ -1706,6 +1717,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "description": "Replays the messages named, at most 100, one after the other, as `replayMessage` does\neach: a new message linked to its original, the same mapping versions for all, and the\nsame rules (states, roles, promoted versions in production). A message the rules refuse\nis reported with its status and reason, and the others go on. Each replay is in the audit\nlog as `message.replay`, and the action as `message.bulk-replay`, with the messages named\nand the replays made. The `Idempotency-Key` is required: each message is replayed with\n`<key>:<its id>`, so the same action sent again gives back the replays it made\n(`already-replayed`) and makes only those that are missing. A token asks for 30 of these\nactions a minute at most (429 past them, with `Retry-After`).\n",
         "x-libredi-audit": "message.bulk-replay",
         "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
         "parameters": [
           {
             "name": "environment",
@@ -1962,6 +1974,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over\nwhat that partner may send is refused, before the archive is read: 413 for its size, 429\nwith `Retry-After` for a rate or a daily quota (#398).\n\nThe route of the services of the deployment, which call the api on its private network:\na request through the reverse proxy (`X-Forwarded-For`) or from outside the private\nnetworks is 403. The request names the endpoint the file came through, or its partner\n(422 without either). Without an endpoint, the caller sends the file as that partner,\nunder the rules of `POST /messages`: a partner of the environment, an administrator in\nproduction (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to\ncome is recorded as the time the api received the file. Files of one partner that wait\nmore than 5 seconds for each other get 503 with `Retry-After`.\n",
         "x-libredi-role": "operator",
         "x-libredi-production-role": "admin",
+        "x-libredi-environment-scope": "The one of the body (403 when the token does not have it).",
         "x-libredi-audit": "message.receive",
         "requestBody": {
           "required": true,
@@ -2008,6 +2021,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Read a message",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
@@ -2044,6 +2058,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Read the file of a message",
         "description": "The bytes as received, from the archive. They are checked against their SHA-256 on the way out.",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
@@ -2126,6 +2141,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Read what happened to a message",
         "description": "What the worker recorded since the message was received: every move between states\n(oldest first, with the component, the flow, the mapping versions and, for a move to\n`failed`, the error as it was then), the current error with the positions in the file of\nthe first problems, the documents of the file in their two forms (the EDIFACT message as\na tree and the canonical document), the outputs and their files, and the messages that\nreplay it (newest first). A message of an environment the token does not have is not\nfound.\n",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
@@ -2162,6 +2178,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Read a document or an output file of a message",
         "description": "The bytes of one form of a document of the message (a JSON tree or canonical document) or\nof a file of one of its outputs, from the archive, under the name it is downloaded with.\nOnly the files the history of the message names are served: any other SHA-256 is not\nfound.\n",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
@@ -2208,6 +2225,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "List the audit log",
         "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). A call is recorded under the environment it named\nwhen the token has it, otherwise under the token's own (none when it has several); an\nentry of none is read by an admin of every environment. Entries never hold a secret or\nthe content of a file. Nothing writes to the log but the api itself.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment.",
         "x-libredi-environment-filter": true,
         "parameters": [
           {
@@ -2286,7 +2304,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). Before anything is\nsaved, the defaults are returned (alerts on failed messages, no channel) with `savedAt`\nnull: the worker then alerts from its file, `alerts/alerts.json` of the configuration\nfolder (docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
+        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). No secret is\nreturned: each channel names the endpoint of the connectors that holds it. The whole\naddress of a webhook, whose path is often its credential, is returned to an admin only;\nthe other roles read where it goes (`https://host/…`). Before anything is saved, the\ndefaults are returned (alerts on failed messages, no channel) with `savedAt` null: the\nworker then alerts from its file, `alerts/alerts.json` of the configuration folder\n(docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2468,6 +2486,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Say \"I am on it\" for an incident",
         "description": "Records, once, that the token is on the incident, with an optional note. Acknowledging does\nnot stop the worker's alerts: it tells the team that someone is on it. The same incident\nacknowledged again answers 200 with the first acknowledgement. An incident that is not\ncurrent in the environment: 404. Operators acknowledge in test; in production, admins of\nproduction (403 otherwise). It is in the audit log as `alert.acknowledge`.\n",
         "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
         "parameters": [
           {
             "name": "environment",
@@ -2535,8 +2554,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "usage"
         ],
         "summary": "Usage counters per day, environment and direction",
-        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\n",
+        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\nThe rows and the totals are those of the environments of the token only.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "The rows of the token's environments only.",
         "parameters": [
           {
             "name": "from",

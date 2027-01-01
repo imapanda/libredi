@@ -116,6 +116,19 @@ async function setup() {
       },
     ],
   });
+  // A message of production with a document of its own, to show who reaches its files.
+  messages.recordHistory(PRODUCTION, {
+    documents: [
+      {
+        position: 1,
+        reference: "9",
+        messageType: "ORDERS",
+        messageVersion: "D.96A",
+        edifact: { sha256: stranger.sha256, size: stranger.size },
+        canonical: null,
+      },
+    ],
+  });
   const intake = new IntakeService({ messages, archive });
   const app = buildApp({ tokens, intake });
   const get = (url: string, token = viewer) =>
@@ -307,9 +320,14 @@ describe("a file of a message", () => {
   });
 
   it("is not found in an environment the token does not have", async () => {
-    const { get, both, tree } = await setup();
-    expect((await get(`/messages/${PRODUCTION}/files/${tree.sha256}`)).statusCode).toBe(404);
-    // The production message names no file: not found for a token that has production too.
+    const { get, both, tree, stranger } = await setup();
+    // A file of the production message: served to a token that has production, and to no other
+    // (#149: without the check of the environment, the first would be a 200).
+    expect((await get(`/messages/${PRODUCTION}/files/${stranger.sha256}`)).statusCode).toBe(404);
+    expect((await get(`/messages/${PRODUCTION}/files/${stranger.sha256}`, both)).statusCode).toBe(
+      200,
+    );
+    // A file the production message does not name: not found for anyone.
     expect((await get(`/messages/${PRODUCTION}/files/${tree.sha256}`, both)).statusCode).toBe(404);
   });
 });
