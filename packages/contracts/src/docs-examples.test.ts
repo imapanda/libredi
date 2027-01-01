@@ -22,6 +22,7 @@ interface Block {
   /** `docs/install.md:220`, the line of the fence. */
   readonly at: string;
   readonly page: string;
+  readonly line: number;
   readonly language: string;
   readonly text: string;
 }
@@ -42,9 +43,11 @@ const blocks: Block[] = pages.flatMap((page) => {
   const text = read(page);
   return [...text.matchAll(/^( *)```([a-z]+)\n([\s\S]*?)^\1```$/gm)].map((match) => {
     const [, indent = "", language = "", body = ""] = match;
+    const line = text.slice(0, match.index).split("\n").length;
     return {
-      at: `${page}:${text.slice(0, match.index).split("\n").length}`,
+      at: `${page}:${line}`,
       page,
+      line,
       language,
       text: body.replaceAll(new RegExp(`^${indent}`, "gm"), ""),
     };
@@ -55,16 +58,29 @@ const shell = blocks.filter(({ language }) => ["bash", "sh"].includes(language))
 /** What a page writes for the reader to replace (`<id>`, `<the partner's id>`), as a word. */
 const filled = (text: string) => text.replace(/<[a-zA-Z][\w .,'/-]*>/g, "1");
 
-it("has blocks to check", () => {
+/** The languages of the blocks: those that a test here reads, and those that none can. */
+const CHECKED = ["bash", "sh", "json", "yaml", "ts"];
+const NOT_CHECKED = ["text", "mermaid", "cron", "sql"];
+
+it("has blocks to check, each of a language this test knows", () => {
   expect(shell.length).toBeGreaterThan(120);
   expect(blocks.filter(({ language }) => language === "json").length).toBeGreaterThan(15);
+  // Every fence of every page is one of a block found above: none is skipped in silence.
+  const fences = pages.flatMap((page) => read(page).match(/^ *```.*$/gm) ?? []);
+  expect(fences.length).toBe(blocks.length * 2);
+  const unknown = blocks.filter(({ language }) => ![...CHECKED, ...NOT_CHECKED].includes(language));
+  expect(unknown.map(({ at, language }) => `${at}: ${language}`)).toEqual([]);
 });
 
 // One shell for each block: a second on an idle machine, more on a busy one.
-it("has shell blocks that a shell reads", { timeout: 60_000 }, () => {
-  const wrong = shell.flatMap(({ at, text }) => {
+it("has shell blocks that a shell reads, each whole: a part of a script is `text`", {
+  timeout: 60_000,
+}, () => {
+  const wrong = shell.flatMap(({ page, line, text }) => {
     const { status, stderr } = spawnSync("bash", ["-n"], { input: filled(text), encoding: "utf8" });
-    return status === 0 ? [] : [`${at}: ${stderr.split("\n")[0]}`];
+    if (status === 0) return [];
+    const [, of = "0", message = stderr] = /^bash: line (\d+): (.*)$/m.exec(stderr) ?? [];
+    return [`${page}:${line + Number(of)}: ${message}`];
   });
   expect(wrong).toEqual([]);
 });
@@ -119,34 +135,46 @@ describe("the bodies that the pages send to the api", () => {
     }
   });
 
+  /** A body as the shell gives it to the command: in single quotes as it is, in double ones read. */
+  const BODY = String.raw`'(\{[^']*\})'|"(\{(?:[^"\\]|\\.)*\})"`;
+  const bodyOf = (single = "", double = "") =>
+    single !== "" ? single : double.replace(/\\(["\\$])/g, "$1").replace(/\$\w+/g, "1");
+
   const calls = shell.flatMap(({ at, text }) => {
     const joined = filled(text).replace(/\\\n\s*/g, " ");
     const curls = joined
       .split(/\n(?! )|&&|\|/)
       .filter((command) => /\bcurl\b/.test(command))
       .flatMap((command) => {
-        const body = /(?:-d|--data(?:-raw)?) +'([^']*)'/.exec(command)?.[1];
-        const path = /\/api\/(?!v2\/)([^\s"'?]+)/.exec(command)?.[1];
-        if (body === undefined || path === undefined) return [];
+        const body = new RegExp(`(?:-d|--data(?:-raw)?) +(?:${BODY})`).exec(command);
+        const path = /(?:\/api|\$api)\/(?!v2\/)([^\s"'?]+)/.exec(command)?.[1];
+        if (body === null || path === undefined) return [];
         const method = /(?:-X|--request) *([A-Z]+)/.exec(command)?.[1] ?? "POST";
-        return [{ at, method, path, body }];
+        return [{ at, method, path, body: bodyOf(body[1], body[2]) }];
       });
     // The helpers that install.md and day-2.md define: `post tokens '{…}'`, `send PUT "x" '{…}'`.
     const helpers = [
-      ...joined.matchAll(/\b(post|send +([A-Z]+)) +"?([a-z][^\s"']*)"? +'(\{[^']*\})'/g),
-    ].map(([, , method = "POST", path = "", body = ""]) => ({ at, method, path, body }));
+      ...joined.matchAll(
+        new RegExp(`\\b(?:post|send +([A-Z]+)) +"?([a-z][^\\s"']*)"?\\s+(?:${BODY})`, "g"),
+      ),
+    ].map(([, method = "POST", path = "", single, double]) => ({
+      at,
+      method,
+      path,
+      body: bodyOf(single, double),
+    }));
     return [...curls, ...helpers];
   });
 
   it("has some", () => {
-    expect(calls.length).toBeGreaterThan(8);
+    expect(calls.length).toBeGreaterThan(19);
   });
 
   it.each(calls)("$at $method $path", ({ method, path, body }) => {
     const validate = schemaOf(method, path.replace(/\$\{?\w+\}?/g, "1"));
-    expect(validate, "a route of the contract that takes JSON").toBeDefined();
+    expect(validate, `${method} ${path} takes no JSON in contracts/openapi/api.yaml`).toBeDefined();
     validate?.(JSON.parse(body));
-    expect(validate?.errors ?? []).toEqual([]);
+    expect(validate?.errors ?? [], `the contract refuses ${body}`).toEqual([]);
   });
 });
 

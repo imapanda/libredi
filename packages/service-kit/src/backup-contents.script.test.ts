@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -65,14 +66,18 @@ esac
 );
 chmodSync(join(folder, "bin/docker"), 0o755);
 
-/** Every byte of a backup made with `args`; a tar holds its files as they are. */
-function backup(name: string, args: string[]): { files: string[]; bytes: string } {
-  const out = join(folder, name);
+function run(out: string, args: string[]) {
   const env: NodeJS.ProcessEnv = { PATH: `${join(folder, "bin")}:${process.env["PATH"] ?? ""}` };
-  const result = spawnSync("sh", [join(stack, "scripts/backup.sh"), "--out", out, ...args], {
+  return spawnSync("sh", [join(stack, "scripts/backup.sh"), "--out", out, ...args], {
     encoding: "utf8",
     env,
   });
+}
+
+/** Every byte of a backup made with `args`; a tar holds its files as they are. */
+function backup(name: string, args: string[]): { files: string[]; bytes: string } {
+  const out = join(folder, name);
+  const result = run(out, args);
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
   const files = readdirSync(out).sort();
@@ -99,5 +104,13 @@ describe("what a backup leaves out", () => {
     expect(bytes).toContain("in-config-secrets");
     expect(bytes).toContain("in-alertmanager");
     expect(bytes).not.toContain("in-dot-env");
+  });
+
+  it("does not write those of the configuration without encryption", () => {
+    const out = join(folder, "refused");
+    const result = run(out, ["--plaintext", "--config-secrets"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("passwords and keys never go unencrypted");
+    expect(existsSync(out)).toBe(false);
   });
 });
