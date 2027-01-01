@@ -429,6 +429,7 @@ export const fr: Messages = {
   "audit.action.alert-settings.test": "Envoi d’une alerte de test",
   "audit.action.mcp.call": "Appel par le serveur MCP",
   "audit.action.message.replay": "Message rejoué",
+  "audit.action.message.refused": "Fichier refusé : limite du partenaire",
   "audit.action.message.receive": "Fichier reçu",
   "audit.action.message.bulk-replay": "Messages rejoués ensemble",
   "audit.action.specification.ingest": "Spécification ou exemple d’un partenaire conservé (test)",

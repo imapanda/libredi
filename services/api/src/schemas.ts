@@ -626,6 +626,7 @@ export const AuditAction = z.enum([
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",
+  "message.refused",
   "specification.ingest",
   "specification.read",
   "specification.delete",
