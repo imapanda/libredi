@@ -1,0 +1,49 @@
+{
+  "egress": {
+    "allow": ["mail", "webhook-sink"]
+  },
+  "endpoints": [
+    {
+      "name": "partner-mail",
+      "kind": "imap",
+      "imap": {
+        "host": "mail",
+        "port": 3993,
+        "user": "edi",
+        "password": {
+          "file": "/etc/libredi/secrets/mail-password"
+        },
+        "caFile": "/etc/libredi/secrets/mail-ca.pem",
+        "allowedSenders": ["@retail.test"],
+        "requireAuthentication": "dmarc",
+        "authServId": "mail.e2e.test"
+      },
+      "poll": {
+        "interval": "2s"
+      }
+    },
+    {
+      "name": "partner-mail-out",
+      "kind": "smtp",
+      "smtp": {
+        "host": "mail",
+        "port": 3025,
+        "tls": "none",
+        "from": "Libredi <edi@libredi.test>",
+        "to": ["retail@retail.test"],
+        "subject": "Acknowledgement"
+      }
+    },
+    {
+      "name": "erp-webhook",
+      "kind": "webhook",
+      "webhook": {
+        "url": "http://webhook-sink:8080/orders",
+        "allowHttp": true,
+        "secret": {
+          "file": "/etc/libredi/secrets/webhook-secret"
+        }
+      }
+    }
+  ]
+}
