@@ -180,10 +180,11 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
 
 ### Limits
 
-What one file can make the engine hold is bounded, whatever is in it: each limit ends the reading with
-an error that has a code and a position, and what came before is given. `src/limits.test.ts` reads
-files of a few megabytes made of one thing only (components, segments, interchanges, responses...) in a
-process with 128 MiB of heap, half of what Node.js gives itself in the worker's container.
+What one file can make the engine hold is bounded, whatever is in it: each limit ends the reading
+with an error that has a code and a position, and what came before is given. `src/limits.test.ts`
+reads files of a few megabytes made of one thing only (components, segments, interchanges,
+responses...) in a process with 128 MiB of heap, half of what Node.js gives itself in the worker's
+container.
 
 | Limit | Value | Why it refuses no message |
 | --- | --- | --- |
@@ -405,7 +406,8 @@ tokenizer ends the check with an issue, and everything delivered before it has b
 report holds the first issues of the file, in file order (at most `maxIssues`, default 1,000;
 `issueCount` counts them all), the number of errors and warnings, `valid` (no error), `complete`
 (false when the check stopped on an unreadable file, or on a message too large for the budget, so
-that what follows was not checked: `stopped` is the issue that says why) and how many messages and interchanges were read.
+that what follows was not checked: `stopped` is the issue that says why) and how many messages and
+interchanges were read.
 
 An **issue** answers four questions: what is wrong (`code`, `message`), where (`position`, `line`,
 `column`, `offset`), what was expected and found (`expected`, `found`), and what to do about it
