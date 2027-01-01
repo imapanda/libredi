@@ -1,6 +1,6 @@
 import type { Invoice, Party, TaxCategory } from "@libredi/contracts/canonical/v1";
 import type { EInvoiceData } from "./format.ts";
-import { type EInvoiceProblem, idOf, plainId, sameParty, shareIdentifier } from "./model.ts";
+import { type EInvoiceProblem, idOf, plainId, sameParty } from "./model.ts";
 
 /*
  * Completes an invoice with what the company knows and the message does not say: who the parties
@@ -33,6 +33,42 @@ type Identifier = NonNullable<Party["identifiers"]>[number];
 const sameText = (a: string, b: string) =>
   a.trim().replace(/\s+/g, " ").toUpperCase() === b.trim().replace(/\s+/g, " ").toUpperCase();
 
+/** The records of a format, by what a party is found by; `null` where two records share it. */
+interface Records {
+  readonly byGln: ReadonlyMap<string, Party>;
+  /** By `<scheme>:<number>`, and for SIRETs also apart, those of records without a GLN. */
+  readonly byNumber: ReadonlyMap<string, Party | null>;
+  readonly bySiretWithoutGln: ReadonlyMap<string, Party | null>;
+}
+
+const indexes = new WeakMap<readonly Party[], Records>();
+
+/**
+ * The index of the records of a format, built once: a format may describe thousands of parties, and
+ * a file hold thousands of invoices.
+ */
+function indexOf(records: readonly Party[]): Records {
+  const known = indexes.get(records);
+  if (known !== undefined) return known;
+  const byGln = new Map<string, Party>();
+  const byNumber = new Map<string, Party | null>();
+  const bySiretWithoutGln = new Map<string, Party | null>();
+  for (const record of records) {
+    if (record.gln !== undefined && !byGln.has(record.gln)) byGln.set(record.gln, record);
+    const numbers = new Set(
+      (record.identifiers ?? []).map(({ scheme, value }) => `${scheme}:${plainId(value)}`),
+    );
+    for (const number of numbers) byNumber.set(number, byNumber.has(number) ? null : record);
+    const siret = idOf(record, "siret");
+    if (record.gln === undefined && siret !== undefined) {
+      bySiretWithoutGln.set(siret, bySiretWithoutGln.has(siret) ? null : record);
+    }
+  }
+  const index = { byGln, byNumber, bySiretWithoutGln };
+  indexes.set(records, index);
+  return index;
+}
+
 /**
  * The record of a party, or none when it is not certain:
  *
@@ -44,22 +80,24 @@ const sameText = (a: string, b: string) =>
  *   tell where goods are delivered, nor replace a GLN or a SIRET that no record has.
  */
 function recordOf(party: Party, records: readonly Party[], role: Role): Party | undefined {
-  const only = (found: readonly Party[]) => (found.length === 1 ? found[0] : undefined);
-  if (party.gln !== undefined) {
-    const found = records.find((record) => record.gln === party.gln);
-    if (found !== undefined) return found;
-  }
+  const { byGln, byNumber, bySiretWithoutGln } = indexOf(records);
+  const found = party.gln === undefined ? undefined : byGln.get(party.gln);
+  if (found !== undefined) return found;
   const siret = idOf(party, "siret");
   if (siret !== undefined) {
-    return only(
-      records.filter(
-        (record) =>
-          (party.gln === undefined || record.gln === undefined) && idOf(record, "siret") === siret,
-      ),
-    );
+    const same =
+      party.gln === undefined ? byNumber.get(`siret:${siret}`) : bySiretWithoutGln.get(siret);
+    return same ?? undefined;
   }
   if (party.gln !== undefined || role === "shipTo") return undefined;
-  return only(records.filter((record) => shareIdentifier(party, record)));
+  const close = new Set(
+    (party.identifiers ?? []).map(({ scheme, value }) =>
+      byNumber.get(`${scheme}:${plainId(value)}`),
+    ),
+  );
+  close.delete(undefined);
+  const [only] = close;
+  return close.size === 1 ? (only ?? undefined) : undefined;
 }
 
 /** Schemes that say who a company is for the administration: two values are two companies. */

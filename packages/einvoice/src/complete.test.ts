@@ -170,6 +170,28 @@ describe("completing an invoice", () => {
     expect(completeInvoice(given, data).invoice.parties.shipTo?.address).toEqual(office.address);
   });
 
+  it("reads the parties of a format once, however many invoices it completes", () => {
+    let reads = 0;
+    const parties = Array.from({ length: 2000 }, (_, i): Party => {
+      const gln = String(9_520_000_100_000 + i);
+      return {
+        get gln() {
+          reads++;
+          return gln;
+        },
+        name: `SAMPLE PLACE ${i}`,
+      };
+    });
+    const data: EInvoiceData = { ...DATA, parties };
+    const given = bare();
+    given.parties.buyer = { gln: "9520000101999" };
+    expect(completeInvoice(given, data).invoice.parties.buyer.name).toBe("SAMPLE PLACE 1999");
+    const once = reads;
+    for (let i = 0; i < 100; i++) completeInvoice(given, data);
+    // The records found are read again to complete the invoice, never the two thousand.
+    expect(reads - once).toBeLessThan(100 * 10);
+  });
+
   it("says when the format has another address for a party that lacks one", () => {
     const given = bare();
     given.parties.buyer.address = { city: "AUTREVILLE", country: "FR" };
