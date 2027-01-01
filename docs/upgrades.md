@@ -315,18 +315,22 @@ as any other. An api of the earlier version, still running during a rolling upgr
 new versions, and the drafts it changes, in jsonb's order: import them again once the upgrade is
 over. The migration waits 5 seconds at most for the lock of `api.mapping_versions`, which the
 workers read at every step: if it times out, it has changed nothing, and the upgrade can be run
-again. Migration 0027 (#479) is the other one that locks a table: it adds a column to
-`api.messages` and builds an index on it under a lock that every reader and writer of the
-table waits for, with no time limit on the build. `migrate` takes longer the more messages there
-are: the services that take files are stopped meanwhile by the steps above, and in a rolling
-upgrade the intake waits for it. It waits 5 seconds at most for the lock, then fails with nothing
-changed: run the upgrade again. From it, a partner's files of the day and of the last minute are counted from the
-upgrade on only ([what a partner may send](operations.md#what-a-partner-may-send)).
+again.
 
 Upgrade the api before using `libredi flow import` of this version against it: an api of an
 earlier version gives the versions in jsonb's order, so the command, which compares them as
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
+
+### The files a partner sent (migration 0027)
+
+Migration 0027 (#479) adds a column to `api.messages` and builds an index on it, under a lock that
+every reader and writer of the table waits for. It waits 5 seconds at most to get that lock, then
+fails with nothing changed (run the upgrade again), but the build itself has no limit: `migrate`
+takes longer the more messages there are. The services that take files are stopped meanwhile by the
+steps above; in a rolling upgrade, the intake waits. From it, the files that count towards what a
+partner may send in a day or a minute are those received after the upgrade
+([what a partner may send](operations.md#what-a-partner-may-send)).
 
 ### PostgreSQL itself
 
