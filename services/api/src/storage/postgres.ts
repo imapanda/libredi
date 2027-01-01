@@ -416,7 +416,7 @@ export class PgMessageRepository implements MessageRepository {
   }
 
   /**
-   * Newest first by the time of reception, each page on an index (migration NNNN): that of the
+   * Newest first by the time of reception, each page on an index (migration 0039): that of the
    * environment or of the partner, those of the failed messages and of the duplicates, all in that
    * order; the table of the messages in progress; the index of the file names. Only a state that
    * most messages end in (delivered, acknowledged) has none: a list of it is read from the newest

@@ -405,7 +405,7 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### The lists of the api at volume ([`NNNN`](migrations/NNNN_lists_at_volume.sql))
+### The lists of the api at volume ([`0039`](migrations/0039_lists_at_volume.sql))
 
 What `GET /messages` and `GET /audit` need to read a few pages of tables of millions of rows, whatever
 they look for ([the measures](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
@@ -430,7 +430,7 @@ schema with the same write pattern. Its findings shaped these choices:
 
 | Finding | In this schema |
 | --- | --- |
-| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: four steps, four HOT updates. Failed messages are found by their error, and those in progress in a table of their own (NNNN) |
+| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: four steps, four HOT updates. Failed messages are found by their error, and those in progress in a table of their own (0039) |
 | Commits, not CPU, are the cost: 7 write commits per message (finding 3, questions 1 to 3) | One `record_transition` call per step makes the update, the history row and the check one statement, sent with the job in the caller's transaction. How many steps are durable jobs is the worker's design |
 | The content-hash unique index is probably the costliest of `messages` (question 5) | Kept: ADR 5 asks for it and #77 for constraints. It is partial (originals only) and the hash is stored once in `archive_objects` as `bytea` (32 bytes, not 64 characters of hex). Measuring it is listed below |
 | Foreign keys cost a row lock per child insert, about 0.25 KB of WAL per message (question 6) | Kept: correctness first, at a measured small cost. `transitions` has one foreign key to `messages` and one to the moves table |

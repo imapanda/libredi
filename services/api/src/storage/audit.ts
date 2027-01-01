@@ -179,7 +179,7 @@ export class PgAuditLog implements AuditLog {
     const visible = query.visibleEnvironments;
     const everyEnvironment =
       visible === undefined || TOKEN_ENVIRONMENTS.every((key) => visible.includes(key));
-    // Each filter has an index in the order of the ids (migration NNNN), which stops at the end of
+    // Each filter has an index in the order of the ids (migration 0039), which stops at the end of
     // the page. Of some environments only, the entries of each are read apart, and those of none,
     // then merged: in one read, a quiet environment would be looked for among the entries of all.
     // Their ids are read first, not in the query: PostgreSQL then knows how few entries each has.

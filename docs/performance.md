@@ -365,7 +365,7 @@ took 0.2 to 1 second when they were in memory, and 5 to 15 seconds from the disk
 
 What changed:
 
-- **An index for each filter, in the order of the list** (migration NNNN): a page then stops after its
+- **An index for each filter, in the order of the list** (migration 0039): a page then stops after its
   50 rows, however rare they are. Before, PostgreSQL read from the newest row until the page was full,
   so that a filter that few rows pass read the whole table: a search without a result was the slowest
   one.
