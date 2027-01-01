@@ -46,7 +46,7 @@ func TestABacklogForOneEndpoint(t *testing.T) {
 			q := &countingQueue{Memory: &jobs.Memory{}}
 			var mu sync.Mutex
 			var order []string
-			var other time.Duration
+			other := time.Duration(-1) // not delivered
 			start := time.Now()
 			s := &Service{perEndpoint: 2, log: slog.New(slog.NewTextHandler(io.Discard, nil)), senders: map[string]sender{
 				senderKey("test", "erp"): func(_ context.Context, d Delivery) error {
@@ -84,6 +84,9 @@ func TestABacklogForOneEndpoint(t *testing.T) {
 			c.Stop(time.Second)
 			if len(order) != waiting {
 				t.Fatalf("%d files: %d delivered", waiting, len(order))
+			}
+			if dead := q.Dead(DefaultQueue); len(dead) != 0 || other < 0 {
+				t.Fatalf("behind %d files for another endpoint, a file was not delivered: %+v", waiting, dead)
 			}
 			if other > 10*time.Second {
 				t.Errorf("behind %d files for another endpoint, a file waited %v", waiting, other)

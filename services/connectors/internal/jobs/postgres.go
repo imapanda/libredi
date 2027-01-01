@@ -77,7 +77,7 @@ func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease tim
 	if len(skip) > 0 {
 		sql = `with next as (
 				select msg_id from ` + q + `
-				where vt <= clock_timestamp() and not (message @> any($3::text[]::jsonb[]))
+				where vt <= clock_timestamp() and not coalesce(message @> any($3::text[]::jsonb[]), false)
 				order by msg_id limit $2 for update skip locked
 			), claimed as (
 				update ` + q + ` job set read_ct = job.read_ct + 1, last_read_at = clock_timestamp(),

@@ -546,9 +546,10 @@ service restarted; this check then reads the key the server presents and alerts 
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
     never all of them;
   - the jobs beyond stay in the queue, in their order, until a slot is free, and the workers take
-    the other endpoints' behind them. However many wait, they cost no claim, and looking past them
-    takes at most a tenth of the time of one connection: 4 ms past 10,000 jobs, 40 ms past 100,000,
-    then ten times as long without;
+    the other endpoints' behind them. Those that wait cost no claim. Looking past them takes the
+    database 4 ms for 10,000 jobs and 40 ms for 100,000; when it finds fewer jobs than could run,
+    the next look comes after ten times as long, 5 seconds at most. Behind such a backlog, a job
+    for another endpoint therefore waits for half a second or so more;
   - a job taken together with others for the last slot is given back without its attempts running
     out (`deferred` in `libredi_jobs_total`). It waits 5 to 10 seconds at first, then longer the
     longer the endpoint has been full: a tenth of that time, a minute at most, with as much again

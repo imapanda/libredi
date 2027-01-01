@@ -24,6 +24,35 @@ func (q *slowSearch) Claim(ctx context.Context, queue string, limit int, lease t
 	return q.Memory.Claim(ctx, queue, limit, lease, skip...)
 }
 
+// A search that finds as many jobs as can run is not followed by a pause: what waits for another
+// endpoint behind many skipped jobs is done at the pace of the searches, not at a tenth of it.
+func TestSearchesThatFindEnoughAreNotPaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &slowSearch{Memory: &Memory{}, takes: 100 * time.Millisecond}
+		send(t, q.Memory, `{"type":"transport.deliver","payload":{"endpoint":"slow"}}`)
+		const others = 40
+		for range others {
+			send(t, q.Memory, `{"type":"transport.deliver","payload":{"endpoint":"fast"}}`)
+		}
+		done := make(chan struct{}, others)
+		c, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, Logger: quiet, Concurrency: 4,
+			Skip:    func() []json.RawMessage { return []json.RawMessage{json.RawMessage(`{"payload":{"endpoint":"slow"}}`)} },
+			Handler: func(context.Context, ClaimedJob, JobContext) error { done <- struct{}{}; return nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		c.Start()
+		for range others {
+			<-done
+		}
+		if took := time.Since(started); took > 3*time.Second { // about 10 searches of 100 ms; paced, 11 s
+			t.Errorf("%d jobs behind the skipped one took %v", others, took)
+		}
+		c.Stop(time.Second)
+	})
+}
+
 // However long the search for a job behind those that wait, the searches take a small part of the
 // time: the next one comes ten times later than the last one took, and 5 s later at most.
 func TestSearchesPastWaitingJobsArePacedByTheirCost(t *testing.T) {

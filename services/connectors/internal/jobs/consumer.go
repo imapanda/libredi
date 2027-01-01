@@ -34,7 +34,8 @@ type Options struct {
 	Handler Handler
 	// Skip, when set, describes the jobs to leave in their queues for now (see Queue.Claim): those
 	// whose handler could not start them. Without it, each is claimed and given back again and
-	// again while it waits: with n of them, n squared claims, before which the others wait.
+	// again while it waits: with n of them, n squared claims, before which the others wait. It is
+	// asked before each claim, and is about all the Queues.
 	Skip        func() []json.RawMessage
 	Concurrency int           // jobs at the same time; 4
 	Lease       time.Duration // 30 s
@@ -78,9 +79,9 @@ type StopReport struct {
 	Completing int
 }
 
-// A claim that skips jobs goes past each of them, however many wait. So that these searches take
-// the database a small part of its time whatever their number, the next one waits for searchPause
-// times what the last one took, and maxSearchPause at most.
+// A claim that skips jobs goes past each of them, however many wait. So that looking for nothing
+// takes the database a small part of its time whatever their number, a search that finds fewer
+// jobs than could run is followed by a pause: searchPause times what it took, maxSearchPause at most.
 const (
 	searchPause    = 10
 	maxSearchPause = 5 * time.Second
@@ -236,7 +237,7 @@ func (c *Consumer) takeJobs() {
 				free, single = 1, true
 			}
 			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease, skip...)
-			if len(skip) > 0 {
+			if len(skip) > 0 && len(jobs) < free {
 				ended := time.Now()
 				c.search = ended.Add(min(searchPause*ended.Sub(started), maxSearchPause))
 			}
