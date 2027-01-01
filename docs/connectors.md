@@ -24,7 +24,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
-| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
@@ -182,11 +182,24 @@ the connectors keep them apart (#437):
   metrics and the logs name an endpoint by its name only: two endpoints sharing a name share
   their series. One folder cannot be polled by two endpoints.
 - Without `intake`, every endpoint must name its `environment`: a configuration of
-  destinations only that names none no longer loads.
+  destinations only that names none no longer loads. With `intake`, an endpoint that names
+  none serves `intake.environment`, and the service says so at start, once per endpoint (a
+  warning): a production endpoint written without its environment would serve test.
 
-One connectors deployment (with as many replicas as needed) serves every environment of a
-database: two deployments with different endpoints would take each other's jobs from the
-shared `connectors_deliver` queue, and fail them. Names are unique within an environment.
+One connectors deployment (with as many replicas as needed) may serve every environment of a
+database, or one deployment per environment may share it, for instance production on a machine
+of its own. They share the `connectors_deliver` queue: a deployment that has no destination (an
+endpoint it delivers to) of a job's environment gives the job back, its attempt not counted
+(`deferred` in `libredi_jobs_total`), and the deployment that serves that environment takes it.
+A job that no deployment takes for `deliver.foreignWait` (30 minutes by default) fails where it
+is, as above (`WRONG_ENVIRONMENT`, or `UNKNOWN_ENDPOINT`): set it longer than the other deployment
+may be stopped, or replay the messages it failed. A given-back job comes back after 5 to 10
+seconds at first, then after a tenth of how long it has waited (a minute at most, with as much
+again at random), and takes a worker for a moment each time. So a job of an environment no
+deployment serves, a production endpoint missing from the configuration for instance, shows as a
+dead letter only after `deliver.foreignWait`. Two deployments serving the same environment with
+different endpoints would still fail each other's jobs. The log line `connectors running` names
+the environments a deployment serves. Names are unique within an environment.
 
 ```json
 "endpoints": [
@@ -303,7 +316,11 @@ The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
 `contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
 reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
-will not change (422: the object is missing or of another size), anything else is tried again.
+will not change (422: the object is missing or of another size; 413: over what the partner may
+send, #398), anything else is tried again (429: a rate or a quota of the partner, later). A file
+of a remote server refused for good (413 or 422) stays in place and is not downloaded again until
+it changes, or for an hour; it does not stop the polling of its endpoint. Any other refusal (a
+token refused, a role missing) is the endpoint's, and stops its poller, which says why.
 
 ## Files out
 
@@ -320,6 +337,20 @@ dead-lettered at once. Every job is first checked against the schemas of `contra
 rule, never a value of the job, and a job whose envelope breaks its schema gets no result. A job
 over 64 KiB, with two keys that differ only in case (Go would read the one the schema did not
 check), or with a number written with an exponent is refused before that.
+
+The file name is one that partners' file systems and tools keep as it is (#472): none of the
+characters Windows refuses (`/ \ : * ? " < > |`), no C0 or C1 control, no bidirectional or
+zero-width character that could make it read as another name, no space or dot at either end, no
+name Windows reserves (`CON`, `NUL`, `COM1`... with or without an extension), and at most 200
+bytes of UTF-8: the temporary names a file is written under add up to 36 bytes to it, within the
+255 of most file systems. The media type, when there is one, is `type/subtype` with parameters,
+of at most 255 characters; a mail attachment keeps its parameters (`charset`). The schema says
+it, the connectors check it again (the schema counts characters, not bytes), and the worker
+checks the jobs it sends against the same schema. A flow whose file names break it fails at the
+worker, before anything is sent: the message is `failed`, with a reason that says which rule the
+name breaks, never the name, and none of the files of an ERP set goes out. Files that an ERP
+drops keep the looser rule of the drop folders: they are its names.
+
 Retries do not duplicate: the SFTP and FTP pushes and the drop
 folder find the same bytes already there (and a drop folder in the marker mode gets the
 marker a stopped try did not write); webhooks carry a key of the delivery as
@@ -339,8 +370,10 @@ An `smtp` endpoint sends the file as an attachment by default (`"body": "attachm
 which suits EDI files: the subject is the endpoint's `subject`, or else the file name.
 With `"body": "inline-text"` the file **is** the mail, a single `text/plain` part in
 UTF-8: that is how alerts reach a mailbox, the worker archiving the text of the alert
-under its subject followed by `.txt`. The subject is the endpoint's `subject`, or else the
-file name without `.txt`. The file must be UTF-8 text of at most 256 KiB, with no control
+under its subject followed by `.txt` (a colon written ` - `, and without the characters a file
+name may not have, above), and giving the job the subject itself (`subject`). The subject is
+the endpoint's `subject`, or else the job's, or else the file name without `.txt`. The file
+must be UTF-8 text of at most 256 KiB, with no control
 character but tab, line feed, carriage return and form feed; any other file fails at once,
 without a retry, with the code `NOT_TEXT`.
 
@@ -382,6 +415,9 @@ whatever it resolves to, so name only hosts whose DNS you control. An address is
 without its IPv6 zone (`fe80::1%eth0` is `fe80::1`), so an entry cannot have one. An invalid
 entry stops the start-up like any other configuration error.
 
+An error of a webhook delivery names its scheme and host, never its path, query or user
+information, where a receiver's secret often is: the endpoint's name says which one it is.
+
 ## Results
 
 When a delivery job ends, delivered or given up on, the service sends a
@@ -421,6 +457,23 @@ endpoint in the console) and the kinds
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
 gives the days left per endpoint and environment.
 
+A transfer refused for the host key or the certificate (a poll, a delivery) does not wait for
+the next check: the service checks that endpoint at once, at most once a minute, and alerts.
+`libredi_connector_endpoint_untrusted{endpoint,environment}` is 1 from the refused transfer on,
+even when the check cannot reach the server, and goes back to 0 only when a check finds the key
+or the certificate fine (an endpoint refused is checked again every 10 minutes, so soon after it
+is fixed). The Prometheus rule `LibrediEndpointUntrusted` alerts on it
+([recovery](operations.md#a-certificate-or-a-host-key)). Each replica keeps its own memory of the
+alerts it sent: with several replicas, one incident may be alerted once by each replica that
+saw a refused transfer.
+
+- **A host key that is not the pinned one:** the endpoint's polling stops (`polling stopped`
+  in the logs), and its deliveries fail at once and are dead-lettered. Nothing is retried, as a
+  key that changed without notice may be an attack.
+- **A certificate that is not trusted, or expired:** polls are tried again at every interval,
+  and deliveries with their retries. They go through again as soon as the server presents a
+  trusted certificate.
+
 **Pinning an SFTP host key.** An SSH server has host keys of several types (a stock OpenSSH
 server has Ed25519, ECDSA and RSA ones) and presents the one of the first type the client asks
 for. The transfers and this check ask for the pinned key's type, so they see the key you pinned:
@@ -441,6 +494,47 @@ file does not have included), and a server that no longer has a key of the pinne
 endpoint's poller and fail its deliveries for good, until the configuration is fixed and the
 service restarted; this check then reads the key the server presents and alerts it.
 
+## When a partner's server misbehaves
+
+- **A server that stops answering** (a network partition, a half-open connection, a firewall
+  that drops packets) ends what was under way within the endpoint's `timeout` (30 s by
+  default):
+  - the connection and the handshake, then every read and write;
+  - SFTP sessions send keepalives, so a healthy but idle session is not cut.
+
+  The file stays at its source, nothing is delivered or set aside, and the next poll connects
+  again. No goroutine stays stuck on the dead connection.
+- **A poll is bounded twice:**
+  - by `PollTimeout` (10 minutes);
+  - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
+    polls, each short, a second apart rather than an interval. Each poll starts after the last
+    file the one before took, so names that sort first do not keep the others waiting. The
+    files after the 500th are still looked at, so they are found stable at the next poll.
+- **An FTP server with MLST** (RFC 3659): each file is checked with MLST, not by listing its
+  folder again. A poll of 500 files in a folder of 10,000 reads the folder once. An MLST that
+  fails for another reason than the connection (a 5xx, a reply that does not parse, one
+  without the file's time) is answered by a listing of the folder, as without MLST.
+- **A slow or silent partner server for deliveries:**
+  - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
+    never all of them;
+  - a job beyond is given back without its attempts running out (`deferred` in
+    `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
+    at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
+    at most, with as much again at random;
+  - once no slot of the endpoint was freed for 30 minutes, the endpoint is taken as stuck: a job
+    that meets it fails as any other, its attempts counted, and ends dead-lettered, where a
+    person sees it. An endpoint that is slow but delivers frees its slots, so its jobs only wait,
+    whatever their age.
+
+  One poll runs at a time per endpoint, under its lease.
+- **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
+  `timeout` while idle.
+
+`services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
+SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
+download or an upload. `scripts/test-connectors-resilience.sh` does the same with real
+servers in containers.
+
 ## Observability
 
 The connectors follow the conventions of the TypeScript services (`docs/observability.md`):
@@ -458,7 +552,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` |
 | `libredi_queue_depth` | gauge | `queue` (read every 15 s) |
@@ -468,6 +562,8 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint` |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
+| `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
