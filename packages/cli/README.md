@@ -1,6 +1,6 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has five commands:
+The `libredi` command line program. Its commands:
 
 | Command | What it does |
 | --- | --- |
@@ -8,6 +8,7 @@ The `libredi` command line program. Today it has five commands:
 | `libredi convert <input>...` | Converts an EDIFACT file into the files of the ERP, or the files of the ERP into an EDIFACT interchange, through a flow ([#71](https://github.com/imapanda/libredi/issues/71)) |
 | `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
+| `libredi lint <mapping>...` | Reads mappings for the mistakes that no fixture needs to show, and lists what they do not read of their fixtures |
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
@@ -226,6 +227,44 @@ promotion to production; they do not change the exit status.
 
 The canonical side of the fixtures is not checked against the canonical schemas here; the tests of
 `@libredi/contracts` do it for the examples.
+
+## `libredi lint`
+
+```text
+libredi lint <mapping>... [--unread]
+```
+
+Reads each mapping for the mistakes that its fixtures do not have to show, because JSONata gives
+nothing for a name that does not exist:
+
+```text
+orders.mapping.yaml:
+  unknown-path in documentNumber: There is no E2 in the segment BGM. Did you mean e2?
+    line 27: BGM.E2
+                  ^
+```
+
+[What the lint finds](../../docs/mapping-reference.md#what-the-lint-finds) explains each rule. A rule
+speaks only when it is certain: the mappings of this repository get no finding, and a test keeps it
+so. `libredi test` shows the same findings after its results, without changing its exit status.
+
+`--unread` also lists, for each fixture, the values of the input that no expression read, without
+the envelope (`interchange` and `message`), 32 characters of each:
+
+```text
+Not read of an order of one line, with a contract reference:
+  BGM.e1.c1: "220"
+  BGM.e3: "9"
+  DTM[].e1.c3: "102" (DTM[0].e1.c3, and 1 more)
+```
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Nothing was found |
+| 1 | Something was found, in one file at least |
+| 2 | The command line is wrong |
+| 3 | A file cannot be read, or is not a valid mapping; the others are read all the same |
+| 4 | Something else went wrong: the output cannot be written, or a bug |
 
 ## `libredi recheck`
 

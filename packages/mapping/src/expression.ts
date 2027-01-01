@@ -20,6 +20,7 @@ import {
   linearSpread,
   nativeSort,
 } from "./functions.ts";
+import { LIBRARY } from "./library.ts";
 import type { Limits } from "./limits.ts";
 import type { Scale } from "./weigh.ts";
 
@@ -287,6 +288,9 @@ export function functionsFor(limits: Limits): Definitions {
   define("distinct", linearDistinct(scaleOf), "<x:x>");
   define("spread", linearSpread(limits, scaleOf), "<x-:a<o>>");
   define("sort", nativeSort(), "<af?:a>");
+  for (const [name, [implementation, signature]] of Object.entries(LIBRARY)) {
+    define(name, implementation, signature);
+  }
   const check = (focus: Focus): void => checkTime(runOf(focus.environment), limits);
   const ours = lookupIn(source);
   const builtin = lookupIn(jsonata("1"));
@@ -295,6 +299,12 @@ export function functionsFor(limits: Limits): Definitions {
     ...FUNCTIONS.map((name) => {
       const known = ours(name);
       const { length } = builtin(name).implementation;
+      const implementation = guarded(name, known.implementation, length, limits, check);
+      return [name, { ...known, implementation }] as const;
+    }),
+    ...Object.keys(LIBRARY).map((name) => {
+      const known = ours(name);
+      const { length } = known.implementation;
       const implementation = guarded(name, known.implementation, length, limits, check);
       return [name, { ...known, implementation }] as const;
     }),
@@ -376,7 +386,7 @@ function explained(
     source,
     position,
     signatureOf: (name) => functions.get(name)?.signature?.definition,
-    functions: FUNCTIONS,
+    functions: [...FUNCTIONS, ...Object.keys(LIBRARY)],
   });
   return new MappingError({
     code: reason === "SYNTAX" ? "INVALID_EXPRESSION" : "EXPRESSION_FAILED",

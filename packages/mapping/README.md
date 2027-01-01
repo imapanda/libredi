@@ -11,7 +11,7 @@ It has two layers, so that the browser preview runs exactly what the translator 
 
 | Import | Runs in | What it does |
 | --- | --- | --- |
-| `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture |
+| `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture; `lintMapping` reads a mapping for [mistakes](../../docs/mapping-reference.md#what-the-lint-finds); `unreadBy` lists what it does not read of a document |
 | `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads, or child processes, that it can terminate, with a heap limit |
 
 ```ts
@@ -145,6 +145,12 @@ so that a mistake of the caller gets a message rather than a `TypeError`:
 - **Expressions are compiled once** per mapping and per worker (each worker keeps its last 32
   mappings, of 2,000 expressions together at most: one weighs about 20 KB), then evaluated with the
   input, `$root`, `$lookups` and `$index` as bindings.
+- **The functions that Libredi adds** to JSONata's (`library.ts`) are those of the
+  [contract](../../contracts/mapping/README.md#functions-of-libredi): the tests compare them with the
+  reference evaluator, which has its own, on random values.
+- **The lint says nothing of what it does not know** (`lint.ts`, `shape.ts`). It follows the paths of
+  an expression on the canonical schema, on the form of the names of EDIFACT, or on the names of the
+  fixtures; past a wildcard, a transform or a function that gives anything, it stops.
 - **An error is explained where it is caught**, from the text of the expression. JSONata gives the
   position of the outermost call with the name of the innermost one, and quotes the value whole: the
   runner keeps the last step that ended, which tells which call was being made, and writes the

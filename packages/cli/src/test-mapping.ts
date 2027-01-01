@@ -12,6 +12,7 @@ import {
 } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
 import { type CliContext, EXIT } from "./context.ts";
+import { findingsOf } from "./lint-mapping.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { describeError, type Lines, lineLabel, linesOf, pointer } from "./mapping-lines.ts";
 import { plain, reason } from "./plain.ts";
@@ -21,7 +22,8 @@ const TEST_USAGE = `Usage: libredi test <mapping> [options]
 Runs the fixtures of a mapping (contracts/mapping) and compares what it gives with what each
 fixture expects. A fixture also fails when its canonical side is not a valid canonical document,
 or when the input of an inbound EDIFACT mapping holds a value that is not text, which a message
-never gives. The mapping runs in the sandbox of the translator: in a worker thread, with a
+never gives. What \`libredi lint\` finds in the mapping is shown after the results, and changes
+nothing of them. The mapping runs in the sandbox of the translator: in a worker thread, with a
 time and a memory limit, and without the functions a mapping may not call ($eval, $now...).
 Nothing is written or sent.
 
@@ -174,12 +176,14 @@ export async function testMapping(argv: readonly string[], context: CliContext):
   const file = basename(options.file);
   let mapping: MappingDocument;
   let fieldLines: Lines | undefined;
+  let findings: string[];
   try {
     const text = await readFile(resolve(context.cwd ?? process.cwd(), options.file), "utf8");
     mapping = await readMapping(text);
     fieldLines = linesOf(text);
     // Refuses a bad expression or $eval before any fixture runs.
     compileMapping(mapping);
+    findings = await findingsOf(mapping, fieldLines);
   } catch (error) {
     const details =
       error instanceof MappingError && error.field !== null
@@ -201,6 +205,9 @@ export async function testMapping(argv: readonly string[], context: CliContext):
   const low = lowConfidence(mapping.fields);
   if (low.length > 0) {
     lines.push(`Low confidence, to review before promotion: ${low.join(", ")}`);
+  }
+  if (findings.length > 0) {
+    lines.push("Lint, which does not change the result:", ...findings.map((line) => `  ${line}`));
   }
   await stdout(`${lines.map(plain).join("\n")}\n`);
   return passed === total ? EXIT.ok : EXIT.invalid;
