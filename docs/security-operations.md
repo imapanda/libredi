@@ -22,7 +22,7 @@ in a ticket.
 | Backup public keys (`backup-recipients.txt`) | The server, `/etc/libredi/` | Not a secret | | Copied again from the private key |
 | Backup signing key (`backup-signing.key`, SSH) | The server, `/etc/libredi/` | The server only | Its public part beside the backup private key | Make a new one; older backups keep the old public key |
 | API tokens | The program that uses each (an ERP integration, a person's password manager); only their SHA-256 in the database | The token's user | No: a lost token is revoked and replaced | Revoke it, create another |
-| Bootstrap token `LIBREDI_ADMIN_TOKEN` | `.env`, until the first admin token is created with it (24 h at most) | The installer | No | `scripts/new-admin-token.sh` |
+| Bootstrap token `LIBREDI_ADMIN_TOKEN` | `.env`, until the first admin token is created with it (24 h at most) | The installer | No | `scripts/new-admin-token.sh`, then `docker compose up --detach api` |
 | Service secret `CONNECTORS_API_SECRET` | `.env`; the api and the connectors read it | The operators | Password manager | Set a new one |
 | Database passwords (`POSTGRES_PASSWORD`, `LIBREDI_*_DB_PASSWORD`, `SFTPGO_DB_PASSWORD`) | `.env` | The operators | Password manager | Set new ones |
 | Files of `config/secrets/` (the intake token, the SFTP gateway's hook password, the sweeper's API key, endpoint passwords given by file) | The server, mounted read-only into the services | The operators | Password manager | Make new ones, as [install](install.md) does |
@@ -92,8 +92,10 @@ ssh-keygen -t ed25519 -N '' -C libredi-backup -f /etc/libredi/backup-signing.key
 
 In every case: **cut first, look second, tell third**. Write down what you saw and did, with the
 times, somewhere off the server. The audit log is the api's, on the console's *Audit log* page or
-`GET /api/audit` (admin): it is kept in the database, shared by the replicas, and nothing but the
-api writes to it (#484). Data-protection law may oblige you to notify a breach of personal data
+`GET /api/audit` (admin): it is kept in the database, shared by the replicas, and lists what the
+api recorded (#484). The worker and the database write entries of their own in the same table
+(`retention.apply`, `message.legal-hold`, `message.duplicate-interchange`), which only a query
+of `api.audit_log` shows. Data-protection law may oblige you to notify a breach of personal data
 within a short time: involve whoever is responsible for that in your organisation as soon as
 personal data may be involved.
 
@@ -140,7 +142,7 @@ you do not expect):
 1. Disable its user, or replace its public key with the new one it sends. This takes an SFTPGo
    admin token: open the administrator's door again as the [install guide](install.md) says at the
    end of step 5 (`SFTPGO_ADMIN_PASSWORD` in `.env` and the gateway's part of
-   `compose.override.yaml`), and get a token as its step 5 does (it expires: get a new one when a
+   `compose.override.yaml`), and get a token as its step 4 does (it expires: get a new one when a
    call answers 401). SFTPGo's `PUT` replaces the whole user, so read it, change it and write it
    back:
 
@@ -196,7 +198,10 @@ Rotating the key alone is not enough: a copy taken before still opens with the o
 
 **The age private key**: whoever has it and a backup reads the database (configuration, messages,
 token hashes, the gateway's users) and the archive (partner files). Stored endpoint secrets stay
-sealed unless the private sealing key leaked too.
+sealed unless the private sealing key leaked too. The backup also holds the gateway's private
+SSH host keys (make new ones, and tell the partners first), the password verifiers of the
+database roles (set new passwords, above), and, in a backup made with `--config-secrets`, the
+files of `config/secrets/` and `config/alertmanager/`: change those too.
 
 1. Make a new key pair on another machine than the server, put the new public key in
    `backup-recipients.txt` and remove the old one ([backup](backup.md#the-keys)).
@@ -212,11 +217,12 @@ check them against checksums kept elsewhere.
 
 Someone sends as the partner, or the partner's own system is compromised.
 
-1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above): that is
-   the only control there, since every upload of the gateway comes through one endpoint of the
-   api. From its servers or mailbox, remove the `poll` of the endpoints that reach them from
-   `config/connectors/connectors.json` and restart the connectors
-   (`docker compose restart connectors`), and disable those endpoints in the api
+1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above), and the
+   endpoint of the api its uploads are recorded through, when `sftpGateway.endpoints` of
+   `connectors.json` gives its user one (below). Without `endpoints`, every user goes through the
+   one endpoint `sftp-gateway`: disabling it stops them all. From its servers or mailbox, remove the
+   `poll` of the endpoints that reach them from `config/connectors/connectors.json` and restart the
+   connectors (`docker compose restart connectors`), and disable those endpoints in the api
    (`PATCH /api/environments/<env>/endpoints/<id>` with `{"enabled": false}`, or the console),
    which then refuses a polled file that names them.
 2. **Stop deliveries** to it if what receives them is compromised: remove its outbound endpoints

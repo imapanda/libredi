@@ -40,8 +40,9 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediJobsFailing
 
 - **Means**: more than 10 % of the jobs of a queue are retried or dead-lettered over 15 minutes.
-- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'` (or `connectors`): the
-  error code of each failure, with its message id.
+- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'`, or
+  `docker compose logs --since 30m connectors | grep '"jobId"'`: the error code of each failure,
+  with its message id.
 - **Do**: a partner server or the ERP down (the retries will pass once it is back: check it); a
   configuration error (an endpoint, a flow); a bug (the same error on every job: report it with
   the code and the message id).
@@ -144,8 +145,8 @@ needs someone now, even at night; `warning` the same day.
   translator, connectors, delivery) for 30 minutes, while the probe runs: messages are received
   but not processed or not delivered, even if every service answers.
 - **Confirm**: the mail of its cron job, or `scripts/probe.sh --partner <id>` by hand: it says
-  where the message stopped (its state, the code of its error) and its id; the console shows its
-  history.
+  where the message stopped (its state) and its id; the console shows its history, with the code
+  of its error.
 - **Do**: as the step says: [LibrediServiceDown](#librediservicedown) or
   [LibrediQueueStuck](#librediqueuestuck) for a step that does not move; a `failed` probe with a
   code of mapping or delivery, when the configuration of the probe's flow or endpoint changed
@@ -187,7 +188,8 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediAlertsNotDelivered
 
 - **Means**: in-app alerts were refused by their mail relay or webhook, or the worker could not
-  hand them to the connectors. They are tried again 6 times while the incident lasts.
+  hand them to the connectors. They are tried 6 times in all, 5 minutes apart, while the incident
+  lasts.
 - **Confirm**: `docker compose logs --since 1h worker | grep 'not delivered'`;
   `docker compose logs --since 1h connectors`: the answer of the relay or the webhook.
 - **Do**: fix the endpoint of the channel in `connectors/connectors.json` (server, password,
@@ -242,7 +244,7 @@ needs someone now, even at night; `warning` the same day.
 
 ### In-app test
 
-- **Means**: an administrator asked for a test alert (console, *Settings > Alerts*) to check that
+- **Means**: an administrator asked for a test alert (console, *Alerts*) to check that
   a channel reaches someone. Nothing needs a person.
 - **Do**: nothing; if the test did not arrive on a channel, check that channel's settings and
   [LibrediAlertsNotDelivered](#libredialertsnotdelivered).

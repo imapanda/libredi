@@ -126,8 +126,8 @@ the work of the scaling and failure tests of milestone 3 and of the per-service 
 - The archive is a directory, read and written with the `FilesystemArchive` of
   [`@libredi/archive`](../packages/archive/README.md) (`services/translator/src/archive.ts`
   opens it at the first call), so that one volume serves the translator, the api, the worker and the
-  connectors. The S3 backend of the package cannot be chosen here yet, and Compose does not give
-  the translator its volume yet.
+  connectors. The S3 backend of the package cannot be chosen here yet. Compose gives the translator
+  the shared archive volume, with `ARCHIVE_DIR` set.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
 - The archive is not given a time limit: a volume that hangs holds the call until the replica is
   restarted. Calls beyond `TRANSLATOR_MAX_IN_FLIGHT` are refused meanwhile.

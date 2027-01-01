@@ -122,7 +122,7 @@ delivered is a problem of its channel's endpoint.
 is the box to tick. With settings saved on the console, *Send a test alert* on the *Alerts* page of
 `production`: within a minute the worker sends it to each channel and logs `test alert sent` (a
 test alert is not counted in `worker.alert_sends`). With the file, give `test` the same channels in
-`alerts.json`, restart the worker (`docker compose up --detach worker`), and make one message of
+`alerts.json`, restart the worker (`docker compose restart worker`), and make one message of
 `test` fail, for example a file that is not EDIFACT sent the way the test partner's files come.
 Within two minutes each channel receives the alert, and the command then counts it as delivered.
 Take the channels of `test` out again if you want no alert from test.
@@ -163,13 +163,13 @@ database, read-only):
   a key cannot; partners log in with their public key
   ([first partner over SFTP](install.md#first-partner-over-sftp)). A user with a password logs in
   with it over SFTP unless `filters.denied_login_methods` denies `keyboard-interactive`, which asks
-  for the same password, as well as `password-over-SSH` (or `password`): checked on SFTPGo v2.7.6. A
+  for the same password, as well as `password-over-SSH` (or `password`): checked on SFTPGo v2.8.0. A
   partner that truly cannot stays a problem here: write the exception and its reason in the
   record of the go-live.
 - **A session limit**: `max_sessions` of each user (2 is enough for most partners); none is a
   problem. A user without `filters.allowed_ip` is a note: set the partner's addresses when it
-  gives them. A user allowed `*`, `delete`, `create_symlinks`, `chmod`, `chown` or `chtimes` is a
-  note: no more than the partner needs
+  gives them. A user allowed `*`, `delete`, `delete_files`, `delete_dirs`, `create_symlinks`,
+  `chmod`, `chown` or `chtimes` is a note: no more than the partner needs
   ([partners kept apart](sftp-gateway.md#partners-kept-apart)).
 - **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file that a failed
   call of the upload hook left in `in/`; without it, such a file stays there unseen, while the

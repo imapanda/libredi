@@ -29,8 +29,8 @@ In the release candidate:
   [overrides](docs/partner-overrides.md).
 - **Mappings**: declarative JSONata files, with fixtures as tests, run in a sandbox
   ([mapping reference](docs/mapping-reference.md)), and
-  [reference flows](examples/README.md) for orders, order responses, despatch advices and
-  invoices, both ways.
+  [reference flows](examples/README.md) for orders in, and for order responses, despatch advices
+  and invoices both ways.
 - **ERP formats**: CSV, fixed width, JSON and XML, described once and read and written by the
   same code ([`contracts/erp-formats`](contracts/erp-formats/README.md)).
 - **Processing end to end**: a received file is archived first and recorded once, then parsed,
@@ -90,8 +90,8 @@ the [code of conduct](CODE_OF_CONDUCT.md).
 Libredi runs some proven open-source servers unmodified, as their own containers, under
 their own licences ([ADR 3](docs/adr/0003-reuse-before-build.md)):
 
-- **SFTPGo** serves file transfers over SFTP and FTPS (the `sftp-gateway` service). SFTPGo
-  is by Nicola Murino and contributors, licensed under the GNU AGPL v3.0 with
+- **SFTPGo** serves file transfers over SFTP (the `sftp-gateway` service; FTPS is off by default).
+  SFTPGo is by Nicola Murino and contributors, licensed under the GNU AGPL v3.0 with
   [additional terms](https://github.com/drakkan/sftpgo/blob/v2.8.0/NOTICE). Libredi is not
   affiliated with or endorsed by the SFTPGo project. Source code of the SFTPGo version in
   use: <https://github.com/drakkan/sftpgo/tree/v2.8.0>. See

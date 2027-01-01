@@ -52,8 +52,8 @@ The command writes one file per directory, `d96a.json` and `d01b.json`, in the o
 - **In a container**, run the command as the first step of the service that reads the registry (or
   as an init container sharing its volume), with `LIBREDI_REGISTRY_DIR` on the volume and, without
   Internet access, `LIBREDI_REGISTRY_OFFLINE_DIR` on a read-only mount of the archives. The images
-  do not contain the command yet: it goes into the image of the first service that loads the
-  registry.
+  do not contain the command. In Compose, `scripts/build-registries.sh` runs it in the Node.js
+  image of the services and writes `config/registries`, which the worker reads.
 
 ## Supported directories
 
@@ -190,4 +190,4 @@ one, or a registry built from them: the guard of
 
 `@libredi/registry` imports the schema from `contracts/` so that a bundle carries it. A service
 that imports the package therefore needs `contracts/` in its Docker build context (the
-[`.dockerignore`](../.dockerignore) leaves it out today).
+[`.dockerignore`](../.dockerignore) keeps `contracts` in the context of the services).

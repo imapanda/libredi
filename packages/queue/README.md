@@ -53,7 +53,8 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
   job, so that "the state changed and the next job was sent" and "this job is done" commit
   together. A handler that fails leaves no trace but the retry.
 - **Deleted by default, not archived.** pgmq archives keep every payload for ever, and were the
-  largest item of the load test (`docs/research/pgmq-load-test.md`, finding 4); the history of a
+  largest item of the load test (finding 4 of
+  [#201](https://github.com/imapanda/libredi/pull/201)); the history of a
   message is in its transitions.
 - **Queues are created by migrations** (`createQueue` makes the queue and its dead-letter queue),
   as the owner of the database, and granted to the services that use them. Services do not create

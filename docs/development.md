@@ -47,11 +47,11 @@ a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by def
 nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
 
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
-cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
-`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+cannot take the whole machine: 512 MiB for `api`, `worker`, `mcp`, `web` and `sftp-gateway`, and one
+CPU for each, half a CPU for `mcp` (the budget at rest of the first three is 150 MiB,
 [ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
 `translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
-CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
+CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 256 MiB for
 the proxy. A service over its memory limit is stopped and restarted. A host that needs other figures
 puts them in a `compose.override.yaml` (`services: { api: { mem_limit: 1g, memswap_limit: 1g } }`:
 set the two together). `packages/contracts/src/compose.test.ts` checks that every service has all
@@ -89,7 +89,7 @@ containers have them.
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
 | `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`. |
-| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
+| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -118,13 +118,13 @@ environment it has, and the audit log shows a token the entries of its environme
 without one). An environment a token does not list, known or not, is refused: the rule fails
 closed. To bootstrap again (the token expired, or every admin token
 was lost), run `scripts/new-admin-token.sh` and restart the api.
-The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
-memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
-are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then. The schema already has the column:
-`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
-bootstrap token and the tokens created before it.
+The secret is in that response only: the service stores a SHA-256 hash of it. Tokens are in
+PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in `compose.yaml`: they survive a restart, every
+api replica sees them, and the bootstrap token of `.env` is registered once, so it stays unusable
+after it expires or is used up. Without a database (the api run from source with no
+`LIBREDI_DATABASE_URL`) they are in memory, lost at a restart, and each replica has its own. The
+column `api.tokens.environments` (migration 0010, #411) is never empty, `test` by default, both for
+the bootstrap token and the tokens created before it.
 `POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of that
 partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
 per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
@@ -136,7 +136,8 @@ the file to the archive itself posts a reference instead (`POST /api/messages/ar
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
-records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+records are in the archive folder and PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in
+`compose.yaml`, and in memory only without it.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
 changed by an admin, each in the environments of the token. Partners belong to one environment, so
@@ -157,8 +158,7 @@ fixture, as before. A translator that does not answer (after three tries, `TRANS
 Without `TRANSLATOR_URL`, fixtures run in the worker threads of `@libredi/mapping/pool` (one worker,
 1 s per fixture, 128 MiB), so a mapping that loops or fills its heap fails its fixture and the api
 keeps answering. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the
-`work` network and share an archive volume with the translator. All of it is in memory until the M3
-schema lands.
+`work` network and share an archive volume with the translator.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -178,16 +178,17 @@ service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
 only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+The `mcp` service is the remote MCP server: tools over the api, behind an API token, that read,
+try things in test, or keep partner specifications ([Remote MCP server](mcp-remote.md)). The
+`worker`, `translator`, `connectors` and `web` services are real services too: see the
+[architecture](architecture.md).
 
 ### Who may send a file as a partner
 
 A partner's files come through its endpoints, which name it. A token that names the partner itself
 (`partnerId` of `POST /messages`, or of `POST /messages/archived` without `endpointId`) sends a file
 as that partner: it counts against what the partner may send, and the worker checks its sender
-against the partner's identifiers. So (#480):
+against the partner's identifiers. So (#519):
 
 - the partner must be one of the environment (422), and a file names one: `POST /messages` without
   `partnerId` is 400, and `POST /messages/archived` without an endpoint or a partner is 422;
@@ -227,9 +228,9 @@ against the partner's identifiers. So (#480):
 | `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
 | `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
-| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
+| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0 to 4): see the [README](../packages/cli/README.md). |
 | `pnpm --filter @libredi/cli libredi convert <input> --flow <flow> --registry <path>` | Convert an EDIFACT file into the files of the ERP, or back, through a flow (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-convert) and the reference flows in [`examples`](../examples/README.md). |
-| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |
+| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-test). |
 | `pnpm --filter @libredi/cli libredi recheck --api <url>` | Run the fixtures of every promoted mapping version of an instance on this release's engine, before upgrading it (`LIBREDI_API_TOKEN`; exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-recheck). |
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
@@ -241,7 +242,7 @@ against the partner's identifiers. So (#480):
 | `scripts/scan-image.sh api [<image>]` | Scan that image for vulnerabilities with Grype, or pull and scan a published one such as `ghcr.io/imapanda/libredi-api:edge` (needs `docker`, `jq`, `curl`). |
 | `scripts/check-proxy.sh` | The limits of the reverse proxy on its image, with stubs behind it: requests per address, bodies, slow clients, security headers, HSTS (needs `docker`, `curl`, `jq`, `bash`; `PROXY_IMAGE` to skip the build). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, an encrypted backup checked and restored. |
-| `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_REPLICAS=60` has three connectors replicas take a burst of files, each once (#109), `E2E_CHAOS=500` kills replicas under load (#101), `E2E_DRILL=1` backs up, destroys every volume and restores ([restore drill](backup.md#the-restore-drill)), `E2E_CONSOLE=1` runs the console in a real browser (Playwright in its official image, `services/web/e2e/`, with axe and contrast). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
+| `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL; an ORDERS by mail over IMAP, its CSV as a signed webhook and its CONTRL back by mail); `E2E_MEASURE=300` then measures the chain, `E2E_REPLICAS=60` has three connectors replicas take a burst of files, each once (#109), `E2E_CHAOS=500` kills replicas under load (#101), `E2E_DRILL=1` backs up, destroys every volume and restores ([restore drill](backup.md#the-restore-drill)), `E2E_CONSOLE=1` runs the console in a real browser (Playwright in its official image, `services/web/e2e/`, with axe and contrast). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl` (with SMTP and IMAP), `openssl`, `sftp` and `ssh-keygen`. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up, encrypted with age, and restore the database of the stack, its roles and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/check-upgrade.sh` | Before an upgrade, with the stack of the current version running and the new code checked out: run the read-only queries of `scripts/upgrade-checks/` on its database and list what the new version would refuse ([upgrades](upgrades.md#checks-before-an-upgrade)). |
 | `scripts/verify-backup.sh` | Restore a backup into a throwaway PostgreSQL with no network, and check the database and every archive object ([Backup and restore](backup.md#verify)). |

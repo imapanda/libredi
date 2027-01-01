@@ -12,7 +12,7 @@
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
 | [Permissions](permissions.md) | The role and the environments an API token needs for each operation of the api and each tool of the remote MCP server, written from the contract and checked by tests |
-| [Threat model](threat-model.md) | Draft: assets, actors, trust boundaries, the controls on `main` and in review, the threats by service (STRIDE), and what to do first, by priority |
+| [Threat model](threat-model.md) | Assets, actors, trust boundaries, the controls on `main`, the threats by service (STRIDE) with their gaps, and what to do first, by priority |
 | [Security operations](security-operations.md) | For the operator: where each key and secret lives and who holds it, when and how to change each, and what to do when a token, a partner credential, a key or a partner account leaks |
 | [Research: standards](research/standards.md) | EDIFACT, licensing constraints, message priorities, French e-invoicing |
 | [Research: open source](research/open-source.md) | Bots EDI and alternatives, reusable building blocks, market |
@@ -42,7 +42,7 @@
 | [Registry generator](registry-generator.md) | How the EDIFACT definition registry is built from the official UN/ECE directories: download, checksums, offline mode, what is read |
 | [Translator service](translator.md) | The stateless REST interface that runs mappings: one call, archive references, answers, settings, scaling |
 | [Observability](observability.md) | Structured logs, metrics and traces of the services, and how to follow a message across them |
-| [Local MCP server](mcp-local.md) | Using Libredi's read-only tools from Claude Code or Claude Desktop: setup, the four tools, privacy notes on partner data |
+| [Local MCP server](mcp-local.md) | Using Libredi's tools on your own files from Claude Code or Claude Desktop: setup, the read tools, the tools that draft a mapping (`--drafts`), privacy notes on partner data |
 | [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [Remote MCP server](mcp-remote.md) | Connecting an assistant to a running instance over HTTP with an API token: the read tools, the tools that try things or keep a partner's specification in test, roles, untrusted content |
 | [SFTP gateway](sftp-gateway.md) | How partners and the ERP exchange files over SFTP/FTPS through SFTPGo: users, storage, replicas, the upload hook, and SFTPGo's attribution terms |

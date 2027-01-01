@@ -155,7 +155,7 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   in all (`LIBREDI_SFTP_CONNECTIONS`); an address opens at most 10 SFTP connections a second
   (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
   within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
-  handshake timeout, not configurable in v2.7.6) and counts toward the total cap meanwhile. The
+  handshake timeout, 120 s on v2.8.0) and counts toward the total cap meanwhile. The
   total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
   unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
   front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no limit.
@@ -310,8 +310,8 @@ API key of the user scope bound to no user:
    `{"name": "libredi-sweep", "scope": 2}`. The answer is the only time SFTPGo shows the key:
    write it to `config/secrets/sftpgo-api-key`, mode 600.
 2. Give each user the sweeper looks at `"filters": {"allow_api_key_auth": true}`, and `list`,
-   `download`, `rename` and `create_dirs` on `/in`, since the key acts as the user; and do not deny
-   it the login method `password` (deny `password-over-SSH`), which SFTPGo applies to API keys
+   `download`, `rename_files` and `create_dirs` on `/in`, since the key acts as the user; and do not
+   deny it the login method `password` (deny `password-over-SSH`), which SFTPGo applies to API keys
    too. Their names must have no dot: the key acts as a user through `<key>.<user>`.
 3. Add the sweep to the connectors' `sftpGateway`, then `docker compose restart connectors`:
 
@@ -330,8 +330,8 @@ keep it with the connectors' secrets, and give the option only to the users of t
 
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP
 implementation, follows the contract of `POST /messages/archived` (#273, #292). To load the rule
-into SFTPGo, replace the placeholder password with the hook's, then create the three actions and
-the rule through SFTPGo's REST API (`POST /api/v2/eventactions`, then
+into SFTPGo, replace the placeholder password with the hook's, then create the six actions and
+the two rules through SFTPGo's REST API (`POST /api/v2/eventactions`, then
 `POST /api/v2/eventrules`) with an SFTPGo admin token, from the private network.
 
 Files for a partner or the ERP are meant to travel the other way: the `connectors` service
@@ -387,7 +387,7 @@ the user, `docker compose exec sftp-gateway mkdir -p /srv/sftpgo/<user>/in`. Key
 `password-over-SSH` and `keyboard-interactive` (`filters.denied_login_methods`):
 `keyboard-interactive` asks for the same password, so a user that denies only the first still logs
 in with its password. Denying `password` would also refuse the sweeper's API key. Both were
-checked on v2.7.6.
+checked on v2.8.0.
 
 ## Not decided yet
 

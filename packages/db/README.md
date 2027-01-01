@@ -407,7 +407,8 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 
 ## What the load test of PR #201 changed
 
-The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
+The exploratory load test (pull request
+[#201](https://github.com/imapanda/libredi/pull/201), closed without merging) measured a throwaway
 schema with the same write pattern. Its findings shaped these choices:
 
 | Finding | In this schema |
