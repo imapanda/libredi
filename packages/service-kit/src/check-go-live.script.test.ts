@@ -233,7 +233,9 @@ describe("scripts/check-go-live.sh", () => {
     expect(run.out).toContain("ok       2 alerts were delivered, the last on 2030-10-14");
     expect(run.out).toContain("ok       every partner has its identifiers");
     expect(run.out).toContain("ok       3 flows are enabled in production");
-    expect(run.out).toContain("ok       the connectors record what they take in production");
+    expect(run.out).toContain(
+      "ok       files taken in and recorded in production: retail (SFTP), wholesale (SFTP)",
+    );
     expect(run.out).toContain(
       "ok       2 active users log in with keys only, each with a session limit",
     );
