@@ -79,7 +79,7 @@ export class SampleValidator {
         overrides: [...this.library.overrides],
         maxIssues: MAX_SAMPLE_ISSUES,
       },
-      resourceLimits: { maxOldGenerationSizeMb: this.#options.memoryMb ?? 384 },
+      resourceLimits: { maxOldGenerationSizeMb: this.#options.memoryMb ?? 384, maxYoungGenerationSizeMb: 16 },
     });
     worker.unref();
     worker.on("message", (message: { id: number; report?: ValidationReport; error?: string }) => {
