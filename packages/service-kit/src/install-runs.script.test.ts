@@ -324,6 +324,26 @@ describe("an upgrade", () => {
     expect(result.calls.filter((call) => call.includes("migrate.js --plan"))).toEqual([]);
   });
 
+  it.each([
+    ["", "./data/archive"],
+    ["LIBREDI_ARCHIVE_PATH=\n", "./data/archive"],
+    ["LIBREDI_ARCHIVE_PATH=/srv/edi/archive\n", "/srv/edi/archive"],
+  ])("backs up the archive that Compose uses, with the setting %j", (line, path) => {
+    installed();
+    write(join(dir, ".env"), `POSTGRES_PASSWORD=x\nLIBREDI_ADMIN_TOKEN=\n${line}`, 0o600);
+    const backed = install(upgrade).calls.find((call) => call.startsWith("backup "));
+    expect(backed).toMatch(new RegExp(` --archive ${path}$`));
+    // Empty, there is nothing to back up, and backup.sh would take it for a wrong folder.
+    if (path.startsWith("/")) return;
+    dir = `${dir}-empty`;
+    installed();
+    mkdirSync(join(dir, "data/archive"), { recursive: true });
+    const empty = install(upgrade);
+    expect(empty.status).toBe(0);
+    expect(empty.out).toContain("the archive is empty");
+    expect(empty.calls.find((call) => call.startsWith("backup "))).not.toContain("--archive");
+  });
+
   it("goes on with --accept-checks, once the operator has read what the checks list", () => {
     installed();
     const stopped = install(upgrade, { STUB_CHECK: "1" });
@@ -408,6 +428,16 @@ describe("install.sh run from the folder of the installation", () => {
     } finally {
       closeSync(held);
     }
+  });
+
+  it.each(["release", "checkout"])("leaves the folder as closed as it was, with a %s", (from) => {
+    publish("1.0.0", 2);
+    const args = from === "release" ? ["--version", "v1.0.0"] : fromCheckout("edge");
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    chmodSync(checkout, 0o755);
+    expect(install(args).status).toBe(0);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
   });
 
   it("leaves a script that runs meanwhile, such as the backup of the night, the file it has open", () => {

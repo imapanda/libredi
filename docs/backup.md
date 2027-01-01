@@ -189,6 +189,10 @@ partners and the ERP of the period, or look at the messages in flight before you
    `sftpgo_before_<time>`), on the same server. What came in since the backup can be read there
    (`docker compose exec postgres psql -U libredi -d libredi_before_<time>`). It takes its room on
    the disk until you drop it, with the command that the script prints. Backups leave it out.
+
+   When a later step fails (the gateway's volumes, the configuration, the archive), fix the cause
+   and run the same command again: it goes on after the databases, which are in place, and names the
+   ones set aside again.
 5. **The configuration folder** gets back the files of the backup, with their modes, which
    replace those of the folder; the others (the `secrets/` you put back, a flow added since) are
    left. Restored as root, the files it wrote are given to the owner of the folder, `LIBREDI_UID`,

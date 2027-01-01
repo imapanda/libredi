@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 /*
  * scripts/restore.sh and scripts/verify-backup.sh only take the files that the signed SHA256SUMS
@@ -35,13 +35,15 @@ const key = join(folder, "sign");
 if (tools) run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", key]);
 
 /** A plaintext backup as backup.sh writes it, its checksums signed, plus the files of `extra`. */
-function backup(extra: Record<string, string> = {}): string {
+function backup(extra: Record<string, string> = {}, listed: Record<string, string> = {}): string {
   const path = mkdtempSync(join(folder, "backup-"));
   writeFileSync(join(path, "backup.txt"), "Libredi backup\n");
   writeFileSync(join(path, "database.dump"), "a fictitious dump\n");
   writeFileSync(join(path, "roles.sql"), "SELECT 1;\n");
+  for (const [name, content] of Object.entries(listed)) writeFileSync(join(path, name), content);
+  const files = ["backup.txt", "database.dump", "roles.sql", ...Object.keys(listed)];
+  run("sh", ["-c", `sha256sum ${files.join(" ")} >SHA256SUMS`], path);
   mkdirSync(join(path, "archive-objects"));
-  run("sh", ["-c", "sha256sum backup.txt database.dump roles.sql >SHA256SUMS"], path);
   run("ssh-keygen", ["-q", "-Y", "sign", "-f", key, "-n", "libredi-backup", "SHA256SUMS"], path);
   for (const [name, content] of Object.entries(extra)) writeFileSync(join(path, name), content);
   return path;
@@ -104,6 +106,16 @@ describe.skipIf(!tools)("restore.sh", () => {
 echo "docker $*" | tr '\\n' ' ' >>"$DOCKER_LOG"; echo >>"$DOCKER_LOG"
 case "$*" in
   *"config --images postgres"*) echo image ;;
+  inspect*) echo libredi ;;
+  *"volume ls"*) echo keys-volume ;;
+  "run "*"tar -x"*) cat >/dev/null; [ -z "$STUB_VOLUME_FAILS" ] || exit 1 ;;
+  # The server's memory: the mark of a restore that is not over, and the databases set aside.
+  *shobj_description*) sed -n 's/^mark //p' "$SERVER" | tail -n 1 ;;
+  *"COMMENT ON DATABASE libredi IS NULL"*) echo "mark " >>"$SERVER" ;;
+  *"datname IN ('libredi_before_"*)
+    for name in $(sed -n 's/^aside //p' "$SERVER"); do case "$*" in *"'$name'"*) echo "$name" ;; esac; done ;;
+  *"right(datname, 14) <> "*)
+    for name in $(sed -n 's/^aside //p' "$SERVER"); do case "$*" in *"'\${name##*_}'"*) ;; *) echo "$name" ;; esac; done ;;
   # Asked twice: before anything changes, and before the restored database takes its place.
   *--command*pg_stat_activity*)
     if grep -q pg_restore "$DOCKER_LOG"; then echo "$STUB_CONNECTED_LATER"; else echo "$STUB_CONNECTED"; fi ;;
@@ -116,26 +128,26 @@ case "$*" in
   *pg_restore*) cat >/dev/null; [ -z "$STUB_RESTORE_FAILS" ] || exit 1 ;;
   *--command*|*dropdb*) ;;
   *psql*) sed 's/^/  sql: /' >"$DOCKER_LOG.sql"; cat "$DOCKER_LOG.sql" >>"$DOCKER_LOG"
-    [ -z "$STUB_RENAME_FAILS" ] || ! grep -q RENAME "$DOCKER_LOG.sql" || exit 1 ;;
+    [ -z "$STUB_RENAME_FAILS" ] || ! grep -q RENAME "$DOCKER_LOG.sql" || exit 1
+    sed -n -e "s/.*COMMENT ON DATABASE libredi IS '\\(.*\\)';/mark \\1/p" \\
+      -e 's/.*RENAME TO \\(.*_before_[0-9]*\\);/aside \\1/p' "$DOCKER_LOG.sql" >>"$SERVER" ;;
 esac
 exit 0
 `,
   );
   chmodSync(join(stack, "docker"), 0o755);
 
-  function restore(args: string[], env: Record<string, string> = {}) {
+  let server = "";
+  beforeEach(() => {
+    server = join(folder, `server-${Math.random().toString(36).slice(2)}`);
+    writeFileSync(server, "");
+  });
+  function restore(args: string[], env: Record<string, string> = {}, from = backup()) {
     const log = join(folder, `stack-${Math.random().toString(36).slice(2)}.log`);
     writeFileSync(log, "");
     const result = spawnSync(
       "sh",
-      [
-        join(root, "scripts/restore.sh"),
-        backup(),
-        "--signer",
-        `${key}.pub`,
-        "--no-config",
-        ...args,
-      ],
+      [join(root, "scripts/restore.sh"), from, "--signer", `${key}.pub`, "--no-config", ...args],
       {
         encoding: "utf8",
         env: {
@@ -146,6 +158,8 @@ exit 0
           STUB_CONNECTED_LATER: "",
           STUB_RESTORE_FAILS: "",
           STUB_RENAME_FAILS: "",
+          STUB_VOLUME_FAILS: "",
+          SERVER: server,
           STUB_LIST_FAILS: "",
           ...env,
         },
@@ -209,10 +223,46 @@ exit 0
     expect(at(aside)).toBeGreaterThan(at("pg_restore"));
     // Both renames, or none.
     expect(result.log).toMatch(
-      /BEGIN;\n {2}sql: ALTER DATABASE libredi RENAME .*\n {2}sql: ALTER DATABASE libredi_restoring RENAME TO libredi;\n {2}sql: COMMIT;/,
+      /BEGIN;\n {2}sql: ALTER DATABASE libredi RENAME .*\n {2}sql: ALTER DATABASE libredi_restoring RENAME TO libredi;\n {2}sql: COMMENT ON DATABASE libredi IS .*\n {2}sql: COMMIT;/,
     );
     expect(result.log).not.toMatch(/--dbname=libredi .*--clean/);
     expect(result.out).toContain(`dropdb --username=libredi ${aside.exec(result.log)?.[1]}`);
+  });
+
+  // A second run used to restore the databases again: it set aside the ones of the first run, said
+  // that they held what came in since the backup, and never named the ones that did.
+  it("goes on after the databases when a later step failed, and never loses sight of the data", () => {
+    const from = backup({}, { "sftpgo-keys.tar": "the host keys\n" });
+    const args = ["--no-advance", "--yes"];
+    const failed = restore(args, { STUB_VOLUME_FAILS: "1" }, from);
+    expect(failed.status).toBe(1);
+    const aside = /RENAME TO (libredi_before_\d{14});/.exec(failed.log)?.[1] ?? "none";
+    expect(failed.out).toContain(`is set aside in: ${aside}`);
+    expect(failed.err).toContain("the SFTP gateway's host keys may be incomplete");
+    expect(failed.err).toContain(`with what came in since the backup, is in: ${aside}`);
+
+    const again = restore(args, { STUB_ROOM: "1" }, from);
+    expect([again.status, again.err]).toEqual([0, ""]);
+    expect(again.out).toContain("going on after them");
+    expect(again.log).not.toMatch(/CREATE DATABASE|RENAME|pg_restore/);
+    expect(again.log).toContain("tar -x");
+    expect(again.out).toContain(`dropdb --username=libredi ${aside}`);
+
+    // That run is over: the same backup, given again on another day, restores the databases again.
+    const later = restore(args, { STUB_TABLES: "12" }, from);
+    expect(later.status).toBe(0);
+    expect(later.log).toContain("RENAME");
+    if (!later.log.includes(`libredi RENAME TO ${aside}`)) {
+      expect(later.out).toContain(`Set aside by earlier restores, and still on the disk: ${aside}`);
+    }
+  });
+
+  it("does not take another backup for the end of a run that stopped", () => {
+    const first = backup({}, { "sftpgo-keys.tar": "the host keys\n" });
+    expect(restore(["--no-advance", "--yes"], { STUB_VOLUME_FAILS: "1" }, first).status).toBe(1);
+    const other = restore(["--no-advance", "--yes"], {}, backup({}, { "sftpgo-keys.tar": "x\n" }));
+    expect(other.status).toBe(0);
+    expect(other.log).toContain("RENAME");
   });
 
   it("keeps no empty database: the one of a new installation", () => {

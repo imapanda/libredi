@@ -489,6 +489,15 @@ check_migrations() {
     fail "the database has the migration $applied, and the $origin knows them up to $newest: restore a backup of that version first, with scripts/restore.sh (docs/upgrades.md, \"Rolling back\"). Nothing was changed"
 }
 
+# Unpacks the files that come on the input into --dir, as new files in place of the old ones: cp
+# would write in them, and a script that runs meanwhile (the backup of the night) goes on with the one
+# it has open. The folder itself keeps its mode, which the archive has too: yours may be closed.
+unpack() {
+  mode=$(stat -c %a "$dir")
+  tar -C "$dir" -xf - || return 1
+  chmod "$mode" "$dir"
+}
+
 # Copies the files of a release or of a checkout into --dir. What the installation keeps (.env, the
 # configuration and the data, the admin token) is not in either, so it is never overwritten.
 install_files() {
@@ -501,7 +510,7 @@ install_files() {
       tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
         --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \
         --exclude=./compose.override.yaml --exclude=./tls-extra.caddy \
-        -cf - . | tar -C "$dir" -xf -
+        -cf - . | unpack
     fi
     return
   fi
@@ -550,9 +559,7 @@ install_files() {
   for check in "$dir"/scripts/upgrade-checks/*.sql; do
     [ ! -f "$check" ] || [ -f "$work/bundle/scripts/upgrade-checks/${check##*/}" ] || rm -f "$check"
   done
-  # tar makes new files in place of the old ones, where cp would write in them: a script that runs
-  # meanwhile (the backup of the night) goes on with the one it has open.
-  tar -C "$work/bundle" -cf - . | tar -C "$dir" -xf -
+  tar -C "$work/bundle" -cf - . | unpack
 }
 
 if [ -z "$same" ] || [ "$from" = source ] || [ "${installed_state:-complete}" != complete ]; then
@@ -760,7 +767,10 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   takers="api worker connectors"
   case ",$(env_get COMPOSE_PROFILES)," in *,sftp,*) takers="$takers sftp-gateway" ;; esac
   backup_dir="backups/before-${version:-${images:-source}}-$(date -u +%Y%m%dT%H%M%SZ)"
+  # As compose.yaml: a setting that is empty, or not there, is ./data/archive.
   archive_path=$(env_get LIBREDI_ARCHIVE_PATH)
+  archive_path=${archive_path:-./data/archive}
+  case "$archive_path" in /*) archive_folder=$archive_path ;; *) archive_folder=$dir/$archive_path ;; esac
   if [ -n "$backup_recipients" ]; then
     set -- --recipients "$backup_recipients"
   else
@@ -768,7 +778,12 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   fi
   [ -z "$backup_sign_key" ] || set -- "$@" --sign-key "$backup_sign_key"
   set -- "$@" --out "$backup_dir"
-  [ -z "$archive_path" ] || set -- "$@" --archive "$archive_path"
+  # Empty, no file came in yet. One that is not there (a disk not mounted) stops the backup.
+  if [ -d "$archive_folder" ] && [ -z "$(ls -A "$archive_folder")" ]; then
+    echo "    the archive is empty: nothing of it to back up"
+  else
+    set -- "$@" --archive "$archive_path"
+  fi
   step "Stopping the services that take files ($takers), and backing up Libredi $previous"
   # From here until the backup is taken, the end of the run (a failure, Ctrl-C) starts them again.
   [ -n "$dry" ] || [ -n "$downgrade" ] || stopped=$takers
