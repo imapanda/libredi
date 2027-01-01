@@ -44,6 +44,10 @@ run. So:
   until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
+**The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
+connectors from before it refuse a job with a field they do not know. Upgrade the connectors
+before the worker, or both together, as a normal upgrade does.
+
 ## Running an upgrade
 
 1. **Read the release notes** of every version between yours and the new one.

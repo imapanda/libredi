@@ -88,8 +88,9 @@ handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 ## Users, folders and storage
 
 - **One SFTPGo user per partner, and one for the ERP**, each with an `in/` folder (files to
-  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or a
-  password when they cannot; passwords and keys never live in the repository.
+  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or with a
+  password only when `LIBREDI_SFTP_PASSWORD_LOGIN=true`; passwords and keys never live in the
+  repository.
 - **One api endpoint per SFTPGo user** (#546): the connectors' `sftpGateway.endpoints` maps
   each user to the endpoint its uploads are recorded through. The api takes the direction and
   the partner of a file from its endpoint: a partner's endpoint makes inbound files of that
@@ -127,6 +128,54 @@ SFTPGO_DATA_PROVIDER__SSLMODE=<0 disable on the internal network; 3 verify-full 
 SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN=false
 ```
 
+## Against password guessing and floods
+
+Partners reach the gateway from the Internet, where SFTP does not go through the reverse proxy and
+its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
+
+- **Keys only.** Password and keyboard-interactive logins are off: there is no password to guess.
+  For a partner that cannot use a key, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in `.env` turns password
+  logins back on, for users that have a password; give it a long one, and its addresses.
+- **The defender bans an address whose logins fail.** A refused key of a known user scores 1, an
+  unknown user name 3, a connection refused for the rate or the connections of an address 1; an
+  address that reaches 10 within 10 minutes (10 refused keys, 4 unknown names, 10 refused
+  connections) is refused for 30 minutes, longer each time it comes back. Refused connections
+  count toward a ban too: an address that keeps going over its caps is banned, one burst over them
+  is not. Partners with fixed addresses can go on SFTPGo's safe list, which the defender never
+  scores or bans: an entry of the IP list type `defender` in mode `allow`, added with the REST API
+  (`POST /api/v2/iplists/2`, `ipornet` and `mode: 1`). `LIBREDI_SFTP_BAN_SCORE` and `LIBREDI_SFTP_BAN_MINUTES`
+  change them. A client offers every key of its SSH agent: tell partners to name theirs
+  (`IdentitiesOnly=yes` and `-i`), or a partner with many keys bans itself.
+- **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
+  in all (`LIBREDI_SFTP_CONNECTIONS`); an address opens at most 10 SFTP connections a second
+  (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
+  within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
+  handshake timeout, not configurable in v2.7.6) and counts toward the total cap meanwhile. The
+  total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
+  unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
+  front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no limit.
+- **Each user to its addresses**, when the partner has fixed ones, and keys only, with these
+  filters of the user ([install](install.md#first-partner-over-sftp) creates it so):
+
+  ```json
+  "filters": {
+    "denied_login_methods": ["password", "keyboard-interactive"],
+    "allowed_ip": ["198.51.100.10/32"]
+  }
+  ```
+
+- **A banned address**: `docker compose restart sftp-gateway` lifts every ban (the driver is
+  `memory`). To lift one, SFTPGo's REST API lists them (`GET /api/v2/defender/hosts`) and removes
+  one by the `id` of the list (`DELETE /api/v2/defender/hosts/{id}`), with an admin token. A wrong
+  admin password counts too, for the address the REST API is called from.
+- **Which address is banned**: Docker keeps the partner's address when the port is published on a
+  public IPv4 address: set `LIBREDI_SFTP_BIND` to that address rather than `0.0.0.0`. Published on
+  `127.0.0.1`, or reached over IPv6 without Docker's own IPv6 routing, every client shares the
+  address of the Compose network's gateway, and one ban stops them all: put a TCP proxy that keeps
+  the address (PROXY protocol, below) in front instead. A ban is per address: if the
+  gateway is ever published on IPv6, a client that rotates addresses in its prefix is not stopped
+  by it. `scripts/smoke-compose.sh` checks that an address is banned after four unknown names.
+
 ## Several replicas
 
 Like every Libredi service, the gateway scales to N replicas
@@ -135,7 +184,8 @@ Like every Libredi service, the gateway scales to N replicas
 - A **TCP load balancer** (not the HTTP proxy) spreads SFTP connections on port 2022, and
   FTPS control and passive ports if FTPS is enabled. With the PROXY protocol
   (`SFTPGO_COMMON__PROXY_PROTOCOL`), SFTPGo sees the partner's real address for its
-  allow-lists and its defender.
+  allow-lists and its defender. With several replicas, the defender shares its bans through
+  PostgreSQL: `SFTPGO_COMMON__DEFENDER__DRIVER=provider`.
 - **Every replica presents the same SSH host keys**, mounted read-only from a secret
   (`SFTPGO_SFTPD__HOST_KEYS`). Otherwise a partner that pinned the key would see a
   mismatch on half of its connections.
@@ -194,6 +244,30 @@ over 50 MiB is refused (413) as soon as it passes the limit, and the archive kee
 The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
 than the connectors losing an answer SFTPGo was still waiting for.
+
+### Temporary names and renames
+
+Many clients upload under a temporary name and rename the file once it is complete: WinSCP
+writes `orders.edi.filepart`, others `.part`, `.tmp`, or a hidden name. The hook records only a
+file directly in `in/` whose name is not temporary (`Recordable` in `sftpgateway/names.go`:
+neither a leading `.` nor `.tmp`, `.part` or `.filepart` at the end, in any case). For the
+others it answers 422 before it archives anything, so the rule stops before it moves the file,
+and the client's rename finds it where it left it.
+
+The second rule, `libredi-rename-to-intake`, fires on a `rename` and posts the file under its new
+name (`{{.VirtualTargetPath}}`), then moves it to `in/.processed/` as the upload rule does.
+SFTPGo matches a rename on its source, and its patterns cannot leave names out (a pattern with
+`inverse_match` widens the rule rather than narrowing it), so the rule takes every rename whose
+source is in `in/` or in the home folder, and the hook leaves out what is not a file of `in/`. The
+moves of the rules themselves fire no event; the sweeper's moves, made through SFTPGo's API, do,
+and the hook refuses them (422: their target is in `in/.processed/` or `in/.rejected/`). The
+partner's user needs the `rename_files` permission in `in/` ([install](install.md)).
+
+The sweeper leaves temporary names too: a client that gave up before its rename did not send a
+whole file. A file that keeps a temporary name for more than a day is logged once, at the `warn`
+level (`a file has kept a temporary name in the in folder`), and stays where it is: the client did
+not rename it, or its real name is one Libredi takes for a temporary one (`report.part`), and a
+person must look.
 
 ### Files left in in
 
@@ -290,11 +364,16 @@ and SFTPGo's REST API, which Compose does not publish either (only port 2022 is)
 permissions, not `*`:
 
 ```json
-{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename"],
+{ "/": ["list"],
+  "/in": ["list", "upload", "overwrite", "create_dirs", "rename_files", "download"],
   "/out": ["list", "download"] }
 ```
 
-No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it.
+No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. The
+sweeper acts as the partner's user through SFTPGo's API, which refuses it (403) what the user may
+not do: it needs `download` in `in/` to read a file a failed hook call left there, and
+`rename_files` to move it to `in/.processed/` or `in/.rejected/`. `rename_files`, not `rename`:
+a partner renames files, not folders such as `in/.processed`.
 
 ## Not decided yet
 

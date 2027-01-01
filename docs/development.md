@@ -270,6 +270,15 @@ Without a local Go installation, from the repository root:
 docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.5 go test -race ./...
 ```
 
+Some tests need servers, and are skipped without them: PostgreSQL with pgmq
+(`LIBREDI_TEST_DATABASE_URL`, the image of `infra/postgres`) for the leases and the jobs, and an
+SFTP and FTP server for the replicas that poll them under leases (#109):
+`LIBREDI_TEST_SFTP_ADDR`, `LIBREDI_TEST_FTP_ADDR` (plain FTP), `LIBREDI_TEST_SERVER_USER` and
+`LIBREDI_TEST_SERVER_PASSWORD`, a user of both. The Go job of the CI starts SFTPGo, the image
+of `compose.yaml` (in memory, with one fictitious user), for them. The test of a replica that
+dies ends its PostgreSQL session with `pg_terminate_backend`, which needs a superuser or
+`pg_signal_backend`: point it at a test database, never a production one.
+
 ## TypeScript conventions
 
 - **No build step for packages.** A workspace package exports its `src/*.ts` files. Node.js
@@ -364,8 +373,10 @@ fixed later, and the proxy is the one container that faces the network.
 [`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
 (Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
 binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
-binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability, so it
-starts with `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` and `no-new-privileges`. To update
+binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability. In
+`compose.yaml` it starts with `cap_drop: [ALL]`, no capability added, `no-new-privileges`, and the
+sysctl `net.ipv4.ip_unprivileged_port_start=0`; a container that adds `NET_BIND_SERVICE` instead
+(as `scripts/smoke-proxy-image.sh` does) still starts, thanks to the file capability. To update
 Caddy, change its version in `go.mod` and run `go mod tidy` in `infra/caddy`; to take the fix of a
 library before Caddy does, `go get <module>@<version>` there. Dependabot proposes both, and the base
 images of the Dockerfile. `scripts/scan-image.sh proxy` fails on a high or critical vulnerability

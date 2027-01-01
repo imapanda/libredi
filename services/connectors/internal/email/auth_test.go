@@ -247,7 +247,7 @@ func TestIMAPWaitsWhenTheIntakeAsksAndSetsAsideARefusal(t *testing.T) {
 		t.Fatalf("poll: %v, %d offered; want one, and the wait", err, offered)
 	}
 	// The intake's refusal of the file itself, as the service marks it (markRefusedFile, #477): a
-	// permanent refusal that is the endpoint's (a token refused) stops the poller instead.
+	// permanent refusal that is the endpoint's (a token refused) leaves the mail instead.
 	p.Deliver = func(context.Context, Received) error {
 		return fmt.Errorf("%w: %w", ErrRefused, retry.Permanent(errors.New("intake answered 413")))
 	}

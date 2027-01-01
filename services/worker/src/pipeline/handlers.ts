@@ -31,7 +31,13 @@ import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
-import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
+import {
+  DELIVER_QUEUE,
+  deliverJobs,
+  deliveryNameProblem,
+  MESSAGES_QUEUE,
+  pipelineJobs,
+} from "./jobs.ts";
 import {
   type Archive,
   type DocumentRecord,
@@ -850,15 +856,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
-  /** Sends one archived file to the endpoint of a flow, by the connectors. */
-  const deliver = (
+  /**
+   * Sends one archived file to the endpoint of a flow, by the connectors. The contract checks the
+   * name (#472); its length in bytes is checked here, as the contract only counts characters.
+   */
+  const deliver = async (
     client: SqlClient,
     job: Job,
     endpoint: string,
     output: OutputFile,
     contentType?: string,
-  ) =>
-    sendJob(client, deliverJobs, DELIVER_QUEUE, {
+  ) => {
+    // Trying again gives the same name: the message fails, and says which rule the name breaks,
+    // never the name, which can hold values of the document (#435). The handler's transaction
+    // rolls back, so none of the files of a set is sent.
+    const problem = deliveryNameProblem(output.name);
+    if (problem !== undefined) throw new PermanentError(problem);
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -873,6 +887,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ...(contentType === undefined ? {} : { contentType }),
       },
     });
+  };
 
   /**
    * Outbound: the documents of the partner's mapping as one interchange with the envelope of the

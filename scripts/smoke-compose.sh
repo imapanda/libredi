@@ -16,6 +16,10 @@ export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(head -c 16 /dev/urandom | od -A
 # The SFTP gateway (SFTPGo) is behind the "sftp" profile: the smoke test starts it too.
 export COMPOSE_PROFILES=sftp
 export LIBREDI_SFTP_PORT="${LIBREDI_SFTP_PORT:-12022}"
+# The defaults of the gateway's guards, whatever a developer's .env says: the ban check below
+# counts on them.
+export LIBREDI_SFTP_BAN_SCORE=10 LIBREDI_SFTP_BAN_MINUTES=30 LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS=20
+export LIBREDI_SFTP_CONNECTIONS=200 LIBREDI_SFTP_PASSWORD_LOGIN=false
 export SFTPGO_DB_PASSWORD="${SFTPGO_DB_PASSWORD:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
 workers="${WORKERS:-3}"
 base="http://127.0.0.1:$LIBREDI_PORT"
@@ -41,7 +45,9 @@ cleanup() {
     docker compose ps --all >&2 || true
     docker compose logs --no-color --tail 40 >&2 || true
   fi
-  docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  # Every profile: the volumes of the services it ran under a profile (the tls proxy's
+  # certificates) go too.
+  docker compose --profile tls --profile sftp down --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$run"
   exit "$status"
 }
@@ -76,11 +82,34 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# It takes keys only, and bans an address whose logins fail (#464): four unknown user names, and
+# its next connection is refused before any login. Nothing below connects to it over SFTP, which
+# the ban would stop.
+probe="$run/probe"
+mkdir "$probe"
+ssh-keygen -q -t ed25519 -N '' -f "$probe/key"
+sftp_login() {
+  ssh -i "$probe/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -p "$LIBREDI_SFTP_PORT" "$1@127.0.0.1" true 2>&1 || true
+}
+sftp_login nobody-1 | grep -q 'Permission denied (publickey)' ||
+  fail "the SFTP gateway did not answer a login with keys only"
+for n in 2 3 4; do sftp_login "nobody-$n" >/dev/null; done
+# Banned: the gateway closes the connection before the SSH handshake ends.
+case "$(sftp_login nobody-5)" in
+  *'Connection closed'* | *'Connection reset'* | *kex_exchange_identification*) ;;
+  *) fail "the SFTP gateway did not ban an address after four unknown user names" ;;
+esac
+# A gateway that crashed would close connections too: SFTPGo must say that it banned the address.
+docker compose logs --no-color sftp-gateway 2>&1 | grep -q '"event":"banned"' ||
+  fail "the SFTP gateway did not log the ban of an address after four unknown user names"
+
 # The Caddyfile of the profile `tls` is valid, for the default domain and for a real one, with the
 # proxy image that the stack builds and with the files that the service mounts. Nothing is started:
-# certificates need a domain that points here.
+# certificates need a domain that points here. --build: an image of an earlier run would be taken
+# as it is, without the modules the Caddyfile needs now.
 for domain in localhost edi.example.org; do
-  docker compose --profile tls run --rm --no-deps -T --entrypoint caddy \
+  docker compose --profile tls run --build --rm --no-deps -T --entrypoint caddy \
     --env "LIBREDI_DOMAIN=$domain" --env "LIBREDI_HOSTS=$domain" proxy-tls \
     validate --config /etc/caddy/Caddyfile.tls --adapter caddyfile >/dev/null 2>&1 ||
     fail "the Caddyfile of the profile tls is not valid for $domain"
