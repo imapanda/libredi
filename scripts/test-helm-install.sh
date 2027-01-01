@@ -245,7 +245,9 @@ for service in api worker translator mcp web; do expect closed "$service" 1.1.1.
 
 say "an upgrade that restarts every api, under requests"
 kill "$forward" 2>/dev/null || true
-# From inside, through the proxy's Service, as an ingress controller comes.
+# From inside, through the proxy's Service, as an ingress controller comes. A request that reads the
+# database as a person's does, and not /readyz, which answers 503 as soon as its own check of the
+# database takes 2 s. What a bad answer says is printed: an upgrade alone does not explain it.
 k create namespace ingress >/dev/null
 cat >>"$work/values.yaml" <<'YAML'
   proxy:
@@ -253,20 +255,22 @@ cat >>"$work/values.yaml" <<'YAML'
 YAML
 apply
 api_image=$(edi get deployment libredi-api --output jsonpath='{.spec.template.spec.containers[0].image}')
-k --namespace ingress run caller --image "$api_image" --restart Never --command -- node -e '
+# shellcheck disable=SC2016 # the script of Node.js, whose dollars are its own
+k --namespace ingress run caller --image "$api_image" --restart Never --env "TOKEN=$admin" --command -- node -e '
   let ok = 0, bad = 0;
   const http = require("node:http");
   const { existsSync } = require("node:fs");
   const ask = () => new Promise((done) => {
-    const r = http.get("http://libredi-proxy.edi/api/readyz", { headers: { host: "edi.example.org" }, timeout: 15_000, agent: false },
-      (a) => { a.resume(); a.on("end", () => done(a.statusCode)); });
+    const r = http.get("http://libredi-proxy.edi/api/messages?environment=test&limit=1", { timeout: 15_000, agent: false,
+      headers: { host: "edi.example.org", authorization: `Bearer ${process.env.TOKEN}` } },
+      (a) => { let body = ""; a.on("data", (d) => { body += d; }); a.on("end", () => done(a.statusCode === 200 ? 200 : `${a.statusCode} ${body}`)); });
     r.on("timeout", () => r.destroy(new Error("timeout")));
     r.on("error", (e) => done(e.message));
   });
   (async () => {
     while (!existsSync("/tmp/stop")) {
       const answer = await ask();
-      if (answer === 200) ok += 1; else { bad += 1; console.log("answer", answer); }
+      if (answer === 200) ok += 1; else { bad += 1; console.log(new Date().toISOString(), "answer", answer); }
       await new Promise((r) => setTimeout(r, 100));
     }
     console.log(JSON.stringify({ ok, bad }));
