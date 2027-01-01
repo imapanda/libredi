@@ -1,0 +1,331 @@
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+
+/*
+ * scripts/install.sh run for real in a folder, with stand-ins for docker, curl and uname, and a
+ * checkout or a release made here: a second installation on a machine, an upgrade that is stopped
+ * and taken up, and the way back to an older version. Its options and dry runs are in
+ * install.script.test.ts; the real install, on a fresh machine, is scripts/test-install.sh.
+ */
+
+const root = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+const script = join(root, "scripts/install.sh");
+const folder = mkdtempSync(join(tmpdir(), "libredi-install-runs-"));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+const bin = join(folder, "bin");
+const release = join(folder, "release");
+mkdirSync(bin);
+mkdirSync(release);
+
+function executable(name: string, body: string): void {
+  writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+  chmodSync(join(bin, name), 0o755);
+}
+
+// Records every call, with the version of .env that a `docker compose up` runs.
+executable(
+  "docker",
+  `line="docker $*"
+case "$*" in
+  "compose up "*) line="$line [$(sed -n 's/^LIBREDI_VERSION=//p' .env)]" ;;
+esac
+echo "$line" >>"$CALLS"
+case "$*" in
+  "version --format {{.Server.Version}}") echo 29.1.3 ;;
+  "compose version --short") echo 2.40.3 ;;
+  "ps --all --filter label=com.docker.compose.project=\${STUB_PROJECT:-none} "*) echo "$STUB_PROJECT_DIR" ;;
+  "volume inspect \${STUB_VOLUME:-none}") exit 0 ;;
+  "volume inspect "*) exit 1 ;;
+  *libredi_migrations.applied*) echo "\${STUB_MIGRATION-2}" ;;
+  "compose up "*) [ -z "\${STUB_UP_FAILS:-}" ] || exit 1 ;;
+esac
+exit 0`,
+);
+executable(
+  "curl",
+  `out=""; url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in --output) out=$2; shift ;; https://*) url=$1 ;; esac
+  shift
+done
+case "$url" in */releases/download/*) cp "$RELEASE/\${url##*/}" "$out" ;; esac`,
+);
+executable("uname", `case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac`);
+
+function write(path: string, content: string, mode?: number): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+  if (mode !== undefined) chmodSync(path, mode);
+}
+
+/** The files of a version that knows the migrations up to `newest`, with scripts that say what ran. */
+function files(path: string, newest: number): string {
+  write(join(path, "compose.yaml"), `# knows ${newest}\nservices: {}\n`);
+  write(join(path, "compose.images.yaml"), "services: {}\n");
+  for (let n = 1; n <= newest; n += 1) {
+    write(join(path, "packages/db/migrations", `${String(n).padStart(4, "0")}_step.sql`), "");
+  }
+  write(
+    join(path, "scripts/init-env.sh"),
+    `cd "$(dirname "$0")/.."\n[ -f .env ] || printf 'POSTGRES_PASSWORD=x\\nLIBREDI_ADMIN_TOKEN=\\n' >.env\n`,
+  );
+  write(
+    join(path, "scripts/check-upgrade.sh"),
+    'echo "check" >>"$CALLS"\nexit "${STUB_CHECK:-0}"\n',
+  );
+  write(
+    join(path, "scripts/backup.sh"),
+    'echo "backup $*" >>"$CALLS"\n[ -z "${STUB_BACKUP_FAILS:-}" ] || exit 1\nwhile [ $# -gt 0 ]; do [ "$1" != --out ] || mkdir -p "$2"; shift; done\n',
+  );
+  write(join(path, "scripts/verify-backup.sh"), 'echo "verify $*" >>"$CALLS"\n');
+  return path;
+}
+
+/** Publishes those files as the release `version`. */
+function publish(version: string, newest: number): void {
+  const name = `libredi-${version}`;
+  files(join(release, name), newest);
+  const made = spawnSync(
+    "sh",
+    ["-c", `tar -czf ${name}.tar.gz ${name} && sha256sum ${name}.tar.gz >SHA256SUMS`],
+    { cwd: release, encoding: "utf8" },
+  );
+  if (made.status !== 0) throw new Error(made.stderr);
+  write(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
+}
+
+let n = 0;
+let dir = "";
+beforeEach(() => {
+  n += 1;
+  dir = join(folder, `installation-${n}`);
+});
+
+function install(args: string[], env: Record<string, string> = {}, umask = "022") {
+  const calls = join(folder, `calls-${n}-${Math.random().toString(36).slice(2)}`);
+  writeFileSync(calls, "");
+  const result = spawnSync(
+    "sh",
+    ["-c", `umask ${umask} && exec sh "$@"`, "sh", script, "--dir", dir, ...args],
+    {
+      encoding: "utf8",
+      cwd: folder,
+      // The system's tools only: no cosign of the machine that runs the tests.
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: folder, CALLS: calls, RELEASE: release, ...env },
+    },
+  );
+  return {
+    status: result.status,
+    out: result.stdout,
+    err: result.stderr,
+    calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean),
+  };
+}
+const setting = (name: string): string | undefined =>
+  new RegExp(`^${name}=(.*)$`, "m").exec(readFileSync(join(dir, ".env"), "utf8"))?.[1];
+const marker = () => readFileSync(join(dir, ".libredi-install"), "utf8");
+/** The calls that stop, start, pull or back up something, without their options. */
+const steps = (calls: string[]): string[] =>
+  calls
+    .filter((call) =>
+      /^docker compose (stop|start|up|pull|create)|^(check|backup|verify)/.test(call),
+    )
+    .map((call) => call.replace(/^docker compose /, "").replace(/ --\S+( \d+)?/g, ""));
+
+const checkout = files(join(folder, "checkout"), 2);
+const fromCheckout = (tag: string): string[] => ["--source", checkout, "--images", tag];
+
+describe("a second installation on the same machine", () => {
+  it("takes a project name of its own, which .env keeps", () => {
+    const first = install([...fromCheckout("edge"), "--project", "libredi-test"]);
+    expect([first.status, first.err]).toEqual([0, ""]);
+    expect(setting("COMPOSE_PROJECT_NAME")).toBe("libredi-test");
+    // Said again or not, the next runs keep it.
+    expect(install(fromCheckout("edge")).status).toBe(0);
+    expect(install([...fromCheckout("edge"), "--project", "libredi-test"]).status).toBe(0);
+    expect(setting("COMPOSE_PROJECT_NAME")).toBe("libredi-test");
+    // Another name would leave its volumes, and so its data, behind.
+    const renamed = install([...fromCheckout("edge"), "--project", "other"]);
+    expect(renamed.status).toBe(1);
+    expect(renamed.err).toContain("is the project libredi-test, whose volumes hold its data");
+  });
+
+  it.each(["Libredi", "-x", "a b", "a;id", "x".repeat(64)])("refuses the name %j", (project) => {
+    const result = install([...fromCheckout("edge"), "--project", project]);
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("--project expects lower-case letters");
+    expect(result.calls).toEqual([]);
+  });
+
+  it("refuses the name of an installation that is already there, from another folder", () => {
+    const there = { STUB_PROJECT: "libredi", STUB_PROJECT_DIR: "/srv/libredi" };
+    const refused = install(fromCheckout("edge"), there);
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain(
+      "the project libredi already runs on this machine, from /srv/libredi",
+    );
+    expect(existsSync(dir)).toBe(false);
+    expect(install([...fromCheckout("edge"), "--project", "libredi-test"], there).status).toBe(0);
+  });
+
+  it("takes its own containers for its own", () => {
+    const result = install(fromCheckout("edge"), {
+      STUB_PROJECT: "libredi",
+      STUB_PROJECT_DIR: dir,
+    });
+    expect([result.status, result.err]).toEqual([0, ""]);
+  });
+
+  it("refuses a new .env for the database that an earlier installation left", () => {
+    const left = { STUB_VOLUME: "libredi_postgres-data" };
+    const refused = install(fromCheckout("edge"), left);
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain(
+      "libredi_postgres-data holds the database of an earlier installation",
+    );
+    expect(existsSync(dir)).toBe(false);
+    // With the .env kept from it, the passwords are the same: it is a recovery.
+    write(join(dir, ".env"), "POSTGRES_PASSWORD=x\n", 0o600);
+    const kept = install(fromCheckout("edge"), left);
+    expect(kept.status).toBe(0);
+    expect(kept.out).toContain("waits for the restore");
+  });
+});
+
+describe("tls-extra.caddy, which the HTTPS proxy reads as anyone would", () => {
+  it("is readable by all, even written under a strict umask", () => {
+    const result = install([...fromCheckout("edge"), "--email", "ops@example.org"], {}, "077");
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(readFileSync(join(dir, "tls-extra.caddy"), "utf8")).toContain("email ops@example.org");
+    expect(statSync(join(dir, "tls-extra.caddy")).mode & 0o777).toBe(0o644);
+    expect(statSync(join(dir, ".env")).mode & 0o777).toBe(0o600);
+  });
+
+  it("is made so when it was kept from a lost machine, for its owner only", () => {
+    write(join(dir, ".env"), "POSTGRES_PASSWORD=x\nLIBREDI_TLS_EXTRA=./tls-extra.caddy\n", 0o600);
+    write(join(dir, "tls-extra.caddy"), "email ops@example.org\n", 0o600);
+    expect(install(fromCheckout("edge")).status).toBe(0);
+    expect(statSync(join(dir, "tls-extra.caddy")).mode & 0o777).toBe(0o644);
+  });
+});
+
+describe("an upgrade", () => {
+  const upgrade = [...fromCheckout("sha-2222222"), "--upgrade", "--backup-plaintext"];
+  const installed = (token = "") => {
+    expect(install(fromCheckout("sha-1111111")).status).toBe(0);
+    if (token !== "") {
+      write(
+        join(dir, ".libredi-install"),
+        `version=images:sha-1111111\nfrom=source\nstate=complete\ntoken=${token}\n`,
+      );
+    }
+  };
+
+  it("goes on with --accept-checks, once the operator has read what the checks list", () => {
+    installed();
+    const stopped = install(upgrade, { STUB_CHECK: "1" });
+    expect(stopped.status).toBe(1);
+    expect(stopped.err).toContain("run it again with --accept-checks");
+    expect(steps(stopped.calls)).toEqual(["check"]);
+    const accepted = install([...upgrade, "--accept-checks"], { STUB_CHECK: "1" });
+    expect([accepted.status, accepted.err]).toEqual([0, ""]);
+    expect(accepted.out).toContain("going on with what is listed above, as --accept-checks says");
+    expect(setting("LIBREDI_VERSION")).toBe("sha-2222222");
+    // A check that could not run is not one that lists something.
+    installedAgain("sha-2222222");
+    const broken = install(
+      [...fromCheckout("sha-3333333"), "--upgrade", "--backup-plaintext", "--accept-checks"],
+      { STUB_CHECK: "2" },
+    );
+    expect(broken.status).toBe(1);
+    expect(broken.err).toContain("cannot run the checks before an upgrade");
+  });
+  const installedAgain = (tag: string) => expect(marker()).toContain(`version=images:${tag}\n`);
+
+  // #656: such a machine was asked to restore a backup over its good database.
+  it.each([
+    ["the checks listed something", { STUB_CHECK: "1" }],
+    ["the backup failed", { STUB_BACKUP_FAILS: "1" }],
+    ["the new version did not start", { STUB_UP_FAILS: "1" }],
+  ])("is taken up on a machine recovered before, when %s", (_when, failure) => {
+    installed("kept");
+    const stopped = install(upgrade, failure);
+    expect(stopped.status).toBe(1);
+    expect(marker()).toContain("state=incomplete\n");
+    const resumed = install(upgrade);
+    expect([resumed.status, resumed.err]).toEqual([0, ""]);
+    expect(resumed.out).not.toContain("waits for the restore");
+    expect(steps(resumed.calls).at(-1)).toBe("up [sha-2222222]");
+    expect(marker()).toMatch(/state=complete\ntoken=kept\n$/);
+  });
+});
+
+describe("the way back to an older release", () => {
+  const go = (version: string, more: string[] = [], env: Record<string, string> = {}) =>
+    install(["--version", `v${version}`, ...more], env);
+  const back = ["--upgrade", "--allow-downgrade", "--backup-plaintext"];
+  const onNewer = () => {
+    publish("1.1.0", 3);
+    expect(go("1.1.0").status).toBe(0);
+    publish("1.0.0", 2);
+  };
+
+  it("is refused while the database is the newer one's, and changes nothing", () => {
+    onNewer();
+    const before = readFileSync(join(dir, "compose.yaml"), "utf8");
+    const refused = go("1.0.0", back, { STUB_MIGRATION: "3" });
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain(
+      "the database has the migration 3, and the release v1.0.0 knows them up to 2: restore a backup",
+    );
+    expect(steps(refused.calls)).toEqual([]);
+    expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(before);
+    expect(marker()).toBe("version=v1.1.0\nfrom=release\nstate=complete\n");
+    const unread = go("1.0.0", back, { STUB_MIGRATION: "" });
+    expect(unread.status).toBe(1);
+    expect(unread.err).toContain("cannot read the migrations of the database");
+  });
+
+  it("starts the older one on a database restored to it", () => {
+    onNewer();
+    const result = go("1.0.0", back, { STUB_MIGRATION: "2" });
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(steps(result.calls)).toEqual([
+      "check",
+      "pull",
+      "stop api worker connectors",
+      expect.stringMatching(/^backup backups\/before-v1\.0\.0-/),
+      expect.stringMatching(/^verify backups\/before-v1\.0\.0-/),
+      "up [1.0.0]",
+    ]);
+    expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toContain("# knows 2");
+  });
+
+  it("never starts the newer one again on it, when a step fails", () => {
+    onNewer();
+    const failed = go("1.0.0", back, { STUB_BACKUP_FAILS: "1" });
+    expect(failed.status).toBe(1);
+    expect(failed.err).toContain("the services stay stopped");
+    expect(steps(failed.calls).filter((call) => /^(start|up)/.test(call))).toEqual([]);
+    // Towards a newer one, they are.
+    dir = `${dir}-forward`;
+    expect(go("1.0.0").status).toBe(0);
+    publish("1.1.0", 3);
+    const forward = go("1.1.0", ["--upgrade", "--backup-plaintext"], { STUB_BACKUP_FAILS: "1" });
+    expect(forward.err).toContain("Libredi v1.0.0 (release) is started again");
+    expect(steps(forward.calls).at(-1)).toBe("start api worker connectors");
+  });
+});

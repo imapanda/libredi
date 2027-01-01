@@ -8,8 +8,8 @@
 #   sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
 #                 [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
 #                 [--backup-recipients <file>] [--backup-sign-key <file>] [--backup-plaintext]
-#                 [--backup-identity <file>] [--allow-downgrade]
-#                 [--check] [--dry-run]
+#                 [--backup-identity <file>] [--accept-checks] [--allow-downgrade]
+#                 [--project <name>] [--check] [--dry-run]
 #
 #   --version   the release to install (default: the latest release, pre-releases excluded)
 #   --dir       where to install (default: ~/libredi)
@@ -30,6 +30,10 @@
 #               the age private key; else only its checksums are checked. An older version than
 #               the one installed is refused: --allow-downgrade, only after restoring a backup of
 #               that older version (docs/upgrades.md)
+#   --accept-checks  with --upgrade, go on although the checks before an upgrade list something: you
+#               read it, and it is past or cannot be fixed (a test file received from no partner)
+#   --project   the name of its Compose project (default libredi), for a second installation on the
+#               same machine: its containers, volumes and networks are its own
 #   --check     only check the prerequisites
 #   --dry-run   say what it would do, and change nothing
 #
@@ -57,6 +61,8 @@ backup_sign_key=${LIBREDI_BACKUP_SIGNING_KEY:-}
 backup_plaintext=""
 backup_identity=${LIBREDI_BACKUP_IDENTITY:-}
 allow_downgrade=""
+accept_checks=""
+project=""
 check_only=""
 dry=""
 
@@ -65,8 +71,8 @@ usage() {
 usage: sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
                       [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
                       [--backup-recipients <file>] [--backup-sign-key <file>]
-                      [--backup-plaintext] [--backup-identity <file>] [--allow-downgrade]
-                      [--check] [--dry-run]
+                      [--backup-plaintext] [--backup-identity <file>] [--accept-checks]
+                      [--allow-downgrade] [--project <name>] [--check] [--dry-run]
 See the head of this script, or docs/install.md.
 EOF
   exit 2
@@ -93,7 +99,7 @@ run() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --version | --dir | --domain | --email | --port | --source | --images | --backup-recipients | --backup-sign-key | --backup-identity)
+    --version | --dir | --domain | --email | --port | --project | --source | --images | --backup-recipients | --backup-sign-key | --backup-identity)
       [ $# -ge 2 ] || usage
       case "$1" in
         --backup-recipients) backup_recipients=$2 ;;
@@ -104,6 +110,7 @@ while [ $# -gt 0 ]; do
         --domain) domain=$2 ;;
         --email) email=$2 ;;
         --port) port=$2 ;;
+        --project) project=$2 ;;
         --source) source_dir=$2 ;;
         --images) images=$2 ;;
       esac
@@ -113,6 +120,7 @@ while [ $# -gt 0 ]; do
     --build) build=1; shift ;;
     --upgrade) upgrade=1; shift ;;
     --allow-downgrade) allow_downgrade=1; shift ;;
+    --accept-checks) accept_checks=1; shift ;;
     --backup-plaintext) backup_plaintext=1; shift ;;
     --check) check_only=1; shift ;;
     --dry-run) dry=1; shift ;;
@@ -139,6 +147,12 @@ fi
 if [ -n "$port" ]; then
   case "$port" in '' | *[!0-9]*) fail "--port expects a number, not '$port'" ;; esac
   [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || fail "--port must be between 1 and 65535"
+fi
+if [ -n "$project" ]; then
+  # What Compose takes as a project name.
+  if ! { plain "$project" && [ ${#project} -le 63 ] && matches "$project" '^[a-z0-9][a-z0-9_-]*$'; }; then
+    fail "--project expects lower-case letters, digits, '-' and '_', such as libredi-test, not '$project'"
+  fi
 fi
 if [ -n "$domain" ]; then
   domain=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
@@ -302,9 +316,12 @@ elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
 fi
 # The kept settings of a lost machine: only PostgreSQL starts, for the restore, until restore.sh
 # says it is done (state=complete). Anything that takes files would take partners' files into a
-# database that the restore then replaces.
+# database that the restore then replaces. Not an upgrade under way on a machine recovered before
+# (its marker says what it replaces): its database is the good one.
 recovery=""
-if [ "$token_done" = kept ] && [ "$installed_state" != complete ]; then recovery=1; fi
+if [ "$token_done" = kept ] && [ "$installed_state" != complete ] && [ -z "$previous" ]; then
+  recovery=1
+fi
 [ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
 # Whether version $1 comes before version $2, in the order of Semantic Versioning: 1.0.0-rc.1 comes
 # before 1.0.0, rc.2 before rc.10 (sort -V gets both wrong).
@@ -336,10 +353,35 @@ version_before() {
 case "$installed_from:$installed" in
   release:v*)
     if [ -z "$same" ] && [ -n "$version" ] && version_before "$version" "$installed" && [ -z "$allow_downgrade" ]; then
-      fail "Libredi $installed is installed in $dir, and $version is older: an older version cannot run on the database of a newer one. Roll back by restoring a backup of $version (docs/upgrades.md), then run this with --allow-downgrade"
+      fail "Libredi $installed is installed in $dir, and $version is older: an older version cannot run on the database of a newer one. Roll back: restore a backup of $version with scripts/restore.sh, which sets the newer database aside, then run this again with --allow-downgrade (docs/upgrades.md, \"Rolling back\")"
     fi
     ;;
 esac
+
+# The Compose project: one per installation, since its name is the one of the containers and of the
+# volumes. The name of .env, of --project, else the one of compose.yaml.
+kept_project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$dir/.env" 2>/dev/null | tail -n 1 | tr -d "\"'")
+if [ -n "$installed" ] && [ -n "$project" ] && [ "$project" != "${kept_project:-libredi}" ]; then
+  fail "the installation in $dir is the project ${kept_project:-libredi}, whose volumes hold its data: it cannot become $project"
+fi
+# As Compose reads it: the environment of this run first, then .env.
+if [ -n "$project" ]; then
+  COMPOSE_PROJECT_NAME=$project
+  export COMPOSE_PROJECT_NAME
+fi
+project_name=${COMPOSE_PROJECT_NAME:-${kept_project:-libredi}}
+if [ -z "$installed" ]; then
+  elsewhere=$(docker ps --all --filter "label=com.docker.compose.project=$project_name" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null |
+    grep -vxF -e "$dir" | sort -u | head -n 1) || elsewhere=""
+  [ -z "$elsewhere" ] ||
+    fail "the project $project_name already runs on this machine, from $elsewhere: this installation would take its containers and its data over. Give it a name of its own with --project, such as --project libredi-test, and another --port"
+  # A database kept by an earlier installation has the passwords of its .env: a new .env would not
+  # open it, and the services would never start.
+  if [ ! -f "$dir/.env" ] && docker volume inspect "${project_name}_postgres-data" >/dev/null 2>&1; then
+    fail "the volume ${project_name}_postgres-data holds the database of an earlier installation, whose passwords are in its .env: put that .env (and config/) in $dir to install with them (docs/disaster-recovery.md), give another --project, or, if nothing of it is needed, remove the volume yourself"
+  fi
+fi
 
 # An upgrade starts here, or goes on (even towards another version: what it replaces, and the
 # backup of that, stay): the backup of the version it replaces comes before the start.
@@ -348,6 +390,18 @@ if [ -n "$installed" ] && [ -z "$same" ] && [ -z "$previous" ] &&
   previous="$installed ($installed_from)"
   backup_done=""
 fi
+# Towards an older release, on a database that restore.sh took back to it (docs/upgrades.md,
+# "Rolling back"): the services of the newer one do not start on it again, whatever happens.
+downgrade=""
+again="Libredi $previous is started again"
+case "$version:$previous" in
+  v*:v*" (release)")
+    if version_before "$version" "${previous%% (*}"; then
+      downgrade=1
+      again="the services stay stopped, since the database may be the one of $version already"
+    fi
+    ;;
+esac
 if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   if [ -n "$backup_recipients" ]; then
     [ -r "$backup_recipients" ] || fail "--backup-recipients $backup_recipients cannot be read"
@@ -396,6 +450,25 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 chmod 700 "$work"
 
+# Before a version replaces another: refuses one whose files, in $1, do not know every migration of
+# the database. Its services would start on tables they do not know, and migrations never run
+# backwards: going back is the restore of a backup first (docs/upgrades.md, "Rolling back").
+check_migrations() {
+  [ -n "$previous" ] && [ -z "$backup_done" ] || return 0
+  newest=$(find "$1/packages/db/migrations" -name '[0-9]*_*.sql' 2>/dev/null |
+    sed -n 's|^.*/0*\([1-9][0-9]*\)_[^/]*$|\1|p' | sort -n | tail -n 1)
+  [ -n "$newest" ] || return 0
+  applied=$(cd "$dir" && docker compose exec -T postgres psql --username=libredi --dbname=libredi \
+    --quiet --tuples-only --no-align \
+    --command="SELECT coalesce(max(version), 0) FROM libredi_migrations.applied" </dev/null 2>/dev/null) ||
+    applied=""
+  case "$applied" in
+    '' | *[!0-9]*) fail "cannot read the migrations of the database: is PostgreSQL running (docker compose ps, in $dir)? Nothing was changed" ;;
+  esac
+  [ "$applied" -le "$newest" ] ||
+    fail "the database has the migration $applied, and the $origin knows them up to $newest: restore a backup of that version first, with scripts/restore.sh (docs/upgrades.md, \"Rolling back\"). Nothing was changed"
+}
+
 # Copies the files of a release or of a checkout into --dir. What the installation keeps (.env, the
 # configuration and the data, the admin token) is not in either, so it is never overwritten.
 install_files() {
@@ -404,6 +477,7 @@ install_files() {
     if [ -n "$dry" ]; then
       echo "    would copy the files of $source_dir into $dir"
     else
+      check_migrations "$source_dir"
       tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
         --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \
         --exclude=./compose.override.yaml --exclude=./tls-extra.caddy \
@@ -447,6 +521,7 @@ install_files() {
   tar -xzf "$work/$archive" -C "$work/bundle" --strip-components=1
   [ -f "$work/bundle/compose.yaml" ] && [ -f "$work/bundle/compose.images.yaml" ] ||
     fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
+  check_migrations "$work/bundle"
   mkdir -p "$dir"
   cp -R "$work/bundle/." "$dir/"
 }
@@ -529,6 +604,8 @@ else
   fi
 fi
 [ -z "$port" ] || env_set LIBREDI_PORT "$port"
+# Written only when it is not the name of compose.yaml.
+[ -z "$project" ] || [ "$project" = "${kept_project:-libredi}" ] || env_set COMPOSE_PROJECT_NAME "$project"
 
 profiles=$(env_get COMPOSE_PROFILES)
 add_profile() {
@@ -549,6 +626,9 @@ if [ -n "$email" ]; then
   fi
   env_set LIBREDI_TLS_EXTRA ./tls-extra.caddy
 fi
+# The HTTPS proxy reads it as root without any capability, so as anyone would: one that only its
+# owner may read (written under a strict umask, or kept from a lost machine) would stop its start.
+if [ -f "$dir/tls-extra.caddy" ]; then run chmod 644 "$dir/tls-extra.caddy"; fi
 [ -z "$sftp" ] || add_profile sftp
 [ -z "$profiles" ] || env_set COMPOSE_PROFILES "$profiles"
 
@@ -577,7 +657,11 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     (cd "$dir" && LIBREDI_STACK_DIR="$dir" sh scripts/check-upgrade.sh) || checked=$?
     case "$checked" in
       0) ;;
-      1) fail "the $origin would refuse what is listed above: fix it while Libredi $previous runs, then run this command again (nothing was migrated; docs/upgrades.md, \"Checks before an upgrade\")" ;;
+      1)
+        [ -n "$accept_checks" ] ||
+          fail "the $origin would refuse what is listed above: fix it while Libredi $previous runs, then run this command again (nothing was migrated; docs/upgrades.md, \"Checks before an upgrade\"). If all of it is past and cannot be fixed, such as a test file received from no partner, run it again with --accept-checks"
+        echo "    going on with what is listed above, as --accept-checks says"
+        ;;
       *) fail "cannot run the checks before an upgrade on the database: is the stack running (docker compose ps)? Libredi $previous still runs, and nothing was migrated" ;;
     esac
   else
@@ -606,16 +690,16 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   [ -z "$archive_path" ] || set -- "$@" --archive "$archive_path"
   step "Stopping the services that take files ($takers), and backing up Libredi $previous"
   # From here until the backup is taken, the end of the run (a failure, Ctrl-C) starts them again.
-  [ -n "$dry" ] || stopped=$takers
+  [ -n "$dry" ] || [ -n "$downgrade" ] || stopped=$takers
   # shellcheck disable=SC2086 # $takers is a list of services
-  compose stop $takers || fail "cannot stop $takers: Libredi $previous is started again"
+  compose stop $takers || fail "cannot stop $takers: $again"
   if [ -n "$dry" ]; then
     echo "    would run: scripts/backup.sh $*, in $dir"
   else
     # Only you may read the folder of the backups (backup.sh keeps each backup to you too).
     (umask 077 && mkdir -p "$dir/backups") && chmod 700 "$dir/backups"
     (cd "$dir" && sh scripts/backup.sh "$@") ||
-      fail "the backup failed, so nothing was migrated: Libredi $previous is started again; fix the backup and run this again"
+      fail "the backup failed, so nothing was migrated: $again; fix the backup and run this again"
     [ -z "$backup_plaintext" ] ||
       echo "    the backup is not encrypted: keep it on this machine, and delete it once the new version is proven"
   fi
@@ -629,13 +713,13 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
       echo "    would run: scripts/verify-backup.sh $backup_dir $*, in $dir"
     else
       (cd "$dir" && sh scripts/verify-backup.sh "$backup_dir" "$@") ||
-        fail "the backup does not restore, so nothing was migrated: Libredi $previous is started again; see why above"
+        fail "the backup does not restore, so nothing was migrated: $again; see why above"
     fi
   else
     step "Checking the checksums of the backup (give --backup-identity to restore it as a check)"
     if [ -z "$dry" ]; then
       (cd "$dir/$backup_dir" && sha256sum -c SHA256SUMS >/dev/null) ||
-        fail "the backup is damaged, so nothing was migrated: Libredi $previous is started again"
+        fail "the backup is damaged, so nothing was migrated: $again"
       echo "    the backup was not restored here: its private key is not on this machine. Check it with"
       echo "    scripts/verify-backup.sh where the key is, before you rely on it."
     fi

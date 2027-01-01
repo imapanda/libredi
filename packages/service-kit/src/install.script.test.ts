@@ -41,6 +41,9 @@ executable(
 case "$*" in
   "version --format {{.Server.Version}}") [ -n "\${STUB_NO_DOCKER:-}" ] && exit 1; echo "\${STUB_DOCKER:-29.1.3}" ;;
   "compose version --short") echo "\${STUB_COMPOSE:-2.40.3}" ;;
+  # No volume of an earlier installation, and a database of the first migration.
+  "volume inspect "*) exit 1 ;;
+  *libredi_migrations.applied*) echo 1 ;;
 esac
 exit 0`,
 );
@@ -90,7 +93,8 @@ function install(args: string[], env: Record<string, string> = {}, extraPath = "
 /** The calls that change something: anything but the questions about versions. */
 function changes(calls: string[]): string[] {
   return calls.filter(
-    (call) => !/^docker (version|compose version)|^curl .*api\.github/.test(call),
+    (call) =>
+      !/^docker (version|compose version|ps --all|volume inspect)|^curl .*api\.github/.test(call),
   );
 }
 
