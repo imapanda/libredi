@@ -148,9 +148,12 @@ fails in CI for one that does not:
 Docker 20.10 and later already set `ip_unprivileged_port_start=0` in the network namespace of a
 container; `compose.yaml` sets it on the proxies anyway, so that it holds on any engine.
 
-The test also refuses a bind mount of a system path of the host or of the Docker socket, a host
-folder a service may write to other than the archive, devices, and settings of the kernel outside
-the container's network namespace.
+The test also refuses a bind mount of anything but a file of the repository, the configuration
+folder, the extra file of the `tls` proxy and the archive (so no system path of the host and no
+Docker socket), a host folder a service may write to other than the archive, devices, and settings
+of the kernel outside the container's network namespace. It checks what `compose.yaml` says: a
+variable of `.env` that points the configuration folder elsewhere is yours to keep out of system
+paths.
 
 Exceptions, each with its reason in the test: the one-shot `migrate` has no health check, and the
 `tls` proxy runs as root, without any capability. Its volume of certificates was written by root
