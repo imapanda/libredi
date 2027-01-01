@@ -230,7 +230,10 @@ jobs:
               - 'packages/service-kit/**'
               - 'services/translator/**'
               - 'contracts/**'
+              # The pages that must say what the code does.
+              - 'docs/operations.md'
               - 'docs/permissions.md'
+              - 'docs/threat-model.md'
               - 'examples/flows/**'
               - 'examples/onboarding/**'
             worker: &worker
