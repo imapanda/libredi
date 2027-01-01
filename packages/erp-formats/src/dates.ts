@@ -46,7 +46,8 @@ const isDigit = (char: string | undefined) => char !== undefined && char >= "0" 
 
 /** Cuts a pattern into its parts. Throws a DatePatternError when it does not name one date. */
 export function compileDatePattern(text: string, twoDigitYearsFrom?: number): DatePattern {
-  if (/^['\s]*\s|\s['\s]*$/.test(text)) {
+  const bare = text.replaceAll("'", "");
+  if (bare !== bare.trim()) {
     throw new DatePatternError("starts or ends with a space, which a reader takes for padding");
   }
   const parts: (Token | string)[] = [];
