@@ -1,4 +1,6 @@
 import { partiesProblem } from "@libredi/edifact";
+import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
+import type { KnownEndpoint } from "../messages/ports.ts";
 import {
   checkMappingDocument,
   documentSha256,
@@ -6,6 +8,7 @@ import {
   type FixtureRunner,
   lowConfidenceFields,
   PooledFixtureRunner,
+  withFixtureChecks,
 } from "./mappings.ts";
 import {
   DEFAULT_ENVIRONMENTS,
@@ -235,10 +238,7 @@ export class ConfigurationService {
   }
 
   /** The partner of an endpoint (null for the ERP), for the intake; undefined when unknown. */
-  async endpoint(
-    environment: string,
-    idOrName: string,
-  ): Promise<{ id: string; partnerId: string | null; kind: string } | undefined> {
+  async endpoint(environment: string, idOrName: string): Promise<KnownEndpoint | undefined> {
     const known = this.#environments.find((candidate) => candidate.key === environment);
     if (known === undefined) return undefined;
     // By id first; else by name, which is unique in an environment, as the connectors name it.
@@ -247,7 +247,18 @@ export class ConfigurationService {
       (await this.#repository.listEndpoints(known.key)).find((e) => e.name === idOrName);
     return endpoint === undefined
       ? undefined
-      : { id: endpoint.id, partnerId: endpoint.partnerId, kind: endpoint.kind };
+      : {
+          id: endpoint.id,
+          partnerId: endpoint.partnerId,
+          kind: endpoint.kind,
+          maxFileBytes: endpointMaxFileBytes(endpoint.settings),
+        };
+  }
+
+  /** Whether a partner is one of an environment: the intake refuses a file of another (#480). */
+  async partner(environment: string, id: string): Promise<boolean> {
+    if (!this.#environments.some((candidate) => candidate.key === environment)) return false;
+    return (await this.#repository.getPartner(environment, id)) !== undefined;
   }
 
   /** Stops the workers that run fixtures; the app calls it when it closes. */
@@ -677,7 +688,7 @@ export class ConfigurationService {
         mappingId: mapping.id,
         name: mapping.name,
         version: version.version,
-        fixtures: await this.#fixtures.run(version.document),
+        fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
         lowConfidence: lowConfidenceFields(fields),
       });
     }

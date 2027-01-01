@@ -1,5 +1,11 @@
-import type { Environment, MessageState } from "@libredi/alerts";
+import {
+  type AlertSettings,
+  checkSettings,
+  type Environment,
+  type MessageState,
+} from "@libredi/alerts";
 import type pg from "pg";
+import { z } from "zod";
 import type {
   Acknowledgement,
   AcknowledgementStore,
@@ -8,12 +14,19 @@ import type {
   AlertMessageSource,
 } from "../alerts/incidents.ts";
 import { MAX_CANDIDATES } from "../alerts/incidents.ts";
+import {
+  type AlertOutbox,
+  type AlertSettingsRepository,
+  type SavedAlertSettings,
+  SIGNED_BY_THE_ENDPOINT,
+  type TestAlert,
+} from "../alerts/service.ts";
 
 /*
  * What the console's list of alerts reads and writes on PostgreSQL, as libredi_api: the messages
  * the worker's sweeps look at (the rules of api.worker_alert_messages, migration 0016, on the
- * tables the api may read) and the acknowledgements of api.alert_acknowledgements (migration
- * 0024), which the api alone reads and writes.
+ * tables the api may read), the acknowledgements of api.alert_acknowledgements (migration 0024),
+ * which the api alone reads and writes, and the settings of api.alert_settings (migration 0030).
  */
 
 interface MessageRow {
@@ -129,4 +142,125 @@ export class PgAcknowledgementStore implements AcknowledgementStore {
       throw new Error(`the environment ${environment} is not in the database`);
     return { acknowledgement: first, created: false };
   }
+}
+
+/**
+ * The alert settings of api.alert_settings (migration 0030): one row per environment, which the
+ * worker's sweeps read through api.worker_alert_settings. A row holds an environment's settings
+ * as the service checked them, without the environment (the row's) and without any secret.
+ */
+export class PgAlertSettingsRepository implements AlertSettingsRepository {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async get(environment: Environment): Promise<SavedAlertSettings | undefined> {
+    const { rows } = await this.#pool.query<{ settings: unknown; saved_at: Date }>(
+      `SELECT s.settings, s.saved_at
+          FROM api.alert_settings s
+          JOIN api.environments e ON e.id = s.environment_id
+        WHERE e.key = $1`,
+      [environment],
+    );
+    const row = rows[0];
+    if (row === undefined) return undefined;
+    // A row edited by hand may hold anything. One the worker would not use (it logs it and alerts
+    // from its file) is answered as no saved settings, so that the console shows the defaults and
+    // an administrator can save over it, instead of a 500.
+    const parsed = StoredSettingsSchema.safeParse(row.settings);
+    if (!parsed.success) return undefined;
+    const { channels, ...rest } = parsed.data;
+    const settings: AlertSettings = {
+      ...rest,
+      environment,
+      channels: channels.map((channel) =>
+        channel.type === "email"
+          ? { type: "email", to: [...channel.to], endpoint: channel.endpoint }
+          : { type: "webhook", url: channel.url, secret: "", endpoint: channel.endpoint },
+      ),
+    };
+    const problems = checkSettings({
+      ...settings,
+      channels: settings.channels.map((channel) =>
+        channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
+      ),
+    });
+    return problems.length > 0 ? undefined : { settings, savedAt: row.saved_at };
+  }
+
+  async save(settings: AlertSettings): Promise<Date> {
+    const { environment, channels, ...rest } = settings;
+    const stored: StoredSettings = {
+      ...rest,
+      channels: channels.map((channel) =>
+        channel.type === "email"
+          ? { type: "email", to: [...channel.to], endpoint: channel.endpoint ?? "" }
+          : { type: "webhook", url: channel.url, endpoint: channel.endpoint ?? "" },
+      ),
+    };
+    const { rows } = await this.#pool.query<{ saved_at: Date }>(
+      `INSERT INTO api.alert_settings (environment_id, settings)
+          SELECT id, $2::jsonb FROM api.environments WHERE key = $1
+        ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings, saved_at = now()
+        RETURNING saved_at`,
+      [environment, JSON.stringify(stored)],
+    );
+    const row = rows[0];
+    if (row === undefined) throw new Error(`no environment ${environment}`);
+    return row.saved_at;
+  }
+}
+
+/** The test alerts asked, in api.alert_tests (migration 0030), which the worker's sweeps take. */
+export class PgAlertOutbox implements AlertOutbox {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async request(alert: TestAlert): Promise<boolean> {
+    // One request at most waits per environment (the unique index of migration 0030). One that
+    // waited 10 minutes is one no sweep takes (the file is used, or no channel is saved): the new
+    // request replaces it, so a test can always be asked again.
+    const { rowCount } = await this.#pool.query(
+      `INSERT INTO api.alert_tests (id, environment_id)
+          SELECT $1, id FROM api.environments WHERE key = $2
+        ON CONFLICT (environment_id) WHERE taken_at IS NULL
+          DO UPDATE SET id = EXCLUDED.id, requested_at = now()
+          WHERE api.alert_tests.requested_at < now() - interval '10 minutes'`,
+      [alert.id, alert.environment],
+    );
+    return rowCount === 1;
+  }
+}
+
+/** What a stored row must hold to be read back: an entry of the worker's alerts file. */
+const StoredSettingsSchema = z.strictObject({
+  failed: z.boolean(),
+  stuckAfterMinutes: z.int().nullable(),
+  acknowledgementWithinMinutes: z.int().nullable(),
+  consoleUrl: z.string(),
+  channels: z
+    .array(
+      z.discriminatedUnion("type", [
+        z.strictObject({ type: z.literal("email"), to: z.array(z.string()), endpoint: z.string() }),
+        z.strictObject({ type: z.literal("webhook"), url: z.string(), endpoint: z.string() }),
+      ]),
+    )
+    .max(10),
+});
+
+/** A row's settings: an environment's entry of the worker's alerts file. */
+interface StoredSettings {
+  readonly failed: boolean;
+  readonly stuckAfterMinutes: number | null;
+  readonly acknowledgementWithinMinutes: number | null;
+  readonly consoleUrl: string;
+  readonly channels: readonly (
+    | { readonly type: "email"; readonly to: readonly string[]; readonly endpoint: string }
+    | { readonly type: "webhook"; readonly url: string; readonly endpoint: string }
+  )[];
 }
