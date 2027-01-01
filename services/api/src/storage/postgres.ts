@@ -39,10 +39,12 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import type { SpecificationRepository } from "../specifications/service.ts";
 import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
+import { PgSpecificationRepository } from "./specifications.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -992,6 +994,7 @@ export interface PostgresStorage {
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
   readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly specifications: SpecificationRepository;
   readonly alertMessages: AlertMessageSource;
   readonly alertAcknowledgements: AcknowledgementStore;
   close(): Promise<void>;
@@ -1049,6 +1052,7 @@ export async function postgresStorage(
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    specifications: new PgSpecificationRepository(pool),
     alertMessages: new PgAlertMessageSource(pool),
     alertAcknowledgements: new PgAcknowledgementStore(pool),
     archive: await FilesystemArchive.open(archiveDir),
