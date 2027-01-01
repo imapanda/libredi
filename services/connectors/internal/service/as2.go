@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,9 @@ type AS2Options struct {
 	Addresses as2.Addresses
 	// RelayPort is where the gateway's requests to the partners come in.
 	RelayPort int
+	// Source replaces the database, and Every the times between two looks, in tests.
+	Source as2.Source
+	Every  time.Duration
 }
 
 // DefaultRelayPort is the port of the relay.
@@ -70,11 +74,23 @@ func AS2FromEnv(getenv func(string) string) (*AS2Options, error) {
 // as2Endpoints are the destinations of the AS2 gateway. Its methods work on nil: a deployment
 // without the gateway has none.
 type as2Endpoints struct {
-	gateway  *as2.Gateway
-	open     func(ctx context.Context, ref string) (io.ReadCloser, error)
-	receipts sync.Map // job id -> *resultReceipt, between the end of a delivery and its result
-	now      func() time.Time
+	gateway *as2.Gateway
+	open    func(ctx context.Context, ref string) (io.ReadCloser, error)
+	now     func() time.Time
+
+	mu       sync.Mutex
+	receipts map[string]keptReceipt // by job id
 }
+
+// keptReceipt is a receipt between the end of a delivery and its result. The result is built again
+// each time the completion of the job is tried, so nothing says when it was the last time: a receipt
+// goes after receiptKept, longer than a completion is tried for.
+type keptReceipt struct {
+	*resultReceipt
+	at time.Time
+}
+
+const receiptKept = time.Hour
 
 // appearsWithin is how long after a job was sent its endpoint may still be unknown here: the
 // configuration is read again every ten seconds.
@@ -109,23 +125,37 @@ func (a *as2Endpoints) sender(environment, name, jobID string) (sender, bool) {
 		if err != nil {
 			return err
 		}
-		a.receipts.Store(jobID, &resultReceipt{Kind: "as2-mdn", MessageID: printable(receipt.MessageID, 255),
+		r := &resultReceipt{Kind: "as2-mdn", MessageID: printable(receipt.MessageID, 255),
 			Disposition: printable(receipt.Disposition, 255), MIC: printable(receipt.MIC, 255),
-			At: receipt.At.UTC().Format(time.RFC3339Nano)})
+			At: receipt.At.UTC().Format(time.RFC3339Nano)}
+		// The gateway refuses a receipt without one of them; a result without a receipt says less, and a
+		// result the worker cannot read would leave the message where it is.
+		if r.MessageID != "" && r.Disposition != "" && r.MIC != "" {
+			a.keep(jobID, r)
+		}
 		return nil
 	}, true
 }
 
-// receipt takes the receipt of a job that just ended.
+func (a *as2Endpoints) keep(jobID string, r *resultReceipt) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	maps.DeleteFunc(a.receipts, func(_ string, k keptReceipt) bool { return now.Sub(k.at) > receiptKept })
+	if a.receipts == nil {
+		a.receipts = map[string]keptReceipt{}
+	}
+	a.receipts[jobID] = keptReceipt{r, now}
+}
+
+// receipt is the receipt of a job that ends, nil when it has none.
 func (a *as2Endpoints) receipt(jobID string) *resultReceipt {
 	if a == nil {
 		return nil
 	}
-	r, ok := a.receipts.LoadAndDelete(jobID)
-	if !ok {
-		return nil
-	}
-	return r.(*resultReceipt)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.receipts[jobID].resultReceipt
 }
 
 // printable keeps what a partner wrote within what the contract takes: printable ASCII, cut.
@@ -169,27 +199,20 @@ func as2Error(err error) *resultError {
 
 // addAS2 builds the side of the AS2 gateway and adds it to what the service runs.
 func (s *Service) addAS2(cfg *Config, opt Options, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
-	if cfg.Database.IsZero() || in == nil {
+	if (cfg.Database.IsZero() && opt.AS2.Source == nil) || in == nil {
 		return errors.New("the AS2 gateway needs database and intake in the configuration: its partners and certificates come from the first, and the files it receives go to the second")
 	}
-	dsn, err := cfg.Database.Resolve(getenv)
-	if err != nil {
-		return err
-	}
-	pool, err := newPool(context.Background(), string(dsn), as2Connections)
-	if err != nil {
-		return fmt.Errorf("database: %w", err)
-	}
-	s.closers = append(s.closers, pool.Close)
-	var ring *secret.Keyring // without it our keys do not open, and the endpoints say so
-	if value := getenv(secret.KeysVariable); strings.TrimSpace(value) != "" {
-		if ring, err = secret.ParseKeyring(value); err != nil {
+	source := opt.AS2.Source
+	if source == nil {
+		var err error
+		if source, err = s.as2Database(cfg, getenv); err != nil {
 			return err
 		}
 	}
 	log := s.log.With("component", "as2")
 	g := &as2.Gateway{
-		Source: &as2.Database{DB: pool, Keyring: ring}, Folders: opt.AS2.Folders, Addresses: opt.AS2.Addresses,
+		Source: source, Folders: opt.AS2.Folders, Addresses: opt.AS2.Addresses,
+		ConfigEvery: opt.AS2.Every, InboxEvery: opt.AS2.Every,
 		Leases: leaser, Owner: owner, Log: log, Metrics: as2.NewMetrics(opt.Metrics),
 		Outbox: as2.Outbox{Folders: opt.AS2.Folders},
 	}
@@ -219,6 +242,26 @@ func (s *Service) addAS2(cfg *Config, opt Options, getenv func(string) string, i
 	s.closers = append(s.closers, func() { _ = listener.Close() })
 	s.pollers = append(s.pollers, func(ctx context.Context) { g.Run(ctx, listener, relayGrace) })
 	return nil
+}
+
+// as2Database is where the partners, the certificates and our keys come from.
+func (s *Service) as2Database(cfg *Config, getenv func(string) string) (as2.Source, error) {
+	dsn, err := cfg.Database.Resolve(getenv)
+	if err != nil {
+		return nil, err
+	}
+	var ring *secret.Keyring // without it our keys do not open, and the endpoints say so
+	if value := getenv(secret.KeysVariable); strings.TrimSpace(value) != "" {
+		if ring, err = secret.ParseKeyring(value); err != nil {
+			return nil, err
+		}
+	}
+	pool, err := newPool(context.Background(), string(dsn), as2Connections)
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+	s.closers = append(s.closers, pool.Close)
+	return &as2.Database{DB: pool, Keyring: ring}, nil
 }
 
 const (
