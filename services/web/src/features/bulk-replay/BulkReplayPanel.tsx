@@ -98,7 +98,10 @@ export function BulkReplayPanel({
         },
         SLOW_CALL,
       ),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["messages"] }),
+    // Not waited for: the outcome is known, and is shown before a slow list is read again.
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["messages"] });
+    },
   });
 
   // Given to the call, which comes after the outcome is on the page, for the focus to go to it.
