@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App.tsx";
+import { shownParty } from "../../routes/MessagePage.tsx";
 import { fakeApi } from "../../test-api.ts";
 import { VALID } from "../errors/fixtures.ts";
 
@@ -291,6 +292,192 @@ describe("the detail page of a message", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it.each([
+    [
+      "en",
+      "Why it failed",
+      "The sender of the file is not the partner it came from",
+      "The file names as its sender (UNB): SENDER (qualifier 14).",
+      /^Once the cause is fixed, replay this message .* recorded as a duplicate of this one/,
+    ],
+    [
+      "fr",
+      "Pourquoi il a échoué",
+      "L’expéditeur du fichier n’est pas le partenaire d’où il vient",
+      "Le fichier donne comme expéditeur (UNB) : SENDER (qualifiant 14).",
+      /^Une fois la cause corrigée, rejouez ce message .* enregistré comme un doublon de celui-ci/,
+    ],
+  ] as const)(
+    "shows the sender a refused file names, and to fix then replay (%s)",
+    async (language, title, plain, sender, fix) => {
+      const api = fakeApi();
+      const id = api.addMessage(
+        { fileName: "po-0100.edi", state: "failed", partnerId: "1" },
+        VALID,
+      );
+      api.histories.set(id, {
+        error: {
+          code: "SENDER_NOT_PARTNER",
+          message:
+            "The sender of interchange 1 of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.",
+          issues: [],
+          issueCount: null,
+        },
+      });
+      const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+      render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+      const user = userEvent.setup();
+      await user.type(
+        screen.getByLabelText(language === "en" ? "API token" : "Jeton d’API"),
+        api.add("ops", "operator"),
+      );
+      await user.click(
+        screen.getByRole("button", { name: language === "en" ? "Sign in" : "Se connecter" }),
+      );
+      const failure = await screen.findByRole("region", { name: title });
+      expect(within(failure).getByText(plain)).toBeTruthy();
+      // Read from the bytes of the file in this browser: the worker's sentence does not name it.
+      // (The matcher compares with the text whose spaces, non-breaking ones too, are made plain.)
+      expect(await within(failure).findByText(sender)).toBeTruthy();
+      expect(within(failure).getByText(fix)).toBeTruthy();
+      expect(await audit()).toEqual([]);
+    },
+  );
+
+  it("says when the sender of a refused file cannot be read here", async () => {
+    const api = fakeApi();
+    const id = api.addMessage(
+      { fileName: "no-unb.edi", state: "failed", partnerId: "1" },
+      "not an interchange",
+    );
+    api.histories.set(id, {
+      error: {
+        code: "SENDER_NOT_PARTNER",
+        message:
+          "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed.",
+        issues: [],
+        issueCount: null,
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    expect(
+      await within(failure).findByText(/^The sender could not be read from the file here/),
+    ).toBeTruthy();
+    expect(within(failure).queryByText(/^The file names as its sender/)).toBeNull();
+  });
+
+  it("offers no sender to add for a file that came from no partner", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "nobody.edi", state: "failed" }, VALID);
+    api.histories.set(id, {
+      error: {
+        code: "SENDER_NOT_PARTNER",
+        message:
+          "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.",
+        issues: [],
+        issueCount: null,
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("ops", "operator"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    // The worker's sentence says what to do; there is no partner to add an identifier to.
+    expect(within(failure).getByText(/^The file came from no partner/)).toBeTruthy();
+    expect(within(failure).queryByText(/^The file names as its sender/)).toBeNull();
+    expect(within(failure).queryByText(/^If this identifier is the partner's/)).toBeNull();
+  });
+
+  it("asks for a corrected file, not a replay, when the problem is in the file", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "broken.edi", state: "failed", partnerId: "1" }, VALID);
+    api.histories.set(id, {
+      error: {
+        code: "UNT_COUNT_MISMATCH",
+        message: "UNT says 4 segments; the message has 3.",
+        issues: [],
+        issueCount: null,
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("ops", "operator"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    expect(within(failure).getByText(/^The problem is in the file itself/)).toBeTruthy();
+    expect(within(failure).queryByText(/^Once the cause is fixed, replay/)).toBeNull();
+  });
+
+  it("shows a sender without its hidden characters, and not beyond 35 of them", () => {
+    expect(shownParty("SENDER\u202Eevil\u0007")).toBe("SENDERevil");
+    expect(shownParty("A".repeat(50))).toBe(`${"A".repeat(35)}…`);
+    expect(shownParty("9520000000011")).toBe("9520000000011");
+  });
+
+  it("names the flow and the mapping versions that processed it, and those of a replay", async () => {
+    const api = fakeApi();
+    const original = api.addMessage({ fileName: "orders.edi", state: "delivered" }, VALID);
+    const id = api.addMessage(
+      { fileName: "orders.edi", state: "delivered", replayOf: original },
+      VALID,
+    );
+    const ref = { versionId: "41", mappingId: "7", name: "orders in", version: 3 };
+    const output = api.addFile("number\nPO1\n");
+    api.histories.set(id, {
+      processedWith: {
+        flow: { id: "5", name: "Orders from the retailer" },
+        mappings: [ref],
+        at: "2030-10-15T08:00:02.000Z",
+      },
+      replayedWith: [ref],
+      transitions: [
+        {
+          from: "validated",
+          to: "mapped",
+          at: "2030-10-15T08:00:02.000Z",
+          component: "worker",
+          flowId: "5",
+          mappingVersions: ["41"],
+          mappings: [ref],
+          error: null,
+        },
+      ],
+      outputs: [
+        {
+          version: 1,
+          createdAt: "2030-10-15T08:00:03.000Z",
+          mappings: [ref],
+          files: [{ fileName: "orders.csv", ...output, deliveredAt: null }],
+        },
+      ],
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const processed = await screen.findByText("Processed with");
+    expect(processed.nextElementSibling?.textContent).toBe(
+      "the flow “Orders from the retailer”, mapping versions orders in v3",
+    );
+    expect(screen.getByText("Replayed with").nextElementSibling?.textContent).toBe("orders in v3");
+    // Each move names the versions it ran with, by name rather than by id.
+    expect(screen.getByText("Mapping versions: orders in v3.")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Outputs" }));
+    expect(
+      screen.getByRole("table", { name: /^Output 1/ }).querySelector("caption")?.textContent,
+    ).toContain("(mapping versions: orders in v3)");
+    expect(await audit()).toEqual([]);
+  });
+
   it("waits for the worker on a message it has not processed", async () => {
     const api = fakeApi();
     const id = api.addMessage({ fileName: "new.edi" }, VALID);
@@ -323,6 +510,8 @@ describe("what a partner sent, on the detail page", () => {
         {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
+          // The versions of the output, as the api gives them since #492.
+          mappings: [],
           files: [
             { fileName: '<b onmouseover="alert(5)">out</b>.csv', ...output, deliveredAt: null },
           ],

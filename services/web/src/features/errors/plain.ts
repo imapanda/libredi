@@ -29,6 +29,15 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     EDIFACT_NOT_WRITTEN: "The EDIFACT file cannot be written",
     DOCUMENT_NOT_EDIFACT: "The mapping gives what cannot be an EDIFACT message",
     INVALID: "The file is not valid",
+    FLOW_NOT_CONFIGURED: "No flow is set up for this message",
+    SENDER_NOT_PARTNER: "The sender of the file is not the partner it came from",
+    CONTRL_NO_PARTNER: "An acknowledgement (CONTRL) that came from no partner",
+    CONTRL_SENDER_NOT_PARTNER: "The sender of the acknowledgement (CONTRL) is not its partner",
+    SENDER_AMBIGUOUS: "The sender of the file could be more than one partner",
+    CONTRL_SENDER_AMBIGUOUS:
+      "The sender of the acknowledgement (CONTRL) could be more than one partner",
+    INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
+    TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
   },
   fr: WORKER_TITLES_FR,
 };
@@ -52,6 +61,14 @@ export function plainError(
   }
   const title = WORKER_TITLES[language][error.code];
   return title === undefined ? { text: error.message, known: false } : { text: title, known: true };
+}
+
+/**
+ * Whether the failure is in the file itself (its syntax, its envelopes, its size): a replay runs
+ * the same bytes and fails the same way, so the partner has to send a corrected file.
+ */
+export function isFileProblem(code: string): boolean {
+  return isIssue(code) || code === "INVALID" || code === "TOO_MANY_MESSAGES";
 }
 
 /** The worker's codes the console has words for, for the tests of both languages. */
