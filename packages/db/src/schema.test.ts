@@ -321,6 +321,35 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as("libredi_worker", "CREATE TABLE worker.jobs_seen (id bigint)")).toBe("42501");
     });
 
+    it("lets the worker run each api.worker_ function, and nobody else unless granted", async () => {
+      // A grant lost by a later migration (as one that narrows the roles, #558) fails here.
+      const { rows } = await client.query<{
+        name: string;
+        worker: boolean;
+        api: boolean;
+        anyone: boolean;
+      }>(
+        `SELECT p.oid::regprocedure::text AS name,
+           has_function_privilege('libredi_worker', p.oid, 'EXECUTE') AS worker,
+           has_function_privilege('libredi_api', p.oid, 'EXECUTE') AS api,
+           has_function_privilege('public', p.oid, 'EXECUTE') AS anyone
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'api' AND p.proname LIKE 'worker\\_%'
+         ORDER BY 1`,
+      );
+      expect(rows.length).toBeGreaterThan(10);
+      expect(rows.filter((row) => !row.worker || row.anyone)).toEqual([]);
+      // The partners a sender could be: the worker's only, as it counts other partners.
+      expect(rows.find((row) => row.name === "api.worker_sender_partners(text,text,text)")).toEqual(
+        {
+          name: "api.worker_sender_partners(text,text,text)",
+          worker: true,
+          api: false,
+          anyone: false,
+        },
+      );
+    });
+
     it("lets the api change a state only through the function, and never the audit log", async () => {
       expect(await as("libredi_api", "UPDATE api.messages SET state = 'failed'")).toBe("42501");
       expect(await as("libredi_api", "UPDATE api.messages SET flow_id = NULL")).toBeNull();
