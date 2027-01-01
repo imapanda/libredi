@@ -5,6 +5,8 @@
 #
 #   E2E_LOAD=600 scripts/e2e-compose.sh                 # ten minutes, at the pace of a working day
 #   E2E_LOAD=600 E2E_LOAD_RATE=5 scripts/e2e-compose.sh # a steadier, higher rate
+#   E2E_LOAD=600 E2E_LOAD_DESCRIPTIONS=1 scripts/e2e-compose.sh # the largest files of 6,309 small
+#                                          # orders each instead of 1,243 of about 50 KB (#720)
 #
 # 50,000 messages a day, sent in ten hours, are 1.4 files a second; every minute, a burst of 20 a
 # second for 10 seconds comes on top, and two files of the size limit in the run. Half are orders
@@ -63,7 +65,7 @@ load_config=$(node -e "
   console.log(JSON.stringify({
     seconds, rate: Number('$load_rate'), burst: Number('$load_burst'), burstSeconds: 10, burstEvery: 60,
     tag: '$load_tag', lines: [3, 20, 90, 20, 3],
-    large: Array.from({ length: large }, (_, i) => ({ at: Math.round(seconds * (i + 1) / (large + 1)), bytes: $pilot_limit })),
+    large: Array.from({ length: large }, (_, i) => ({ at: Math.round(seconds * (i + 1) / (large + 1)), bytes: $pilot_limit, descriptions: Number('${E2E_LOAD_DESCRIPTIONS:-9}') })),
     partners: [
       { name: 'sftp', gln: '$pilot_gln', out: 'pilot/sftp/out', in: 'pilot/sftp/in', orders: 'erp/pilot/orders', despatch: 'erp/pilot/despatch' },
       { name: 'ftp', gln: '$pilot_ftp_gln', out: 'pilot/ftp/out', in: 'pilot/ftp/in', orders: 'erp/ftp/orders', despatch: 'erp/ftp/despatch' },
@@ -72,6 +74,8 @@ load_config=$(node -e "
 ")
 load_stats >"$work/load/rest"
 load_start=$(query "SELECT now()")
+load_since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+load_deadlocks0=$(query "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
 # shellcheck disable=SC2046 # numbers
 set -- $(load_counters) $(load_archive)
 load_wal0=$1 load_size0=$2 load_xacts0=$3 load_kib0=$4 load_files0=$5
@@ -88,7 +92,10 @@ while kill -0 "$load_pid" 2>/dev/null; do
 done
 load_status=0
 wait "$load_pid" || load_status=$?
-pilot_until 120 "the queues empty" pilot_idle
+# What is still under way is said below, and fails the run, once the figures are written.
+load_wait=180
+until pilot_idle || [ "$load_wait" -le 0 ]; do load_wait=$((load_wait - 2)); sleep 2; done
+pilot_idle || { load_status=1; echo "  The queues are not empty 3 minutes after the last arrival."; }
 sleep 2
 # shellcheck disable=SC2046 # numbers
 set -- $(load_counters) $(load_archive)
@@ -147,6 +154,13 @@ node -e "
 load_say ""
 load_say "- Jobs waiting, at most: $(awk '{ for (i = 1; i <= 3; i++) if ($i > m[i]) m[i] = $i } END { printf "messages %d, connectors_deliver %d, worker_events %d", m[1], m[2], m[3] }' "$work/load/queues"); PostgreSQL connections, at most: $(awk '{ if ($4 > m) m = $4 } END { print m + 0 }' "$work/load/queues")"
 load_say "- For each message: database $(awk -v b="$load_size" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n / 1024 }'), journal (WAL) $(awk -v b="$load_wal" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n / 1024 }'), $(awk -v b="$load_xacts" -v n="$load_messages" 'BEGIN { printf "%.1f", b / n }') transactions; archive $(awk -v b="$load_kib" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n }') and $(awk -v b="$load_files" -v n="$load_messages" 'BEGIN { printf "%.1f", b / n }') files, the largest files included"
+load_deadlocks=$(query "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
+load_say "- Jobs tried again or given up by the worker: $(compose logs --no-color --no-log-prefix --since "$load_since" worker | grep -c '"result":"\(retry\|dead\)"'); PostgreSQL deadlocks: $((load_deadlocks - load_deadlocks0))"
+if [ "$load_deadlocks" -gt "$load_deadlocks0" ]; then
+  # What PostgreSQL says of each: the two statements that waited for each other.
+  echo "  The first deadlocks, as PostgreSQL logs them:"
+  compose logs --no-color --no-log-prefix --since "$load_since" postgres | grep -A 12 'deadlock detected' | cut -c1-400 | head -n 60
+fi
 load_say ""
 load_say "| Container | Memory at rest | Highest | Limit | Of its limit | CPU, mean | Highest |"
 load_say "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"

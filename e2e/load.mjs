@@ -6,8 +6,9 @@
 //
 // The configuration: seconds, rate (files a second), burst (files a second, for burstSeconds every
 // burstEvery seconds), tag (starts every number, so that runs do not meet), lines (the sizes of the
-// orders, in lines, taken in turn), large ([{ at, bytes }]: a file of that size, at that second),
-// partners ([{ name, gln, out, in, orders, despatch }], folders under the folder of the run).
+// orders, in lines, taken in turn), large ([{ at, bytes, descriptions }]: a file of that size, at
+// that second, of orders with that many descriptions a line), partners ([{ name, gln, out, in,
+// orders, despatch }], folders under the folder of the run).
 // Half of the files are orders of the partners, half are despatches of the ERP.
 //
 // The result: what was sent and what arrived, number by number, with the time of each; the script
@@ -161,7 +162,7 @@ let count = 0;
 while (elapsed() < config.seconds) {
   const t = elapsed();
   while (large.length > 0 && large[0].at <= t) {
-    const { bytes } = large.shift();
+    const { bytes, descriptions } = large.shift();
     const partner = config.partners[large.length % config.partners.length];
     order += 1;
     const number = `PO-L${config.tag}-${pad(order, 6)}`;
@@ -171,6 +172,7 @@ while (elapsed() < config.seconds) {
       reference: `L${config.tag}${pad(order, 6)}`,
       number,
       lines: 90,
+      descriptions,
       bytes,
     });
     drop(partner.out, file, made.text);
