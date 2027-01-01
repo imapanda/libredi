@@ -1,8 +1,8 @@
 # Release checklist
 
 What a maintainer checks before and after merging the release pull request that release-please
-keeps up to date ([CI/CD](ci-cd.md)). Merging it tags `vX.Y.Z` and publishes the GitHub Release:
-the tag cannot be moved or deleted afterwards, so the checks come first.
+keeps up to date ([CI/CD](ci-cd.md#releases)), and how the release is then cut, by hand. A tag `v*`
+cannot be moved or deleted, and a published release cannot be changed, so the checks come first.
 
 ## Before merging the release pull request
 
@@ -48,22 +48,59 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
 
 ## Cutting the release
 
-Releases are immutable once published, so their files are made before:
+Merge the release pull request, and nothing else until the tag exists: the tag goes on its commit,
+so that the next changelog starts after it. Then, in this order, so that nobody can install a release
+whose files or images are missing:
 
-1. **Bundle** (Actions, *Run workflow* on `main`, version `vX.Y.Z`, approved in the environment
-   `release`) at the commit to tag: its run is green, and its `headSha` is that commit
-   (`gh run list --workflow bundle.yml`, then `gh run view <run> --json headSha`). If `main` moved
-   since, run it again.
-2. `gh run download <run> --name bundle-X.Y.Z --dir bundle`, then check what will be published,
-   which cannot be changed afterwards: the signature of `SHA256SUMS`, the checksums, and the
-   attestations ([CI/CD](ci-cd.md#the-files-of-a-release)):
-   `cosign verify-blob --bundle bundle/SHA256SUMS.sigstore.json ... bundle/SHA256SUMS`,
-   `(cd bundle && sha256sum --check SHA256SUMS)`,
-   `gh attestation verify bundle/libredi-X.Y.Z.tar.gz --repo imapanda/libredi` (and `install.sh`).
-3. `gh release create vX.Y.Z --target <the headSha> --notes-file notes.md bundle/*` (and
-   `--prerelease` for `-rc.N`): it uploads the files to a draft, then publishes it.
+1. **The files.** They are made first, because a release cannot take a file once published. Run
+   **Bundle** on `main` with the version, and approve it in the environment `release`:
 
-## After merging
+   ```bash
+   gh workflow run bundle.yml --ref main -f version=vX.Y.Z
+   gh run list --workflow bundle.yml --limit 1 --json databaseId,headSha,status
+   ```
+
+   `headSha` must be the commit of the release pull request. If it is not, `main` moved: stop, and
+   release the later commit in its turn.
+2. **Check them**: the signature of `SHA256SUMS`, the checksums and the attestations
+   ([CI/CD](ci-cd.md#the-files-of-a-release)).
+
+   ```bash
+   gh run download <run> --name bundle-X.Y.Z --dir bundle
+   cosign verify-blob --bundle bundle/SHA256SUMS.sigstore.json bundle/SHA256SUMS \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main
+   (cd bundle && sha256sum --check SHA256SUMS)
+   gh attestation verify bundle/libredi-X.Y.Z.tar.gz --repo imapanda/libredi
+   gh attestation verify bundle/install.sh --repo imapanda/libredi
+   ```
+
+3. **Tag that commit.** This starts `images.yml`, which builds, tests, signs and publishes the eight
+   images under `X.Y.Z` (and, when it is not a pre-release, `X.Y`, `X` and `latest`).
+
+   ```bash
+   gh api repos/imapanda/libredi/git/refs -f ref=refs/tags/vX.Y.Z -f sha=<headSha>
+   gh run list --workflow images.yml --branch vX.Y.Z --limit 1
+   ```
+
+4. **Wait for that run to be green.** If it fails for a passing reason, run its failed jobs again. If
+   it cannot pass, do not publish: the tag stays, unused, and the fix is the next version.
+5. **Publish**, with the notes of the changelog (`--prerelease` for `-rc.N`, which also keeps it from
+   being the latest release, the one that `install.sh` takes without `--version`):
+
+   ```bash
+   gh release create vX.Y.Z --verify-tag --title "Libredi X.Y.Z" --notes-file notes.md bundle/*
+   ```
+
+6. **Tell release-please**, when the release pull request is its own: it prepares no other release
+   while a merged one is marked as waiting.
+
+   ```bash
+   gh pr edit <release pull request> --remove-label "autorelease: pending" \
+     --add-label "autorelease: tagged"
+   ```
+
+## After publishing
 
 - [ ] The tag `vX.Y.Z` and the GitHub Release exist, with the notes and the four files of the
       bundle ([CI/CD](ci-cd.md#the-files-of-a-release)).
@@ -72,8 +109,7 @@ Releases are immutable once published, so their files are made before:
       amd64 and arm64, as a user would (`scripts/install.sh --version vX.Y.Z`).
 - [ ] **Upgrade between releases**: run it again with `upgrade_from` the previous release and
       `version` this one: the upgrade a user makes, release to release.
-- [ ] The run of `images.yml` for the tag is green: the eight images are on GitHub Container
-      Registry under `X.Y.Z` for amd64 and arm64, and
+- [ ] The eight images are on GitHub Container Registry under `X.Y.Z` for amd64 and arm64, and
       `gh attestation verify oci://ghcr.io/imapanda/libredi-api:X.Y.Z --repo imapanda/libredi`
       passes ([CI/CD](ci-cd.md#verifying-an-image)), and the images can be pulled without a login
       ([visibility](ci-cd.md#visibility-of-the-packages)).
@@ -81,5 +117,6 @@ Releases are immutable once published, so their files are made before:
 
 ## If something is wrong
 
-A published tag is not moved. Fix forward: merge the fix, let release-please prepare the next
-patch release, and say in the notes of the broken one which release replaces it.
+A tag is not moved. Fix forward: merge the fix, let release-please prepare the next release, and say
+in the notes of the broken one which release replaces it (the notes of a published release can be
+edited; its files and its tag cannot).
