@@ -55,16 +55,21 @@ query() {
   docker exec "$(container postgres)" psql --quiet --tuples-only --no-align --username=libredi \
     --dbname=libredi -c "$1"
 }
-# The SFTP gateway's host keys, as a partner's known_hosts pins them: the three types SFTPGo
-# serves, asked again for up to 10 s until it answers for all three (a connection it drops, or one
-# it does not answer in time, leaves a line out, which is not a changed key). Its messages go to
-# $old/keyscan.log.
+# The keys of an ssh-keyscan output, as "type key" sorted: without its comments (some versions
+# of ssh-keyscan write the server's banner, "# host:port SSH-2.0-SFTPGo_2.7.6", on the standard
+# output, and it names the version) nor the host and port.
+keys_of() { awk '!/^#/ && NF >= 3 { print $2, $3 }' "$1" | sort -u; }
+# The SFTP gateway's host keys: the three types SFTPGo serves, asked again for up to 10 s until
+# it answers for all three (a connection it drops, or one it does not answer in time, leaves a key
+# out, which is not a changed key). $1 gets the output of ssh-keyscan, a known_hosts for a
+# partner's client; $1.keys its keys (keys_of); $old/keyscan.log the messages.
 host_keys() {
   tries=0
   while :; do
-    ssh-keyscan -T 5 -t rsa,ecdsa,ed25519 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>"$old/keyscan.log" |
-      sort >"$1"
-    [ "$(wc -l <"$1" | tr -d ' ')" -lt 3 ] || return 0
+    ssh-keyscan -T 5 -t rsa,ecdsa,ed25519 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 \
+      >"$1" 2>"$old/keyscan.log" || true
+    keys_of "$1" >"$1.keys"
+    [ "$(wc -l <"$1.keys" | tr -d ' ')" -lt 3 ] || return 0
     tries=$((tries + 1))
     [ "$tries" -lt 10 ] || return 1
     sleep 1
@@ -112,6 +117,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# The comparison checks itself first: another banner is the same keys, another key is not.
+printf '# h:1 SSH-2.0-SFTPGo_2.7.6\n[h]:1 ssh-ed25519 AAAAk1\n[h]:1 ssh-rsa AAAAk2\n' >"$old/self-a"
+printf '[h]:1 ssh-rsa AAAAk2\n# h:1 SSH-2.0-SFTPGo_2.8.0\n[h]:1 ssh-ed25519 AAAAk1\n' >"$old/self-b"
+printf '[h]:1 ssh-ed25519 AAAAk3\n[h]:1 ssh-rsa AAAAk2\n' >"$old/self-c"
+[ "$(keys_of "$old/self-a")" = "$(keys_of "$old/self-b")" ] &&
+  [ "$(keys_of "$old/self-a")" != "$(keys_of "$old/self-c")" ] ||
+  { echo "The comparison of host keys is wrong" >&2; exit 1; }
 
 # 1. The earlier version, with its own end-to-end test, left running.
 echo "Installing $from, with the fictitious data of its end-to-end test..."
@@ -307,9 +319,9 @@ missing=$(comm -23 "$old/files-before" "$old/files-after")
 [ -z "$missing" ] || { echo "Archive files lost or changed in the upgrade: $missing" >&2; exit 1; }
 echo "Archive: the $(wc -l <"$old/files-before" | tr -d ' ') files of before, byte for byte."
 host_keys "$old/known_hosts-after" || true
-cmp -s "$old/known_hosts-after" "$old/known_hosts" || {
+cmp -s "$old/known_hosts-after.keys" "$old/known_hosts.keys" || {
   echo "The SFTP gateway's host keys changed in the upgrade (< before, > after):" >&2
-  diff "$old/known_hosts" "$old/known_hosts-after" >&2 || true
+  diff "$old/known_hosts.keys" "$old/known_hosts-after.keys" >&2 || true
   cat "$old/keyscan.log" >&2
   exit 1
 }

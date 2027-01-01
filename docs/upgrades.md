@@ -195,9 +195,9 @@ fictitious data:
 6. It imports the flow folders of before through the api (`libredi flow import`), then starts the
    worker, and checks that every archive file of before is there, byte for byte; that the SFTP
    gateway kept its three host keys (RSA, ECDSA and Ed25519, each asked for until it answers, so
-   that a dropped connection is not read as a changed key); that the order that waited is
-   delivered by the new worker; and that the queues end empty, with no dead letter more than
-   before.
+   that a dropped connection is not read as a changed key, and compared by type and key, not by
+   the server's banner, which names its version); that the order that waited is delivered by the
+   new worker; and that the queues end empty, with no dead letter more than before.
 
 It takes about 20 minutes (two versions are built). CI runs it every week and on every pull
 request that adds a migration ([CI](ci-cd.md#upgrade-drill)).
