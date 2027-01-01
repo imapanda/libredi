@@ -290,8 +290,8 @@ of the flow; it is not a French *plateforme agréée* and sends nothing to the t
 
 The files are named `invoice.xml`, or `invoice-1.xml`, `invoice-2.xml`... when a message holds
 several, and the worker adds the message's id. They are written and archived one at a time, and
-none is sent unless all are written. Each is a delivery of its own: if one fails for good,
-[send its dead letter again](../../docs/operations.md#the-dead-letter-queue) rather than replay the message,
+none is sent unless all are written. Each is a delivery of its own: if one fails for good, send its
+[dead letter](../../docs/operations.md#the-dead-letter-queue) again rather than replay the message,
 which would send them all a second time.
 Example: [`einvoice.yaml`](../../examples/flows/invoic-to-einvoice/einvoice.yaml) of the reference
 flow.
