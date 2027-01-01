@@ -25,8 +25,12 @@ of headings; tables and their headers; labels of form fields; the language of th
 duplicate ids. A new page is added to `PAGES` in the test.
 
 `E2E_CONSOLE=1 scripts/e2e-compose.sh` also runs axe in a real browser (Playwright, on the Compose
-stack) on the dashboard, the message list and each tab of a message, with the contrast of colours
-measured on the real layout.
+stack), with the contrast of colours measured on the real layout:
+
+- `pages.e2e.ts`, on every page and its form, in both languages and both themes; it also checks that
+  no page scrolls sideways at a width of 320 CSS pixels (reflow), and that none has an error;
+- `console.e2e.ts` and `admin.e2e.ts`, on the states a person reaches: each tab of a message, a
+  message that failed, the first-run guide, a promotion, a token just created, the forms filled.
 
 Two more tests cover what axe cannot see in jsdom:
 
@@ -64,6 +68,6 @@ layout, colours or interaction:
       the title of each page, the announcements of the live regions (a token created, a status),
       the error of a form read with its field, and tables read with their headers.
 - [ ] **Zoom and reflow**: 200 % zoom, and a width of 320 CSS pixels, in a real browser: the tests
-      check that wide content scrolls inside the page, not that nothing is cut.
+      check that the page itself does not scroll sideways, not that nothing is cut.
 - [ ] **Motion and preferences**: the theme of the system is followed, and the system setting
       "reduce motion" is respected by anything new that moves.
