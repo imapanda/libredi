@@ -295,9 +295,10 @@ traffic=$!
   done
 ) &
 cron=$!
+wait_for "the orders to arrive" sh -c "[ \"\$(cd '$old' && docker compose exec -T postgres psql -U libredi -d libredi -Atc \"SELECT count(*) FROM api.messages WHERE file_name LIKE '%/po-2%'\")\" -gt 5 ]"
 # At any second of a minute: the worst is found by running the drill many times.
 sleep $((seconds + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 60))
-known=$(query "$old" "SELECT count(*) FROM api.messages WHERE file_name LIKE 'po-2%'")
+known=$(query "$old" "SELECT count(*) FROM api.messages WHERE file_name LIKE '%/po-2%'")
 in_dir "$old" docker compose kill >/dev/null 2>&1
 lost_at=$(now)
 kill "$traffic" "$cron" 2>/dev/null || true
@@ -335,8 +336,8 @@ step "$new" scripts/pitr-restore.sh --latest --advance-numbering 100 --archive .
 took "recover to the end of the log" "$start"
 
 # Before anything runs: what came back, exactly.
-recovered=$(query "$new" "SELECT count(*) FROM api.messages WHERE file_name LIKE 'po-2%'")
-last=$(query "$new" "SELECT coalesce(max(substring(file_name FROM 'po-([0-9]+)')::int), 0) FROM api.messages WHERE file_name LIKE 'po-2%'")
+recovered=$(query "$new" "SELECT count(*) FROM api.messages WHERE file_name LIKE '%/po-2%'")
+last=$(query "$new" "SELECT coalesce(max(substring(file_name FROM 'po-([0-9]+)')::int), 0) FROM api.messages WHERE file_name LIKE '%/po-2%'")
 # Every one before the last, but for those recorded at the same moment as it: they arrive in any order.
 [ "$recovered" -gt 0 ] && [ $((last - 2000 - recovered)) -le 2 ] || die "orders are missing before the last one that came back (po-$last): $recovered"
 query "$new" "SELECT encode(sha256, 'hex') FROM api.archive_objects" >"$work/objects"
@@ -351,7 +352,7 @@ start=$(now)
 step "$new" docker compose up --detach --wait
 took "start the services" "$start"
 took "recover the machine, from the new folder to the services up" "$recovery"
-wait_for "the jobs of before" sh -c "[ \"\$(cd '$new' && docker compose exec -T postgres psql -U libredi -d libredi -Atc \"SELECT count(*) FROM api.messages WHERE file_name LIKE 'po-2%' AND state <> 'delivered'\")\" = 0 ]"
+wait_for "the jobs of before" sh -c "[ \"\$(cd '$new' && docker compose exec -T postgres psql -U libredi -d libredi -Atc \"SELECT count(*) FROM api.messages WHERE file_name LIKE '%/po-2%' AND state <> 'delivered'\")\" = 0 ]"
 [ "$(most PO-2 "$work/erp/in")" = "$lines" ] || die "the ERP was sent an order twice"
 next=$(query "$new" "SELECT prefix || lpad(next_value::text, width, '0') FROM api.reference_counters WHERE partner_id = $partner_id AND kind = 'interchange'")
 [ "$next" = IC001004 ] || die "the next reference is $next, not IC001004: 100 past the last one given"

@@ -14,7 +14,8 @@ cd "$(dirname "$0")/.."
 project="libredi-pitr-test-$$"
 work=$(mktemp -d)
 dir="$work/$project"
-# In memory: another file system than the volume of the database, as the guide asks for.
+# In memory: another file system than the volume of the database, as the guide asks for. What the
+# container of PostgreSQL writes there counts in its 1 GB: enough for this test, not for a large one.
 shm=$(mktemp -d "/dev/shm/$project.XXXXXX")
 repository="$shm/pitr"
 s3="$project-s3"
