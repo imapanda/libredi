@@ -318,9 +318,9 @@ workers read at every step: if it times out, it has changed nothing, and the upg
 again. Migration 0027 (#479) is the other one that locks a table: it adds a column to
 `api.messages` and builds an index on it under a lock that every reader and writer of the
 table waits for, with no time limit on the build. `migrate` takes longer the more messages there
-are, and the services start only after it (they are stopped during an upgrade by the steps
-above). It waits 5 seconds at most for the lock, then fails with nothing changed: run the
-upgrade again. From it, a partner's files of the day and of the last minute are counted from the
+are: the services that take files are stopped meanwhile by the steps above, and in a rolling
+upgrade the intake waits for it. It waits 5 seconds at most for the lock, then fails with nothing
+changed: run the upgrade again. From it, a partner's files of the day and of the last minute are counted from the
 upgrade on only ([what a partner may send](operations.md#what-a-partner-may-send)).
 
 Upgrade the api before using `libredi flow import` of this version against it: an api of an

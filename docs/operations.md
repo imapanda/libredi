@@ -601,7 +601,10 @@ segment and what to do (#335); the codes and what to do are in
 A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow.
+the job would find the same flow. When it says **the message has no flow** (none handled its file
+when it came in), a replay is refused (422, [#680](https://github.com/imapanda/libredi/issues/680))
+and the same bytes sent again are a `duplicate`: once the flow is there, ask for the file again
+under a new interchange reference.
 
 ## Interchanges received again
 
@@ -618,9 +621,9 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   first was processed.
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original. A `duplicate` cannot be replayed (409): ask the partner to
-  number its interchanges on from where it was, and to send the new orders again under those
-  references.
+  compare each with its original. A `duplicate` cannot be replayed yet (409,
+  [#680](https://github.com/imapanda/libredi/issues/680)): ask the partner to number its
+  interchanges on from where it was, and to send the new orders again under those references.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
   later message of the partner with the same interchange.
