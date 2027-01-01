@@ -597,6 +597,11 @@ segment and what to do (#335); the codes and what to do are in
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
 
+   **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL, when
+   its file is first read. Only a file refused before it was answered (an unknown sender, a flow that
+   could not run) is answered by its replay. When the replay accepts what the CONTRL rejected, tell
+   the partner: it may send the interchange again.
+
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
    included (a version is retired, not deleted, to be replayed); the move to

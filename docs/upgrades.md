@@ -84,7 +84,7 @@ Since 1.0.0-rc.1, these changes ask something of an upgrade:
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
-- **What goes to partners** (#604, #608, migration 0035): the test environment marks every
+- **What goes to partners** (#604, #608, migration 0036): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. In production the names change
   only where two partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a
