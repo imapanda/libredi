@@ -15,13 +15,15 @@ import { characterInLine, runningTotal } from "./positions.ts";
 function charactersWalked(work: () => unknown): number {
   let walked = 0;
   const slice = String.prototype.slice;
-  const spy = vi
-    .spyOn(String.prototype, "slice")
-    .mockImplementation(function (this: string, from?: number, to?: number) {
-      const part = slice.call(this, from, to);
-      walked += part.length;
-      return part;
-    });
+  const spy = vi.spyOn(String.prototype, "slice").mockImplementation(function (
+    this: string,
+    from?: number,
+    to?: number,
+  ) {
+    const part = slice.call(this, from, to);
+    walked += part.length;
+    return part;
+  });
   try {
     work();
   } finally {
