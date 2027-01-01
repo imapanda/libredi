@@ -220,14 +220,21 @@ describe("the permissions of the remote MCP tools (#149)", () => {
     expect(asked.sort()).toEqual(Object.keys(TOOL_OPERATIONS).sort());
   });
 
-  it("has no tool for the secrets of an endpoint (#674)", () => {
-    const secrets = [...byId.keys()].filter((operation) => /secret/i.test(operation));
-    // The contract's operations on them, so that a new one is looked for under its own name.
-    expect(secrets.sort()).toEqual([
-      "deleteEndpointSecret",
-      "listEndpointSecrets",
-      "setEndpointSecret",
-    ]);
+  it("has no tool for the secrets of an endpoint, nor for the tokens (#674)", () => {
+    const secret = /secret|credential|sealing|token/i;
+    const { paths } = openapi as unknown as { paths: Record<string, Record<string, Operation>> };
+    const secrets = Object.entries(paths)
+      .flatMap(([path, item]) =>
+        Object.values(item)
+          .filter((operation) => typeof operation?.operationId === "string")
+          .filter((operation) => secret.test(path) || secret.test(operation.operationId))
+          .map((operation) => operation.operationId),
+      )
+      // Who the caller is: the name, the role and the environments of its own token.
+      .filter((operation) => operation !== "getCurrentToken");
+    expect(secrets).toEqual(
+      expect.arrayContaining(["listEndpointSecrets", "setEndpointSecret", "createToken"]),
+    );
     const declared: readonly string[] = Object.values(TOOL_OPERATIONS).flat();
     expect(declared.filter((operation) => secrets.includes(operation))).toEqual([]);
   });

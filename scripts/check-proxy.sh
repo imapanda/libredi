@@ -227,11 +227,14 @@ tls_version() {
     </dev/null 2>&1 || true
 }
 for version in tls1_2 tls1_3; do
-  tls_version "-$version" | grep -q 'Cipher is [^(]' || fail "the proxy does not speak $version"
+  said=$(tls_version "-$version")
+  printf '%s\n' "$said" | grep -q 'Cipher is [^(]' ||
+    fail "the proxy does not speak $version; openssl says: $(printf '%s\n' "$said" | head -n 3)"
 done
 for version in tls1 tls1_1; do
-  tls_version "-$version" -cipher 'DEFAULT:@SECLEVEL=0' | grep -q 'alert protocol version' ||
-    fail "the proxy did not refuse $version"
+  said=$(tls_version "-$version" -cipher 'DEFAULT:@SECLEVEL=0')
+  printf '%s\n' "$said" | grep -q 'alert protocol version' ||
+    fail "the proxy did not refuse $version; openssl (OpenSSL 3, not LibreSSL) says: $(printf '%s\n' "$said" | head -n 3)"
 done
 tls_headers localhost
 [ "$(head -n 1 "$work/tls" | cut -d ' ' -f 2)" = 200 ] || fail "the tls profile failed for localhost"

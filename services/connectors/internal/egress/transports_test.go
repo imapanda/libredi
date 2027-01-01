@@ -148,41 +148,66 @@ func TestEveryTransportGoesThroughTheGuard(t *testing.T) {
 	}
 }
 
-// The files that open connections without the guard, and where those go: never an address that an
-// endpoint or a partner gives.
-var unguarded = map[string]string{
-	"internal/egress/egress.go":         "the guard itself",
-	"internal/generated/api/api.gen.go": "the client of the api, given its HTTP client by internal/intake",
-	"internal/intake/intake.go":         "the api, at the address of the service's configuration",
-	"internal/lease/postgres.go":        "the database, at the address of the service's configuration",
-	"internal/server/server.go":         "the service's own health check",
-	"internal/service/service.go":       "the REST API of the SFTP gateway, at the address of the service's configuration",
-	"internal/sftpgateway/sftpgo.go":    "the same, without a client of its own",
-	"internal/webhook/send.go":          "a transport whose DialContext is the guard",
+// The uses of a function that connects without the guard, by file, and where each goes: never an
+// address that an endpoint or a partner gives.
+var unguarded = map[string]map[string]string{
+	"internal/certcheck/probe.go": {"ftp.Dial": "a connection that egress.Dial opened"},
+	"internal/egress/egress.go":   {"net.Dialer": "the guard itself"},
+	"internal/generated/api/api.gen.go": {
+		"http.Client": "the api, when internal/intake gives no client",
+	},
+	"internal/intake/intake.go": {"http.Client": "the api, at the address of the service's configuration"},
+	"internal/lease/postgres.go": {
+		"net.Dialer":        "the database, at the address of the service's configuration",
+		"pgx.ConnectConfig": "the same",
+	},
+	"internal/remote/ftp.go": {"ftp.Dial": "with a dial function that is egress.Dial"},
+	"internal/server/server.go": {
+		"http.Client":    "the service's own health check",
+		"http.Transport": "the same",
+	},
+	"internal/service/service.go": {
+		"http.Client":           "the REST API of the SFTP gateway, at the address of the service's configuration",
+		"pgxpool.NewWithConfig": "the database, at the address of the service's configuration",
+	},
+	"internal/sftpgateway/sftpgo.go": {"http.Client": "the REST API of the SFTP gateway, when it is given no client"},
+	"internal/webhook/send.go": {
+		"http.Client":           "with the transport below",
+		"http.DefaultTransport": "copied, with a DialContext that is egress.Dial",
+		"http.Transport":        "the same",
+	},
 }
 
-// connects says whether a name of a package opens a connection by itself.
+// connects says whether a name of a package connects by itself, or makes what does.
 func connects(path, name string) bool {
 	switch path {
-	case "net", "crypto/tls", "golang.org/x/crypto/ssh", "net/smtp", "github.com/emersion/go-smtp",
-		"github.com/emersion/go-imap/v2/imapclient":
+	case "net":
 		return strings.HasPrefix(name, "Dial")
+	case "crypto/tls", "golang.org/x/crypto/ssh", "net/smtp", "github.com/emersion/go-smtp",
+		"github.com/emersion/go-imap/v2/imapclient", "github.com/jlaffaye/ftp":
+		// ftp's DialWithDialFunc and the others are options, one of which gives it the guard.
+		return strings.HasPrefix(name, "Dial") && !strings.HasPrefix(name, "DialWith") && name != "DialOption"
+	case "github.com/jackc/pgx/v5":
+		return strings.HasPrefix(name, "Connect")
+	case "github.com/jackc/pgx/v5/pgxpool":
+		return strings.HasPrefix(name, "New")
 	case "net/http":
 		switch name {
 		case "Client", "Transport", "DefaultClient", "DefaultTransport", "Get", "Head", "Post", "PostForm":
 			return true
 		}
-	case "github.com/pkg/sftp":
-		return name == "Dial"
+	case "syscall", "golang.org/x/sys/unix":
+		return name == "Connect" || name == "Socket"
 	}
 	return false
 }
 
 // A transport added with a dial of its own would pass the test above, which does not know it: each
-// use of a function that connects is either in the list, with its reason, or through egress.Dial.
+// use of a function that connects is either in the list, with its reason, or through egress.Dial. What
+// is called through a value (a method, a function given) is not seen here: the test above is for it.
 func TestNoConnectionIsOpenedBesideTheGuard(t *testing.T) {
 	root := filepath.Join("..", "..")
-	seen := map[string]bool{}
+	seen := map[string]map[string]bool{}
 	files := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -209,6 +234,8 @@ func TestNoConnectionIsOpenedBesideTheGuard(t *testing.T) {
 			switch {
 			case spec.Name != nil:
 				name = spec.Name.Name
+			case strings.HasPrefix(name, "v") && strings.Count(from, "/") > 1 && len(name) < 4:
+				name = filepath.Base(filepath.Dir(from)) // a major version: github.com/jackc/pgx/v5
 			case from == "github.com/emersion/go-smtp":
 				name = "smtp"
 			}
@@ -223,10 +250,14 @@ func TestNoConnectionIsOpenedBesideTheGuard(t *testing.T) {
 			if !ok || !connects(imports[pkg.Name], sel.Sel.Name) {
 				return true
 			}
-			seen[rel] = true
-			if unguarded[rel] == "" {
-				t.Errorf("%s: %s.%s connects beside the guard: use egress.Dial, or say here where it goes",
-					set.Position(n.Pos()), pkg.Name, sel.Sel.Name)
+			use := pkg.Name + "." + sel.Sel.Name
+			if seen[rel] == nil {
+				seen[rel] = map[string]bool{}
+			}
+			seen[rel][use] = true
+			if unguarded[rel][use] == "" {
+				t.Errorf("%s: %s connects beside the guard: use egress.Dial, or say here where it goes",
+					set.Position(n.Pos()), use)
 			}
 			return true
 		})
@@ -238,9 +269,11 @@ func TestNoConnectionIsOpenedBesideTheGuard(t *testing.T) {
 	if files < 30 {
 		t.Fatalf("%d files read: this test no longer finds the service's code", files)
 	}
-	for file := range unguarded {
-		if !seen[file] {
-			t.Errorf("%s no longer connects by itself: remove it from the list", file)
+	for file, uses := range unguarded {
+		for use := range uses {
+			if !seen[file][use] {
+				t.Errorf("%s no longer uses %s: remove it from the list", file, use)
+			}
 		}
 	}
 }
