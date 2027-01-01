@@ -70,9 +70,10 @@ release (up to `0021`) only ever run on an empty database: the rules about size 
 previous release start after them.
 
 A statement that is safe all the same says why, in a comment above it that the reviewer reads with
-it. About a large table, the reason gives the time it takes, as `<seconds> s on <rows> rows of
-<table>`, measured on [a database of a year](#a-database-of-a-year). It goes on in the comment
-lines that follow; an allowance that allows nothing is refused too.
+it. The reason goes on in the comment lines that follow; an allowance that allows nothing is
+refused too. About a large table, the reason gives the time it takes, measured on
+[a database of a year](#a-database-of-a-year), in this form:
+`<seconds> s on <rows> rows of <table>`.
 
 ```sql
 -- lint: allow large-index: 6 s on 2,000,000 rows of api.messages, with the services stopped
