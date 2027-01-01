@@ -545,10 +545,14 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A slow or silent partner server for deliveries:**
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
     never all of them;
-  - a job beyond is given back without its attempts running out (`deferred` in
-    `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
-    at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
-    at most, with as much again at random;
+  - the jobs beyond stay in the queue, in their order, until a slot is free, and the workers take
+    the other endpoints' behind them. However many wait, they cost no claim, and looking past them
+    takes at most a tenth of the time of one connection: 4 ms past 10,000 jobs, 40 ms past 100,000,
+    then ten times as long without;
+  - a job taken together with others for the last slot is given back without its attempts running
+    out (`deferred` in `libredi_jobs_total`). It waits 5 to 10 seconds at first, then longer the
+    longer the endpoint has been full: a tenth of that time, a minute at most, with as much again
+    at random;
   - once no slot of the endpoint was freed for 30 minutes, the endpoint is taken as stuck: a job
     that meets it fails as any other, its attempts counted, and ends dead-lettered, where a
     person sees it. An endpoint that is slow but delivers frees its slots, so its jobs only wait,

@@ -84,6 +84,12 @@ type StopReport struct {
 const (
 	searchPause    = 10
 	maxSearchPause = 5 * time.Second
+	// For this long after jobs were skipped, a claim that skips none takes one at a time: the
+	// oldest jobs are then likely those of what has just been freed, which can start one of them,
+	// and the others would be taken for nothing. The next claim waits for settle, for the handler
+	// to have taken what the job needs: Skip then tells.
+	oneAtATimeFor = time.Minute
+	settle        = 2 * time.Millisecond
 )
 
 // Consumer takes jobs from queues and runs them.
@@ -98,6 +104,7 @@ type Consumer struct {
 	loop    chan struct{} // closed when the loop has exited
 	started bool
 	search  time.Time // the loop's own: when the next claim that skips jobs may come
+	skipped time.Time // the loop's own: when jobs were last skipped
 }
 
 type run struct {
@@ -207,7 +214,7 @@ func (c *Consumer) takeJobs() {
 	defer close(c.loop)
 	ctx := context.Background()
 	for !c.stopping() {
-		claimed, wait := 0, c.o.Poll
+		claimed, wait, single := 0, c.o.Poll, false
 		for _, q := range c.o.Queues {
 			free := c.o.Concurrency - c.Running()
 			if free <= 0 || c.stopping() {
@@ -218,9 +225,15 @@ func (c *Consumer) takeJobs() {
 				skip = c.o.Skip()
 			}
 			started := time.Now()
-			if pause := c.search.Sub(started); len(skip) > 0 && pause > 0 {
-				wait = min(wait, pause)
-				continue
+			switch {
+			case len(skip) > 0:
+				c.skipped = started
+				if pause := c.search.Sub(started); pause > 0 {
+					wait = min(wait, pause)
+					continue
+				}
+			case !c.skipped.IsZero() && started.Sub(c.skipped) < oneAtATimeFor:
+				free, single = 1, true
 			}
 			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease, skip...)
 			if len(skip) > 0 {
@@ -242,7 +255,10 @@ func (c *Consumer) takeJobs() {
 			}
 		}
 		if claimed > 0 && c.Running() < c.o.Concurrency {
-			continue
+			if !single {
+				continue
+			}
+			wait = settle
 		}
 		timer := time.NewTimer(wait)
 		select {

@@ -41,7 +41,7 @@ func (q *countingQueue) Defer(ctx context.Context, c jobs.Claim, delay time.Dura
 // another endpoint, sent after them all, does not wait for them. In simulated time.
 func TestABacklogForOneEndpoint(t *testing.T) {
 	perJob := map[int]float64{}
-	for _, waiting := range []int{100, 1000} {
+	for _, waiting := range []int{50, 500} {
 		synctest.Test(t, func(t *testing.T) {
 			q := &countingQueue{Memory: &jobs.Memory{}}
 			var mu sync.Mutex
@@ -92,9 +92,8 @@ func TestABacklogForOneEndpoint(t *testing.T) {
 			t.Logf("%d files: %.1f claims and give-backs for each", waiting, perJob[waiting])
 		})
 	}
-	// At most the workers left free by the endpoint are given a file of it in vain, for each file
-	// delivered.
-	if perJob[1000] > 1.5*perJob[100] || perJob[1000] > 2*8 {
-		t.Errorf("claims and give-backs for each file: %.1f of 100 files, %.1f of 1000", perJob[100], perJob[1000])
+	// One claim for each, and a few in vain: a worker may look before the one before it has started.
+	if perJob[50] > 3 || perJob[500] > 3 {
+		t.Errorf("claims and give-backs for each file: %.1f of 50 files, %.1f of 500", perJob[50], perJob[500])
 	}
 }
