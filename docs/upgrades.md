@@ -143,6 +143,32 @@ The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
 `acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
 the `flows` folder of the configuration.
 
+### Numbers read from EDIFACT (#534)
+
+From this version, a value of a data element of type `n` comes to a mapping in the form of a
+canonical decimal: `012` as `12`, `02.50` as `2.50`, `24.` as `24`, `.5` as `0.5`. A line number
+sent as `0001` therefore reads `1`. A mapping that compared such a value with its zeros
+(`LIN.e1 = "0001"`) no longer matches: compare the number (`$number(LIN.e1) = 1`), run its
+fixtures with `libredi test`, and make a new version before the upgrade reaches production.
+
+### Mapping documents as written (migration 0033)
+
+From migration 0033, the api keeps each mapping version as written, and the worker, the promotion
+gate and the console read it so: the order of the fields of a mapping is the order of its output
+(#533). The versions stored before it lost their order, as PostgreSQL's jsonb keeps the keys of an
+object its own way (shortest first), and they keep running in that order. Their files, imported
+again with `libredi flow import`, give each mapping a new version in the order written, to promote
+as any other. An api of the earlier version, still running during a rolling upgrade, stores its
+new versions, and the drafts it changes, in jsonb's order: import them again once the upgrade is
+over. The migration waits 5 seconds at most for the lock of `api.mapping_versions`, which the
+workers read at every step: if it times out, it has changed nothing, and the upgrade can be run
+again.
+
+Upgrade the api before using `libredi flow import` of this version against it: an api of an
+earlier version gives the versions in jsonb's order, so the command, which compares them as
+written, makes a new version at every import until then. The `sha256` of a version stays that of
+its document with the keys sorted: two versions whose fields only moved have the same one.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous

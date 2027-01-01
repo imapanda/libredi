@@ -4,6 +4,7 @@ import {
   checkParties,
   correlate,
   DocumentError,
+  type InterchangeSummary,
   ParseError,
   parseMessages,
   partyError,
@@ -453,8 +454,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed. A file is processed whole or not
     // at all, so a file that failed is rejected whole, its good messages too (#540): an accepted
-    // message must reach the ERP.
-    await answer(job, client, message, flow, bytes, checked === "failed");
+    // message must reach the ERP. Interchanges received already are rejected as duplicates (#556).
+    const repeated = typeof checked === "object" ? checked.repeated : undefined;
+    await answer(job, client, message, flow, bytes, checked !== "validated", repeated);
   }
 
   /**
@@ -527,6 +529,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     flow: InboundFlow,
     bytes: Uint8Array,
     rejected: boolean,
+    repeated?: ReadonlySet<number>,
   ) {
     if (flow.acknowledgements === undefined) return;
     const validation = { registries: [...flow.registries] };
@@ -534,12 +537,16 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const { type, version, release, agency } = flow.message;
     const refusedMessage = ({ identifier: id }: { identifier: readonly string[] }) =>
       id[0] === type && id[1] === version && id[2] === release && id[3] === agency ? null : "17";
+    // An interchange received already is refused with 26, duplicate detected.
+    const refusedInterchange = (interchange: InterchangeSummary) =>
+      repeated?.has(interchange.index + 1) === true ? "26" : null;
     // First without numbers: only the interchanges that will be answered take one.
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
       rejected,
       refusedMessage,
+      refusedInterchange,
     }).interchanges.filter((interchange) => interchange.contrl !== null);
     if (asked.length === 0) return;
     if (dependencies.references === undefined)
@@ -555,6 +562,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       now: dependencies.now?.() ?? new Date(),
       rejected,
       refusedMessage,
+      refusedInterchange,
     });
     let sent = 0;
     for (const interchange of answered.interchanges) {
@@ -569,13 +577,109 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
   }
 
+  /**
+   * Claims the interchanges of a valid inbound file before it is processed (#556): the same
+   * interchange (sender, recipient and control reference of its UNB, in the environment) is
+   * processed once, whatever file it comes in. A file whose interchanges were all received already
+   * is a duplicate of the first original; one that repeats some of them, or one of its own, fails
+   * whole and claims none, so that its new interchanges can come again in a file of their own.
+   * Their CONTRL rejects the interchanges received already with 26 (duplicate detected), so that
+   * the partner knows, and the others with the file.
+   *
+   * A file that fails its checks claims nothing (an error, a message of another type than the
+   * flow reads, a party it does not expect), so that the partner can send the same interchange
+   * again, corrected. Only a valid file is claimed, and the validation has read each of its
+   * messages with the parser that reads the documents after, so that reading cannot fail there.
+   * One that fails later (a mapping, the ERP format) keeps its claim, as its CONTRL accepted it:
+   * once the flow is fixed, the message is replayed, and a copy from the partner is a duplicate.
+   *
+   * @returns the positions (from 1) of the interchanges received already when the file is not
+   *   processed, null when it goes on
+   */
+  async function repeatsAnInterchange(
+    client: SqlClient,
+    message: StoredMessage,
+    flow: InboundFlow,
+    interchanges: readonly InterchangeSummary[],
+  ): Promise<ReadonlySet<number> | null> {
+    const { type, version, release, agency } = flow.message;
+    const read = interchanges.every((interchange) =>
+      interchange.messages.every(
+        ({ identifier: id }) =>
+          id[0] === type && id[1] === version && id[2] === release && id[3] === agency,
+      ),
+    );
+    const keys = interchanges.map((interchange) => ({
+      sender: interchange.sender?.[0] ?? "",
+      senderQualifier: interchange.sender?.[1] ?? "",
+      recipient: interchange.recipient?.[0] ?? "",
+      recipientQualifier: interchange.recipient?.[1] ?? "",
+      reference: interchange.reference ?? "",
+    }));
+    // A file that validated has a whole UNB, within the lengths of the syntax (an..35, an..14):
+    // a key that is not cannot be claimed, and the file goes on unclaimed.
+    const claimable = keys.every(
+      (key) =>
+        key.sender.length >= 1 &&
+        key.sender.length <= 35 &&
+        key.recipient.length >= 1 &&
+        key.recipient.length <= 35 &&
+        key.reference.length >= 1 &&
+        key.reference.length <= 14,
+    );
+    if (!read || !claimable) return null;
+    // A sender claims the references of its own identifiers only, qualifier included: one that
+    // passed the sender check through an identifier recorded without a qualifier (which takes any)
+    // would otherwise claim the references of another partner's qualified identifier, and make
+    // its orders duplicates. Such an interchange goes on unclaimed.
+    const own =
+      message.partner === undefined ? [] : await store.partnerIdentifiers(client, message.partner);
+    const exact = keys.every((key) =>
+      own.some((id) => id.value === key.sender && id.qualifier === key.senderQualifier),
+    );
+    if (!exact) return null;
+    const repeated = await store.claimInterchanges(client, message.id, keys);
+    const [first] = repeated;
+    if (first === undefined) return null;
+    const positions = new Set(repeated.map((repeat) => repeat.position));
+    const duplicate =
+      repeated.length === interchanges.length &&
+      repeated.every((repeat) => repeat.originalMessageId !== message.id);
+    if (duplicate) {
+      await moved(client, message.id, "received", "duplicate", {
+        component,
+        duplicateOf: first.originalMessageId,
+      });
+      return positions;
+    }
+    const where = repeated
+      .map((repeat) =>
+        repeat.originalMessageId === message.id
+          ? `interchange ${repeat.position} is repeated in the file`
+          : `interchange ${repeat.position} was received already, in message ${repeat.originalMessageId}`,
+      )
+      .join("; ");
+    await moved(client, message.id, "received", "failed", {
+      component,
+      error: {
+        code: "INTERCHANGE_RECEIVED_ALREADY",
+        message:
+          `Some interchanges of the file were received already (${where}): a file is processed whole, so it is not processed, and its acknowledgement rejects them all, those received already as duplicates. Ask the partner to send its new interchanges again, in a file of their own.`.slice(
+            0,
+            2000,
+          ),
+      },
+    });
+    return positions;
+  }
+
   async function checkEdifact(
     job: Job,
     client: SqlClient,
     message: StoredMessage,
     flow: InboundFlow,
     bytes: Uint8Array,
-  ): Promise<"refused" | "failed" | "validated"> {
+  ): Promise<"refused" | "failed" | "validated" | { readonly repeated: ReadonlySet<number> }> {
     // A file of too many messages is not validated, which keeps a record of each: its senders are
     // checked message by message, then it fails, without an acknowledgement.
     if (countMessages(bytes, mostMessages + 1) > mostMessages) {
@@ -608,6 +712,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return "failed";
     }
+    const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
+    // The parties the flow expects, checked before the claim: a file refused for them claims
+    // nothing, as any file that fails its checks, so that the partner can send it again, corrected.
+    const partyProblems =
+      report.valid && flow.parties !== undefined
+        ? checkParties(parseMessages(bytes), flow.parties)
+        : [];
+    if (report.valid && partyProblems.length === 0) {
+      const repeated = await repeatsAnInterchange(client, message, flow, report.interchanges);
+      if (repeated !== null) return { repeated };
+    }
     await moved(client, message.id, "received", "parsed", { component });
     if (!report.valid) {
       await moved(client, message.id, "parsed", "failed", {
@@ -616,7 +731,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return "failed";
     }
-    const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
     const records: DocumentRecord[] = [];
     // Message by message, as the validation read it: the memory of one message at a time.
@@ -670,17 +784,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await store.setDocuments(client, message.id, "edifact", records);
     // The flow's expected parties, when it lists some for its environment: a message that names
     // another party, or not the one expected, is refused before it is mapped.
-    if (flow.parties !== undefined) {
-      // Read again message by message, as the documents were.
-      const problems = checkParties(parseMessages(bytes), flow.parties);
-      if (problems.length > 0) {
-        await moved(client, message.id, "parsed", "failed", {
-          component,
-          error: partyError(problems),
-        });
-        // Not processed: its CONTRL rejects it, as for any file that fails here (#540).
-        return "failed";
-      }
+    if (partyProblems.length > 0) {
+      await moved(client, message.id, "parsed", "failed", {
+        component,
+        error: partyError(partyProblems),
+      });
+      // Not processed: its CONTRL rejects it, as for any file that fails here (#540).
+      return "failed";
     }
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });

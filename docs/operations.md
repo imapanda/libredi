@@ -430,8 +430,9 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state
 
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. No command wraps it yet; for a letter of the
-connectors, the same in SQL, in one transaction:
+each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
+`connectors_deliver` are the connectors' (since #558, the worker only sends to that queue): for a
+letter of the connectors, the same in SQL as the owner, in one transaction:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
@@ -512,6 +513,36 @@ A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
 the job would find the same flow.
+
+## Interchanges received again
+
+The worker processes an interchange once, whatever file it comes in: one whose sender, recipient
+and control reference (UNB) were received already in the environment is recorded as a `duplicate`
+of the first, not processed, and answered with a CONTRL that rejects it with 26 (duplicate
+detected); a file that repeats some of its interchanges among new ones fails whole with
+[`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already) (#556). The
+audit log records each (`message.duplicate-interchange`), and `scripts/check-postgres.sh` counts
+them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), which
+`LibrediInterchangesReceivedAgain` alerts on.
+
+- **A partner that sent a file again** (a retry of its own, a second route): nothing to do, the
+  first was processed.
+- **A partner whose control references start again** (a new system, a counter reset): its new
+  orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
+  compare each with its original; replay those that are new, and ask the partner to number its
+  interchanges on from where it was. A replay claims nothing: replay each such message once.
+- **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
+  has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
+  later message of the partner with the same interchange. A replay of a duplicate claims nothing
+  either: a later copy from the partner is a duplicate of the first original, still.
+- **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
+  came through. The sender of an interchange must be an identifier of the endpoint's partner, so
+  only a file that reached that endpoint can claim that partner's references, and only when the
+  sender is one of its identifiers with the same qualifier (one recorded without a qualifier lets
+  its files through, unclaimed). Keep the endpoints authenticated
+  ([threat model](threat-model.md)), and replay a real order refused this way.
+- **Messages received before migration 0031** claimed nothing: an interchange received before the
+  upgrade and sent again after it is processed again.
 
 ## Backups and restore
 
@@ -790,6 +821,18 @@ the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows 
   that it changed the key on purpose, and get its fingerprint; then put the new fingerprint in the
   endpoint's settings. A key that changed without notice may be an attack: the transfers to that
   endpoint stop until the fingerprint is updated.
+  1. Put the new fingerprint in the endpoint's `hostKeyFingerprint` (or its known hosts file).
+  2. Restart the connectors: `docker compose restart connectors`. The endpoint's polling
+     stopped when the key was refused, and starts again with the restart.
+  3. Replay the deliveries that were dead-lettered meanwhile (`LibrediDeadLetters`).
+- **A certificate is refused** (not trusted, expired, wrong name): the transfers are tried again
+  at every poll and retry, and go through again once the partner presents a trusted
+  certificate. For a partner's private authority, put its new certificate in the endpoint's
+  `caFile`, then restart the connectors.
+- A transfer refused for either reason checks the endpoint at once and alerts, without waiting
+  for the next check. `LibrediEndpointUntrusted` fires while
+  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked again
+  every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
 - Uploading our own certificates and rotating them (AS2) is not built yet.
 
 ## API tokens
