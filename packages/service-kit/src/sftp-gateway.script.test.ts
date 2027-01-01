@@ -125,10 +125,14 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(first.status).toBe(0);
     const posted = calls.filter((call) => call.startsWith("POST"));
     expect(posted.lastIndexOf("POST eventactions")).toBeLessThan(posted.indexOf("POST eventrules"));
-    const config = (objects.get("eventactions/libredi-intake")?.options as Body)
-      .http_config as Body;
-    expect(config.password).toEqual({ status: "Plain", payload: "hook-password-of-the-test" });
-    expect(config.endpoint).toBe("http://connectors:9999/hooks/sftpgo/upload");
+    expect(objects.get("eventactions/libredi-intake")).toMatchObject({
+      options: {
+        http_config: {
+          endpoint: "http://connectors:9999/hooks/sftpgo/upload",
+          password: { status: "Plain", payload: "hook-password-of-the-test" },
+        },
+      },
+    });
 
     calls = [];
     const again = await run("rules");

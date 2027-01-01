@@ -168,8 +168,9 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   in all (`LIBREDI_SFTP_CONNECTIONS`), the calls of its REST API included: a gateway that is full
   refuses the sweeper too, which then tries again at its next sweep. An address opens at most 10
   SFTP connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that
-  runs every 3 minutes, so within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
-  handshake timeout, not configurable in v2.7.6) and counts toward the total cap meanwhile. The
+  runs every 3 minutes, so within 5 to 8 minutes. A connection that never logs in stays for up to
+  2 minutes (SFTPGo's fixed handshake timeout, not configurable) and counts toward the total cap
+  meanwhile. The
   total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
   unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
   front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no limit.
