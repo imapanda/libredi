@@ -228,32 +228,43 @@ The canonical side of the fixtures is not checked against the canonical schemas 
 libredi recheck --api <url> [--timeout <ms>]
 ```
 
-Runs again the fixtures of every **promoted** mapping version an instance stores, and of every
-**retired** one (replays run them), on the engine of this release (`jsonata` of the catalog, named
-in the first line). A promoted version is frozen, the
-engine is not: run it from the new release, against the instance about to be upgraded, before the
-upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the
-API (`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
-nothing. Drafts are left out: they run in test only. A fixture fails as with `libredi test`, also
-when the fixture itself is invalid (`FIXTURE_INVALID`). An instance with no promoted version is
-not a pass: nothing was checked (3).
+Runs again the fixtures of the **promoted** and **retired** mapping versions an instance stores, on
+the engine of this release (`jsonata` of the catalog, named in the first line). A promoted version
+is frozen, the engine is not: run it from the new release, against the instance about to be
+upgraded, before the upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the
+environments, their flows and the mappings through the API (`--api`, or `LIBREDI_API_URL`) with the
+token of `LIBREDI_API_TOKEN` (any role, allowed in every environment), and changes nothing.
+
+- **What decides is the versions that an enabled flow runs**, in any environment. To repair one that
+  fails, make a version that passes, and have the flows run it: the old one stays in the instance,
+  and no longer counts ([#652](https://github.com/imapanda/libredi/issues/652)).
+- **The other versions**, superseded or retired, only run when an old message is replayed with
+  them. They are checked too and listed apart; one that fails is a warning.
+- **A fixture that this release refuses** (`FIXTURE_INVALID`: its canonical document breaks a rule
+  newer than the version) is a warning when the mapping gives what it expects: the engine gives the
+  same output as before. Correct the fixture in the next version, or its promotion is refused.
+- **Drafts are left out**: they run in test only.
+
+An instance whose enabled flows run no promoted version is not a pass: nothing was checked (3).
 
 ```text
-Engine: jsonata 2.3.1. 2 promoted and 0 retired mapping versions.
-pass mapping 1 version 1 (Order to CSV): 3 fixtures
+Engine: jsonata 2.3.3. Enabled flows run 2 of the 3 promoted or retired mapping versions.
+pass mapping 1 version 2 (Order to CSV): 3 fixtures
 FAIL mapping 2 version 1 (Order to CSV):
   FAIL first order
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
-Result: 1 of 2 versions fail on jsonata 2.3.1: do not upgrade before they are fixed and promoted again.
+Versions that no enabled flow runs, only the replay of an old message:
+pass mapping 1 version 1 (Order to CSV): 3 fixtures
+Result: 1 of the 2 versions that enabled flows run fail on jsonata 2.3.3: do not upgrade before the flows run a version that passes.
 ```
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The fixtures of every promoted and retired version pass |
-| 1 | A fixture of such a version fails, or a version is no longer a valid mapping |
+| 0 | The fixtures of every version that an enabled flow runs pass |
+| 1 | A fixture of such a version fails, or the version is no longer a valid mapping |
 | 2 | The command line is wrong |
-| 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted version: nothing was checked |
+| 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or no enabled flow runs a promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
 
 ## `libredi convert`
