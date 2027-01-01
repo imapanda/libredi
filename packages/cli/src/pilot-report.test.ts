@@ -607,7 +607,11 @@ flows:
       "d-000000000000 is explained twice",
     ],
     ["pilot.yaml", PILOT.replace("log: differences.yaml\n", ""), "needs `criteria` and `log`"],
-    ["pilot.yaml", PILOT.replace("partner: retail", "partner: other"), "is not one of criteria"],
+    [
+      "pilot.yaml",
+      PILOT.replace("partner: retail", "partner: other"),
+      "flows[0].partner is not one of criteria.partners",
+    ],
     ["pilot.yaml", PILOT.replace("monday", "Monday"), "busiestWeekday is a day such as monday"],
     ["pilot.yaml", PILOT.replace("[inbound]", "[nowhere]"), "criteria.inbound cannot be read"],
     ["pilot.yaml", PILOT.replace("types: [INVOIC]", "types: []"), "criteria.types is a list"],
@@ -656,12 +660,28 @@ flows:
       `${PILOT}  - { name: again, partner: retail, edifact: [${types}], ${folders} }\n`;
     await write("pilot.yaml", second("CONTRL, INVOIC"));
     expect(await run("day", "pilot.yaml")).toBe(3);
-    expect(err).toContain("the flows invoices and again read the same folder ours for INVOIC");
+    expect(err).toContain("flows[0] and flows[1] read the same folder ours for INVOIC");
     await write("pilot.yaml", second("INVOIC", "ours: other, theirs: theirs"));
     expect(await run("day", "pilot.yaml")).toBe(3);
     expect(err).toContain("read the same folder theirs for INVOIC");
     await write("pilot.yaml", second("CONTRL"));
     expect(await run("differences", "pilot.yaml")).toBe(0);
+  });
+
+  it("name a place of the pilot file, and never a partner, when a name is wrong", async () => {
+    const partner = "{ name: retail, exchanges: [INVOIC], noAcknowledgements: it reads none }";
+    const flow = PILOT.slice(PILOT.indexOf("flows:\n") + "flows:\n".length);
+    for (const [content, message] of [
+      [PILOT.replace(partner, `${partner}, ${partner}`), "criteria.partners[1].name is taken"],
+      [`${PILOT}${flow}`, "flows[1].name is taken by flows[0]"],
+      [PILOT.replace("partner: retail", "partner: retale"), "flows[0].partner is not one of"],
+    ] as const) {
+      expect(content).not.toBe(PILOT);
+      await write("pilot.yaml", content);
+      expect(await run("day", "pilot.yaml")).toBe(3);
+      expect(err).toContain(message);
+      expect(err).not.toMatch(/retail|retale|invoices/);
+    }
   });
 
   it("say nothing of what a file holds when it cannot be read", async () => {

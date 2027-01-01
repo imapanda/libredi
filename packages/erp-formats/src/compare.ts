@@ -23,7 +23,7 @@ export type Side = "ours" | "theirs";
  */
 export const COMPARE_RULES = {
   numbers:
-    "the decimal mark and the zeros that do not count in the columns that hold numbers; not a number whose mark may be a thousands separator",
+    "the decimal mark, the zeros that do not count and the spaces around it, in the columns that hold numbers; not a number whose mark may be a thousands separator",
   writing: "the byte order mark and the line endings of the file",
 } as const;
 export type CompareRule = keyof typeof COMPARE_RULES;
@@ -76,14 +76,48 @@ export interface WritingDifference {
 
 export type Difference = FieldDifference | RecordDifference | WritingDifference;
 
-/** Two values, or two ways of writing the file, that a rule took as equal. */
+/** How many pairs of values of a column a comparison keeps, of those that a rule took as equal. */
+const MAX_EXAMPLES = 20;
+
+/** The values, or the ways of writing the file, that a rule took as equal at one place. */
 export interface Absorbed {
   /** The rule, or `ignore` for a column left out. */
   readonly rule: CompareRule | "ignore";
   /** The column, as `record.COLUMN`; or what of the file. */
   readonly what: string;
-  readonly ours: string;
-  readonly theirs: string;
+  /** How many pairs in all. */
+  readonly count: number;
+  /**
+   * The first of them: a tool that writes another decimal mark has one at each line, and a file
+   * may have a million.
+   */
+  readonly examples: readonly { readonly ours: string; readonly theirs: string }[];
+}
+
+/** What the rules took as equal, counted by rule and by place. */
+class Tally {
+  readonly #places = new Map<
+    string,
+    Omit<Absorbed, "count" | "examples"> & {
+      count: number;
+      examples: { ours: string; theirs: string }[];
+    }
+  >();
+
+  add(rule: Absorbed["rule"], what: string, ours: string, theirs: string): void {
+    const key = `${rule} ${what}`;
+    let place = this.#places.get(key);
+    if (place === undefined) {
+      place = { rule, what, count: 0, examples: [] };
+      this.#places.set(key, place);
+    }
+    place.count++;
+    if (place.examples.length < MAX_EXAMPLES) place.examples.push({ ours, theirs });
+  }
+
+  list(): Absorbed[] {
+    return [...this.#places.values()];
+  }
 }
 
 /** What a comparison of two files found. */
@@ -157,7 +191,7 @@ export function compareFiles(
     b.map((line) => line.signature),
   );
   const differences: Difference[] = [];
-  const absorbed: Absorbed[] = [];
+  const absorbed = new Tally();
   for (const [what, of] of [
     ["byte order mark", byteOrderMark],
     ["line ending", lineEnding],
@@ -165,7 +199,7 @@ export function compareFiles(
     const [mine, other] = [of(ours), of(theirs)];
     if (mine === other) continue;
     if (off.has("writing")) differences.push({ kind: "writing", what, ours: mine, theirs: other });
-    else absorbed.push({ rule: "writing", what, ours: mine, theirs: other });
+    else absorbed.add("writing", what, mine, other);
   }
   const pending: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
   const flush = () => {
@@ -194,7 +228,7 @@ export function compareFiles(
     result: differences.length === 0 ? "identical" : "different",
     records: { ours: a.length, theirs: b.length },
     differences,
-    absorbed,
+    absorbed: absorbed.list(),
     aligned: script !== undefined,
   };
 }
@@ -482,12 +516,7 @@ function lineByLine(n: number, m: number): Step[] {
  * Between two records both files have, pairs the records of the same type in their order, so
  * that a changed value shows as one field and not as a record removed and another added.
  */
-function pairUp(
-  ours: Line[],
-  theirs: Line[],
-  ignored: Set<string>,
-  absorbed: Absorbed[],
-): Difference[] {
+function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>, absorbed: Tally): Difference[] {
   const differences: Difference[] = [];
   let i = 0;
   let j = 0;
@@ -521,12 +550,7 @@ function pairUp(
 const OTHER_MARK = `written with the other decimal mark than the column's, which may also be a thousands separator: not read as a number`;
 
 /** The columns that differ between two records, adding what a rule took as equal to `absorbed`. */
-function fields(
-  a: Line,
-  b: Line,
-  ignored: Set<string>,
-  absorbed: Absorbed[],
-): FieldDifference[] {
+function fields(a: Line, b: Line, ignored: Set<string>, absorbed: Tally): FieldDifference[] {
   const record: RecordType = a.read.record;
   const differences: FieldDifference[] = [];
   record.columns.forEach((column, index) => {
@@ -534,8 +558,9 @@ function fields(
     const ours = a.read.cells[index] ?? "";
     const theirs = b.read.cells[index] ?? "";
     if (a.values[index] === b.values[index]) {
-      const rule = ignored.has(what) ? "ignore" : "numbers";
-      if (ours !== theirs) absorbed.push({ rule, what, ours, theirs });
+      if (ours !== theirs) {
+        absorbed.add(ignored.has(what) ? "ignore" : "numbers", what, ours, theirs);
+      }
       return;
     }
     const grouping = [ours, theirs].some((value) => otherMarkMayBeGrouping(column, value));

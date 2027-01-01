@@ -599,7 +599,7 @@ flows:
   it.each([
     ["edifact: [INVOIC]", "edifact: INVOIC", "flows[0].edifact is a list of message types"],
     ["edifact: [INVOIC]", "edifact: [INVOIC]\n    flow: flow.yaml", "one of them"],
-    ["rule: document-time", "rule: dates", "no rule is named dates"],
+    ["rule: document-time", "rule: dates", "flows[0].rules[0].rule is one of separators"],
     ["on: false", "on: no thanks", "flows[0].rules[1].on is true or false"],
     ["rule: batching, on: false", "rule: batching", "the rule batching is on as it is"],
     ["place: UNB.7", "place: unb", "flows[0].ignore[0].place: unb is not a segment"],

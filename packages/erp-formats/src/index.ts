@@ -1,7 +1,7 @@
 export type {
   Absorbed,
-  CompareRule,
   CompareOptions,
+  CompareRule,
   Difference,
   FieldDifference,
   FileComparison,

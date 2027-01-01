@@ -142,7 +142,7 @@ function switches(
   return reasoned(value, where, ["rule", "on"]).map(({ entry, where, reason }) => {
     const name = text(entry["rule"], `${where}.rule`);
     if (!names.includes(name)) {
-      throw new PilotError(`${where}.rule: no rule is named ${name}: ${names.join(", ")}`);
+      throw new PilotError(`${where}.rule is one of ${names.join(", ")}`);
     }
     const on = entry["on"] ?? true;
     if (typeof on !== "boolean") throw new PilotError(`${where}.on is true or false`);
@@ -223,7 +223,7 @@ function criteriaOf(value: unknown, folder: string): Criteria {
       `${where}.inbound is a list of the folders the partners' copies come into`,
     );
   }
-  const names = new Set<string>();
+  const names: string[] = [];
   return {
     start,
     busiestWeekday,
@@ -233,8 +233,9 @@ function criteriaOf(value: unknown, folder: string): Criteria {
       if (!isObject(partner)) throw new PilotError(`${at} is { name, exchanges }`);
       known(partner, ["name", "exchanges", "noAcknowledgements"], at);
       const name = named(partner["name"], `${at}.name`);
-      if (names.has(name)) throw new PilotError(`two partners are named ${name}`);
-      names.add(name);
+      const taken = names.indexOf(name);
+      if (taken >= 0) throw new PilotError(`${at}.name is taken by ${where}.partners[${taken}]`);
+      names.push(name);
       const without = partner["noAcknowledgements"];
       return {
         name,
@@ -309,7 +310,7 @@ export function yamlReason(error: unknown): string {
 /** Refuses two flows that read the same messages: each would be compared, and counted, twice. */
 function apart(flows: readonly PilotFlow[]): void {
   for (const [i, flow] of flows.entries()) {
-    for (const other of flows.slice(0, i)) {
+    for (const [j, other] of flows.slice(0, i).entries()) {
       for (const side of ["ours", "theirs"] as const) {
         if (flow[side] !== other[side]) continue;
         const types = "edifact" in flow.files ? flow.files.edifact : [];
@@ -318,14 +319,17 @@ function apart(flows: readonly PilotFlow[]): void {
         // ERP files have no type to tell them apart.
         if (types.length > 0 && same.length > 0 && shared.length === 0) continue;
         throw new PilotError(
-          `the flows ${other.name} and ${flow.name} read the same folder ${side}${shared.length === 0 ? "" : ` for ${shared.join(", ")}`}: each message belongs to one flow`,
+          `flows[${j}] and flows[${i}] read the same folder ${side}${shared.length === 0 ? "" : ` for ${shared.join(", ")}`}: each message belongs to one flow`,
         );
       }
     }
   }
 }
 
-/** Reads and checks a pilot file; its paths become absolute. */
+/**
+ * Reads and checks a pilot file; its paths become absolute. An error names a place of the file, and
+ * not the name of a partner or of a flow that it holds there.
+ */
 export async function readPilot(path: string): Promise<Pilot> {
   let document: unknown;
   try {
@@ -350,7 +354,7 @@ export async function readPilot(path: string): Promise<Pilot> {
     throw new PilotError("flows is a list of at least one flow");
   }
   const holidays = quietDays(document["quiet"], "quiet");
-  const names = new Set<string>();
+  const names: string[] = [];
   const reports = resolve(folder, text(document["reports"], "reports"));
   /** A folder to read from, never inside the reports, which each run replaces. */
   const source = (value: unknown, where: string) => {
@@ -375,8 +379,9 @@ export async function readPilot(path: string): Promise<Pilot> {
       if (RESERVED.has(name)) {
         throw new PilotError(`${where}.name ${name} is the name of the summary of each day`);
       }
-      if (names.has(name)) throw new PilotError(`two flows are named ${name}`);
-      names.add(name);
+      const taken = names.indexOf(name);
+      if (taken >= 0) throw new PilotError(`${where}.name is taken by flows[${taken}]`);
+      names.push(name);
       const ours = source(flow["ours"], `${where}.ours`);
       const theirs = source(flow["theirs"], `${where}.theirs`);
       if (ours === theirs) throw new PilotError(`${where}.ours and .theirs are the same folder`);
@@ -391,7 +396,7 @@ export async function readPilot(path: string): Promise<Pilot> {
       if (criteria !== undefined || partner !== undefined) {
         const name = named(partner, `${where}.partner`);
         if (criteria !== undefined && !criteria.partners.some((other) => other.name === name)) {
-          throw new PilotError(`${where}.partner ${name} is not one of criteria.partners`);
+          throw new PilotError(`${where}.partner is not one of criteria.partners`);
         }
       }
       if (edifact === undefined && flow["notCompared"] !== undefined) {

@@ -326,8 +326,8 @@ normalized before it is compared, so that only what changes a value is a differe
   half to others, so it is not read as a number, and `1.500` against `1,500` is a difference whose
   reason says so (#536);
 - the first and the third are rules, `writing` and `numbers`: the report says how often each took
-  two things as equal, its JSON has every pair (`absorbed`), and `--no-rule` turns one off, which
-  makes them differences;
+  two things as equal, its JSON has that count for each column with the first 20 pairs
+  (`absorbed`), and `--no-rule` turns one off, which makes them differences, all listed;
 - `--sort line=GTIN` sorts, on both sides, the records of type `line` that follow each other, by
   the columns given, for records whose order carries no meaning; records of other types stay
   where they are;

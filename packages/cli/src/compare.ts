@@ -30,7 +30,7 @@ columns, the decimal mark, the zeros that do not count in a number and, with --s
 of records whose order carries no meaning. The other decimal mark than the format's is read as
 one only where it cannot be a thousands separator: 1.500 against 1,500 is a difference. Reads
 CSV and fixed-width formats. The report says how often each rule below took two values as equal,
-and its JSON has them all.
+and its JSON has the first 20 pairs for each column.
 
 Arguments:
   <ours> <theirs>         Two files, or two folders of files. Folders are paired file by file,
@@ -48,8 +48,9 @@ Options:
                           before comparing them, on both sides. Repeat for several record types.
   --ignore <column>       Leave a column out of the comparison: COLUMN in every record type, or
                           record.COLUMN in one. Repeat for several.
-  --no-rule <name>        Turn off a rule: numbers (the decimal mark and the zeros that do not count)
-                          or writing (the byte order mark and the line endings). Repeat for both.
+  --no-rule <name>        Turn off a rule: numbers (the decimal mark, the zeros that do not count
+                          and the spaces around a number) or writing (the byte order mark and the
+                          line endings). Repeat for both.
   --pair-by <how>         Folders: "name" (default), or <record>.<column>, the value of that
                           column in the first record of that type of each file.
   --allow-empty           Folders: two folders without a file to compare are a success (a day
@@ -546,9 +547,9 @@ function rulesOf(entries: readonly Entry[], options: CompareOptions) {
   const applied = new Map<string, number>();
   for (const { comparison } of entries) {
     if (comparison === undefined || comparison.result === "unreadable") continue;
-    for (const { rule, what } of comparison.absorbed) {
+    for (const { rule, what, count } of comparison.absorbed) {
       const key = rule === "ignore" ? `ignore ${what}` : rule;
-      applied.set(key, (applied.get(key) ?? 0) + 1);
+      applied.set(key, (applied.get(key) ?? 0) + count);
     }
   }
   return {

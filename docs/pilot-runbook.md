@@ -122,8 +122,9 @@ When you are not sure, the category is `open`. The pilot cannot end while one is
 purpose.
 
 A rule is the last resort. Before you write one, think of the worst value it would let through, and
-name the narrowest place. The report of each day lists what every rule took as equal (`absorbed` in
-`reports/<date>/<flow>.json`): read it the first days.
+name the narrowest place. The report of each day says what every rule took as equal (`absorbed` in
+`reports/<date>/<flow>.json`; for ERP files, how often in each column, with the first 20 pairs):
+read it the first days.
 
 ## Real data stays off GitHub
 

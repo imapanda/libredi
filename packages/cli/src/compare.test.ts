@@ -70,12 +70,34 @@ describe("libredi compare", () => {
       { rule: "writing", on: true, applied: 2, text: expect.stringContaining("line endings") },
     ]);
     expect(on.report.files[0].absorbed).toEqual([
-      { rule: "writing", what: "byte order mark", ours: "UTF-8", theirs: "none" },
-      { rule: "writing", what: "line ending", ours: "CRLF", theirs: "LF" },
-      { rule: "numbers", what: "line.QUANTITY", ours: "12", theirs: "12.0" },
-      { rule: "numbers", what: "line.UNIT_PRICE", ours: "1,00", theirs: "1.0" },
-      { rule: "numbers", what: "line.UNIT_PRICE", ours: "2,50", theirs: "2.5" },
-      { rule: "numbers", what: "line.UNIT_PRICE", ours: "12,00", theirs: "12" },
+      {
+        rule: "writing",
+        what: "byte order mark",
+        count: 1,
+        examples: [{ ours: "UTF-8", theirs: "none" }],
+      },
+      {
+        rule: "writing",
+        what: "line ending",
+        count: 1,
+        examples: [{ ours: "CRLF", theirs: "LF" }],
+      },
+      {
+        rule: "numbers",
+        what: "line.QUANTITY",
+        count: 1,
+        examples: [{ ours: "12", theirs: "12.0" }],
+      },
+      {
+        rule: "numbers",
+        what: "line.UNIT_PRICE",
+        count: 3,
+        examples: [
+          { ours: "1,00", theirs: "1.0" },
+          { ours: "2,50", theirs: "2.5" },
+          { ours: "12,00", theirs: "12" },
+        ],
+      },
     ]);
     const off = await json("--no-rule", "numbers", "--no-rule", "writing");
     expect(off.status).toBe(1);
@@ -100,6 +122,22 @@ describe("libredi compare", () => {
     expect(unknown.err).toContain("no rule is named dates: numbers, writing");
   });
 
+  it("counts all that a rule took as equal, and keeps the first pairs of each column", async () => {
+    const lines = (price: (i: number) => string) => [
+      ours[0] as string,
+      ...Array.from({ length: 50 }, (_, i) => `L;${i + 1};9520000010010;S;N;1;PCE;${price(i)}`),
+    ];
+    const a = await write("many/a.csv", libredi(lines((i) => `${i + 1},50`)));
+    const b = await write("many/b.csv", theirs(lines((i) => `${i + 1}.5`)));
+    const ran = await cli(["compare", a, b, "--flow", FLOW, "--json"]);
+    const report = JSON.parse(ran.out);
+    expect([ran.status, report.rules[0].applied]).toEqual([0, 50]);
+    const prices = report.files[0].absorbed.at(-1);
+    expect(prices).toMatchObject({ rule: "numbers", what: "line.UNIT_PRICE", count: 50 });
+    expect(prices.examples).toHaveLength(20);
+    expect(prices.examples[19]).toEqual({ ours: "20,50", theirs: "20.5" });
+  });
+
   it("gives an ignored column with both values, so that it can be looked at", async () => {
     const other = provider.map((line) => line.replace("SAMPLE JUICE 1L", "SAMPLE JUICE 2L"));
     const a = await write("ignored/a.csv", libredi(ours));
@@ -110,8 +148,8 @@ describe("libredi compare", () => {
     expect(report.files[0].absorbed).toContainEqual({
       rule: "ignore",
       what: "line.DESCRIPTION",
-      ours: "SAMPLE JUICE 1L",
-      theirs: "SAMPLE JUICE 2L",
+      count: 1,
+      examples: [{ ours: "SAMPLE JUICE 1L", theirs: "SAMPLE JUICE 2L" }],
     });
   });
 
