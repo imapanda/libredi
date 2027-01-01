@@ -24,9 +24,11 @@ FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c
 # files, libcap for setcap below. Upgraded first: the base image is older than the fixes.
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates libcap mailcap
 COPY --from=build /out/caddy /usr/bin/caddy
-# Ports 80 and 443 need CAP_NET_BIND_SERVICE. compose.yaml drops every capability and gives the
-# container that one, and the file capability is only "permitted", as on the image of Docker Hub, so
-# the binary starts with `no-new-privileges` too. `caddy version` fails the build if it does not run.
+# compose.yaml runs both proxies without any capability: ports 80 and 443 are opened through
+# net.ipv4.ip_unprivileged_port_start, a setting of their own network namespace. The file
+# capability stays for a container that gives CAP_NET_BIND_SERVICE instead (as
+# scripts/smoke-proxy-image.sh does); it is only "permitted", as on the image of Docker Hub, so the
+# binary starts with `no-new-privileges` too. `caddy version` fails the build if it does not run.
 RUN setcap cap_net_bind_service=+p /usr/bin/caddy && caddy version
 # https://caddyserver.com/docs/conventions#file-locations
 ENV XDG_CONFIG_HOME=/config \
