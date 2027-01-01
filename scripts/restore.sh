@@ -339,7 +339,9 @@ fi
 # the backup's (a table that a newer version added would stay, and the next upgrade would fail on
 # it).
 # Creates $1_restoring, empty, with the owner of $1 and the rights to connect to it, which a dump
-# does not hold.
+# does not hold: those of $1, and on libredi those of the services' groups, but everyone may not
+# connect (PUBLIC), as to a database just created: the role of the SFTP gateway has no business in
+# Libredi's, nor the services in the gateway's.
 beside() {
   restoring="$restoring $1_restoring"
   admin_sql --set=db="$1" --set=new="$1_restoring" <<'SQL' >/dev/null || echo "creating the database $1_restoring" >>"$work/failed"
@@ -352,7 +354,12 @@ SELECT format('GRANT %s ON DATABASE %I TO %s', a.privilege_type, :'new',
   CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END)
 FROM pg_catalog.pg_database d,
   aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) AS a
-WHERE d.datname = :'db' AND a.grantee <> d.datdba \gexec
+WHERE d.datname = :'db' AND a.grantee <> d.datdba
+  AND NOT (a.grantee = 0 AND a.privilege_type = 'CONNECT') \gexec
+SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'new', rolname)
+FROM pg_catalog.pg_roles
+WHERE :'db' = 'libredi'
+  AND rolname IN ('libredi_owner', 'libredi_api', 'libredi_worker', 'libredi_connectors') \gexec
 SQL
 }
 # Restores the file $1 of the backup into the database $2, in one transaction.

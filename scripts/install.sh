@@ -44,6 +44,11 @@
 # owner only.
 set -eu
 
+# The whole script is one command, from this brace to the last one: the shell has read all of it
+# before it runs any of it. Run from the folder of the installation, an upgrade replaces this very
+# file by the new release's, and the shell would go on in the middle of that one.
+{
+
 repository=imapanda/libredi
 registry=ghcr.io/imapanda
 dir="${HOME:-}/libredi"
@@ -435,6 +440,7 @@ work=$(mktemp -d)
 # The services stopped for the backup of an upgrade start again if the run ends before the backup
 # is taken: interrupted, or failed.
 stopped=""
+# shellcheck disable=SC2329 # run by the trap below
 cleanup() {
   rm -rf "$work"
   if [ -n "$stopped" ] && [ -z "$backup_done" ]; then
@@ -523,7 +529,9 @@ install_files() {
     fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
   check_migrations "$work/bundle"
   mkdir -p "$dir"
-  cp -R "$work/bundle/." "$dir/"
+  # tar makes new files in place of the old ones, where cp would write in them: a script that runs
+  # meanwhile (the backup of the night) goes on with the one it has open.
+  tar -C "$work/bundle" -cf - . | tar -C "$dir" -xf -
 }
 
 if [ -z "$same" ] || [ "$from" = source ] || [ "${installed_state:-complete}" != complete ]; then
@@ -884,3 +892,5 @@ cat <<EOF
   - add a partner: docs/install.md, "First partner over SFTP"; before real traffic,
     docs/go-live-checklist.md and scripts/check-go-live.sh.
 EOF
+exit 0
+}

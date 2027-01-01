@@ -19,6 +19,9 @@ from what you see. For the meaning of every validation code, see the
 | `install: ... exists and is not a Libredi installation` | `--dir` names a folder that holds something else | Choose another `--dir` |
 | `install: Libredi vX (release) is installed in ...` | Another version is installed there | `--upgrade`, with `--backup-recipients` ([install](install.md#upgrades)) |
 | `install: --upgrade backs up first, encrypted` | No key to encrypt the backup to | `--backup-recipients <file>` ([backup](backup.md)), or `--backup-plaintext` |
+| `install: the project ... already runs on this machine` | Another installation, in another folder, has the same Compose project | `--project <name>` for the second one ([install](install.md#the-stack-with-docker-compose)) |
+| `install: the volume ... holds the database of an earlier installation` | Its `.env`, with the passwords of that database, is not in the folder | Put the kept `.env` and `config/` in the folder ([disaster recovery](disaster-recovery.md)); remove the volume only if nothing of it is needed |
+| `install: the database has the migration N, and ... knows them up to M` | An older version, on the database of a newer one | Restore a backup of the older version first ([rolling back](upgrades.md#rolling-back)) |
 | `install: cannot pull the images X.Y.Z` | No outbound HTTPS to `ghcr.io`, or no such release | Check the network and the [releases](https://github.com/imapanda/libredi/releases) |
 | `install: the stack did not start` | A service is not healthy | `docker compose ps`, then `docker compose logs <service>`; `migrate` first |
 | `skipped: the bootstrap token is used up or expired` | It was used, or is older than 24 hours | `scripts/new-admin-token.sh`, `docker compose up --detach api`, run `install.sh` again |

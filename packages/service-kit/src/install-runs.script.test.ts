@@ -1,9 +1,13 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: the strings are shell scripts, not templates
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   statSync,
@@ -72,7 +76,7 @@ function write(path: string, content: string, mode?: number): void {
 }
 
 /** The files of a version that knows the migrations up to `newest`, with scripts that say what ran. */
-function files(path: string, newest: number): string {
+function files(path: string, newest: number, installer?: string): string {
   write(join(path, "compose.yaml"), `# knows ${newest}\nservices: {}\n`);
   write(join(path, "compose.images.yaml"), "services: {}\n");
   for (let n = 1; n <= newest; n += 1) {
@@ -91,13 +95,14 @@ function files(path: string, newest: number): string {
     'echo "backup $*" >>"$CALLS"\n[ -z "${STUB_BACKUP_FAILS:-}" ] || exit 1\nwhile [ $# -gt 0 ]; do [ "$1" != --out ] || mkdir -p "$2"; shift; done\n',
   );
   write(join(path, "scripts/verify-backup.sh"), 'echo "verify $*" >>"$CALLS"\n');
+  if (installer !== undefined) write(join(path, "scripts/install.sh"), installer);
   return path;
 }
 
 /** Publishes those files as the release `version`. */
-function publish(version: string, newest: number): void {
+function publish(version: string, newest: number, installer?: string): void {
   const name = `libredi-${version}`;
-  files(join(release, name), newest);
+  files(join(release, name), newest, installer);
   const made = spawnSync(
     "sh",
     ["-c", `tar -czf ${name}.tar.gz ${name} && sha256sum ${name}.tar.gz >SHA256SUMS`],
@@ -114,12 +119,17 @@ beforeEach(() => {
   dir = join(folder, `installation-${n}`);
 });
 
-function install(args: string[], env: Record<string, string> = {}, umask = "022") {
+function install(
+  args: string[],
+  env: Record<string, string> = {},
+  umask = "022",
+  path: string = script,
+) {
   const calls = join(folder, `calls-${n}-${Math.random().toString(36).slice(2)}`);
   writeFileSync(calls, "");
   const result = spawnSync(
     "sh",
-    ["-c", `umask ${umask} && exec sh "$@"`, "sh", script, "--dir", dir, ...args],
+    ["-c", `umask ${umask} && exec sh "$@"`, "sh", path, "--dir", dir, ...args],
     {
       encoding: "utf8",
       cwd: folder,
@@ -270,6 +280,40 @@ describe("an upgrade", () => {
     expect(resumed.out).not.toContain("waits for the restore");
     expect(steps(resumed.calls).at(-1)).toBe("up [sha-2222222]");
     expect(marker()).toMatch(/state=complete\ntoken=kept\n$/);
+  });
+});
+
+// #716: the shell reads a script as it runs it, and an upgrade puts the release's own in its place.
+describe("install.sh run from the folder of the installation", () => {
+  const other = "echo 'the script of the release went on' >&2; exit 9\n".repeat(2000);
+
+  it.each(["release", "checkout"])("goes on to its end when a %s replaces it", (from) => {
+    publish("1.0.0", 2);
+    expect(install(["--version", "v1.0.0"]).status).toBe(0);
+    const own = join(dir, "scripts/install.sh");
+    write(own, readFileSync(script, "utf8"));
+    let to = ["--version", "v1.1.0"];
+    if (from === "release") publish("1.1.0", 3, other);
+    else
+      to = ["--source", files(join(folder, "checkout-with-script"), 3, other), "--images", "edge"];
+    const result = install([...to, "--upgrade", "--backup-plaintext"], {}, "022", own);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.out).toContain("is running in");
+    expect(marker()).toContain("state=complete\n");
+    expect(readFileSync(own, "utf8")).toBe(other);
+  });
+
+  it("leaves a script that runs meanwhile, such as the backup of the night, the file it has open", () => {
+    publish("1.0.0", 2);
+    expect(install(["--version", "v1.0.0"]).status).toBe(0);
+    const held = openSync(join(dir, "scripts/backup.sh"), "r");
+    try {
+      publish("1.1.0", 3);
+      expect(install(["--version", "v1.1.0", "--upgrade", "--backup-plaintext"]).status).toBe(0);
+      expect(statSync(join(dir, "scripts/backup.sh")).ino).not.toBe(fstatSync(held).ino);
+    } finally {
+      closeSync(held);
+    }
   });
 });
 

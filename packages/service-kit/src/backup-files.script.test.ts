@@ -50,7 +50,7 @@ function backup(extra: Record<string, string> = {}): string {
 function script(name: "restore.sh" | "verify-backup.sh", path: string) {
   const log = join(folder, `docker-${Math.random().toString(36).slice(2)}.log`);
   writeFileSync(log, "");
-  const args = name === "restore.sh" ? ["--yes"] : [];
+  const args = name === "restore.sh" ? ["--no-advance", "--yes"] : [];
   const result = spawnSync(
     "sh",
     [join(root, "scripts", name), path, "--signer", `${key}.pub`, ...args],
@@ -87,5 +87,124 @@ describe.skipIf(!tools)("restoring and verifying a backup", () => {
     const result = script("restore.sh", backup({ " database.dump": "a forged dump\n" }));
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("checksums do not list");
+  });
+});
+
+/*
+ * What restore.sh asks and checks before it changes anything, and in which order it changes it, with
+ * a stand-in for docker that answers as a stack does and writes down the SQL it is given. The
+ * restore itself, on PostgreSQL, is in scripts/smoke-compose.sh.
+ */
+describe.skipIf(!tools)("restore.sh", () => {
+  const stack = join(folder, "stack-bin");
+  mkdirSync(stack);
+  writeFileSync(
+    join(stack, "docker"),
+    `#!/bin/sh
+echo "docker $*" | tr '\\n' ' ' >>"$DOCKER_LOG"; echo >>"$DOCKER_LOG"
+case "$*" in
+  *"config --images postgres"*) echo image ;;
+  *pg_stat_activity*--command*|*--command*pg_stat_activity*) echo "$STUB_CONNECTED" ;;
+  *pg_database_size*) echo "\${STUB_NEED:-1000}" ;;
+  *"df -Pk"*) printf 'Filesystem blocks used free\\n/dev/x 9 9 %s 1%% /\\n' "\${STUB_ROOM:-5000}" ;;
+  *pg_tables*) echo 12 ;;
+  *pg_restore*) cat >/dev/null; [ -z "$STUB_RESTORE_FAILS" ] || exit 1 ;;
+  *--command*|*dropdb*) ;;
+  *psql*) sed 's/^/  sql: /' >>"$DOCKER_LOG" ;;
+esac
+exit 0
+`,
+  );
+  chmodSync(join(stack, "docker"), 0o755);
+
+  function restore(args: string[], env: Record<string, string> = {}) {
+    const log = join(folder, `stack-${Math.random().toString(36).slice(2)}.log`);
+    writeFileSync(log, "");
+    const result = spawnSync(
+      "sh",
+      [
+        join(root, "scripts/restore.sh"),
+        backup(),
+        "--signer",
+        `${key}.pub`,
+        "--no-config",
+        ...args,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${stack}:${process.env["PATH"] ?? ""}`,
+          DOCKER_LOG: log,
+          STUB_CONNECTED: "",
+          STUB_RESTORE_FAILS: "",
+          ...env,
+        },
+      },
+    );
+    return {
+      status: result.status,
+      out: result.stdout,
+      err: result.stderr,
+      log: readFileSync(log, "utf8"),
+    };
+  }
+  const changes = /CREATE DATABASE|RENAME|pg_restore|dropdb/;
+
+  it("asks what becomes of the numbering, which a backup takes back", () => {
+    const none = restore(["--yes"]);
+    expect([none.status, none.log]).toEqual([1, ""]);
+    for (const choice of ["--keep-numbering", "--advance-numbering <n>", "--no-advance"]) {
+      expect(none.err).toContain(choice);
+    }
+    const two = restore(["--keep-numbering", "--no-advance", "--yes"]);
+    expect([two.status, two.log]).toEqual([1, ""]);
+    expect(two.err).toContain("give one of");
+  });
+
+  it("changes nothing while a service uses the database", () => {
+    const result = restore(["--no-advance", "--yes"], { STUB_CONNECTED: "libredi_api_login" });
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("the database is in use (libredi_api_login): stop the services");
+    expect(result.log).not.toMatch(changes);
+  });
+
+  it("changes nothing when the disk cannot hold both databases", () => {
+    const result = restore(["--no-advance", "--yes"], {
+      STUB_NEED: "2048000",
+      STUB_ROOM: "1024000",
+    });
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("has 1000 MiB left, and the restore needs about 2000");
+    expect(result.log).not.toMatch(changes);
+  });
+
+  it("changes nothing without --yes", () => {
+    const result = restore(["--keep-numbering"]);
+    expect(result.status).toBe(2);
+    expect(result.log).not.toMatch(changes);
+  });
+
+  it("restores beside the database in use, which it replaces only then", () => {
+    const result = restore(["--no-advance", "--yes"]);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    const at = (text: string | RegExp) => result.log.search(text);
+    expect(at(/pg_restore .*--dbname=libredi_restoring/)).toBeGreaterThan(at("CREATE DATABASE"));
+    const aside = /ALTER DATABASE libredi RENAME TO (libredi_before_\d{14});/;
+    expect(at(aside)).toBeGreaterThan(at("pg_restore"));
+    // Both renames, or none.
+    expect(result.log).toMatch(
+      /BEGIN;\n {2}sql: ALTER DATABASE libredi RENAME .*\n {2}sql: ALTER DATABASE libredi_restoring RENAME TO libredi;\n {2}sql: COMMIT;/,
+    );
+    expect(result.log).not.toMatch(/--dbname=libredi .*--clean/);
+    expect(result.out).toContain(`dropdb --username=libredi ${aside.exec(result.log)?.[1]}`);
+  });
+
+  it("leaves the database in use as it was when the restore fails", () => {
+    const result = restore(["--no-advance", "--yes"], { STUB_RESTORE_FAILS: "1" });
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("the databases are as they were before");
+    expect(result.log).not.toContain("RENAME");
+    expect(result.log).toMatch(/dropdb .*--if-exists --force libredi_restoring/);
   });
 });
