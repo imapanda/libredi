@@ -1,26 +1,63 @@
-import type { Server } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { admissionOf } from "./admission.ts";
 import { readPort } from "./config.ts";
 import { createHealthServer } from "./health.ts";
-import { errorDetails, errorFields } from "./log.ts";
+import { createLogger, errorDetails, errorFields } from "./log.ts";
 import { instrumentServer, startObservability } from "./observe.ts";
+import {
+  answerReadiness,
+  type ReadinessCheck,
+  type ServicePhase,
+  sharedChecks,
+} from "./readiness.ts";
+
+/**
+ * How long each stage of a shutdown may take, in milliseconds. Docker kills the process when the
+ * `stop_grace_period` of compose.yaml (20 s) is over: the sum stays below it, so that a service
+ * always ends by itself (packages/contracts/src/compose.test.ts).
+ *
+ * 1. `drain`: the requests being answered and the work in hand end. What cannot is then cut: the
+ *    client of a request is told so, a job goes back to its queue.
+ * 2. `close`: what the service holds is released: its pools, its workers.
+ * 3. `telemetry`: the last spans are sent.
+ */
+export const SHUTDOWN_MS = { drain: 12_000, close: 4_000, telemetry: 1_500 } as const;
+
+export type ShutdownTimes = { readonly [stage in keyof typeof SHUTDOWN_MS]: number };
 
 export interface ServiceOptions {
   /** Name reported by /healthz and in logs, for example "api". */
   readonly service: string;
-  /** Builds the HTTP server. Defaults to a server that only answers /healthz. */
-  readonly createServer?: () => Server | Promise<Server>;
+  /**
+   * Builds the HTTP server; the signal is aborted when the service is told to stop meanwhile.
+   * Defaults to a server that only answers /healthz and /readyz.
+   */
+  readonly createServer?: (signal: AbortSignal) => Server | Promise<Server>;
+  /**
+   * Starts the work that is not requests (the consumers of a queue), once the server listens and the
+   * signals are heard: until it resolves, /healthz answers and /readyz says the service is not
+   * ready. The signal is aborted when the service is told to stop meanwhile.
+   */
+  readonly start?: (signal: AbortSignal) => Promise<void>;
+  /**
+   * What the service needs to do its work, by name: /readyz checks it. `false` for a server that
+   * answers /readyz itself (the api, whose contract has it).
+   */
+  readonly readiness?: Readonly<Record<string, ReadinessCheck>> | false;
   /**
    * Called once, synchronously, as shutdown begins and before the server stops accepting
-   * connections: the service starts refusing new requests (503) while those in flight finish.
+   * connections: the service starts refusing new requests (503) and takes no more work, while what
+   * it has in hand ends. It has `drainMs` for it: work that is not over by then is to be handed back.
    */
-  readonly onShutdown?: () => void;
+  readonly onShutdown?: (drainMs: number) => void;
   /**
-   * Releases what the service holds (application hooks, pools) once the server has stopped and
-   * the requests in flight have finished.
+   * Releases what the service holds (application hooks, pools) once the server has stopped and the
+   * requests in flight have finished, or were cut.
    */
   readonly onClose?: () => Promise<void>;
+  /** For the tests: {@link SHUTDOWN_MS} otherwise. */
+  readonly shutdownMs?: ShutdownTimes;
   /**
    * What a promise that fails with nothing waiting for it does. `log` (the default): logged, and
    * the service goes on, for a service whose work is requests, where one request is what failed.
@@ -48,15 +85,24 @@ export interface ServiceOptions {
 /** See `ServiceOptions.maxConnections`: about 70 MiB of memory when all of them are idle. */
 export const MAX_CONNECTIONS = 4_000;
 
-export interface RunningService {
-  readonly port: number;
-  /** Stops accepting connections, lets requests in flight finish, then resolves. */
-  close(): Promise<void>;
+/** What a shutdown had to cut short; all zero or false for a clean one. */
+export interface StopReport {
+  /** Requests that were not answered by the end of the drain: each got a 503, or its connection cut. */
+  readonly cut: number;
+  /** What the service holds was not released in time. */
+  readonly unreleased: boolean;
 }
 
-// Both stay below the 20 s stop grace period of compose.yaml, so a replica always gets to exit.
-const FORCE_CLOSE_AFTER_MS = 8_000;
-const SHUTDOWN_TIMEOUT_MS = 10_000;
+export interface RunningService {
+  readonly port: number;
+  /** Resolves once `start` has, and rejects when it fails. */
+  readonly started: Promise<void>;
+  /**
+   * Stops the service: it is no longer ready, accepts no connection, ends what it has in hand
+   * within the times of `shutdownMs`, and releases what it holds. Rejects when that fails.
+   */
+  close(): Promise<StopReport>;
+}
 
 function listeningPort(server: Server): number {
   const address = server.address();
@@ -66,10 +112,78 @@ function listeningPort(server: Server): number {
   return (address as AddressInfo).port;
 }
 
-export async function startService(options: ServiceOptions): Promise<RunningService> {
+/** Resolves with what `work` gives, or with `late` after `ms`. */
+async function within<T, L>(work: Promise<T>, ms: number, late: L): Promise<T | L> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<L>((resolve) => {
+        timer = setTimeout(() => resolve(late), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Keeps the answers that are not over yet, so that none is left without a word at the end. */
+function trackAnswers(server: Server): Set<ServerResponse> {
+  const open = new Set<ServerResponse>();
+  server.prependListener("request", (_request: IncomingMessage, response: ServerResponse) => {
+    open.add(response);
+    response.once("close", () => open.delete(response));
+  });
+  return open;
+}
+
+/** Tells the client of a request that the service stops before its end, when nothing was sent yet. */
+function interrupt(response: ServerResponse): void {
+  if (response.headersSent || response.destroyed) return;
+  const body = JSON.stringify({
+    type: "about:blank",
+    title: "Service Unavailable",
+    status: 503,
+    code: "INTERRUPTED",
+    detail:
+      "This replica stopped before the end of the request. A change it asked for may be done: check before you send it again, or send it with its Idempotency-Key.",
+  });
+  response.writeHead(503, {
+    "content-type": "application/problem+json; charset=utf-8",
+    "content-length": Buffer.byteLength(body),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "retry-after": "5",
+    connection: "close",
+  });
+  response.end(body);
+}
+
+/** How long the answers of interrupted requests have to leave. */
+const INTERRUPT_MS = 250;
+
+export async function startService(
+  options: ServiceOptions,
+  stopping: AbortController = new AbortController(),
+): Promise<RunningService> {
+  const times = options.shutdownMs ?? SHUTDOWN_MS;
   const server =
-    (await options.createServer?.()) ?? createHealthServer({ service: options.service });
+    (await options.createServer?.(stopping.signal)) ??
+    createHealthServer({ service: options.service });
+  let phase: ServicePhase = "starting";
+  if (options.readiness !== false) {
+    const logger = createLogger({ service: options.service });
+    answerReadiness(server, {
+      service: options.service,
+      phase: () => phase,
+      checks: sharedChecks(options.readiness ?? {}, (name, error) => {
+        logger.warn("readiness check failed", { check: name, ...errorFields(error) });
+        logger.debug("readiness check failed", { check: name, ...errorDetails(error) });
+      }),
+    });
+  }
   instrumentServer(server, { routes: options.routes ?? [] });
+  const answers = trackAnswers(server);
   server.maxConnections = options.maxConnections ?? MAX_CONNECTIONS;
   const port = options.port ?? readPort();
   const host = options.host ?? "0.0.0.0";
@@ -82,30 +196,74 @@ export async function startService(options: ServiceOptions): Promise<RunningServ
     });
   });
 
-  let closing: Promise<void> | undefined;
+  const started = (async () => {
+    await options.start?.(stopping.signal);
+    if (phase === "starting") phase = "working";
+  })();
+  // Its failure is for whoever waits for it; here, only that it is over.
+  const startOver = started.then(
+    () => undefined,
+    () => undefined,
+  );
+
+  const stop = async (): Promise<StopReport> => {
+    const began = performance.now();
+    phase = "stopping";
+    stopping.abort(new Error(`${options.service} is stopping`));
+    const closed = new Promise<void>((resolve, reject) => {
+      options.onShutdown?.(times.drain);
+      admissionOf(server)?.close();
+      server.close((error) => (error ? reject(error) : resolve()));
+      server.closeIdleConnections();
+    });
+    // 1. What is in hand ends. A request that waits for nothing but its client is over as well.
+    const drained = await within(
+      closed.then(() => true),
+      times.drain,
+      false,
+    );
+    const cut = drained ? 0 : answers.size;
+    if (!drained) {
+      for (const response of answers) interrupt(response);
+      await within(closed, INTERRUPT_MS, undefined);
+      server.closeAllConnections();
+      await closed;
+    }
+    // 2. The rest of the work ends, and what is held is released. A start that was under way is over
+    // first: it may hold something.
+    const released = (async () => {
+      await startOver;
+      await options.onClose?.();
+      return true;
+    })();
+    // What the drain did not use is left to it: the work that is not requests ends here.
+    const left = began + times.drain + times.close - performance.now();
+    return { cut, unreleased: !(await within(released, Math.max(0, left), false)) };
+  };
+
+  let closing: Promise<StopReport> | undefined;
   return {
     port: listeningPort(server),
+    started,
     close() {
-      closing ??= new Promise<void>((resolve, reject) => {
-        options.onShutdown?.();
-        admissionOf(server)?.close();
-        server.close((error) => (error ? reject(error) : resolve()));
-        server.closeIdleConnections();
-        setTimeout(() => server.closeAllConnections(), FORCE_CLOSE_AFTER_MS).unref();
-      }).then(() => options.onClose?.());
+      closing ??= stop();
       return closing;
     },
   };
 }
 
-/** True when `GET /healthz` answers 200 in time. Used by the container HEALTHCHECK. */
+/**
+ * True when the service answers 200 in time, on /healthz by default: its process answers. On /readyz,
+ * it can do its work, which is what the container HEALTHCHECK asks.
+ */
 export async function checkHealth(
   port: number,
   host = "127.0.0.1",
   timeoutMs = 2_000,
+  path: "/healthz" | "/readyz" = "/healthz",
 ): Promise<boolean> {
   try {
-    const response = await fetch(`http://${host}:${port}/healthz`, {
+    const response = await fetch(`http://${host}:${port}${path}`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
     return response.ok;
@@ -114,28 +272,66 @@ export async function checkHealth(
   }
 }
 
+/** Under the 3 s that Docker gives the health check, and over the 2 s a check of /readyz may take. */
+const READY_TIMEOUT_MS = 2_500;
+
 /**
  * Entry point shared by every TypeScript service.
  *
- * - `main healthcheck` probes the local /healthz and exits 0 or 1 (container HEALTHCHECK).
- * - otherwise it serves until SIGTERM or SIGINT, then drains and exits 0.
+ * - `main healthcheck` asks the service whether it is ready, and exits 0 or 1 (container HEALTHCHECK).
+ * - otherwise it serves until SIGTERM or SIGINT, then ends what it has in hand and exits: with 0,
+ *   even when something had to be cut or handed back, since nothing is lost by it; with 1 when the
+ *   service failed, to start, to run or to close.
  */
 export async function runService(
   options: ServiceOptions,
   argv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
   if (argv[0] === "healthcheck") {
-    process.exitCode = (await checkHealth(options.port ?? readPort())) ? 0 : 1;
+    const ready = await checkHealth(
+      options.port ?? readPort(),
+      "127.0.0.1",
+      READY_TIMEOUT_MS,
+      "/readyz",
+    );
+    process.exitCode = ready ? 0 : 1;
     return;
   }
 
   // Before the service listens: a wrong OTEL_* or METRICS_PORT setting stops it at start.
-  const observability = await startObservability(options.service);
+  const observability = await startObservability(
+    options.service,
+    process.env,
+    undefined,
+    (options.shutdownMs ?? SHUTDOWN_MS).telemetry,
+  );
   const { logger } = observability;
-  const running = await startService(options);
-
+  const times = options.shutdownMs ?? SHUTDOWN_MS;
+  const stopping = new AbortController();
+  let running: RunningService | undefined;
   let shuttingDown = false;
   let exitCode = 0;
+
+  const fail = (msg: string, error: unknown): void => {
+    exitCode = 1;
+    logger.error(msg, errorFields(error));
+    logger.debug(msg, errorDetails(error));
+  };
+  const stop = async (): Promise<void> => {
+    try {
+      const { cut, unreleased } = (await running?.close()) ?? { cut: 0, unreleased: false };
+      if (cut > 0) logger.warn("requests were cut: they were not over in time", { cut });
+      if (unreleased) {
+        // After a cut, it is the work that was cut that still holds something; otherwise, a fault.
+        logger.warn("closed without waiting for what was still held", { cut });
+        if (cut === 0) exitCode = 1;
+      }
+    } catch (error) {
+      fail("shutdown failed", error);
+    }
+    // The spans of the last requests are sent once the last request is answered.
+    await observability.stop();
+  };
   const shutdown = (signal: NodeJS.Signals): void => {
     // A repeated signal is ignored, and said so, instead of killing the drain.
     if (shuttingDown) {
@@ -144,26 +340,21 @@ export async function runService(
     }
     shuttingDown = true;
     logger.info("shutting down", { signal });
-    setTimeout(() => {
-      logger.error("shutdown timed out");
-      process.exit(1);
-    }, SHUTDOWN_TIMEOUT_MS).unref();
-    // The spans of the last requests are sent once the last request is answered.
-    running
-      .close()
-      .then(() => observability.stop())
-      .then(
-        () => process.exit(exitCode),
-        (error: unknown) => {
-          logger.error("shutdown failed", errorFields(error));
-          logger.debug("shutdown failed", errorDetails(error));
-          process.exit(1);
-        },
-      );
+    stopping.abort(new Error(`${options.service} is stopping`));
+    // Every stage above has its time: this is for a fault of the shutdown itself.
+    setTimeout(
+      () => {
+        logger.error("shutdown timed out");
+        process.exit(1);
+      },
+      times.drain + times.close + times.telemetry + 1_000,
+    ).unref();
+    void stop().then(() => process.exit(exitCode));
   };
   // The handlers come first: "listening" is what an orchestrator, or a test, waits for before it
   // sends SIGTERM, and a process that has said it is listening but has no handler yet is killed by
-  // the signal instead of draining (issue #200).
+  // the signal instead of draining (issue #200). And a service told to stop while it still waits for
+  // its database ends at once, and well.
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
   // A promise that fails with nothing waiting for it would stop Node.js at once, and with it every
@@ -177,5 +368,26 @@ export async function runService(
       shutdown("SIGTERM");
     }
   });
-  logger.info("listening", { port: running.port });
+
+  try {
+    const service = await startService(options, stopping);
+    running = service;
+    if (shuttingDown) {
+      // Told to stop while it started: `stop` had nothing to close then.
+      await service.close();
+      return;
+    }
+    logger.info("listening", { port: service.port });
+    await service.started;
+    if (options.start !== undefined && !shuttingDown) logger.info("working");
+  } catch (error) {
+    // Told to stop: what the start threw is that.
+    if (shuttingDown) return;
+    exitCode = 1;
+    // Nothing of a document is known at start-up: what is wrong is a setting, and its text says it.
+    const reason = error instanceof Error ? error.message : String(error);
+    logger.error("cannot start", { reason, ...errorFields(error) });
+    logger.debug("cannot start", errorDetails(error));
+    shutdown("SIGTERM");
+  }
 }
