@@ -412,6 +412,30 @@ tests:
               summary: "/ on host:9100 is 90% full"
               description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
 
+  - name: an endpoint whose host key or certificate is refused alerts at once, and stops when fixed
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_endpoint_untrusted{endpoint="acme-sftp",environment="production"}'
+        values: '0 1 1 0'
+      - series: 'libredi_connector_endpoint_untrusted{endpoint="other-ftps",environment="production"}'
+        values: '0 0 0 0'
+      - series: 'libredi_connector_endpoint_untrusted{endpoint="acme-sftp",environment="test"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: LibrediEndpointUntrusted
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: LibrediEndpointUntrusted
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: acme-sftp, environment: production }
+            exp_annotations:
+              summary: "The server of endpoint acme-sftp (production) is refused: its host key or its certificate"
+              description: "Its transfers are refused until the partner or a person fixes it: a changed host key stops them for good. See docs/operations.md#a-certificate-or-a-host-key."
+      - eval_time: 3m
+        alertname: LibrediEndpointUntrusted
+        exp_alerts: []
+
   - name: connections past 80 % warn, past 95 % are critical (#557)
     interval: 1m
     input_series:
@@ -440,3 +464,22 @@ tests:
             exp_annotations:
               summary: "PostgreSQL has used 97.46% of its connections"
               description: "The next sessions are refused (53300): a worker replica that starts restarts in a loop, the api's pool cannot grow (500s at intake), a connector cannot poll. See docs/operations.md#connections."
+
+  - name: interchanges received again are told, in their environment only
+    interval: 1m
+    input_series:
+      - series: 'libredi_postgres_duplicate_interchanges_last_hour{environment="test"}'
+        values: '0x10 2x10'
+      - series: 'libredi_postgres_duplicate_interchanges_last_hour{environment="production"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediInterchangesReceivedAgain
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LibrediInterchangesReceivedAgain
+        exp_alerts:
+          - exp_labels: { severity: warning, environment: test }
+            exp_annotations:
+              summary: "Interchanges received already in test, files in the last hour: 2"
+              description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."

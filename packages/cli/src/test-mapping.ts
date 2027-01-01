@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { FIXTURE_INVALID, fixtureProblems } from "@libredi/contracts/fixtures";
 import {
   compileMapping,
   DEFAULT_LIMITS,
@@ -17,7 +18,9 @@ import { plain, reason } from "./plain.ts";
 const TEST_USAGE = `Usage: libredi test <mapping> [options]
 
 Runs the fixtures of a mapping (contracts/mapping) and compares what it gives with what each
-fixture expects. The mapping runs in the sandbox of the translator: in a worker thread, with a
+fixture expects. A fixture also fails when its canonical side is not a valid canonical document,
+or when the input of an inbound EDIFACT mapping holds a value that is not text, which a message
+never gives. The mapping runs in the sandbox of the translator: in a worker thread, with a
 time and a memory limit, and without the functions a mapping may not call ($eval, $now...).
 Nothing is written or sent.
 
@@ -30,7 +33,7 @@ Options:
 
 Exit status:
   0  every fixture gives what it expects
-  1  a fixture gives something else, or fails
+  1  a fixture gives something else, fails, or is not one a real message can give
   2  the command line is wrong
   3  the file cannot be read, or is not a valid mapping
   4  something else went wrong: the output cannot be written, or a bug
@@ -135,22 +138,26 @@ export async function testMapping(argv: readonly string[], context: CliContext):
   ).finally(() => pool.close());
 
   const lines = [`${file}: ${mapping.name}, version ${mapping.version}`];
+  const problems = fixtureProblems(mapping);
   let passed = 0;
   for (const outcome of outcomes) {
+    const details: string[] = [];
     if ("error" in outcome) {
       const { code, field, message } = outcome.error;
-      lines.push(`FAIL ${outcome.fixture.name}`);
-      lines.push(`  ${code}${field === null ? "" : ` in ${field}`}: ${message}`);
-    } else if (outcome.differences.length > 0) {
-      lines.push(`FAIL ${outcome.fixture.name}`);
-      for (const difference of outcome.differences.slice(0, MAX_DIFFERENCES)) {
-        lines.push(`  ${describe(difference)}`);
-      }
-      const more = outcome.differences.length - MAX_DIFFERENCES;
-      if (more > 0) lines.push(`  ... and ${more} more`);
+      details.push(`${code}${field === null ? "" : ` in ${field}`}: ${message}`);
     } else {
+      details.push(...outcome.differences.slice(0, MAX_DIFFERENCES).map(describe));
+      const more = outcome.differences.length - MAX_DIFFERENCES;
+      if (more > 0) details.push(`... and ${more} more`);
+    }
+    // The fixture itself is wrong: what the mapping gives on it says nothing of real messages.
+    const problem = problems.get(outcome.fixture.name);
+    if (problem !== undefined) details.push(`${FIXTURE_INVALID}: ${problem}`);
+    if (details.length === 0) {
       passed++;
       lines.push(`pass ${outcome.fixture.name}`);
+    } else {
+      lines.push(`FAIL ${outcome.fixture.name}`, ...details.map((detail) => `  ${detail}`));
     }
   }
   const total = outcomes.length;

@@ -29,10 +29,7 @@ export type MessageIncidentKind = "failed" | "stuck" | "missing-acknowledgement"
 
 /** What the connectors find on an endpoint when they check its certificate or host key (#329). */
 export type EndpointIncidentKind =
-  | "certificate-expiring"
-  | "certificate-expired"
-  | "certificate-untrusted"
-  | "host-key-changed";
+  "certificate-expiring" | "certificate-expired" | "certificate-untrusted" | "host-key-changed";
 
 export type IncidentKind = MessageIncidentKind | EndpointIncidentKind;
 

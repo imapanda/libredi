@@ -13,6 +13,7 @@ import {
 import { createQueue, type Job, PermanentError, type SqlClient } from "@libredi/queue";
 import { databaseWithPgmq } from "@libredi/queue/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fileName } from "./alerts.ts";
 import {
   alertDeliveryId,
   alertSenders,
@@ -110,7 +111,10 @@ describe("alerts delivered by the connectors", () => {
       messageId: alertDeliveryId(event.id, settings.channels[0] as never),
       payload: {
         endpoint: "alerts-mail",
-        fileName: `${email.subject}.txt`,
+        // The subject, as a file name partners' systems keep (#472): "Production - ...".
+        fileName: fileName(email.subject, ".txt"),
+        // The mail keeps the real subject, colon included: the job carries it.
+        subject: email.subject,
         contentType: "text/plain; charset=utf-8",
       },
     });
@@ -229,5 +233,35 @@ describe("the result of an alert's delivery", () => {
     await expect(
       handler(result(failed.id, "delivered") as Job, db as unknown as SqlClient, {} as never),
     ).rejects.toThrow(PermanentError);
+  });
+});
+
+describe("the file name of an alert's delivery (#472)", () => {
+  it("keeps the summary readable, without what partners' systems store or show wrongly", () => {
+    expect(fileName("Production: certificate of endpoint erp expires in 5 days.", ".txt")).toBe(
+      "Production - certificate of endpoint erp expires in 5 days.txt",
+    );
+    expect(fileName('a/b\\c*d?e"f<g>h|i\u202ej\u0085k\u200bl', ".txt")).toBe(
+      "a b c d e f g h i j k l.txt",
+    );
+    expect(fileName("  ..  ", ".txt")).toBe("alert.txt");
+    expect(fileName("CON", ".txt")).toBe("alert - CON.txt");
+    expect(fileName("nul ", ".log")).toBe("alert - nul.log");
+  });
+
+  it("stays within 200 bytes with its extension, cut on a character", () => {
+    const name = fileName("é".repeat(300), ".txt");
+    expect(Buffer.byteLength(name, "utf8")).toBe(200);
+    expect(name.endsWith("é.txt")).toBe(true);
+    // Four bytes a character, two UTF-16 units: never cut in the middle.
+    const faces = fileName("\u{1f600}".repeat(100), ".txt");
+    expect(Buffer.byteLength(faces, "utf8")).toBe(200);
+    expect(faces).toBe(`${"\u{1f600}".repeat(49)}.txt`);
+  });
+
+  it("reads colons in a row as one dash", () => {
+    expect(fileName("a::b", ".txt")).toBe("a - b.txt");
+    expect(fileName("a: :b", ".txt")).toBe("a - b.txt");
+    expect(fileName("Test: a - b", ".txt")).toBe("Test - a - b.txt");
   });
 });

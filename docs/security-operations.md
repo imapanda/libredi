@@ -224,8 +224,8 @@ Someone sends as the partner, or the partner's own system is compromised.
    goes to the dead-letter queue at once (`UNKNOWN_ENDPOINT`), from which you send it again later
    ([the dead-letter queue](operations.md#the-dead-letter-queue)).
 3. **Look**: the messages received from it in the window (above), their states, the
-   `SENDER_NOT_PARTNER` failures, duplicates and replays; and in the audit log, what changed for
-   that partner (`partner.update`, `endpoint.update`, `endpoint-secret.set`).
+   `SENDER_NOT_PARTNER` and `SENDER_AMBIGUOUS` failures, duplicates and replays; and in the audit
+   log, what changed for that partner (`partner.update`, `endpoint.update`, `endpoint-secret.set`).
 4. **Tell the partner** what you saw (times, file names and message ids), what you disabled, and
    what you need from it: a new key or password, and which files were really its own. Tell other
    partners only if their data went where it should not have.
