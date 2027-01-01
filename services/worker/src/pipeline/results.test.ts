@@ -19,7 +19,6 @@ import {
   MemoryArchive,
   MemoryFlows,
   MemoryMessageStore,
-  perMessage,
   pipelineJobs,
 } from "./index.ts";
 
@@ -179,10 +178,6 @@ describe("the results of deliveries", () => {
   it("names the ERP file of each message after it, unless the flow keeps the name of the format", async () => {
     const { id } = await mapped();
     expect(store.messages.get(id)?.outputs?.map((file) => file.name)).toEqual([`orders-${id}.csv`]);
-    expect(perMessage("orders.csv", "m1")).toBe("orders-m1.csv");
-    expect(perMessage("ORDERS", "m1")).toBe("ORDERS-m1");
-    expect(perMessage(".hidden", "m1")).toBe(".hidden-m1");
-    expect(perMessage("a.b.xml", "m1")).toBe("a.b-m1.xml");
   });
 
   it("dead-letters a result that does not follow the contract, or for a message it does not know", async () => {

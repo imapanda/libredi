@@ -1,3 +1,4 @@
+import { flowFileNamesProblem } from "@libredi/contracts/delivery-name";
 import { partiesProblem } from "@libredi/edifact";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
@@ -175,6 +176,16 @@ type UpdatableFlowField =
   | "enabled"
   | "mappings";
 export type FlowUpdateInput = { readonly [K in UpdatableFlowField]?: NewFlowInput[K] | undefined };
+
+/** Why the ERP files of a flow could never be delivered (#637), or undefined when they can. */
+const fileNamesProblem = (flow: Flow) =>
+  flow.direction === "inbound" ? flowFileNamesProblem(flow.settings) : undefined;
+
+/** Refuses a flow whose files every delivery would refuse: each of its messages would fail. */
+function checkFileNames(flow: Flow): void {
+  const problem = fileNamesProblem(flow);
+  if (problem !== undefined) throw new ConfigurationError(400, problem);
+}
 
 /** `base` with the values of `patch` that are not undefined: an update keeps what it does not name. */
 function merge<T extends object>(
@@ -561,6 +572,7 @@ export class ConfigurationService {
         updatedAt: now,
       };
       await this.#checkFlow(flow);
+      checkFileNames(flow);
       await this.#repository.saveFlow(flow);
       return flow;
     });
@@ -573,6 +585,10 @@ export class ConfigurationService {
       if (flow === undefined) throw notFound("flow");
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
       await this.#checkFlow(updated);
+      // A flow saved before the rule can still be renamed or turned off, not turned on.
+      if (input.settings !== undefined || input.enabled === true) {
+        checkFileNames(updated);
+      }
       await this.#repository.saveFlow(updated);
       return updated;
     });
@@ -696,6 +712,8 @@ export class ConfigurationService {
       });
     }
     if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
+    const names = fileNamesProblem(flow);
+    if (names !== undefined) problems.push(names);
 
     const production = await this.#repository.listEndpoints(target);
     const endpointIn = async (endpointId: string | null): Promise<string | null> => {

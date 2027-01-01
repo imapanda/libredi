@@ -134,6 +134,15 @@ describe("a stored flow", () => {
     expect(flow).toMatchObject({ outputName: "orders.csv", fileNames: "as-configured" });
   });
 
+  it("refuses a flow whose files no delivery would take, before a message meets it (#637)", async () => {
+    const record = await example("orders-to-csv");
+    const format = record.settings["format"] as { files: { name: string }[] };
+    const files = [{ ...format.files[0], name: "orders: daily.csv" }];
+    expect(
+      refusal({ ...record, settings: { ...record.settings, format: { ...format, files } } }),
+    ).toContain("its files could not be delivered: settings.format.files[0].name cannot name");
+  });
+
   it("refuses, with what to fix, a flow that cannot run", async () => {
     const record = await example("orders-to-csv");
     const outbound = await example("csv-to-desadv");

@@ -930,6 +930,9 @@ importers:
       '@libredi/archive':
         specifier: workspace:*
         version: link:../../packages/archive
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@libredi/db':
         specifier: workspace:*
         version: link:../../packages/db

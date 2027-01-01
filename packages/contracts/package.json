@@ -32,6 +32,7 @@
     "./jobs": "./src/generated/jobs.ts",
     "./reference-evaluator": "./src/reference-evaluator.ts",
     "./canonical-schemas": "./src/generated/canonical-schemas.ts",
+    "./delivery-name": "./src/delivery-name.ts",
     "./fixtures": "./src/fixtures.ts"
   }
 }

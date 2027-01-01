@@ -1,3 +1,4 @@
+import { perMessageName } from "@libredi/contracts/delivery-name";
 import {
   acknowledge,
   buildInterchange,
@@ -35,7 +36,7 @@ import { guardArchive } from "./archive-guard.ts";
 import {
   DELIVER_QUEUE,
   deliverJobs,
-  deliveryNameProblem,
+  deliveryNameRefusal,
   MESSAGES_QUEUE,
   pipelineJobs,
 } from "./jobs.ts";
@@ -60,12 +61,6 @@ import {
  * The message a job is about. Every job of the pipeline is (its job types keep the default
  * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
  */
-/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
-export function perMessage(name: string, id: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
-}
-
 function messageIdOf(job: Job): string {
   if (job.messageId === undefined) {
     throw new PermanentError(`${job.type} is about a message, and this one names none`);
@@ -877,7 +872,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // Trying again gives the same name: the message fails, and says which rule the name breaks,
     // never the name, which can hold values of the document (#435). The handler's transaction
     // rolls back, so none of the files of a set is sent.
-    const problem = deliveryNameProblem(output.name);
+    const problem = deliveryNameRefusal(output.name);
     if (problem !== undefined) throw new PermanentError(problem);
     return sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
@@ -1029,7 +1024,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       outputs.push({
         name:
           (flow.fileNames ?? "per-message") === "per-message"
-            ? perMessage(file.name, message.id)
+            ? perMessageName(file.name, message.id)
             : file.name,
         sha256: await archive.put(file.bytes),
         size: file.bytes.length,

@@ -350,6 +350,28 @@ export function describeConfigurationService(
       expect(promoted.settings).toEqual({ parties });
     });
 
+    it("refuses a flow whose ERP files no delivery would take, naming the setting and the rule (#637)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const json = (outputName: unknown) => ({ format: { format: "json" }, outputName });
+      const csv = { format: { format: "csv", files: [{ name: "orders.csv" }, { name: "a/b" }] } };
+      for (const [settings, problem] of [
+        [json("orders: daily.json"), "settings.outputName cannot name a file that is delivered"],
+        [json(4), "settings.outputName is not a text."],
+        [csv, "settings.format.files[1].name cannot name a file that is delivered"],
+      ] as const) {
+        const refusal = { statusCode: 400, message: expect.stringContaining(problem) };
+        await expect(service.updateFlow("test", flow.id, { settings })).rejects.toMatchObject(
+          refusal,
+        );
+        await expect(
+          service.createFlow("test", { ...flow, messageType: "ORDCHG", settings }),
+        ).rejects.toMatchObject(refusal);
+      }
+      const saved = await service.updateFlow("test", flow.id, { settings: json("orders.json") });
+      expect(saved.settings).toEqual(json("orders.json"));
+    });
+
     it("refuses the promotion when production lacks an endpoint of the flow", async () => {
       const service = await makeService();
       const { flow, productionEndpoint } = await testFlow(service);

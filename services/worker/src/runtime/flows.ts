@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { flowFileNamesProblem } from "@libredi/contracts/delivery-name";
 import { partiesOf, type RegistryView } from "@libredi/edifact";
 import {
   LayoutError,
@@ -213,6 +214,8 @@ export function flowOfRecord(
       };
     }
     const fileNames = settings["fileNames"];
+    const names = flowFileNamesProblem(settings);
+    if (names !== undefined) throw problem(`its files could not be delivered: ${names}`);
     return {
       ...common,
       direction: "inbound",

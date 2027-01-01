@@ -6,8 +6,9 @@ import {
   type EmailMessage,
   type Senders,
 } from "@libredi/alerts";
+import { MAX_DELIVERY_NAME_BYTES } from "@libredi/contracts/delivery-name";
 import { type SqlClient, sendJob } from "@libredi/queue";
-import { DELIVER_QUEUE, deliverJobs, MAX_DELIVERY_NAME_BYTES } from "./jobs.ts";
+import { DELIVER_QUEUE, deliverJobs } from "./jobs.ts";
 import type { Archive } from "./ports.ts";
 
 /*
