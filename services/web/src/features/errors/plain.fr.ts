@@ -21,6 +21,7 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   CONTRL_SENDER_AMBIGUOUS:
     "L’expéditeur de l’accusé de réception (CONTRL) pourrait être plus d’un partenaire",
   INTERCHANGE_RECEIVED_ALREADY: "Des interchanges du fichier ont déjà été reçus",
+  TOO_MANY_SENDERS: "Le fichier nomme plus d’expéditeurs qu’un partenaire n’en a",
   TOO_MANY_MESSAGES:
     "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
   TOO_MANY_DOCUMENTS:
