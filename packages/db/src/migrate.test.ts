@@ -123,6 +123,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("rolls a failing migration back whole, and applies it once it is fixed", async () => {
     database = await freshDatabase();
     const migrations = await copy();
+    await migrate({ connection: database.url, directory: migrations });
     await writeFile(
       join(migrations, file(LAST + 1, "broken")),
       "CREATE TABLE worker.half (id int);\nSELECT 1/0;\n",

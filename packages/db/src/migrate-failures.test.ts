@@ -190,7 +190,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("an upgrade that is stopped", () => {
     );
     const retries: string[] = [];
     await withClient(database.url, async (reader) => {
-      // 0030 to 0034 take no lock that a reader of api.messages holds; 0027 does, at once.
+      // The first to need a lock that this reader stops is 0027, for 5 s, and not the one added.
       await reader.query("BEGIN; SELECT FROM api.messages");
       const upgrade = migrate({
         ...options(),

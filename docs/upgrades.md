@@ -137,13 +137,41 @@ the folder of the stack:
 
 ### What the start does
 
-The one-shot `migrate` service runs first: it applies the missing migrations in order, each in one
-transaction, under an advisory lock, then sets the login roles; the services start once it has
-succeeded, and take the jobs that waited in the queues
-([contracts between services](#contracts-between-services)). A failed migration leaves nothing
-behind: its transaction is rolled back, `migrate` exits with an error that
-`docker compose logs migrate` shows, and the services do not start. Fix the cause and start again,
-or roll back.
+The one-shot `migrate` service runs first: under an advisory lock, it applies the missing
+migrations in order, all in one transaction, then sets the login roles; the services start once it
+has succeeded, and take the jobs that waited in the queues
+([contracts between services](#contracts-between-services)).
+
+**When a migration fails**, none of them is applied: the database is at the migration it was at
+before, `migrate` exits with an error that says so (`docker compose logs migrate`), and the services
+do not start. Then either:
+
+- fix the cause and start again. An error about a lock means that another session uses a table:
+  `migrate` has already tried five times, so find that session (`pg_stat_activity`) and end it;
+- or start the version you came from again. Its database has not changed, so no restore is needed.
+
+**When it would take long**: an index or a check on a table that grows with the traffic reads it
+whole, and nothing can write to that table meanwhile. `migrate` estimates that time from the one
+its author measured and from the rows of your database. Over 60 seconds, it refuses to start, and
+says the time and what to set to accept it, in `.env` or for one start:
+
+```bash
+LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300 docker compose up --wait
+```
+
+To know it before you stop anything, with the images of the new version in place and the old
+version running (it reads only):
+
+```bash
+docker compose run --rm --no-deps migrate node dist/migrate.js --plan
+```
+
+| Migration | Holds | Measured |
+| --- | --- | --- |
+| 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
+
+The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
+it). Their own durations are in the output of `migrate`.
 
 ## Rolling back
 
@@ -219,8 +247,8 @@ What a pull request must do so that the upgrades above stay safe. A reviewer che
 ### Database migrations
 
 The migrations are plain SQL files applied in order by the runner of `@libredi/db` (#237): one
-transaction per file, an advisory lock so that only one replica applies them, the SHA-256 of each
-applied file recorded.
+transaction for all those that are missing, an advisory lock so that only one replica applies them,
+the SHA-256 of each applied file recorded.
 
 - **Never change a migration once merged**; fix forward with a new file. The runner refuses an
   applied file whose content changed.
