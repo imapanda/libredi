@@ -13,8 +13,8 @@ and what to do when a token, a credential or a key leaks:
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
 > `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
-> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
-> drill (#449).
+> and Alertmanager with a dead man's switch is an optional overlay (#498). The upgrade from the
+> previous release is drilled every week ([upgrades](upgrades.md#the-upgrade-drill)).
 
 ## Every day
 
