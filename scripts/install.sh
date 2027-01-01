@@ -785,7 +785,9 @@ cat <<EOF
 Next:
   - sign in to the console with the token in $token_file, keep it in a password
     manager, then delete the file;
-  - keep a copy of $dir/.env: it holds the passwords of the database;
+  - keep a copy of $dir/.env apart from this machine and from its backups: it holds the
+    passwords of the database and the private sealing keys of the endpoints' secrets
+    (LIBREDI_SEAL_PRIVATE_KEYS), without which those secrets cannot be opened;
   - back up with scripts/backup.sh (docs/backup.md); upgrade with --upgrade (docs/upgrades.md);
 EOF
 if [ -n "$upgraded_backup" ]; then
@@ -795,5 +797,6 @@ if [ -n "$upgraded_backup" ]; then
 EOF
 fi
 cat <<EOF
-  - add a partner: docs/install.md, "First partner".
+  - add a partner: docs/install.md, "First partner over SFTP"; before real traffic,
+    docs/go-live-checklist.md and scripts/check-go-live.sh.
 EOF
