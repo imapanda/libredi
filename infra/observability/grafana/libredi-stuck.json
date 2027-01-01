@@ -1,8 +1,10 @@
 {
-  "uid": "libredi-messages",
-  "title": "Libredi: messages and queues",
-  "description": "Messages through their states, queues, translation and transports.",
-  "tags": ["libredi"],
+  "uid": "libredi-stuck",
+  "title": "Libredi: what is stuck, and where?",
+  "description": "From top to bottom, the way of a message: files that did not become messages, messages in a step, queues, acknowledgements. Each panel has its alert, and the runbook says what to do.",
+  "tags": [
+    "libredi"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
@@ -32,11 +34,12 @@
         },
         "query": {
           "query": "label_values(libredi_messages_in_state, environment)",
-          "refId": "env"
+          "refId": "environment"
         },
         "definition": "label_values(libredi_messages_in_state, environment)",
         "includeAll": true,
         "multi": true,
+        "allValue": ".+",
         "current": {},
         "refresh": 2,
         "hide": 0
@@ -49,7 +52,7 @@
   "panels": [
     {
       "type": "row",
-      "title": "Messages",
+      "title": "Files that did not become messages",
       "id": 1,
       "collapsed": false,
       "gridPos": {
@@ -62,8 +65,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Received and delivered per minute",
-      "description": "By direction, in the environments chosen above.",
+      "title": "Endpoints that no poll reads, longest first",
+      "description": "Since a poll last went through: the ten longest. Alert past an hour, or three intervals.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -77,7 +80,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "s"
         },
         "overrides": []
       },
@@ -90,29 +93,20 @@
       },
       "targets": [
         {
-          "expr": "sum by (direction) (rate(libredi_messages_total{state=\"received\", environment=~\"$environment\"}[5m])) * 60",
-          "legendFormat": "received {{direction}}",
+          "expr": "topk(10, time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{environment=~\"$environment\"}))",
+          "legendFormat": "{{endpoint}} ({{environment}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
           "refId": "A"
-        },
-        {
-          "expr": "sum by (direction) (rate(libredi_messages_total{state=\"delivered\", environment=~\"$environment\"}[5m])) * 60",
-          "legendFormat": "delivered {{direction}}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "B"
         }
       ]
     },
     {
       "type": "timeseries",
-      "title": "Failed and duplicate per minute",
-      "description": "A failed message waits for a person; a duplicate was not processed.",
+      "title": "Files set aside, last day",
+      "description": "By endpoint and reason: nothing takes them again unless a person does.",
       "id": 3,
       "datasource": {
         "type": "prometheus",
@@ -139,42 +133,34 @@
       },
       "targets": [
         {
-          "expr": "sum by (direction) (rate(libredi_messages_total{state=\"failed\", environment=~\"$environment\"}[5m])) * 60",
-          "legendFormat": "failed {{direction}}",
+          "expr": "sum by (endpoint, environment, code) (increase(libredi_connector_files_quarantined_total{environment=~\"$environment\"}[1d])) > 0",
+          "legendFormat": "{{endpoint}} ({{environment}}) {{code}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
           "refId": "A"
-        },
-        {
-          "expr": "sum by (direction) (rate(libredi_messages_total{state=\"duplicate\", environment=~\"$environment\"}[5m])) * 60",
-          "legendFormat": "duplicate {{direction}}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "B"
         }
       ]
     },
     {
       "type": "stat",
-      "title": "Failed, waiting for a person",
-      "description": "Failed messages that wait for a person now: those that were replayed are not counted.",
+      "title": "The api refuses the connectors' token",
+      "description": "1: no file of that environment is recorded.",
       "id": 4,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
+        "h": 5,
+        "w": 6,
         "x": 0,
         "y": 9
       },
       "fieldConfig": {
         "defaults": {
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -193,15 +179,17 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         }
       },
       "targets": [
         {
-          "expr": "sum(max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"}))",
-          "legendFormat": "failed",
+          "expr": "max by (environment) (libredi_connector_intake_token_refused{environment=~\"$environment\"})",
+          "legendFormat": "{{environment}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -212,34 +200,218 @@
     },
     {
       "type": "stat",
-      "title": "In progress",
-      "description": "Messages received but not yet delivered.",
+      "title": "Since the SFTP gateway last answered",
+      "description": "A sweep that read the folder of a user: alert past 30 minutes. No data without the gateway.",
       "id": 5,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
+        "h": 5,
+        "w": 6,
+        "x": 6,
         "y": 9
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 900
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          }
+        },
         "overrides": []
       },
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         }
       },
       "targets": [
         {
-          "expr": "sum(max by (environment, state) (libredi_messages_in_state{state=~\"received|parsed|validated|mapped\", environment=~\"$environment\"}))",
-          "legendFormat": "in progress",
+          "expr": "time() - max(libredi_sftp_gateway_last_sweep_timestamp_seconds)",
+          "legendFormat": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Files left in the SFTP gateway",
+      "description": "For more than a day, in an in folder.",
+      "id": 6,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "expr": "max(libredi_sftp_gateway_files_left)",
+          "legendFormat": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Mails not authenticated, last day",
+      "description": "In the name of a partner, without a valid DMARC or DKIM: in the error mailbox.",
+      "id": 7,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(libredi_connector_mails_refused_total{code=\"SENDER_NOT_AUTHENTICATED\", environment=~\"$environment\"}[1d]))",
+          "legendFormat": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Messages",
+      "id": 8,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Messages in each step",
+      "description": "Now: a step whose number grows is the one that is stuck.",
+      "id": 9,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 15
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (state) (max by (environment, state) (libredi_messages_in_state{state=~\"received|parsed|validated|mapped\", environment=~\"$environment\"}))",
+          "legendFormat": "{{state}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -250,18 +422,18 @@
     },
     {
       "type": "timeseries",
-      "title": "Time from receipt to delivery, 95th percentile",
-      "description": "By direction.",
-      "id": 6,
+      "title": "Oldest message in each step",
+      "description": "Since it entered it. Alert past an hour.",
+      "id": 10,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 9
+        "w": 12,
+        "x": 12,
+        "y": 15
       },
       "fieldConfig": {
         "defaults": {
@@ -278,8 +450,105 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (direction, le) (rate(libredi_message_processing_seconds_bucket{environment=~\"$environment\"}[15m])))",
-          "legendFormat": "{{direction}}",
+          "expr": "max by (state) (libredi_message_oldest_in_progress_seconds{environment=~\"$environment\"})",
+          "legendFormat": "{{state}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Failed messages that wait for a person",
+      "description": "By environment: read their explanation in the console.",
+      "id": 11,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 23
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"})",
+          "legendFormat": "{{environment}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Acknowledgements awaited",
+      "description": "Interchanges delivered to a partner, without their CONTRL yet.",
+      "id": 12,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 23
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(max by (environment) (libredi_acknowledgements_awaited{environment=~\"$environment\"}))",
+          "legendFormat": "",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -291,17 +560,17 @@
     {
       "type": "stat",
       "title": "Oldest acknowledgement awaited",
-      "description": "How long the oldest interchange delivered to a partner has waited for its CONTRL. The alert LibrediAcknowledgementsOverdue fires past a day.",
-      "id": 7,
+      "description": "Alert past a day.",
+      "id": 13,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 8,
+        "h": 5,
         "w": 8,
-        "x": 0,
-        "y": 17
+        "x": 16,
+        "y": 23
       },
       "fieldConfig": {
         "defaults": {
@@ -315,6 +584,10 @@
               },
               {
                 "color": "orange",
+                "value": 43200
+              },
+              {
+                "color": "red",
                 "value": 86400
               }
             ]
@@ -324,7 +597,9 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         }
@@ -332,7 +607,7 @@
       "targets": [
         {
           "expr": "max(libredi_acknowledgement_oldest_wait_seconds{environment=~\"$environment\"})",
-          "legendFormat": "oldest wait",
+          "legendFormat": "",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -344,21 +619,21 @@
     {
       "type": "row",
       "title": "Queues",
-      "id": 8,
+      "id": 14,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 25
+        "y": 28
       },
       "panels": []
     },
     {
       "type": "timeseries",
-      "title": "Depth",
-      "description": "Jobs waiting in each pgmq queue.",
-      "id": 9,
+      "title": "Jobs ready, by queue",
+      "description": "That a consumer can take now.",
+      "id": 15,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -367,7 +642,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 26
+        "y": 29
       },
       "fieldConfig": {
         "defaults": {
@@ -396,9 +671,9 @@
     },
     {
       "type": "timeseries",
-      "title": "Oldest job waiting",
-      "description": "Age of the oldest job in each queue: one that only grows is not drained.",
-      "id": 10,
+      "title": "Longest wait of a job that is ready",
+      "description": "Nobody takes it: no consumer, or too few. Alert past 10 minutes.",
+      "id": 16,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -407,7 +682,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 26
+        "y": 29
       },
       "fieldConfig": {
         "defaults": {
@@ -436,9 +711,9 @@
     },
     {
       "type": "timeseries",
-      "title": "Wait in the queue, 95th percentile",
-      "description": "How long jobs wait before a worker takes them.",
-      "id": 11,
+      "title": "Jobs in each queue, those between two tries included",
+      "description": "From scripts/check-postgres.sh: far above the jobs ready, something they need is down.",
+      "id": 17,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -447,11 +722,11 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 26
+        "y": 29
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "short"
         },
         "overrides": []
       },
@@ -464,7 +739,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (queue, le) (rate(libredi_job_wait_seconds_bucket[10m])))",
+          "expr": "max by (queue) (libredi_postgres_queue_length{queue!~\".+_dlq\"})",
           "legendFormat": "{{queue}}",
           "datasource": {
             "type": "prometheus",
@@ -476,9 +751,9 @@
     },
     {
       "type": "timeseries",
-      "title": "Jobs by outcome",
-      "description": "Per minute, by queue: succeeded, retried, or dead-lettered after the last attempt.",
-      "id": 12,
+      "title": "Dead letters",
+      "description": "Jobs given up on, which wait for a person.",
+      "id": 18,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -487,7 +762,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 34
+        "y": 37
       },
       "fieldConfig": {
         "defaults": {
@@ -504,8 +779,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (queue, outcome) (rate(libredi_jobs_total[5m])) * 60",
-          "legendFormat": "{{queue}} {{outcome}}",
+          "expr": "max by (queue) (libredi_postgres_queue_length{queue=~\".+_dlq\"})",
+          "legendFormat": "{{queue}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -516,9 +791,9 @@
     },
     {
       "type": "timeseries",
-      "title": "Job duration, 95th percentile",
-      "description": "By job type.",
-      "id": 13,
+      "title": "Jobs that failed per minute",
+      "description": "Tried again, or given up on, by type.",
+      "id": 19,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -527,60 +802,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 34
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.95, sum by (type, le) (rate(libredi_job_duration_seconds_bucket[5m])))",
-          "legendFormat": "{{type}}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "title": "Translation and transports",
-      "id": 14,
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 42
-      },
-      "panels": []
-    },
-    {
-      "type": "timeseries",
-      "title": "Mapping errors by code",
-      "description": "Per minute, by the code of the mapping runner.",
-      "id": 15,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 43
+        "y": 37
       },
       "fieldConfig": {
         "defaults": {
@@ -597,179 +819,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (code) (rate(libredi_mapping_errors_total[5m])) * 60",
-          "legendFormat": "{{code}}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "type": "timeseries",
-      "title": "Translation time, 95th percentile",
-      "description": "By operation: parse, validate, map, render.",
-      "id": 16,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 43
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.95, sum by (operation, le) (rate(libredi_translation_duration_seconds_bucket[5m])))",
-          "legendFormat": "{{operation}}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "type": "timeseries",
-      "title": "Transfers that failed",
-      "description": "Per minute, by protocol and direction.",
-      "id": 17,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 43
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      },
-      "targets": [
-        {
-          "expr": "sum by (protocol, direction) (rate(libredi_transfers_total{outcome=\"failed\"}[5m])) * 60",
-          "legendFormat": "{{protocol}} {{direction}}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "type": "stat",
-      "title": "Acknowledgements awaited",
-      "description": "Delivered outbound messages that wait for a CONTRL.",
-      "id": 18,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 17
-      },
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "expr": "sum(max by (environment) (libredi_acknowledgements_awaited{environment=~\"$environment\"}))",
-          "legendFormat": "awaited",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "type": "stat",
-      "title": "Oldest message in a step",
-      "description": "How long the oldest message in received, parsed, validated or mapped has been there. LibrediMessagesStuck fires past an hour.",
-      "id": 19,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 17
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 3600
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "expr": "max(libredi_message_oldest_in_progress_seconds{environment=~\"$environment\"})",
-          "legendFormat": "oldest",
+          "expr": "sum by (type, outcome) (rate(libredi_jobs_total{outcome=~\"retried|dead_lettered\"}[5m])) * 60 > 0",
+          "legendFormat": "{{type}} {{outcome}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -780,21 +831,21 @@
     },
     {
       "type": "row",
-      "title": "Alerts",
+      "title": "Who is told",
       "id": 20,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 51
+        "y": 45
       },
-      "collapsed": false,
       "panels": []
     },
     {
       "type": "timeseries",
       "title": "In-app alerts per hour",
-      "description": "The alerts of failed, stuck and unacknowledged messages that the worker handed to the connectors, or could not, by environment.",
+      "description": "Emails and webhooks for messages that need a person: handed to the connectors, or not.",
       "id": 21,
       "datasource": {
         "type": "prometheus",
@@ -802,9 +853,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
-        "y": 52
+        "y": 46
       },
       "fieldConfig": {
         "defaults": {
@@ -833,8 +884,8 @@
     },
     {
       "type": "stat",
-      "title": "Since the last alert sweep",
-      "description": "By environment: every minute while the worker runs. LibrediAlertSweepStopped fires past 10 minutes.",
+      "title": "Since the worker last looked for incidents",
+      "description": "Every minute; alert past 10.",
       "id": 22,
       "datasource": {
         "type": "prometheus",
@@ -842,9 +893,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 12,
-        "y": 52
+        "w": 8,
+        "x": 8,
+        "y": 46
       },
       "fieldConfig": {
         "defaults": {
@@ -858,6 +909,10 @@
               },
               {
                 "color": "orange",
+                "value": 180
+              },
+              {
+                "color": "red",
                 "value": 600
               }
             ]
@@ -867,7 +922,9 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         }
@@ -887,7 +944,7 @@
     {
       "type": "timeseries",
       "title": "Alerts that did not leave",
-      "description": "Per hour: in-app alerts the connectors could not deliver, and the sends of Alertmanager that failed, by kind of receiver.",
+      "description": "In-app alerts that the connectors could not deliver, and those of Alertmanager.",
       "id": 23,
       "datasource": {
         "type": "prometheus",
@@ -895,9 +952,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 18,
-        "y": 52
+        "w": 8,
+        "x": 16,
+        "y": 46
       },
       "fieldConfig": {
         "defaults": {
@@ -915,7 +972,7 @@
       "targets": [
         {
           "expr": "sum(increase(libredi_alert_deliveries_failed_total[1h]))",
-          "legendFormat": "in-app, not delivered",
+          "legendFormat": "in-app",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -924,131 +981,12 @@
         },
         {
           "expr": "sum by (integration) (increase(alertmanager_notifications_failed_total[1h]))",
-          "legendFormat": "Alertmanager {{integration}}",
+          "legendFormat": "Alertmanager, {{integration}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
           "refId": "B"
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "title": "The synthetic probe",
-      "id": 24,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 60
-      },
-      "collapsed": false,
-      "panels": []
-    },
-    {
-      "type": "stat",
-      "title": "Since a probe last went through",
-      "description": "scripts/probe.sh: an order of its own through intake, mapping and delivery, in the test environment. LibrediProbeFailing fires past 30 minutes.",
-      "id": 25,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 61
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 1800
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "expr": "time() - max(libredi_probe_last_success_timestamp_seconds)",
-          "legendFormat": "since the last success",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "type": "stat",
-      "title": "Time of the last probe through the chain",
-      "description": "From its intake to its delivery.",
-      "id": 26,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 61
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 300
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "expr": "max(libredi_probe_duration_seconds)",
-          "legendFormat": "intake to delivery",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A"
         }
       ]
     }

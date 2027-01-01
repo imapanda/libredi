@@ -2,7 +2,9 @@
   "uid": "libredi-host",
   "title": "Libredi: storage, backups and PostgreSQL",
   "description": "The machine that runs Libredi: its volumes and disks, its backups, PostgreSQL and the pgmq queues, from scripts/check-storage.sh, backup.sh, verify-backup.sh and check-postgres.sh through node_exporter (job libredi-host).",
-  "tags": ["libredi"],
+  "tags": [
+    "libredi"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
@@ -76,10 +78,17 @@
               }
             ]
           },
-          "max": 1,
-          "min": 0
+          "min": 0,
+          "max": 1
         },
         "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
       },
       "targets": [
         {
@@ -91,14 +100,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -135,10 +137,17 @@
               }
             ]
           },
-          "max": 1,
-          "min": 0
+          "min": 0,
+          "max": 1
         },
         "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
       },
       "targets": [
         {
@@ -150,14 +159,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -180,6 +182,13 @@
         },
         "overrides": []
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
       "targets": [
         {
           "expr": "max by (volume) (libredi_storage_free_bytes)",
@@ -190,14 +199,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -234,10 +236,17 @@
               }
             ]
           },
-          "max": 1,
-          "min": 0
+          "min": 0,
+          "max": 1
         },
         "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
       },
       "targets": [
         {
@@ -249,14 +258,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "row",
@@ -305,6 +307,15 @@
         },
         "overrides": []
       },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
       "targets": [
         {
           "expr": "time() - max(libredi_backup_last_success_timestamp_seconds)",
@@ -315,14 +326,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      }
+      ]
     },
     {
       "type": "stat",
@@ -358,6 +362,15 @@
         },
         "overrides": []
       },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
       "targets": [
         {
           "expr": "time() - max(libredi_backup_last_verified_timestamp_seconds)",
@@ -368,14 +381,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      }
+      ]
     },
     {
       "type": "stat",
@@ -398,6 +404,15 @@
         },
         "overrides": []
       },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
       "targets": [
         {
           "expr": "max(libredi_backup_last_size_bytes)",
@@ -408,14 +423,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      }
+      ]
     },
     {
       "type": "row",
@@ -464,6 +472,15 @@
         },
         "overrides": []
       },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
       "targets": [
         {
           "expr": "max(libredi_postgres_up)",
@@ -474,14 +491,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      }
+      ]
     },
     {
       "type": "stat",
@@ -521,6 +531,15 @@
         },
         "overrides": []
       },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
       "targets": [
         {
           "expr": "max(libredi_postgres_xid_age)",
@@ -531,14 +550,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      }
+      ]
     },
     {
       "type": "stat",
@@ -574,6 +586,15 @@
         },
         "overrides": []
       },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
       "targets": [
         {
           "expr": "max(libredi_postgres_replication_slots_inactive)",
@@ -584,14 +605,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      }
+      ]
     },
     {
       "type": "stat",
@@ -614,6 +628,15 @@
         },
         "overrides": []
       },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
       "targets": [
         {
           "expr": "max(libredi_postgres_wal_bytes)",
@@ -624,14 +647,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -654,6 +670,13 @@
         },
         "overrides": []
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
       "targets": [
         {
           "expr": "sum by (state) (libredi_postgres_connections)",
@@ -673,14 +696,7 @@
           },
           "refId": "B"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -703,6 +719,13 @@
         },
         "overrides": []
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
       "targets": [
         {
           "expr": "max(libredi_postgres_longest_transaction_seconds)",
@@ -722,14 +745,7 @@
           },
           "refId": "B"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -752,6 +768,13 @@
         },
         "overrides": []
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
       "targets": [
         {
           "expr": "max by (database) (libredi_postgres_database_size_bytes)",
@@ -762,14 +785,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -792,6 +808,13 @@
         },
         "overrides": []
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
       "targets": [
         {
           "expr": "sum by (database) (increase(libredi_postgres_deadlocks_total[1h]))",
@@ -802,14 +825,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "row",
@@ -845,6 +861,13 @@
         },
         "overrides": []
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
       "targets": [
         {
           "expr": "max by (queue) (libredi_postgres_queue_length)",
@@ -855,14 +878,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     },
     {
       "type": "timeseries",
@@ -885,6 +901,13 @@
         },
         "overrides": []
       },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
       "targets": [
         {
           "expr": "max by (queue) (libredi_postgres_queue_oldest_message_age_seconds{queue!~\".+_dlq\"})",
@@ -895,14 +918,7 @@
           },
           "refId": "A"
         }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        }
-      }
+      ]
     }
   ]
 }

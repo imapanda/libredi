@@ -142,15 +142,15 @@ one (they are in the logs, with the message's id). Each has few values:
 | Label | Values | Meaning |
 | --- | --- | --- |
 | `environment` | `test`, `production` | The environment of the message, the endpoint or the sweep. |
-| `state` | 8 at most | The state of a message (received, parsed, validated, mapped, delivered, acknowledged, duplicate, failed); for libredi_postgres_connections, the state of a session of PostgreSQL (active, idle, idle in transaction...). |
-| `queue` | 12 at most | A queue of pgmq, named by the migrations; `<queue>_dlq` is its dead-letter queue. |
-| `type` | 10 at most | The type of a job, one that the code declares (contracts/jobs); `unknown` for a job that could not be read. |
-| `outcome` | 4 at most | What became of a job, an alert or a file, as the metric's help says. |
+| `state` | `received`, `parsed`, `validated`, `mapped`, `delivered`, `acknowledged`, `duplicate`, `failed`, `active`, `idle`, `idle in transaction`, `idle in transaction (aborted)`, `fastpath function call`, `disabled` | The state of a message, from received to failed; for libredi_postgres_connections, the state of a session of PostgreSQL, from active to disabled. |
+| `queue` | `messages`, `messages_dlq`, `worker_events`, `worker_events_dlq`, `connectors_deliver`, `connectors_deliver_dlq`, `worker_schedules`, `worker_schedules_dlq`, `worker_retention`, `worker_retention_dlq` | A queue of pgmq, named by the migrations; `<queue>_dlq` is its dead-letter queue. |
+| `type` | `message.parse`, `message.map`, `message.render`, `contrl.receive`, `transport.deliver`, `transport.result`, `alerts.sweep`, `retention.sweep`, `unknown` | The type of a job, one that the code declares; `unknown` for a job that could not be read. |
+| `outcome` | `succeeded`, `retried`, `deferred`, `dead_lettered`, `sent`, `failed`, `recorded`, `rejected` | What became of a job, an alert or a file, as the metric's help says. |
 | `method` | 8 at most | A standard HTTP method, or `other`. |
 | `route` | 100 at most | The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends. |
 | `status` | 20 at most | The HTTP status answered, or `aborted` when the client left. |
 | `endpoint` | As many as configured | The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both. |
-| `code` | 4 at most | A code of the connectors: why a file was set aside (FAILED, REFUSED, TOO_LARGE, MAIL), why a mail was refused (SENDER_NOT_ALLOWED, SENDER_NOT_AUTHENTICATED). |
+| `code` | `FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`, `SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED` | A code of the connectors: why a file was set aside (the first four), why a mail was refused (the last two). |
 | `volume` | `database`, `archive`, `backups` | A volume that scripts/check-storage.sh measures. |
 | `database` | 3 at most | A database of the PostgreSQL of the stack. |
 | `metric` | 60 at most | A metric of this list that had too many label sets. |
@@ -162,6 +162,7 @@ What the alerts and the dashboards also read, from the programs that watch:
 | Metric | Labels | From |
 | --- | --- | --- |
 | `up` | `job`, `instance`, `service` | Prometheus, for each target it scrapes |
+| `ALERTS` | `alertname`, `alertstate`, `severity`, `environment`, `endpoint`, `queue`, `volume` | Prometheus: the alerts that fire or are about to |
 | `prometheus_rule_evaluation_failures_total` | `rule_group` | Prometheus itself (job prometheus) |
 | `alertmanager_notifications_failed_total` | `integration`, `reason` | Alertmanager itself (job alertmanager) |
 | `node_filesystem_avail_bytes` | `fstype`, `mountpoint`, `device` | A node_exporter of your own that reads the disks: that of compose.monitoring.yaml does not |

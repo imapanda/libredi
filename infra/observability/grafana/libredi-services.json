@@ -2,7 +2,9 @@
   "uid": "libredi-services",
   "title": "Libredi: services",
   "description": "Are the services up, how fast they answer, what they use.",
-  "tags": ["libredi"],
+  "tags": [
+    "libredi"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
@@ -58,6 +60,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -76,7 +79,9 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         }
@@ -267,15 +272,95 @@
       ]
     },
     {
+      "type": "timeseries",
+      "title": "Routes that fail",
+      "description": "Requests answered with a 5xx per minute, by service and route, the ten worst.",
+      "id": 8,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "topk(10, sum by (service, route) (rate(libredi_http_requests_total{status=~\"5..\"}[5m])) * 60 > 0)",
+          "legendFormat": "{{service}} {{route}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Slowest routes, 95th percentile",
+      "description": "By service and route, the ten slowest, health checks apart.",
+      "id": 9,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "topk(10, histogram_quantile(0.95, sum by (service, route, le) (rate(libredi_http_request_duration_seconds_bucket{route!=\"/healthz\"}[5m]))))",
+          "legendFormat": "{{service}} {{route}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
       "type": "row",
       "title": "Resources",
-      "id": 8,
+      "id": 10,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 18
+        "y": 26
       },
       "panels": []
     },
@@ -283,7 +368,7 @@
       "type": "timeseries",
       "title": "CPU",
       "description": "CPU time per second of each replica: 1 is one core in full use.",
-      "id": 9,
+      "id": 11,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -292,7 +377,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 19
+        "y": 27
       },
       "fieldConfig": {
         "defaults": {
@@ -323,7 +408,7 @@
       "type": "timeseries",
       "title": "Memory",
       "description": "Resident memory of each replica.",
-      "id": 10,
+      "id": 12,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -332,7 +417,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 19
+        "y": 27
       },
       "fieldConfig": {
         "defaults": {
@@ -363,7 +448,7 @@
       "type": "timeseries",
       "title": "Heap",
       "description": "JavaScript heap in use, by replica: a heap that only grows is a leak.",
-      "id": 11,
+      "id": 13,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -372,7 +457,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 19
+        "y": 27
       },
       "fieldConfig": {
         "defaults": {
@@ -403,7 +488,7 @@
       "type": "timeseries",
       "title": "Event loop lag, 99th percentile",
       "description": "A lag that grows means a replica is overloaded.",
-      "id": 12,
+      "id": 14,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -412,7 +497,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 19
+        "y": 27
       },
       "fieldConfig": {
         "defaults": {
@@ -442,13 +527,13 @@
     {
       "type": "row",
       "title": "Traces",
-      "id": 13,
+      "id": 15,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 27
+        "y": 35
       },
       "panels": []
     },
@@ -456,7 +541,7 @@
       "type": "timeseries",
       "title": "Spans per minute",
       "description": "Sent to the collector, and lost (an export that failed or a full queue).",
-      "id": 14,
+      "id": 16,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -465,7 +550,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 36
       },
       "fieldConfig": {
         "defaults": {

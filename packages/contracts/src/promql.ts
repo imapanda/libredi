@@ -11,10 +11,17 @@ const WORDS = new Set(
   vector without`.split(/\s+/),
 );
 
-/** A metric an expression reads, and the labels it selects or groups it by. */
+/** A metric an expression reads, the labels it selects or groups it by, and the values it asks. */
 export interface Read {
   readonly metric: string;
   readonly labels: readonly string[];
+  readonly matchers: readonly Matcher[];
+}
+
+export interface Matcher {
+  readonly label: string;
+  readonly operator: string;
+  readonly value: string;
 }
 
 const STRING = /"(?:[^"\\]|\\.)*"/g;
@@ -36,9 +43,9 @@ function closing(text: string, start: number): number {
 
 /** The metrics of an expression, each with the labels that its matchers and groupings name. */
 export function readsOf(expression: string): Read[] {
-  // Strings hold no metric, and may hold any character: emptied, in matchers too.
-  const text = expression.replace(STRING, '""');
-  const reads: { metric: string; at: number; labels: Set<string> }[] = [];
+  // Strings hold no metric, and may hold any character: blanked, in matchers too.
+  const text = expression.replace(STRING, (part) => `"${" ".repeat(part.length - 2)}"`);
+  const reads: { metric: string; at: number; labels: Set<string>; matchers: Matcher[] }[] = [];
   // A grouping is no metric, and neither is a range or a matcher: blanked, each at its place.
   const bare = text
     .replace(/\{[^}]*\}|\[[^\]]*\]/g, (part) => " ".repeat(part.length))
@@ -48,12 +55,23 @@ export function readsOf(expression: string): Read[] {
   for (const match of bare.matchAll(/(?<![\w.$])[a-zA-Z_][a-zA-Z0-9_]*\b/g)) {
     if (WORDS.has(match[0])) continue;
     const labels = new Set<string>();
-    const matchers = /^\s*\{([^}]*)\}/.exec(text.slice(match.index + match[0].length));
-    for (const label of matchers?.[1]?.matchAll(/([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=~|!~|!=|=)/g) ??
-      []) {
-      labels.add(label[1] as string);
+    const matchers: Matcher[] = [];
+    const after = match.index + match[0].length;
+    const inside = /^\s*\{([^}]*)\}/.exec(text.slice(after));
+    for (const found of inside?.[0].matchAll(
+      /([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*("[^"]*")/g,
+    ) ?? []) {
+      const [whole, label = "", operator = "", value = ""] = found;
+      labels.add(label);
+      // The text has the length of the expression: the value is at the same place.
+      const end = after + found.index + whole.length;
+      matchers.push({
+        label,
+        operator,
+        value: JSON.parse(expression.slice(end - value.length, end)) as string,
+      });
     }
-    reads.push({ metric: match[0], at: match.index, labels });
+    reads.push({ metric: match[0], at: match.index, labels, matchers });
   }
   // `sum by (l) (...)`, and `sum(...) by (l)`: every metric inside must have the label.
   for (const match of text.matchAll(/\bby\s*\(([^)]*)\)\s*(\()?/g)) {
@@ -76,5 +94,17 @@ export function readsOf(expression: string): Read[] {
       for (const label of names(match[1] as string)) read.labels.add(label);
     }
   }
-  return reads.map(({ metric, labels }) => ({ metric, labels: [...labels] }));
+  return reads.map(({ metric, labels, matchers }) => ({ metric, labels: [...labels], matchers }));
+}
+
+/**
+ * The labels of what an expression gives: those its outermost aggregation groups by, `le` apart, which
+ * histogram_quantile takes; undefined without one, when the series keep their own.
+ */
+export function resultLabels(expression: string): string[] | undefined {
+  const first = /\b(?:sum|max|min|avg|count)\s*(?:by\s*\(([^)]*)\))?\s*\(/.exec(
+    expression.replace(STRING, '""'),
+  );
+  if (first === null) return undefined;
+  return names(first[1] ?? "").filter((label) => label !== "le");
 }

@@ -6,22 +6,70 @@
       "means": "The environment of the message, the endpoint or the sweep."
     },
     "state": {
-      "most": 8,
-      "means": "The state of a message (received, parsed, validated, mapped, delivered, acknowledged, duplicate, failed); for libredi_postgres_connections, the state of a session of PostgreSQL (active, idle, idle in transaction...)."
+      "values": [
+        "received",
+        "parsed",
+        "validated",
+        "mapped",
+        "delivered",
+        "acknowledged",
+        "duplicate",
+        "failed",
+        "active",
+        "idle",
+        "idle in transaction",
+        "idle in transaction (aborted)",
+        "fastpath function call",
+        "disabled"
+      ],
+      "means": "The state of a message, from received to failed; for libredi_postgres_connections, the state of a session of PostgreSQL, from active to disabled."
     },
     "queue": {
-      "most": 12,
+      "values": [
+        "messages",
+        "messages_dlq",
+        "worker_events",
+        "worker_events_dlq",
+        "connectors_deliver",
+        "connectors_deliver_dlq",
+        "worker_schedules",
+        "worker_schedules_dlq",
+        "worker_retention",
+        "worker_retention_dlq"
+      ],
       "means": "A queue of pgmq, named by the migrations; `<queue>_dlq` is its dead-letter queue."
     },
     "type": {
-      "most": 10,
-      "means": "The type of a job, one that the code declares (contracts/jobs); `unknown` for a job that could not be read."
+      "values": [
+        "message.parse",
+        "message.map",
+        "message.render",
+        "contrl.receive",
+        "transport.deliver",
+        "transport.result",
+        "alerts.sweep",
+        "retention.sweep",
+        "unknown"
+      ],
+      "means": "The type of a job, one that the code declares; `unknown` for a job that could not be read."
     },
     "outcome": {
-      "most": 4,
+      "values": [
+        "succeeded",
+        "retried",
+        "deferred",
+        "dead_lettered",
+        "sent",
+        "failed",
+        "recorded",
+        "rejected"
+      ],
       "means": "What became of a job, an alert or a file, as the metric's help says."
     },
-    "method": { "most": 8, "means": "A standard HTTP method, or `other`." },
+    "method": {
+      "most": 8,
+      "means": "A standard HTTP method, or `other`."
+    },
     "route": {
       "most": 100,
       "means": "The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends."
@@ -35,15 +83,28 @@
       "means": "The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both."
     },
     "code": {
-      "most": 4,
-      "means": "A code of the connectors: why a file was set aside (FAILED, REFUSED, TOO_LARGE, MAIL), why a mail was refused (SENDER_NOT_ALLOWED, SENDER_NOT_AUTHENTICATED)."
+      "values": [
+        "FAILED",
+        "REFUSED",
+        "TOO_LARGE",
+        "MAIL",
+        "SENDER_NOT_ALLOWED",
+        "SENDER_NOT_AUTHENTICATED"
+      ],
+      "means": "A code of the connectors: why a file was set aside (the first four), why a mail was refused (the last two)."
     },
     "volume": {
       "values": ["database", "archive", "backups"],
       "means": "A volume that scripts/check-storage.sh measures."
     },
-    "database": { "most": 3, "means": "A database of the PostgreSQL of the stack." },
-    "metric": { "most": 60, "means": "A metric of this list that had too many label sets." }
+    "database": {
+      "most": 3,
+      "means": "A database of the PostgreSQL of the stack."
+    },
+    "metric": {
+      "most": 60,
+      "means": "A metric of this list that had too many label sets."
+    }
   },
   "metrics": [
     {
@@ -584,6 +645,19 @@
       "name": "up",
       "labels": ["job", "instance", "service"],
       "from": "Prometheus, for each target it scrapes"
+    },
+    {
+      "name": "ALERTS",
+      "labels": [
+        "alertname",
+        "alertstate",
+        "severity",
+        "environment",
+        "endpoint",
+        "queue",
+        "volume"
+      ],
+      "from": "Prometheus: the alerts that fire or are about to"
     },
     {
       "name": "prometheus_rule_evaluation_failures_total",

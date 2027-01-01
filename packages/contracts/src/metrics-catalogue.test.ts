@@ -1,67 +1,45 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
 import { loadMetrics, renderMetrics } from "./metrics-catalogue.ts";
+import { ROOT, read, rules, unknown } from "./observability.ts";
 import { readsOf } from "./promql.ts";
 
 /*
  * The metrics as a contract. What a service registers is compared with contracts/metrics/metrics.json
  * in its own tests (a metric that disappears or changes its labels fails there); here, the rules the
- * names and the labels follow, and that every alert and every panel reads a metric of the catalogue,
- * by labels that it has: a rule over a series that nobody writes never fires, and `promtool test rules`
+ * names and the labels follow, and that every alert reads a metric of the catalogue, by labels that it has
+ * (dashboards.test.ts does the same for the panels): a rule over a series that nobody writes never fires, and `promtool test rules`
  * cannot tell, since its tests write the series (#453).
+ *
+ * The same holds for a value: `outcome="dead"` matches nothing when the services say `dead_lettered`.
  */
 
-const ROOT = new URL("../../../", import.meta.url);
-const read = (path: string) => readFileSync(fileURLToPath(new URL(path, ROOT)), "utf8");
 const catalogue = loadMetrics();
-const { labels, metrics, external } = catalogue;
-
-/** Prometheus adds these to every series it scrapes; `le` is the bucket of a histogram. */
-const SCRAPED = ["job", "instance", "service"];
-
-/** What an expression may read: each metric by the name of its series, with its labels. */
-const series = new Map<string, readonly string[]>();
-for (const { name, labels: of } of external) series.set(name, [...of, ...SCRAPED]);
-for (const { name, type, labels: of } of metrics) {
-  const all = [...of, ...SCRAPED];
-  if (type !== "histogram") series.set(name, all);
-  else {
-    series.set(`${name}_bucket`, [...all, "le"]);
-    series.set(`${name}_sum`, all);
-    series.set(`${name}_count`, all);
-  }
-}
-
-/** What an expression asks that no series has. */
-function unknown(expression: string): string[] {
-  return readsOf(expression).flatMap(({ metric, labels: asked }) => {
-    const has = series.get(metric);
-    if (has === undefined) return [`${metric} is not in the catalogue`];
-    return asked
-      .filter((label) => !has.includes(label))
-      .map((label) => `${metric} has no ${label}`);
-  });
-}
+const { labels, metrics } = catalogue;
 
 describe("the metrics of an expression", () => {
   it("are found with the labels of their matchers and of the groupings around them", () => {
+    const queue = { label: "queue", operator: "!~", value: '.+_dlq|"}\\d' };
     expect(
       readsOf(
-        'max by (queue) (a_total{queue!~".+_dlq"} or b_seconds offset 15m) > 600 and on () up{job="x"}',
+        `max by (queue) (a_total{x="", queue!~${JSON.stringify(queue.value)}} or b_seconds offset 15m) > 600 and on () up{job="x"}`,
       ),
     ).toEqual([
-      { metric: "a_total", labels: ["queue"] },
-      { metric: "b_seconds", labels: ["queue"] },
-      { metric: "up", labels: ["job"] },
+      {
+        metric: "a_total",
+        labels: ["x", "queue"],
+        matchers: [{ label: "x", operator: "=", value: "" }, queue],
+      },
+      { metric: "b_seconds", labels: ["queue"], matchers: [] },
+      { metric: "up", labels: ["job"], matchers: [{ label: "job", operator: "=", value: "x" }] },
     ]);
     expect(readsOf("sum(rate(c_total[5m])) by (code) / 2")).toEqual([
-      { metric: "c_total", labels: ["code"] },
+      { metric: "c_total", labels: ["code"], matchers: [] },
     ]);
     expect(
       readsOf("histogram_quantile(0.95, sum by (type, le) (rate(d_seconds_bucket[5m])))"),
-    ).toEqual([{ metric: "d_seconds_bucket", labels: ["type", "le"] }]);
+    ).toEqual([{ metric: "d_seconds_bucket", labels: ["type", "le"], matchers: [] }]);
     expect(readsOf("vector(1)")).toEqual([]);
   });
 
@@ -73,6 +51,12 @@ describe("the metrics of an expression", () => {
       "libredi_queue_depth has no queues",
       "libredi_gone_total is not in the catalogue",
     ]);
+    expect(
+      unknown('libredi_jobs_total{outcome=~"retried|dead", type!="message.send", queue!~".+_dlq"}'),
+    ).toEqual([
+      "libredi_jobs_total never has outcome dead",
+      "libredi_jobs_total never has type message.send",
+    ]);
   });
 });
 
@@ -83,6 +67,32 @@ describe("contracts/metrics/metrics.json", () => {
     const used = new Set(metrics.flatMap((metric) => metric.labels));
     expect([...used].filter((label) => !(label in labels))).toEqual([]);
     expect(Object.keys(labels).filter((label) => !used.has(label))).toEqual([]);
+  });
+
+  it("lists the values that the code gives to its labels", () => {
+    const valuesOf = (label: string) => {
+      const bound = labels[label];
+      return bound !== undefined && "values" in bound ? bound.values : [];
+    };
+    // The queues, by the migrations that create them.
+    const migrations = readdirSync(fileURLToPath(new URL("packages/db/migrations/", ROOT)))
+      .map((name) => read(`packages/db/migrations/${name}`))
+      .flatMap((sql) => [...sql.matchAll(/^SELECT pgmq\.create\(queue\)[^;]*;/gm)])
+      .flatMap(([statement]) => [...statement.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]));
+    expect(migrations.sort()).toEqual([...valuesOf("queue")].sort());
+    // The jobs, by what builds them.
+    const jobs = [
+      ...read("services/worker/src/pipeline/jobs.ts").matchAll(/^\s+type: "([a-z]+\..+)",$/gm),
+    ];
+    expect([...new Set(jobs.map((match) => match[1])), "unknown"].sort()).toEqual(
+      [...valuesOf("type")].sort(),
+    );
+    const states = /enum: \[(received, .+)\]/.exec(read("contracts/openapi/api.yaml"))?.[1];
+    expect(valuesOf("state")).toEqual(expect.arrayContaining(states?.split(", ") ?? ["none"]));
+    const connectors = ["service/metrics.go", "email/imap.go"]
+      .map((file) => read(`services/connectors/internal/${file}`))
+      .join("");
+    for (const code of valuesOf("code")) expect(connectors).toContain(`"${code}"`);
   });
 
   it.each(metrics.map((metric) => [metric.name, metric] as const))(
@@ -166,11 +176,6 @@ describe("contracts/metrics/metrics.json", () => {
   });
 });
 
-type Rules = { groups: { rules: { alert?: string; expr: string }[] }[] };
-const rules = (parse(read("infra/observability/prometheus/alerts.yml")) as Rules).groups.flatMap(
-  (group) => group.rules,
-);
-
 describe("infra/observability", () => {
   it.each(rules.map((rule) => [rule.alert, rule.expr] as const))(
     "%s reads metrics of the catalogue, by labels they have",
@@ -178,23 +183,4 @@ describe("infra/observability", () => {
       expect(unknown(expression)).toEqual([]);
     },
   );
-
-  const dashboards = readdirSync(
-    fileURLToPath(new URL("infra/observability/grafana/", ROOT)),
-  ).filter((name) => name.endsWith(".json"));
-
-  it.each(dashboards)("%s reads metrics of the catalogue, by labels they have", (name) => {
-    const queries: string[] = [];
-    JSON.parse(read(`infra/observability/grafana/${name}`), (key, value: unknown) => {
-      if (key === "expr" && typeof value === "string") queries.push(value);
-      // The query of a variable: label_values(metric, label).
-      const variable = /^label_values\((.*), *([a-z_]+)\)$/.exec(
-        key === "definition" ? String(value) : "",
-      );
-      if (variable !== null) queries.push(`max by (${variable[2]}) (${variable[1]})`);
-      return value;
-    });
-    expect(queries.length).toBeGreaterThan(5);
-    expect(queries.flatMap(unknown)).toEqual([]);
-  });
 });
