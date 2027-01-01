@@ -15,6 +15,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { dataIn } from "@libredi/mcp-text";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
@@ -232,8 +233,8 @@ describe("the ingest tools", () => {
     expect(taken.isError).toBe(false);
     expect(taken.text).toContain("Taken in: 3 pages");
     expect(taken.text).toContain("Page 2 has no text");
-    expect(taken.text).toContain('specRef.source "tool-retail.txt"');
-    const path = /path "([^"]+)"/.exec(taken.text)?.[1] as string;
+    const { path, source } = JSON.parse(dataIn(taken.text) ?? "") as Record<string, string>;
+    expect(source).toBe("tool-retail.txt");
     const read = await call("read_specification", { path });
     expect(read.isError).toBe(false);
     expect(read.text).toContain("--- page 3 of 3 ---");

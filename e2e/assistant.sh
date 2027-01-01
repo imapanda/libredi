@@ -77,8 +77,10 @@ mkdir -p "$config/connectors" "$config/secrets" "$config/registries" "$config/al
 node --input-type=module -e "
   import { readFileSync, writeFileSync } from 'node:fs';
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
+  import { registryDocument } from '$repo/packages/cli/src/testing.ts';
+  // Whole, as contracts/registry has them: the api checks the ones it loads.
   corpusRegistries.forEach((registry, i) =>
-    writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registry)));
+    writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registryDocument(registry))));
   const connectors = JSON.parse(readFileSync('services/connectors/connectors.compose.json', 'utf8'));
   connectors.endpoints = [{ name: 'erp-orders', kind: 'folder', environment: 'test',
     folder: { dir: '/srv/erp' } }];

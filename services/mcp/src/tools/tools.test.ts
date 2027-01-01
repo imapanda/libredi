@@ -781,7 +781,9 @@ describe("a dry run", () => {
 
     const guide = { name: "Dry guide", content: "1. The order number" };
     await ok(operator, "ingest_specification", guide);
-    expect((await compared(operator, "ingest_specification", guide))[0]).toContain("change nothing");
+    expect((await compared(operator, "ingest_specification", guide))[0]).toContain(
+      "change nothing",
+    );
     for (const change of [{ content: "2. Another" }, { partnerId: first }]) {
       const [planned] = await compared(operator, "ingest_specification", { ...guide, ...change });
       expect(planned).toContain("delete it first");

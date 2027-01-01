@@ -131,7 +131,10 @@ describe("drafting a mapping from a specification", () => {
       toPage: 3,
     });
     expect(isError).toBe(false);
-    expect(text).toContain(`Pages 2 to 3 of 3. Cite it as specRef.source "${SPEC}".`);
+    expect(text).toContain(
+      "Pages 2 to 3 of 3. Cite it as specRef.source by its name, the first line",
+    );
+    expect(dataIn(text)?.split("\n")[0]).toBe(SPEC);
     expect(text).toContain("--- page 3 of 3 ---");
     expect(text).not.toContain("--- page 1 of 3 ---");
     // What the specification says comes after the opening marker, as data.
@@ -310,7 +313,8 @@ describe("drafting a mapping from a specification", () => {
       format: "orders.csv.yaml",
     });
     expect(missing.isError).toBe(true);
-    expect(missing.text).toContain("There is no draft missing written by draft_mapping.");
+    expect(missing.text).toContain("draft_mapping wrote no draft of this name.");
+    expect(dataIn(missing.text)).toBe("missing");
     // A mapping of the ERP's side alone: no partner mapping, so no flow.
     const content = await draft();
     await call(client, "draft_mapping", { name: "erp-side", specification: SPEC, content });

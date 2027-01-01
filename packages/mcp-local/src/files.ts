@@ -1,22 +1,21 @@
 import { constants } from "node:fs";
 import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isPlain, type Said, say, visible } from "@libredi/mcp-text";
+import { type Said, say, visible } from "@libredi/mcp-text";
 
 /**
  * A problem to report to the assistant: a sentence of the server, which says what to do, and the
- * text it is about when that is not plain (a file's name may be a partner's): given as data.
+ * name or the text it is about, given as data: a partner may have chosen it.
  */
 export class ToolProblem extends Error {
   override readonly name = "ToolProblem";
   readonly said: Said;
   readonly about: string | undefined;
   constructor(said: Said, about = "") {
-    const plain = isPlain(about);
     // A person reads this one, in a terminal: nothing of it writes over the line.
-    super(plain ? String(said) : `${said} (${visible(about)})`);
+    super(about === "" ? String(said) : `${said} (${visible(about)})`);
     this.said = said;
-    this.about = plain ? undefined : about;
+    this.about = about === "" ? undefined : about;
   }
 }
 
@@ -79,10 +78,10 @@ export class Folders {
     const roots: string[] = [];
     for (const path of paths) {
       const real = await realpath(resolve(cwd, path)).catch(() => {
-        throw new ToolProblem(say`The folder ${path} does not exist or cannot be read.`, path);
+        throw new ToolProblem(say`This folder does not exist or cannot be read.`, path);
       });
       if (!(await stat(real)).isDirectory())
-        throw new ToolProblem(say`${path} is not a folder.`, path);
+        throw new ToolProblem(say`This is not a folder.`, path);
       roots.push(real);
     }
     if (roots.length === 0)
@@ -111,7 +110,7 @@ export class Folders {
       if (real !== undefined && this.#inside(real)) return real;
     }
     throw new ToolProblem(
-      say`${path} is not in the folders this server may read, or cannot be read. Check the path; a file that is elsewhere is copied into one of them, or the server started with its folder.`,
+      say`This path is not in the folders this server may read, or cannot be read. Check it; a file that is elsewhere is copied into one of them, or the server started with its folder.`,
       path,
     );
   }
@@ -120,9 +119,12 @@ export class Folders {
   async file(path: string): Promise<string> {
     const real = await this.#resolve(path);
     const info = await stat(real);
-    if (!info.isFile()) throw new ToolProblem(say`${path} is not a file.`, path);
+    if (!info.isFile()) throw new ToolProblem(say`This is not a file.`, path);
     if (info.size > MAX_FILE_BYTES) {
-      throw new ToolProblem(say`${path} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`, path);
+      throw new ToolProblem(
+        say`This file is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+        path,
+      );
     }
     return real;
   }
@@ -141,7 +143,7 @@ export class Folders {
     const files: string[] = [];
     for (const name of names) files.push(await this.file(join(real, name)));
     if (files.length === 0)
-      throw new ToolProblem(say`The folder ${path} holds no registry (.json file).`, path);
+      throw new ToolProblem(say`This folder holds no registry (.json file).`, path);
     return files;
   }
 
@@ -163,7 +165,7 @@ export function defaultFolder(cwd: string, home: string): string {
   const holdsHome = !isAbsolute(rest) && rest !== ".." && !rest.startsWith(`..${sep}`);
   if (holdsHome || dirname(cwd) === cwd) {
     throw new ToolProblem(
-      say`No folder is given, and the working directory (${cwd}) is the root of the disk or holds your home folder: name the folder of your EDIFACT files.`,
+      say`No folder is given, and the working directory is the root of the disk or holds your home folder: name the folder of your EDIFACT files.`,
       cwd,
     );
   }
