@@ -80,6 +80,10 @@ describe("the bundled examples", () => {
       // The service characters of a value are released, and lowercase needs UNOC.
       { value: "O'BRIEN+CO:1?", qualifier: "ZZ" },
       { value: "retailer", qualifier: "ZZZ" },
+      // The file is sent in UTF-8: one that is not ASCII says so, and keeps its 35 characters.
+      { value: "M\u00fcller", qualifier: "ZZZ" },
+      { value: "\u00c9".repeat(35), qualifier: "ZZZ" },
+      { value: "\u20acDEPOT", qualifier: "ZZZ" },
     ]) {
       expect(senderOf(sender)).toEqual(sender);
     }

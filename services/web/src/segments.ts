@@ -7,21 +7,22 @@ export interface DisplaySegment {
 
 /**
  * The text of a file, as UTF-8 when it is valid UTF-8 (UNOW, plain ASCII), otherwise as
- * Latin-1 (UNOB, UNOC), so that every byte shows as something.
+ * Latin-1 (UNOB, UNOC), so that every byte shows as something. `more` when these bytes are the
+ * beginning of a file: a character the cut splits is then left out.
  */
-function decode(bytes: Uint8Array): { readonly text: string; readonly utf8: boolean } {
+function decode(
+  bytes: Uint8Array,
+  more = false,
+): { readonly text: string; readonly utf8: boolean } {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   try {
-    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), utf8: true };
+    return { text: decoder.decode(bytes, { stream: more }), utf8: true };
   } catch {
     return { text: new TextDecoder("latin1").decode(bytes), utf8: false };
   }
 }
 
 export const decodeFile = (bytes: Uint8Array): string => decode(bytes).text;
-
-/** The bytes of a byte order mark of UTF-8, which the decoder drops from the text. */
-const markSize = (bytes: Uint8Array): number =>
-  bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
 
 /**
  * The first `characters` characters of a file, decoding at most the bytes they can take (four
@@ -43,40 +44,65 @@ export function decodeStart(
   return { text: text.slice(0, characters), truncated: more || text.length > characters };
 }
 
+/** Read at first, then four times as much while the rows are not all found. */
+const FIRST_READ = 1024 * 1024;
+/** Shown of one segment at most: a file that is not EDIFACT may be a single one of 50 MiB. */
+const MOST_CHARACTERS = 10_000;
+
 /**
  * Splits an EDIFACT file after each segment terminator, as the UNA service string advice says
  * (default `'`, release character `?`): this is a view, not a parse. Line breaks between segments
  * are dropped. Offsets count the bytes of the file as received, whatever its character set, as the
  * problems of the validator and of the worker do (#588): an accented character is one byte of a
- * Latin-1 file, and two of a UTF-8 one.
+ * Latin-1 file, and two of a UTF-8 one. Only the beginning of a large file is read, as far as the
+ * rows asked for go.
  */
 export function splitSegments(bytes: Uint8Array, limit = 5000): DisplaySegment[] {
-  const { text, utf8 } = decode(bytes);
+  for (let size = FIRST_READ; ; size *= 4) {
+    const more = size < bytes.byteLength;
+    const segments = splitStart(bytes.subarray(0, size), more, limit);
+    if (!more || segments.length >= limit) return segments;
+  }
+}
+
+/** The segments of the beginning of a file; without the last one when it goes on after it. */
+function splitStart(bytes: Uint8Array, more: boolean, limit: number): DisplaySegment[] {
+  // As the tokenizer: a byte order mark, then line breaks, may come before the first segment.
+  const mark = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  const { text, utf8 } = decode(bytes.subarray(mark), more);
   const encoder = new TextEncoder();
   const sizeOf = (part: string) => (utf8 ? encoder.encode(part).length : part.length);
-  const una = text.startsWith("UNA") && text.length >= 9 ? text.slice(3, 9) : undefined;
-  const release = una?.[3] ?? "?";
-  const terminator = una?.[5] ?? "'";
+  const first = text.search(/[^\r\n]/);
+  const una = text.startsWith("UNA", first) && text.length >= first + 9 ? first : undefined;
+  const release = una === undefined ? "?" : text[una + 6];
+  const terminator = una === undefined ? "'" : text[una + 8];
   const segments: DisplaySegment[] = [];
   let start = 0;
-  let offset = utf8 ? markSize(bytes) : 0;
+  let offset = mark;
   const push = (raw: string) => {
     const shown = raw.replace(/^[\r\n]+/, "");
     const skipped = sizeOf(raw.slice(0, raw.length - shown.length));
-    if (shown !== "") segments.push({ text: shown, offset: offset + skipped });
+    if (shown !== "") {
+      const cut = shown.length > MOST_CHARACTERS;
+      segments.push({
+        text: cut ? `${shown.slice(0, MOST_CHARACTERS)}…` : shown,
+        offset: offset + skipped,
+      });
+    }
     offset += skipped + sizeOf(shown);
   };
   for (let i = 0; i < text.length && segments.length < limit; i++) {
     const char = text[i];
-    if (char === release && release !== " ") {
+    if (una !== undefined && i < una + 8) continue;
+    if (char === release && release !== " " && i !== (una ?? -9) + 8) {
       i++;
       continue;
     }
-    if (char === terminator || (una !== undefined && i === 8)) {
+    if (char === terminator || i === (una ?? -9) + 8) {
       push(text.slice(start, i + 1));
       start = i + 1;
     }
   }
-  if (segments.length < limit) push(text.slice(start));
+  if (!more && segments.length < limit) push(text.slice(start));
   return segments;
 }

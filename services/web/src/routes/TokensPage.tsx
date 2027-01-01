@@ -41,6 +41,7 @@ function TokensAdmin() {
   const [created, setCreated] = useState<
     { id: string; name: string; secret: string } | undefined
   >();
+  const [revoked, setRevoked] = useState<string | undefined>();
   const rowId = useId();
   const focusNext = useFocusNext();
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
@@ -71,6 +72,7 @@ function TokensAdmin() {
         onCreated={(token) => {
           // A new token makes an earlier refusal to revoke stale.
           revoke.reset();
+          setRevoked(undefined);
           setCreated(token);
         }}
       />
@@ -81,7 +83,7 @@ function TokensAdmin() {
       ) : tokens.data.items.length === 0 ? (
         <p>{t("tokens.empty")}</p>
       ) : (
-        <table>
+        <table id={`${rowId}-list`} tabIndex={-1}>
           <caption className="visually-hidden">{t("tokens.title")}</caption>
           <thead>
             <tr>
@@ -124,9 +126,12 @@ function TokensAdmin() {
                         busy={revoke.isPending}
                         onClick={() => {
                           if (globalThis.confirm(t("tokens.revokeConfirm", { name: token.name }))) {
-                            // The button goes with the token's life: the focus stays on its row.
+                            // The button goes with the life of the token: what was done is said.
                             revoke.mutate(token.id, {
-                              onSuccess: () => focusNext(`${rowId}-${token.id}`),
+                              onSuccess: () => {
+                                setRevoked(token.name);
+                                focusNext(`${rowId}-revoked`);
+                              },
                             });
                           }
                         }}
@@ -140,6 +145,11 @@ function TokensAdmin() {
             })}
           </tbody>
         </table>
+      )}
+      {revoked !== undefined && (
+        <p id={`${rowId}-revoked`} tabIndex={-1}>
+          {t("tokens.revoked", { name: revoked })}
+        </p>
       )}
       {/* A refused revoke says why (#585): the api's reason, such as the last admin token. */}
       <div aria-live="polite">
@@ -246,9 +256,9 @@ function CreateTokenForm({
         value={days}
         onChange={(event) => setDays(event.target.value)}
       />
-      <button type="submit" disabled={create.isPending || environments.length === 0}>
+      <BusyButton type="submit" busy={create.isPending} disabled={environments.length === 0}>
         {t("tokens.create.submit")}
-      </button>
+      </BusyButton>
       {create.isError && <ProblemMessage error={create.error} message="tokens.create.error" />}
     </form>
   );

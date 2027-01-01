@@ -90,14 +90,16 @@ export function BulkReplayPanel({
           ...(order.reason === "" ? {} : { reason: order.reason }),
         },
       }),
-    onSuccess: async (_result, order) => {
-      setReview(undefined);
-      setConfirmed(false);
-      setFocus("outcome");
-      onReplayed(order.messages.map((message) => message.id));
-      await queryClient.invalidateQueries({ queryKey: ["messages"] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["messages"] }),
   });
+
+  // Given to the call, which comes after the outcome is on the page, for the focus to go to it.
+  const done = (_result: unknown, order: Review) => {
+    setReview(undefined);
+    setConfirmed(false);
+    setFocus("outcome");
+    onReplayed(order.messages.map((message) => message.id));
+  };
 
   // Where the focus goes once rendered: the confirmation when it opens, the outcome when the
   // action is done, and the review button again when the confirmation is cancelled.
@@ -189,9 +191,9 @@ export function BulkReplayPanel({
             >
               {bt("bulk.review", { count: selected.length })}
             </button>{" "}
-            <button type="button" disabled={selected.length === 0} onClick={onClear}>
+            <BusyButton busy={selected.length === 0} onClick={onClear}>
               {bt("bulk.clear")}
-            </button>
+            </BusyButton>
           </p>
         </form>
       ) : (
@@ -209,7 +211,10 @@ export function BulkReplayPanel({
                 })}
           </p>
           <p className="actions">
-            <BusyButton busy={replay.isPending} onClick={() => replay.mutate(review)}>
+            <BusyButton
+              busy={replay.isPending}
+              onClick={() => replay.mutate(review, { onSuccess: done })}
+            >
               {bt("bulk.confirm", { count: review.messages.length })}
             </BusyButton>{" "}
             <button
