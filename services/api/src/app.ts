@@ -40,7 +40,7 @@ import { SampleValidator } from "./samples/validator.ts";
 import { Health, Readiness } from "./schemas.ts";
 import { registerSpecificationRoutes } from "./specifications/routes.ts";
 import { SpecificationService } from "./specifications/service.ts";
-import { registerTracing, requestIdOf } from "./tracing.ts";
+import { registerTracing, requestIdOf, requestLogger } from "./tracing.ts";
 import { MemoryUsageMeter, type UsageMeter } from "./usage/meter.ts";
 import { registerUsageRoutes } from "./usage/routes.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "./zod.ts";
@@ -142,6 +142,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const limits: ApiLimits = { ...DEFAULT_LIMITS, ...options.limits };
   const app = Fastify({
     logger: options.logger ?? false,
+    childLoggerFactory: requestLogger,
     bodyLimit: limits.bodyBytes,
     genReqId: requestIdOf,
     requestIdHeader: false,

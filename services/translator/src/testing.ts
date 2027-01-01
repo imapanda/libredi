@@ -1,5 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { type Archive, MemoryArchive } from "@libredi/archive";
+import { instrumentServer, Registry } from "@libredi/service-kit";
 import type { Config } from "./config.ts";
 import { type App, createApp, createServer } from "./server.ts";
 
@@ -68,6 +69,8 @@ export async function startReplica(
 ): Promise<Replica> {
   const app = createApp(testConfig(changes), archive);
   const server = createServer(app);
+  // As `runService` does: each request runs in the trace of its call.
+  instrumentServer(server, { registry: new Registry() });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     app,

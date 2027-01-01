@@ -255,6 +255,16 @@ jobs:
               - 'services/connectors/**'
               - 'infra/postgres/**'
               - 'tools/codegen/**'
+              # The gateway of scripts/test-sftp-intake.sh: its settings, its rules and what sets it up.
+              - 'compose.yaml'
+              - 'infra/sftpgo/**'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/test-sftp-intake.sh'
+              # The pages with examples of connectors.json, which a test loads.
+              - 'docs/connectors.md'
+              - 'docs/install.md'
+              - 'docs/pilot.md'
+              - 'docs/sftp-gateway.md'
             as2-partner:
               - '.github/workflows/ci.yml'
               - 'tools/as2-partner/**'
@@ -303,6 +313,8 @@ jobs:
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
               - 'scripts/test-sftp-isolation.sh'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/check-go-live.sh'
             database:
               - *ts-shared
               - 'infra/postgres/**'
@@ -400,7 +412,7 @@ jobs:
       # The other tests of the services run when a service changes, not when a page of docs/ does.
       - name: The pages of docs/ that tests of the services keep
         run: |
-          pnpm --filter @libredi/api exec vitest run src/limits-doc.test.ts src/permissions.test.ts
+          pnpm --filter @libredi/api exec vitest run src/limits-doc.test.ts src/permissions.test.ts src/following.test.ts
           pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts
           pnpm --filter @libredi/web exec vitest run src/features/errors/catalogue.test.ts
       - name: The API types and client regenerate to what is committed
@@ -641,6 +653,10 @@ jobs:
           LIBREDI_TEST_FTP_ADDR: 127.0.0.1:2121
           LIBREDI_TEST_SERVER_USER: ci-partner
           LIBREDI_TEST_SERVER_PASSWORD: not-a-real-password
+      # What an upload becomes on SFTPGo with its real rules, limits and accounts (#661, #660).
+      - name: The intake of the SFTP gateway, on SFTPGo
+        working-directory: .
+        run: scripts/test-sftp-intake.sh -race
       - name: The logs of the test servers, when a step failed
         if: failure()
         working-directory: .

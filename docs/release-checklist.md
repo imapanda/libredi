@@ -1,8 +1,10 @@
 # Release checklist
 
 What a maintainer checks before and after merging the release pull request that release-please
-keeps up to date ([CI/CD](ci-cd.md)). Merging it tags `vX.Y.Z` and publishes the GitHub Release:
-the tag cannot be moved or deleted afterwards, so the checks come first.
+keeps up to date ([CI/CD](ci-cd.md)). Releases are cut by hand for now (see Cutting the release):
+the release job is skipped until the release App is set up, and once it is, merging the pull request
+would publish a release without the files `install.sh` needs (#602). A tag cannot be moved or
+deleted afterwards, so the checks come first.
 
 ## Before merging the release pull request
 
@@ -65,6 +67,7 @@ Releases are immutable once published, so their files are made before:
 
 ## After merging
 
+- [ ] The version that [install](install.md) and [the pilot](pilot.md) tell to install is this one.
 - [ ] The tag `vX.Y.Z` and the GitHub Release exist, with the notes and the four files of the
       bundle ([CI/CD](ci-cd.md#the-files-of-a-release)).
 - [ ] **Fresh install of the release**: run [`install.yml`](../.github/workflows/install.yml) by

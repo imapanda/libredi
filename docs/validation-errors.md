@@ -40,7 +40,8 @@ envelope, which is checked without a registry). `expected` and `found` are short
   its code and position ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)).
 - `formatIssue(issue)` writes an issue as a block for a terminal or a log.
 - **A partner can change the severity of a code**, for one flow, or drop it: see
-  [Partner overrides](partner-overrides.md). The codes under File integrity cannot be changed.
+  [Partner overrides](partner-overrides.md), for the checks that read them (#711). The codes under
+  File integrity cannot be changed.
 
 ## Catalogue
 

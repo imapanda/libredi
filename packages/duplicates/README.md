@@ -40,9 +40,8 @@ fails its checks is not an original, so that the partner can send it again, corr
 
 `DuplicateStore.claim` must be atomic, so that two copies received at the same moment cannot both
 be originals. `MemoryDuplicateStore` is, for tests and for a service running without a database
-yet. In PostgreSQL, the partial unique indexes of the data model (draft PR #237:
-`api.messages`, `api.interchanges`) and one transaction give the same guarantee; the store that
-uses them comes with the api's intake.
+yet. In PostgreSQL, the partial unique indexes of the data model (`api.messages`,
+`api.interchanges`) and one transaction give the same guarantee: the api's intake uses them.
 
 `pnpm --filter @libredi/duplicates test` checks the keys (what they tell apart, case, separators),
 each verdict, the claims of a retried intake and of a file read later, and a fast-check property:

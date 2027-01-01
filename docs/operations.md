@@ -7,14 +7,14 @@ stack (the clone, or the folder of `scripts/install.sh`). Who holds each key, wh
 and what to do when a token, a credential or a key leaks:
 [security operations](security-operations.md).
 
-> **Where the stack stands on `main` (12 December 2026).** Files are received, archived, processed
+> **Where the stack stands on `main` (1 January 2027).** Files are received, archived, processed
 > by the worker and delivered by the connectors, with their CONTRL; the console, the API, the MCP
 > server and the command line work. The worker tells people of a failed, stuck or unacknowledged
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
 > `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
-> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
-> drill (#449).
+> and Alertmanager with a dead man's switch is an optional overlay (#498). The upgrade from the
+> previous release is drilled every week ([upgrades](upgrades.md#the-upgrade-drill)).
 
 ## Every day
 
@@ -26,7 +26,8 @@ only the problems.
 1. **No alert is open.** The emails and webhooks of the worker: failed, stuck, unacknowledged
    messages ([alerts](#alerts)). With Prometheus, its alerts too: services, queues, dead letters,
    storage, backups, PostgreSQL ([dashboards and alerts](#dashboards-and-alerts)). No alert at all
-   for days is suspicious too: check that the worker says `alert settings loaded` at start.
+   for days is suspicious too: check that the console's *Alerts* page shows its channels (or, with
+   the file, that the worker says `alert settings loaded` at start).
 2. **The services are up**: `docker compose ps`, every service `healthy`
    ([health](#health-of-the-services-and-their-logs)).
 3. **No message waits for a person**: in the console, *Messages*, the state `failed`
@@ -231,8 +232,8 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
   configuration too: a larger file is then not even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
-  next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
-  SFTP gateway's `in/` folder, and send it again later.
+  next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in
+  `in/.waiting/` on the SFTP gateway, and send it again later.
 - **413 is for good**: the connectors set the file aside, code `REFUSED`, until a person releases
   it or it changes ([files that keep failing](connectors.md#files-that-keep-failing)); the SFTP
   gateway's upload goes to `in/.rejected/`. Tell the partner, or raise the limit of the endpoint,
@@ -271,12 +272,14 @@ docker compose logs -f worker connectors            # follow several
 - **`healthz`** says the process answers; **`readyz`** says it can work (its database is
   reachable). The proxy routes only `/api`, `/mcp` and the console: the other services are
   checked by Compose itself, which runs each one's health check (`docker compose ps`).
-- **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
-  every request. Errors are at `level: "error"`. To find the lines of one request or message:
+- **Logs are JSON lines**, one per event, with `level`, `msg` and `service`; those of a request to
+  the api have its id (`reqId`, the `x-request-id` of the answer). The errors, then the lines of
+  one request or one message:
 
   ```bash
-  docker compose logs --no-log-prefix api | grep '"level":"error"'
-  docker compose logs --no-log-prefix api connectors | grep 01900000-0000-7000-8000-000000000042
+  docker compose logs --no-log-prefix api worker translator connectors | grep '"level":"error"'
+  docker compose logs --no-log-prefix api worker translator connectors |
+    grep 01900000-0000-7000-8000-000000000042
   ```
 
 - **Logs are customer data** ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): they name
@@ -286,9 +289,8 @@ docker compose logs -f worker connectors            # follow several
   the messages.
   `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
 
-- Since #277, every line of every service that handles a message carries its
-  `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
-  gives the whole path of a message.
+- Every line that a service writes for a message carries its `messageId` and the `traceId` that
+  follows it across services: [following a message](observability.md#following-a-message).
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
 
 ## Dashboards and alerts
@@ -322,6 +324,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
+| `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
+| `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
@@ -357,15 +361,17 @@ tells no one; without a file it says so at start (`no alert settings` in
   the file says. Saving is in the audit log (`alert-settings.save`).
 - **In the file** `alerts/alerts.json` of the configuration folder (`./config` by default), from
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
-  (`docker compose up --detach worker`). An environment with settings saved through the API does
+  (`docker compose restart worker`). An environment with settings saved through the API does
   not use its entry.
 
 ```bash
-curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
+(umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
+curl --fail-with-body -X PUT -H @.auth \
   -H 'Content-Type: application/json' https://edi.example.org/api/environments/production/alert-settings \
   -d '{"failed": true, "stuckAfterMinutes": 60, "acknowledgementWithinMinutes": 1440,
        "consoleUrl": "https://edi.example.org",
        "channels": [{"type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail"}]}'
+rm .auth
 ```
 
 The file:
@@ -442,10 +448,10 @@ these emails yet.
 
 ## A queue that does not drain
 
-On `main`: the queues `messages`, `worker_events` and `worker_schedules` of the worker, and
-`connectors_deliver` of the connectors ([architecture](architecture.md) says who reads each).
-`scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes, and
-`LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
+On `main`: the queues `messages`, `worker_events`, `worker_schedules` and `worker_retention` of the
+worker, and `connectors_deliver` of the connectors ([architecture](architecture.md) says who reads
+each). `scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes,
+and `LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
 
 ```bash
 scripts/check-postgres.sh --verbose
@@ -457,12 +463,12 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
 | `connectors_deliver` grows | No connector runs, or a destination does not answer (retries) | `docker compose logs connectors`: an endpoint that refuses or times out |
 | `worker_events` grows | The worker does not read results | As for `messages` |
-| `worker_schedules` grows | The worker's sweeps (alerts, retention) fail or no worker runs | `docker compose logs worker \| grep -E 'sweep\|retention'`; one job a minute per environment is normal while it waits |
+| `worker_schedules` grows | The worker's alert sweeps fail or no worker runs | `docker compose logs worker \| grep -E 'sweep\|retention'`; one job a minute per environment is normal while it waits (the retention sweeps are on `worker_retention`) |
 | One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt, and a poison job at once (#312, in `@libredi/queue`) |
 
 The same query lists the dead-letter queues (`messages_dlq`, `worker_events_dlq`,
-`worker_schedules_dlq`, `connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is
-the one to look at** ([below](#the-dead-letter-queue)).
+`worker_schedules_dlq`, `worker_retention_dlq`, `connectors_deliver_dlq`): **a `_dlq` whose
+`queue_length` is not 0 is the one to look at** ([below](#the-dead-letter-queue)).
 
 A replica can be killed at any time: an abandoned job comes back once its lease expires, and its
 step is idempotent.
@@ -516,11 +522,11 @@ The state of the message of a letter:
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
 ```
 
-**Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
-moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
-`connectors_deliver` are the connectors' (since #558, the worker only sends to that queue): for a
-letter of the connectors, the same in SQL as the owner, in one transaction:
+**Send it again** (redrive), for a message still `mapped`, or `failed` by this very delivery:
+`redrive` of `@libredi/queue` moves letters back to their queue as new jobs, with their attempts
+counted from 1, one transaction each, so a letter is either back or still dead. No command wraps it
+yet. The dead letters of `connectors_deliver` are the connectors' (since #558, the worker only sends
+to that queue): for a letter of the connectors, the same in SQL as the owner, in one transaction:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
@@ -600,7 +606,10 @@ segment and what to do (#335); the codes and what to do are in
 A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow.
+the job would find the same flow. When it says **the message has no flow** (none handled its file
+when it came in), a replay is refused (422, [#680](https://github.com/imapanda/libredi/issues/680))
+and the same bytes sent again are a `duplicate`: once the flow is there, ask for the file again
+under a new interchange reference.
 
 ## Interchanges received again
 
@@ -617,18 +626,19 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   first was processed.
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was. A replay claims nothing: replay each such message once.
+  compare each with its original. A `duplicate` cannot be replayed yet (409,
+  [#680](https://github.com/imapanda/libredi/issues/680)): ask the partner to number its
+  interchanges on from where it was, and to send the new orders again under those references.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
-  later message of the partner with the same interchange. A replay of a duplicate claims nothing
-  either: a later copy from the partner is a duplicate of the first original, still.
+  later message of the partner with the same interchange.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
   only a file that reached that endpoint can claim that partner's references, and only when the
   sender is one of its identifiers with the same qualifier (one recorded without a qualifier lets
   its files through, unclaimed). Keep the endpoints authenticated
-  ([threat model](threat-model.md)), and replay a real order refused this way.
+  ([threat model](threat-model.md)), and have a real order refused this way sent again under a new
+  reference.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again.
 
@@ -787,12 +797,13 @@ What a sweep that applies does:
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
   writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`): the person,
-  when the api sets it (`api.set_legal_hold`), or the database role of an operator's `UPDATE`; and
+  when the api sets it (`api.set_legal_hold`, which no route or tool calls yet), or the database
+  role of an operator's `UPDATE`; and
   always the role of the session (`details.role`), which shows when the api spoke for a person.
   Hold one, or every message of a partner, until the hold is lifted:
 
   ```bash
-  docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id = (SELECT id FROM api.partners WHERE name = 'Sample Retail');"
+  docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id IN (SELECT id FROM api.partners WHERE name = 'Sample Retail');"
   ```
 
 What it does not do:
@@ -866,7 +877,7 @@ each new session (`53300`, #557).
 | --- | --- | --- |
 | A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats, the scheduler and, with `METRICS_PORT`, the depth of the queues, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
-| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
+| The connectors | The deliver concurrency + 4 (8 by default, 20 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
 | `migrate` | 1, at each start, then it exits | |
 
@@ -938,21 +949,27 @@ api replica serves them.
 **Rotate a token** before it expires, or when its secret may have leaked, with one call (#149):
 a new token with the same name, role and environments, whose secret is in this answer only, and
 the old one keeps working for `graceHours` (24 by default, 0 to 168, 0 to cut it at once), so that
-its program takes the new secret without a gap. Then the old one answers 401; the console shows it
-*replaced* until then, and it can still be revoked sooner. **A secret that may have leaked** is
-cut at once: `"graceHours":0`, or revoke it. A revocation takes effect at once on every replica
+its program takes the new secret without a gap. The new token has an end of its own, `expiresInDays`
+from now, 90 days when it is not given, however long the old one was made for. Then the old one
+answers 401; the console shows it *replaced* until then, and it can still be revoked sooner.
+**A secret that may have leaked** is cut at once: `"graceHours":0`, or revoke it. A revocation takes
+effect at once on every replica
 (it is dated five minutes back); a grace period counts on the clocks of the servers, kept in time.
 
 ```bash
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"graceHours":24}' http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
+# Your token, in a file only you can read: on a command line, every user of the machine sees it.
+(umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
+curl -s -H @.auth -H 'content-type: application/json' \
+  -d '{"graceHours":24,"expiresInDays":90}' \
+  http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
 # The tokens that expire within 30 days:
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens |
+curl -s -H @.auth http://127.0.0.1:8080/api/tokens |
   jq -r --arg until "$(date -u -d '+30 days' +%FT%TZ)" \
     --arg now "$(date -u +%FT%TZ)" '.items[] | select(.revokedAt == null and .retiresAt == null
       and .expiresAt != null and .expiresAt > $now and .expiresAt < $until)
       | "\(.expiresAt) \(.name) \(.id)"'
-curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
+curl -s -X DELETE -H @.auth http://127.0.0.1:8080/api/tokens/<id>
+rm .auth
 ```
 
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
@@ -986,10 +1003,12 @@ the command below prints it).
   Restart the connectors to use a new value:
 
   ```bash
-  curl -s -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-    -d '{"value":"<the password>"}' \
+  # Your token in a file, as for the tokens (above); the value is typed, and not shown.
+  (umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
+  read -rsp 'The value: ' value && export value
+  jq -n '{value: env.value}' | curl -s -X PUT -H @.auth -H 'content-type: application/json' -d @- \
     http://127.0.0.1:8080/api/environments/test/endpoints/<id>/secrets/password
-  docker compose restart connectors
+  unset value; rm .auth; docker compose restart connectors
   ```
 
 - **A new key pair**: a private key is 32 random bytes, `head -c 32 /dev/urandom | base64`, with
@@ -999,7 +1018,8 @@ the command below prints it).
 - **Rotation**:
   1. Put the new private key first and keep the old ones after it:
      `LIBREDI_SEAL_PRIVATE_KEYS=2030-12:<new>,2030-06:<old>`, and set
-     `LIBREDI_SEAL_PUBLIC_KEY` to what `connectors seal-public-key` prints. Values sealed before
+     the line of `LIBREDI_SEAL_PUBLIC_KEY` to the one that `connectors seal-public-key` prints
+     (the whole line, name included). Values sealed before
      still open.
   2. Restart the services that use them: `docker compose up --detach api connectors`.
   3. Seal every stored value again to the new key, with the connectors' own configuration

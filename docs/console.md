@@ -12,7 +12,7 @@ depend on its **role**.
 | Role | In the console |
 | --- | --- |
 | **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms |
-| **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, and *Samples* |
+| **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, the connection test of an endpoint, and *Validate a sample* |
 | **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, *Audit log*, *Usage* and *API tokens* |
 
 The API checks the same role on every call ([development guide](development.md)): a page hidden
@@ -289,9 +289,10 @@ nothing on the server.
 Administrators only. The tokens of people and programs, with their role, their creation and
 expiry dates, and whether they are revoked.
 
-- **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
-  empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
-  it*. Only a hash of it is kept.
+- **Create a token**: a name (who or what uses it), a role, its environments (test only by default;
+  production is needed to promote a flow), and how many days it lasts (90 if left empty). The token
+  is shown **once**: *Copy the token*, give it to its user, then *I have copied it*. Only a hash of
+  it is kept.
 - **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
   cannot be revoked.
 - A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token

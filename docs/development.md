@@ -47,11 +47,11 @@ a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by def
 nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
 
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
-cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
-`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+cannot take the whole machine: 512 MiB for `api`, `worker`, `mcp`, `web` and `sftp-gateway`, and one
+CPU for each, half a CPU for `mcp` (the budget at rest of the first three is 150 MiB,
 [ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
 `translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
-CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
+CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 256 MiB for
 the proxy. A service over its memory limit is stopped and restarted. A host that needs other figures
 puts them in a `compose.override.yaml` (`services: { api: { mem_limit: 1g, memswap_limit: 1g } }`:
 set the two together). `packages/contracts/src/compose.test.ts` checks that every service has all
@@ -88,7 +88,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`. |
 | `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
@@ -103,8 +103,10 @@ service fail at start-up. `scripts/init-env.sh` writes a bootstrap admin token t
 it: create your own admin token first, then the others.
 
 ```bash
-curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: application/json' \
+(umask 077; sed -n 's/^LIBREDI_ADMIN_TOKEN=/Authorization: Bearer /p' .env >.auth)
+curl -H @.auth -H 'content-type: application/json' \
   -d '{"name":"alice","role":"admin"}' http://127.0.0.1:8080/api/tokens
+rm .auth
 ```
 
 Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last
@@ -118,13 +120,13 @@ environment it has, and the audit log shows a token the entries of its environme
 without one). An environment a token does not list, known or not, is refused: the rule fails
 closed. To bootstrap again (the token expired, or every admin token
 was lost), run `scripts/new-admin-token.sh` and restart the api.
-The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
-memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
-are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then. The schema already has the column:
-`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
-bootstrap token and the tokens created before it.
+The secret is in that response only: the service stores a SHA-256 hash of it. Tokens are in
+PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in `compose.yaml`: they survive a restart, every
+api replica sees them, and the bootstrap token of `.env` is registered once, so it stays unusable
+after it expires or is used up. Without a database (the api run from source with no
+`LIBREDI_DATABASE_URL`) they are in memory, lost at a restart, and each replica has its own. The
+column `api.tokens.environments` (migration 0010, #411) is never empty, `test` by default, both for
+the bootstrap token and the tokens created before it.
 `POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of that
 partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
 per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
@@ -139,7 +141,8 @@ the file to the archive itself posts a reference instead (`POST /api/messages/ar
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
-records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+records are in the archive folder and PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in
+`compose.yaml`, and in memory only without it.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
 changed by an admin, each in the environments of the token. Partners belong to one environment, so
@@ -160,8 +163,7 @@ fixture, as before. A translator that does not answer (after three tries, `TRANS
 Without `TRANSLATOR_URL`, fixtures run in the worker threads of `@libredi/mapping/pool` (one worker,
 1 s per fixture, 128 MiB), so a mapping that loops or fills its heap fails its fixture and the api
 keeps answering. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the
-`work` network and share an archive volume with the translator. All of it is in memory until the M3
-schema lands.
+`work` network and share an archive volume with the translator.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -181,16 +183,17 @@ service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
 only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+The `mcp` service is the remote MCP server: tools over the api, behind an API token, that read,
+try things in test, or keep partner specifications ([Remote MCP server](mcp-remote.md)). The
+`worker`, `translator`, `connectors` and `web` services are real services too: see the
+[architecture](architecture.md).
 
 ### Who may send a file as a partner
 
 A partner's files come through its endpoints, which name it. A token that names the partner itself
 (`partnerId` of `POST /messages`, or of `POST /messages/archived` without `endpointId`) sends a file
 as that partner: it counts against what the partner may send, and the worker checks its sender
-against the partner's identifiers. So (#480):
+against the partner's identifiers. So (#519):
 
 - the partner must be one of the environment (422), and a file names one: `POST /messages` without
   `partnerId` is 400, and `POST /messages/archived` without an endpoint or a partner is 422;
@@ -231,9 +234,9 @@ against the partner's identifiers. So (#480):
 | `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
 | `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
-| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
+| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0 to 4): see the [README](../packages/cli/README.md). |
 | `pnpm --filter @libredi/cli libredi convert <input> --flow <flow> --registry <path>` | Convert an EDIFACT file into the files of the ERP, or back, through a flow (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-convert) and the reference flows in [`examples`](../examples/README.md). |
-| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |
+| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-test). |
 | `pnpm --filter @libredi/cli libredi recheck --api <url>` | Run the fixtures of every promoted mapping version of an instance on this release's engine, before upgrading it (`LIBREDI_API_TOKEN`; exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-recheck). |
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
@@ -265,6 +268,8 @@ against the partner's identifiers. So (#480):
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
 | `scripts/test-connectors-resilience.sh` | Cut and slow the network in front of a real SFTP server (OpenSSH behind Toxiproxy, in containers), and check that the connectors end their polls and pushes in time, stop on a changed host key and take a folder of 10,000 files in bounded polls (needs `docker`): see [When a partner's server misbehaves](connectors.md#when-a-partners-server-misbehaves). |
+| `scripts/sftp-gateway.sh` | Set up the SFTP gateway through SFTPGo's REST API, or bring it up to date: its event rules, the account of the connectors' sweeper and its key, and the users of the partners and the ERP (`rules`, `sweeper`, `user <name>`; needs `curl`, `jq`, and `docker` for `user`): see [Install](install.md#first-partner-over-sftp). |
+| `scripts/test-sftp-intake.sh` | Check what a partner's upload becomes on SFTPGo itself, in one container, with the limits of `compose.yaml` and the rules, the sweeper's account and the users that `scripts/sftp-gateway.sh` makes: recorded once, kept under a name of its own while the connectors are down, never replaced, and sent again by the sweeper whatever the partner's own limits (needs `docker`, `go`, `node`, `curl`, `jq`, `ssh-keygen`): see the [SFTP gateway](sftp-gateway.md#files-left-in-in). |
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 
 Go, from `services/connectors`:

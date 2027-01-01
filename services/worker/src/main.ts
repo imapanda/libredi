@@ -1,14 +1,12 @@
 import { errorDetails, errorFields, runService } from "@libredi/service-kit";
 import { ConfigError, readConfig } from "./runtime/config.ts";
-import { leveled } from "./runtime/log.ts";
+import { leveled, logLine } from "./runtime/log.ts";
 import { type RunningWorker, startWorker } from "./runtime/start.ts";
 import { createServer, SERVICE } from "./server.ts";
 
 // From the level of LOG_LEVEL up: a debug line can quote a partner's document (#400, ADR 14).
 const log = leveled((entry: Record<string, unknown>) =>
-  process.stdout.write(
-    `${JSON.stringify({ time: new Date().toISOString(), service: SERVICE, ...entry })}\n`,
-  ),
+  process.stdout.write(`${logLine(SERVICE, entry)}\n`),
 );
 
 let worker: RunningWorker | undefined;

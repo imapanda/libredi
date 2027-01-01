@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import type { FastifyInstance } from "fastify";
+import { currentContext } from "@libredi/service-kit";
+import type { FastifyInstance, FastifyServerOptions } from "fastify";
 
 /** Accepted values of an incoming X-Request-Id; anything else is replaced by a new id. */
 export const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -48,12 +49,46 @@ declare module "fastify" {
   }
 }
 
-/** Echoes the request id, and attaches the trace context to the request and its logs. */
+/** The trace of each request, decided before its first log line. */
+const traces = new WeakMap<IncomingMessage, TraceContext>();
+
+/**
+ * The trace of a request is the one its server runs it in (`runService` of service-kit), so that
+ * its log lines, its span, its calls and its jobs have the same ids. Without one (a test that
+ * injects its requests), it is the trace of its `traceparent`, or a new one.
+ */
+function traceOf(request: IncomingMessage): TraceContext {
+  const known = traces.get(request);
+  if (known !== undefined) return known;
+  const running = currentContext();
+  const trace =
+    running === undefined
+      ? traceContextOf(request.headers["traceparent"])
+      : { traceId: running.traceId, spanId: running.spanId, flags: running.sampled ? "01" : "00" };
+  traces.set(request, trace);
+  return trace;
+}
+
+/**
+ * The logger of a request: each of its lines carries the trace, `incoming request` included. Not
+ * the message id of the caller's `baggage`: the api gives a message its id, and its lines name
+ * that one.
+ */
+export const requestLogger: NonNullable<FastifyServerOptions["childLoggerFactory"]> = (
+  logger,
+  bindings,
+  options,
+  request,
+) => {
+  const { traceId, spanId } = traceOf(request);
+  return logger.child({ ...bindings, traceId, spanId }, options);
+};
+
+/** Echoes the request id, and attaches the trace context to the request. */
 export function registerTracing(app: FastifyInstance): void {
   app.decorateRequest("traceContext", null as unknown as TraceContext);
   app.addHook("onRequest", async (request, reply) => {
-    request.traceContext = traceContextOf(request.headers["traceparent"]);
-    request.log = request.log.child({ traceId: request.traceContext.traceId });
+    request.traceContext = traceOf(request.raw);
     reply.header("x-request-id", request.id);
   });
 }
