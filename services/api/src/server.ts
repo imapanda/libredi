@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyServerOptions } from "fastify";
+import { limitApi, placesFromEnv } from "./admission.ts";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
@@ -81,6 +82,7 @@ export async function createApiServer(
   const limits = limitsFromEnv(env);
   const partnerLimits = partnerLimitsFromEnv(env);
   const databaseConnections = databaseConnectionsFromEnv(env);
+  const places = placesFromEnv(env, databaseConnections);
   // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
   // otherwise: tokens and messages then last until the process stops.
   const databaseUrl = env["LIBREDI_DATABASE_URL"];
@@ -193,6 +195,9 @@ export async function createApiServer(
           onError: (error) =>
             app.log.warn({ err: error }, "cannot count the messages for the metrics"),
         });
+  // Ahead of Fastify: past what this replica can handle, a request is refused before anything of it
+  // is read or looked up.
+  limitApi(app.server, places, limits);
   return {
     server: app.server,
     beginShutdown: () => shutdown.begin(),

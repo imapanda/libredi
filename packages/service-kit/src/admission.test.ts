@@ -193,7 +193,7 @@ describe("limitRequests, under a flood", () => {
     expect(await screen.answer).toMatchObject({ status: 200, body: "a page of the console" });
   });
 
-  it("says how long a request waited in its own trace, not in that of the request it follows", async () => {
+  it("runs a request that waited in its own trace, not in that of the request it follows", async () => {
     const { held, given, port, handlers } = await setup({
       classes: {
         files: { atOnce: 1, waiting: 1, maxWaitMs: 10_000 },
@@ -283,7 +283,7 @@ describe("limitRequests, and clients that leave or are slow", () => {
   it("gives back the place of a handler that never ends, though its answer was sent", async () => {
     const { given, port, handlers } = await setup({ ...one, answerTimeoutMs: 200 });
     handlers.handle = (entry) => {
-      holdPlace(entry.request, new Promise(() => {}));
+      void holdPlace(entry.request, new Promise(() => {}));
       entry.response.end("sent");
     };
     expect((await call(port, "/files").answer).status).toBe(200);

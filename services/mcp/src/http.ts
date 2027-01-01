@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { ApiError, createApiClient } from "@libredi/api-client";
+import { holdPlace } from "@libredi/service-kit";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
 import { createReadTools } from "./tools.ts";
 
@@ -387,7 +388,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const server = createServer({ connectionsCheckingInterval: 1_000 }, (request, response) => {
     for (const [name, value] of Object.entries(DATA_HEADERS)) response.setHeader(name, value);
     // A client that leaves in the middle of its request ends its read with an error: caught here.
-    serve(request, response).catch((error: unknown) => failed(response, error));
+    // The place of the request (server.ts) is given back once the work for it has ended.
+    holdPlace(request, serve(request, response)).catch((error: unknown) => failed(response, error));
   });
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {

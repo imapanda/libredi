@@ -45,7 +45,7 @@ export interface ServiceOptions {
   readonly maxConnections?: number;
 }
 
-/** See `ServiceOptions.maxConnections`: about 100 MiB of the container's memory when all are used. */
+/** See `ServiceOptions.maxConnections`: about 70 MiB of memory when all of them are idle. */
 export const MAX_CONNECTIONS = 4_000;
 
 export interface RunningService {

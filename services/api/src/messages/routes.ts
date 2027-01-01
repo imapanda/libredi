@@ -229,7 +229,7 @@ async function limited<T>(
   } catch (error) {
     if (error instanceof PartnerBusy) {
       reply.header("retry-after", String(error.retryAfterSeconds));
-      return sendProblem(request, reply, 503, { detail: error.message });
+      return sendProblem(request, reply, 503, { code: "PARTNER_BUSY", detail: error.message });
     }
     if (!(error instanceof PartnerLimitReached)) throw error;
     const key = JSON.stringify([environment, error.partnerId, error.code]);
@@ -264,7 +264,10 @@ async function limited<T>(
     if (error.retryAfterSeconds !== undefined) {
       reply.header("retry-after", String(error.retryAfterSeconds));
     }
-    return sendProblem(request, reply, error.statusCode, { detail: error.message });
+    return sendProblem(request, reply, error.statusCode, {
+      code: error.code,
+      detail: error.message,
+    });
   }
 }
 
@@ -395,12 +398,14 @@ export function registerMessageRoutes(
           if (uploading.size >= CONCURRENT_UPLOADS) {
             reply.header("retry-after", "5");
             return sendProblem(request, reply, 503, {
+              code: "OVERLOADED",
               detail: `This replica receives ${CONCURRENT_UPLOADS} files at once already. Retry in 5 seconds.`,
             });
           }
           if ((uploadsOf.get(token) ?? 0) >= CONCURRENT_UPLOADS_PER_TOKEN) {
             reply.header("retry-after", "5");
             return sendProblem(request, reply, 503, {
+              code: "OVERLOADED",
               detail: `A token sends ${CONCURRENT_UPLOADS_PER_TOKEN} files at once to a replica. Retry in 5 seconds.`,
             });
           }
@@ -411,6 +416,7 @@ export function registerMessageRoutes(
             endUpload(request);
             reply.header("retry-after", String(rate.ttlInSeconds));
             return sendProblem(request, reply, 429, {
+              code: "RATE_LIMITED",
               detail: `A token may send ${UPLOADS_PER_MINUTE} files a minute to the api. Retry in ${rate.ttlInSeconds} seconds.`,
             });
           }
@@ -760,6 +766,7 @@ export function registerMessageRoutes(
       if (!limit.isAllowed && limit.isExceeded) {
         reply.header("retry-after", String(limit.ttlInSeconds));
         return sendProblem(request, reply, 429, {
+          code: "RATE_LIMITED",
           detail: `A token asks for ${BULK_REPLAYS_PER_MINUTE} bulk replays a minute at most. Try again in ${limit.ttlInSeconds} s.`,
         });
       }

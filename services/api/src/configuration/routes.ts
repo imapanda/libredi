@@ -66,7 +66,7 @@ const VersionParams = z.strictObject({
 });
 
 /** A mapping version, with its fixtures, can be larger than an ordinary request. */
-const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
+export const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
 
 /** Configuration: anyone signed in reads it, administrators change it. */
 export function registerConfigurationRoutes(

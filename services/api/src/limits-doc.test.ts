@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { answerTimeoutMs, DEFAULT_PLACES, PLACE_VARIABLES } from "./admission.ts";
 import { MCP_CALLS_PER_MINUTE } from "./audit/mcp.ts";
 import {
   DEFAULT_DATABASE_CONNECTIONS,
@@ -37,6 +38,15 @@ describe("the defaults of docs/operations.md", () => {
     expect(documented(variable)).toBe(String(DEFAULT_LIMITS[limit]));
   });
 
+  it.each(Object.entries(PLACE_VARIABLES))("gives the one of %s", (variable, place) => {
+    expect(documented(variable)).toBe(String(DEFAULT_PLACES[place]));
+  });
+
+  it("gives how long a request may hold its place", () => {
+    expect(answerTimeoutMs(DEFAULT_LIMITS)).toBe((3 * 60 + 30) * 1000);
+    expect(operations).toContain("It is given back after 3 min 30 s whatever happens");
+  });
+
   it("gives the connections of a replica", () => {
     expect(documented("LIBREDI_API_DATABASE_CONNECTIONS")).toBe(
       String(DEFAULT_DATABASE_CONNECTIONS),
@@ -58,6 +68,7 @@ describe("the limits of docs/threat-model.md", () => {
     `${DEFAULT_LIMITS.routeTimeoutMs / 1000} s per route (${SLOW_ROUTE_TIMEOUT_MS / 1000} s for a promotion`,
     `uploads ${UPLOADS_PER_MINUTE} a minute per token and ${CONCURRENT_UPLOADS} at once per replica, ${CONCURRENT_UPLOADS_PER_TOKEN} of them per token`,
     `mapping runs ${RUNS_PER_MINUTE} a minute per token`,
+    `a replica handles ${DEFAULT_PLACES.intake} files that come in, ${DEFAULT_PLACES.files} files read and ${DEFAULT_PLACES.console} other requests at once`,
     `${MCP_CALLS_PER_MINUTE} requests of the MCP server to the api a minute per token`,
   ])("has %s", (sentence) => {
     expect(threats).toContain(sentence);

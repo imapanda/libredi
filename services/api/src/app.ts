@@ -27,6 +27,7 @@ import { registerEndpointTestRoutes } from "./connectors/routes.ts";
 import {
   type ApiLimits,
   DEFAULT_LIMITS,
+  registerPlaceHolding,
   registerRouteTimeouts,
   registerTokenRateLimit,
 } from "./limits.ts";
@@ -275,6 +276,7 @@ function v1Routes(
       if (shutdown.closing) {
         reply.header("connection", "close");
         return sendProblem(request, reply, 503, {
+          code: "SHUTTING_DOWN",
           detail: "This replica is shutting down. Retry: another one will answer.",
         });
       }
@@ -285,6 +287,7 @@ function v1Routes(
       scope.rateLimit({ max: limits.requestsPerMinute, timeWindow: 60_000 }),
     );
     registerRouteTimeouts(scope, limits.routeTimeoutMs);
+    registerPlaceHolding(scope);
     try {
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.

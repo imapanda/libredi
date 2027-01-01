@@ -1,5 +1,5 @@
 import type { Server } from "node:http";
-import { limitRequests, type PlaceLimits } from "@libredi/service-kit";
+import { limitRequests, type PlaceLimits, readWholeNumber } from "@libredi/service-kit";
 import { type ApiLimits, DEFAULT_DATABASE_CONNECTIONS, SLOW_ROUTE_TIMEOUT_MS } from "./limits.ts";
 
 /**
@@ -72,13 +72,7 @@ export function placesFromEnv(env: NodeJS.ProcessEnv, databaseConnections: numbe
     intake: intakePlaces(databaseConnections),
   };
   for (const [name, field] of Object.entries(PLACE_VARIABLES)) {
-    const value = env[name];
-    if (value === undefined || value === "") continue;
-    const parsed = /^[1-9][0-9]{0,5}$/.test(value) ? Number(value) : Number.NaN;
-    if (!(parsed <= MOST[field])) {
-      throw new Error(`${name} must be a whole number from 1 to ${MOST[field]}, got "${value}"`);
-    }
-    places[field] = parsed;
+    places[field] = readWholeNumber(env, name, places[field], { most: MOST[field] });
   }
   if (databaseConnections > 1 && places.intake >= databaseConnections) {
     throw new Error(

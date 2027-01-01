@@ -170,6 +170,11 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
 | `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
 | `LIBREDI_API_DATABASE_CONNECTIONS` | `10` | PostgreSQL connections of each api replica, at most ([connections](#connections)) |
+| `LIBREDI_API_INTAKE_AT_ONCE` | `6` | Files that come in, recorded at once by an api replica; 503 beyond ([overload](#when-more-comes-than-a-replica-can-handle)). When empty, six tenths of its PostgreSQL connections; always less than them |
+| `LIBREDI_API_FILES_AT_ONCE` | `4` | Files read through the api at once (downloads): each is in memory until its client has read it |
+| `LIBREDI_API_REQUESTS_AT_ONCE` | `32` | Other requests handled at once by an api replica: the console, the ERP, the MCP server |
+| `LIBREDI_API_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
+| `LIBREDI_MCP_REQUESTS_AT_ONCE` | `16` | Requests handled at once by a replica of the MCP server |
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
@@ -255,6 +260,65 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   file already in the archive is checked against its size and its partner's limits before the
   archive is read. Limits of one partner other than the default wait for a column of their own,
   and an alert when a limit is reached for a kind of its own.
+
+## When more comes than a replica can handle
+
+On `main` since the night of 2027-01-01. A replica past its capacity goes on doing as much as it
+can, and refuses the rest at once rather than start everything and finish nothing. In the api, each
+kind of request has places of its own, so that a flood of one does not stop the others:
+
+| Requests | At once | Wait for a place | Why this many |
+| --- | --- | --- | --- |
+| Files that come in (`POST /messages`, and the connectors' `POST /messages/archived`) | 6 | 24, for 2 s at most | Each takes a PostgreSQL connection: 6 of the 10 leave 4 to the console while partners flood |
+| Files read (a message's file or its outputs) | 4 | 16, for 2 s | Up to 50 MiB each in memory, in a container of 512 MiB |
+| Everything else | 32 | 128, for 2 s | More than the connections, since many of them wait for something else (a connection test, a promotion) |
+| `healthz`, `readyz` | No limit | | They must answer when nothing else does |
+
+The MCP server handles 16 requests at once (64 wait, 2 s), half of what the api gives the console
+and it together. The translator has its own limit (`TRANSLATOR_MAX_IN_FLIGHT`, 8 documents for each
+worker of its pool). The connectors run 4 connection tests at once, and receive 8 files at once
+from the SFTP gateway.
+
+- **What a refused client gets**: 503, `Retry-After` from 1 to 5 seconds (at random, so that the
+  clients refused together do not come back together), and a problem document with the code
+  `OVERLOADED`. Nothing was done: the same request can be sent again as it is. Other codes of a 503:
+  `SHUTTING_DOWN` (the replica is stopping; another one answers), `PARTNER_BUSY` (the files of one
+  partner wait for each other) and `ROUTE_TIMEOUT` (the operation took too long and **may still
+  complete**: check before sending it again).
+- **No file is lost.** The connectors keep a file the api refused, where they found it, and send it
+  again at the next poll or after `Retry-After`.
+- **A place is held until the work ends**, not until the client leaves: clients that give up and try
+  again do not pile up queries in PostgreSQL. It is given back after 3 min 30 s whatever happens, and
+  the connection is cut, for a client that reads its answer too slowly.
+- **A client still sending the body of a request that was answered** (a file refused, a token
+  unknown) is cut off a second after the answer.
+- **How to see it**: `libredi_http_requests_refused_total`, `libredi_http_places_taken` against
+  `libredi_http_places`, and `libredi_http_place_wait_seconds`
+  ([metrics](observability.md#metrics)). Refusals count as 503 in `libredi_http_requests_total`.
+- **What to do.** A short burst needs nothing: the clients come back. When it lasts, find which kind
+  is refused (`class`): `intake` with PostgreSQL busy is the disk or the processor of the machine;
+  with PostgreSQL idle, give the api more connections (`LIBREDI_API_DATABASE_CONNECTIONS`, within
+  [their budget](#connections)), and the intake follows, or add a replica. Raise
+  `LIBREDI_API_FILES_AT_ONCE` only with the memory of the container. More places than the machine can
+  serve make every request slower, and none more served.
+
+### Limits and several replicas
+
+Some limits are counted in PostgreSQL, and hold whatever the number of replicas. The others are
+counted by each replica, in its memory. The proxy gives each replica its turn, so with `R` replicas
+a client gets `R` times those, and never less than one of them:
+
+| Limit | Counted by | In all, with `R` replicas of the api |
+| --- | --- | --- |
+| What a partner may send: files a minute, files and bytes a day | PostgreSQL | The setting |
+| Requests per client address at the proxy | The proxy, which is one | The setting |
+| Requests a minute per client address and per token, uploads, bulk replays and mapping runs a minute per token | Each replica | `R` times the setting; the first 429 comes between the setting and that |
+| Requests and files handled at once | Each replica | `R` times the setting, which is what a replica is for |
+
+To keep the total when you add replicas, divide the settings of the third line by `R`. Each replica
+counts at most 5,000 addresses, and as many tokens, for each limit: past them it forgets the one it
+has not seen for the longest, so a flood of addresses costs no more memory than that. A replica that
+restarts counts from zero.
 
 ## Health of the services and their logs
 

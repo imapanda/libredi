@@ -1,5 +1,11 @@
-export { type Admission, type AdmissionOptions, holdPlace, limitRequests, pathOf } from "./admission.ts";
-export { DEFAULT_PORT, readPort } from "./config.ts";
+export {
+  type Admission,
+  type AdmissionOptions,
+  holdPlace,
+  limitRequests,
+  pathOf,
+} from "./admission.ts";
+export { DEFAULT_PORT, readPort, readWholeNumber } from "./config.ts";
 export {
   currentContext,
   formatTraceparent,

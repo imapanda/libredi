@@ -47,6 +47,7 @@ export function registerMcpAudit(scope: FastifyInstance, log: AuditLog): void {
     if (result.isAllowed || !result.isExceeded) return;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
+      code: "RATE_LIMITED",
       detail: `A token may make ${MCP_CALLS_PER_MINUTE} calls a minute through the MCP server. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });

@@ -1,3 +1,4 @@
+import { holdPlace } from "@libredi/service-kit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "./problem.ts";
 
@@ -143,6 +144,20 @@ export function registerRouteTimeouts(scope: FastifyInstance, defaultMs: number)
   scope.addHook("onRequestAbort", clear);
 }
 
+/**
+ * Keeps the place of a request (admission.ts) until its handler has ended, whatever became of the
+ * client: one that gave up, or that a route timeout answered, does not make room for another while
+ * the query it asked for still runs. Registered in the authenticated plugin.
+ */
+export function registerPlaceHolding(scope: FastifyInstance): void {
+  scope.addHook("onRoute", (route) => {
+    const { handler } = route;
+    route.handler = function (request, reply) {
+      return holdPlace(request.raw, handler.call(this, request, reply));
+    };
+  });
+}
+
 function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): void {
   if (reply.sent || reply.raw.headersSent || reply.raw.destroyed) return;
   request.log.warn(
@@ -151,6 +166,7 @@ function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): voi
   );
   reply.header("connection", "close");
   sendProblem(request, reply, 503, {
+    code: "ROUTE_TIMEOUT",
     detail: `The request took more than ${ms / 1000} seconds. A change it asked for may still complete: check before you retry.`,
   });
 }
@@ -173,6 +189,7 @@ export function registerTokenRateLimit(scope: FastifyInstance, perMinute: number
     if (result.isAllowed || !result.isExceeded) return;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
+      code: "RATE_LIMITED",
       detail: `A token may make ${perMinute} requests a minute. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });

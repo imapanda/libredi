@@ -31,6 +31,11 @@ import (
 // under the 20 s stop_grace_period of compose.yaml, with the HTTP drain after it.
 const jobsGrace = 8 * time.Second
 
+// testsAtOnce is how many connection tests a replica runs at once: each takes up to 9 seconds, and
+// connections to a partner's server that are not the transfers'. The api says so to the operator
+// who asked for one more.
+const testsAtOnce = 4
+
 const name = "connectors"
 
 func main() {
@@ -130,7 +135,8 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	tester := &conntest.Tester{Getenv: getenv}
 	// The file of the service secret is never a secret of a test.
 	tester.RefuseFile(getenv("CONNECTORS_API_SECRET_FILE"))
-	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger})
+	mux.Handle("/v1/endpoints/test", server.NewLimiter(registry).AtOnce("tests", testsAtOnce,
+		&conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger}))
 
 	var svc *service.Service
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
