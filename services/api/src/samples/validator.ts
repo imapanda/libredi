@@ -89,11 +89,15 @@ export class SampleValidator {
       if (message.report !== undefined) running.job.resolve(message.report);
       else running.job.reject(new Error(message.error ?? "the sample could not be validated"));
     });
-    worker.on("error", () => this.#fail("The sample needed more memory than a sample may use."));
-    worker.on("exit", () => {
-      if (this.#worker === worker) this.#worker = undefined;
-      this.#fail("The sample could not be validated: the validator stopped.");
-    });
+    // Only for the sample this worker was given: one that is stopped ends after the next sample has
+    // started on another worker, which must not fail for it.
+    const failed = (reason: string) => {
+      if (this.#worker !== worker) return;
+      this.#worker = undefined;
+      this.#fail(reason);
+    };
+    worker.on("error", () => failed("The sample needed more memory than a sample may use."));
+    worker.on("exit", () => failed("The sample could not be validated: the validator stopped."));
     return worker;
   }
 

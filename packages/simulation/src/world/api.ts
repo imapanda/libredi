@@ -53,7 +53,9 @@ export class SimApi {
           const sha256 = await archive.store(content);
           return { sha256, size: content.byteLength, created: true };
         },
-        get: (sha256) => archive.read(sha256),
+        async *read(sha256) {
+          yield await archive.read(sha256);
+        },
         stat: async (sha256) => {
           const size = await archive.sizeOf(sha256);
           return size === undefined ? undefined : { size };
