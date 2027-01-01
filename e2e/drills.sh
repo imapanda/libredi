@@ -1,0 +1,506 @@
+# shellcheck shell=sh
+# shellcheck disable=SC2154 # work, project, api and the rest come from scripts/e2e-compose.sh
+# The failure drills, on the stack scripts/e2e-compose.sh started: sourced by it when E2E_DRILLS is
+# set, after the scenarios of e2e/pilot.sh, whose partners, flows and functions it uses.
+#
+#   E2E_DRILLS=all scripts/e2e-compose.sh
+#   E2E_DRILLS="postgres network" scripts/e2e-compose.sh   # some of them, in that order
+#   E2E_DRILLS=all E2E_DRILL_ROUNDS=40 scripts/e2e-compose.sh # more traffic (20 rounds by default)
+#
+# Each drill sends traffic both ways, breaks something in the middle of it, mends it, and then
+# counts. A round is five files: an order from each of two partners' servers (SFTP, FTP) and one
+# uploaded to the SFTP gateway, and a despatch of the ERP to each of the two partners, who answer
+# every despatch with a CONTRL. The partners and the ERP take each file as soon as it is there, as
+# theirs do, so that a file sent twice arrives twice instead of being found in place.
+#
+#   api, worker, translator, connectors, mcp   killed (SIGKILL) and started again, three times
+#   postgres   restarted, then killed, so that it recovers from its journal
+#   network    the SFTP partner's server cut off the network for 45 s; the other partner goes on
+#   archive    the archive's volume full for 100 s: what gave up is replayed by an operator
+#   down       `docker compose down`, then up again
+#   restore    last night's backup restored on a stack that lost everything since; what came after
+#              it is sent again
+#
+# After each, exactly: every file sent is one message, in its final state; every order is in the
+# ERP's folder once and every despatch at its partner's once; every order that asked for one has one
+# CONTRL; the control references follow each other, none missing and none used twice; no state was
+# entered twice; nothing is left in a queue, and no dead letter was added. Only the archive drill
+# (messages an operator replayed) and the restore (what the docs say comes twice) count otherwise,
+# and say how. At the end, every object of the archive that the database names is there, whole.
+# Fictitious data only.
+
+drill_rounds=${E2E_DRILL_ROUNDS:-20}
+drill_failed=""
+drill_tag=0
+mkdir -p "$work/drills"
+
+drill_bad() {
+  drill_ok=0
+  echo "  NOT AS EXPECTED: $*"
+}
+
+# --- The partners and the ERP ------------------------------------------------------------------
+
+# Every file that arrives, taken at once and numbered, so that one that comes twice counts twice.
+drill_takers() {
+  rm -f "$work/drills/stop"
+  (
+    k=0
+    while [ ! -e "$work/drills/stop" ]; do
+      for where in pilot/sftp/in pilot/ftp/in erp/pilot/orders erp/ftp/orders erp/in; do
+        for f in "$work/$where"/*.edi "$work/$where"/*.csv; do
+          [ -e "$f" ] || continue
+          k=$((k + 1))
+          mv "$f" "$drill/$(echo "$where" | tr / -)/$k-${f##*/}" 2>/dev/null || true
+        done
+      done
+      sleep 0.1
+    done
+  ) &
+  drill_takers_pid=$!
+}
+drill_takers_stop() {
+  sleep 1
+  touch "$work/drills/stop"
+  wait "$drill_takers_pid" 2>/dev/null || true
+}
+
+# The files of a drill, made before it starts: <round> in three digits, the numbers of a drill its
+# own. Orders are numbered PO-D<drill>-<partner><round>, despatches DES-D<drill>-<partner><round>.
+drill_make() {
+  drill_tag=$((drill_tag + 1))
+  drill="$work/drills/$drill_tag"
+  mkdir -p "$drill/make" "$drill/pilot-sftp-in" "$drill/pilot-ftp-in" "$drill/erp-pilot-orders" \
+    "$drill/erp-ftp-orders" "$drill/erp-in"
+  drill_t=$(printf '%02d' "$drill_tag")
+  drill_n=1
+  while [ "$drill_n" -le "$drill_rounds" ]; do
+    drill_i=$(printf '%03d' "$drill_n")
+    for drill_who in "S $pilot_gln" "F $pilot_ftp_gln" "G 9520000000011"; do
+      drill_p=${drill_who%% *}
+      # The orders of the partners with servers of their own ask for a CONTRL.
+      drill_asks=$([ "$drill_p" = G ] || echo '++++1')
+      sed -e "s/9520000000011/${drill_who#* }/g" -e "s/IC000101/D$drill_t$drill_p$drill_i/g" \
+        -e "s/PO-0100/PO-D$drill_t-$drill_p$drill_i/" -e "/^UNB+/s/'\$/$drill_asks'/" \
+        examples/flows/orders-to-csv/fixtures/po-0100.edi >"$drill/make/order-d$drill_t-$drill_p$drill_i.edi"
+      [ "$drill_p" = G ] || sed -e "s/9520000000011/${drill_who#* }/g" -e "s/DES-0001/DES-D$drill_t-$drill_p$drill_i/g" \
+        examples/flows/csv-to-desadv/fixtures/des-0001.csv >"$drill/make/despatch-d$drill_t-$drill_p$drill_i.csv"
+    done
+    drill_n=$((drill_n + 1))
+  done
+  chmod -R a+rwX "$drill"
+}
+
+# One rename into the polled folder: never read half-written.
+drill_drop() {
+  cp "$drill/make/$1" "$work/$2/.$1.part" && chmod a+rw "$work/$2/.$1.part" && mv "$work/$2/.$1.part" "$work/$2/$1"
+}
+# The partner's client uploads to the SFTP gateway, and tries again while it does not answer.
+drill_upload() {
+  drill_u=0
+  until printf '%s\n' "put $drill/make/$1 in/$1" | partner_sftp >/dev/null 2>&1; do
+    drill_u=$((drill_u + 1))
+    [ "$drill_u" -lt 60 ] || { echo "  $1 could not be uploaded to the SFTP gateway"; return 0; }
+    sleep 3
+  done
+}
+# drill_send: the rounds of the drill, one every half second, in the background.
+drill_send() {
+  (
+    drill_n=1
+    while [ "$drill_n" -le "$drill_rounds" ]; do
+      drill_i=$(printf '%03d' "$drill_n")
+      drill_drop "order-d$drill_t-S$drill_i.edi" pilot/sftp/out
+      drill_drop "order-d$drill_t-F$drill_i.edi" pilot/ftp/out
+      drill_drop "despatch-d$drill_t-S$drill_i.csv" erp/pilot/despatch
+      drill_drop "despatch-d$drill_t-F$drill_i.csv" erp/ftp/despatch
+      drill_upload "order-d$drill_t-G$drill_i.edi"
+      drill_n=$((drill_n + 1))
+      sleep 0.3
+    done
+  ) &
+  drill_sender=$!
+}
+# The middle of the traffic: a third of the way through what the partners were to receive.
+drill_middle() {
+  drill_m=0
+  until [ "$(drill_arrived)" -ge "$((drill_rounds * 5 / 3))" ]; do
+    drill_m=$((drill_m + 1))
+    [ "$drill_m" -lt 300 ] || { drill_bad "the traffic did not start"; return 0; }
+    sleep 0.2
+  done
+}
+drill_arrived() {
+  find "$drill/pilot-sftp-in" "$drill/pilot-ftp-in" "$drill/erp-pilot-orders" "$drill/erp-ftp-orders" "$drill/erp-in" -type f | wc -l
+}
+
+# --- What breaks --------------------------------------------------------------------------------
+
+drill_kill() {
+  for drill_k in 1 2 3; do
+    drill_victim=$(compose ps --quiet "$1" | head -n 1)
+    docker kill --signal KILL "$drill_victim" >/dev/null
+    sleep 2
+    docker start "$drill_victim" >/dev/null
+    echo "  $1 killed and started again ($drill_k)"
+    sleep 3
+  done
+}
+drill_postgres() {
+  compose restart postgres >/dev/null 2>&1
+  echo "  PostgreSQL restarted"
+  sleep 5
+  drill_victim=$(compose ps --quiet postgres)
+  docker kill --signal KILL "$drill_victim" >/dev/null
+  sleep 2
+  docker start "$drill_victim" >/dev/null
+  echo "  PostgreSQL killed and started again"
+}
+drill_network() {
+  drill_victim=$(compose ps --quiet partner-sftp)
+  docker network disconnect "${project}_egress" "$drill_victim"
+  echo "  The server of the SFTP partner is off the network"
+  # The other partner does not wait for it: all its files arrive meanwhile.
+  drill_m=0
+  until [ "$(find "$drill/pilot-ftp-in" -name '*.edi' | wc -l)" -ge $((drill_rounds * 2)) ]; do
+    drill_m=$((drill_m + 1))
+    [ "$drill_m" -lt 45 ] || { drill_bad "the FTP partner waited for the SFTP partner's server"; break; }
+    sleep 1
+  done
+  [ "$drill_m" -ge 45 ] || { echo "  The FTP partner had its files after $drill_m s"; sleep $((45 - drill_m)); }
+  docker network connect --alias partner-sftp "${project}_egress" "$drill_victim"
+  echo "  It is back after 45 s"
+}
+# The whole stack down, as for an upgrade, the partners' servers with it; then up again.
+drill_services="postgres api worker translator connectors sftp-gateway mcp web proxy mail webhook-sink partner-sftp partner-ftp"
+drill_down() {
+  compose down >/dev/null 2>&1
+  echo "  docker compose down"
+  # shellcheck disable=SC2086 # a list of services
+  compose up --detach --wait $drill_services >/dev/null 2>&1 || drill_bad "the stack did not start again"
+  echo "  docker compose up"
+}
+
+# --- The counts ---------------------------------------------------------------------------------
+
+# drill_settled: every file of the drill is one message that ended, and nothing is under way.
+drill_settled() {
+  [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL
+    AND m.state IN ('delivered', 'acknowledged', 'failed', 'duplicate')" 2>/dev/null)" = $((drill_rounds * 5)) ] && pilot_idle
+}
+drill_dead() {
+  query "SELECT (SELECT count(*) FROM pgmq.q_messages_dlq) + (SELECT count(*) FROM pgmq.q_worker_events_dlq) + (SELECT count(*) FROM pgmq.q_connectors_deliver_dlq)"
+}
+# drill_wait <seconds> <what> <command...>, without ending the run: the other drills go on.
+drill_wait() {
+  drill_w=$1 drill_what=$2
+  shift 2
+  until "$@"; do
+    drill_w=$((drill_w - 1))
+    [ "$drill_w" -gt 0 ] || { drill_bad "not in time: $drill_what"; return 0; }
+    sleep 1
+  done
+}
+# Both lists, sorted, the same: drill_same <what> <expected> <got>.
+drill_same() {
+  if ! cmp -s "$2" "$3"; then
+    drill_bad "$1: $(comm -23 "$2" "$3" | wc -l) missing, $(comm -13 "$2" "$3" | wc -l) too many"
+    diff "$2" "$3" | grep '^[<>]' | head -n 6 | sed 's/^/    /'
+  fi
+}
+# The numbers of the drill, of the kind and partners given: drill_numbers PO S F G
+drill_numbers() {
+  drill_kind=$1
+  shift
+  for drill_p in "$@"; do
+    drill_n=1
+    while [ "$drill_n" -le "$drill_rounds" ]; do
+      printf '%s-D%s-%s%03d\n' "$drill_kind" "$drill_t" "$drill_p" "$drill_n"
+      drill_n=$((drill_n + 1))
+    done
+  done | sort
+}
+# The orders in the CSV files, and the despatches in the interchanges, that arrived in a folder.
+drill_orders() {
+  as_root sh -c "cat /w/drills/$drill_tag/$1/*.csv 2>/dev/null" | tr -d '\r' | awk -F';' '$1 ~ /H$/ { print $4 }' | sort
+}
+drill_despatches() {
+  as_root sh -c "cat /w/drills/$drill_tag/$1/*.edi 2>/dev/null" | sed -n "s/^BGM+351+\([^+]*\)+.*/\1/p" | sort
+}
+# The partners' CONTRLs, for each DESADV they received, put on their servers.
+drill_answers() {
+  for drill_s in sftp ftp; do
+    mkdir -p "$drill/answers-$drill_s"
+    node e2e/edi.mjs contrls --from "$drill/pilot-$drill_s-in" --to "$drill/answers-$drill_s" --reference "A$drill_t"
+    for f in "$drill/answers-$drill_s"/*.edi; do
+      [ -e "$f" ] || continue
+      chmod a+rw "$f"
+      mv "$f" "$work/pilot/$drill_s/out/${f##*/}"
+    done
+  done
+}
+drill_acknowledged() {
+  [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ 'despatch-d$drill_t-' AND m.state = 'acknowledged'")" = $((drill_rounds * 2)) ]
+}
+
+# drill_counts: after any drill but the two that count otherwise.
+drill_counts() {
+  drill_same "orders of the SFTP partner at the ERP" "$drill/expect-PO-S" "$drill/got-PO-S"
+  drill_same "orders of the FTP partner at the ERP" "$drill/expect-PO-F" "$drill/got-PO-F"
+  drill_same "orders of the SFTP gateway at the ERP" "$drill/expect-PO-G" "$drill/got-PO-G"
+  drill_same "despatches at the SFTP partner" "$drill/expect-DES-S" "$drill/got-DES-S"
+  drill_same "despatches at the FTP partner" "$drill/expect-DES-F" "$drill/got-DES-F"
+}
+# What arrived, listed: drill_gather.
+drill_gather() {
+  drill_numbers PO S >"$drill/expect-PO-S"
+  drill_numbers PO F >"$drill/expect-PO-F"
+  drill_numbers PO G >"$drill/expect-PO-G"
+  drill_numbers DES S >"$drill/expect-DES-S"
+  drill_numbers DES F >"$drill/expect-DES-F"
+  drill_orders erp-pilot-orders >"$drill/got-PO-S"
+  drill_orders erp-ftp-orders >"$drill/got-PO-F"
+  drill_orders erp-in >"$drill/got-PO-G"
+  drill_despatches pilot-sftp-in >"$drill/got-DES-S"
+  drill_despatches pilot-ftp-in >"$drill/got-DES-F"
+}
+# The checks every drill ends with, whatever happened: messages, CONTRL, references, queues.
+drill_checks() {
+  drill_same "messages recorded for the files sent" "$drill/sent" "$drill/recorded"
+  drill_left=$(query "SELECT m.state || coalesce(' ' || (m.error ->> 'code'), '') || ': ' || count(*) FROM api.messages m
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL
+      AND NOT EXISTS (SELECT 1 FROM api.messages r WHERE r.replay_of = m.id)
+      AND m.state <> CASE WHEN m.file_name ~ 'despatch-d' THEN 'acknowledged' ELSE 'delivered' END GROUP BY 1")
+  [ -z "$drill_left" ] || drill_bad "messages not in their final state: $drill_left"
+  drill_twice=$(query "SELECT count(*) FROM (SELECT t.message_id FROM api.transitions t JOIN api.messages m ON m.id = t.message_id
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' GROUP BY t.message_id, t.to_state HAVING count(*) > 1) d")
+  [ "$drill_twice" = 0 ] || drill_bad "$drill_twice messages entered a state twice"
+  # The CONTRL of each order that asked for one, once, accepting it; the references of everything
+  # a partner was sent, each one after the one before.
+  for drill_who in "sftp S $pilot_partner" "ftp F $pilot_ftp_partner"; do
+    # shellcheck disable=SC2086 # three words
+    set -- $drill_who
+    as_root sh -c "cat /w/drills/$drill_tag/pilot-$1-in/*.edi 2>/dev/null" >"$drill/all-$1"
+    sed -n "s/^UCI+\([^+]*\)+[^+]*+[^+]*+\([0-9]*\).*/\1 \2/p" "$drill/all-$1" | sort >"$drill/got-contrl-$1"
+    drill_numbers PO "$2" | sed 's/^PO-\(D[0-9]*\)-\(.*\)$/\1\2 7/' | sort >"$drill/expect-contrl-$1"
+    drill_same "CONTRL to the $1 partner" "$drill/expect-contrl-$1" "$drill/got-contrl-$1"
+    sed -n "s/^UNB+[^+]*+[^+]*+[^+]*+[^+]*+\([^+']*\).*/\1/p" "$drill/all-$1" | sort >"$drill/references-$1"
+    drill_next=$(query "SELECT next_value FROM api.reference_counters WHERE environment_id = 1 AND partner_id = $3 AND kind = 'interchange'")
+    seq "$(cat "$drill/first-$1")" $((drill_next - 1)) | sort >"$drill/expect-references-$1"
+    drill_same "control references to the $1 partner" "$drill/expect-references-$1" "$drill/references-$1"
+  done
+  pilot_idle || drill_bad "jobs left in the queues"
+}
+drill_dead_same() {
+  [ "$(drill_dead)" = "$drill_dead_before" ] || drill_bad "$(($(drill_dead) - drill_dead_before)) dead letters"
+}
+
+# drill_start <name>: the files made, the counts before, the partners and the ERP at work.
+drill_start() {
+  drill_name=$1 drill_ok=1
+  drill_make
+  echo
+  echo "Drill $drill_t, $drill_name: $((drill_rounds * 5)) files..."
+  drill_began=$(date +%s)
+  drill_dead_before=$(drill_dead)
+  for drill_who in "sftp $pilot_partner" "ftp $pilot_ftp_partner"; do
+    query "SELECT coalesce(max(next_value), 1) FROM api.reference_counters WHERE environment_id = 1 AND partner_id = ${drill_who#* } AND kind = 'interchange'" >"$drill/first-${drill_who%% *}"
+  done
+  (cd "$drill/make" && ls) | sort >"$drill/sent"
+  drill_takers
+}
+# drill_settle <seconds>: waits for the end of every message, then has the partners answer.
+drill_settle() {
+  wait "$drill_sender" 2>/dev/null || true
+  drill_mended=$(date +%s)
+  drill_wait "$1" "every message in a final state" drill_settled
+  drill_took=$(($(date +%s) - drill_mended))
+  drill_answers
+  drill_wait 90 "every despatch acknowledged" drill_acknowledged
+  drill_wait 30 "the queues empty" pilot_idle
+  drill_takers_stop
+  drill_gather
+  query "SELECT regexp_replace(m.file_name, '^.*/', '') FROM api.messages m
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL" | sort >"$drill/recorded"
+}
+drill_end() {
+  if [ "$drill_ok" = 1 ]; then
+    echo "OK: drill $drill_name: $((drill_rounds * 5)) files in, $((drill_rounds * 5)) messages, $((drill_rounds * 5)) deliveries and $((drill_rounds * 2)) CONTRL out, each once; settled ${drill_took} s after the last file, $(($(date +%s) - drill_began)) s in all."
+  else
+    drill_failed="$drill_failed $drill_name"
+    query "SELECT m.file_name, m.state, m.error ->> 'code', left(m.error ->> 'message', 160) FROM api.messages m
+      WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.state NOT IN ('delivered', 'acknowledged') LIMIT 8" | sed 's/^/    /'
+  fi
+}
+
+# --- The drills ---------------------------------------------------------------------------------
+
+drill_service() {
+  drill_start "$1"
+  drill_send
+  drill_middle
+  case "$1" in
+    postgres) drill_postgres ;;
+    network) drill_network ;;
+    down) drill_down ;;
+    *) drill_kill "$1" ;;
+  esac
+  drill_settle 240
+  drill_counts
+  drill_checks
+  drill_dead_same
+  if [ "$1" = mcp ]; then
+    # An assistant's call through the proxy, once the server is back.
+    drill_wait 30 "the MCP server answers" drill_mcp
+  fi
+  drill_end
+}
+drill_mcp() {
+  curl --silent --fail --header "Authorization: Bearer $pilot_operator" --header 'content-type: application/json' \
+    --header 'accept: application/json, text/event-stream' \
+    --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_partners","arguments":{"environment":"test"}}}' \
+    "http://127.0.0.1:$LIBREDI_PORT/mcp/" | grep -q 'Sample Pilot Retail'
+}
+
+# The archive on a volume of its own, 64 MiB in memory, filled to the last byte for 100 s, longer
+# than the connectors try a file again and than a person takes to notice: whatever gave up is then
+# replayed by an operator, and nothing is lost nor sent twice.
+drill_small() {
+  docker compose -p "$project" -f compose.yaml -f e2e/compose.e2e.yaml -f e2e/compose.small-archive.yaml \
+    --project-directory "$repo" "$@"
+}
+drill_archive() {
+  drill_small up --detach --wait --no-deps api worker translator connectors >/dev/null 2>&1
+  # Holds the volume, which is gone with its last container, and fills it.
+  drill_holder=$(docker run --detach --rm --user 0:0 --volume "${project}_small-archive:/a" \
+    --volume "$work/archive:/archive" "$node_image" sleep 3600)
+  drill_start archive
+  drill_send
+  drill_middle
+  docker exec "$drill_holder" sh -c 'dd if=/dev/zero of=/a/ballast bs=64k 2>/dev/null; df -h /a | tail -n 1' | awk '{ print "  The archive is full: " $3 " of " $2 }'
+  sleep 100
+  docker exec "$drill_holder" rm /a/ballast
+  echo "  It has room again after 100 s"
+  drill_wait 300 "every message in a final state" drill_settled
+  # The operator replays what gave up, all at once, as the console's list does.
+  drill_gave_up=$(query "SELECT coalesce(json_agg(m.id), '[]') FROM api.messages m
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.state = 'failed' AND m.error ->> 'code' = 'PROCESSING_STOPPED'")
+  drill_replays=$(printf '%s' "$drill_gave_up" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).length))")
+  if [ "$drill_replays" -gt 0 ]; then
+    curl --silent --show-error --fail-with-body --header "Authorization: Bearer $pilot_operator" \
+      --header 'content-type: application/json' --header "Idempotency-Key: drill-$drill_t" \
+      --data "{\"messageIds\":$drill_gave_up,\"reason\":\"The archive was full\"}" \
+      "$pilot_console/environments/test/messages/replays" >/dev/null
+  fi
+  echo "  $drill_replays messages had given up and were replayed"
+  drill_settle 240
+  drill_counts
+  drill_checks
+  # Back to the archive of the run, with what was written meanwhile.
+  docker exec "$drill_holder" cp -rn /a/objects /archive/ || drill_bad "the small archive was not copied back"
+  compose up --detach --wait --no-deps api worker translator connectors >/dev/null 2>&1
+  docker rm --force "$drill_holder" >/dev/null
+  docker volume rm "${project}_small-archive" >/dev/null
+  drill_end
+}
+
+# Last night's backup, then a day's traffic, then the loss of every volume. The backup is restored
+# with the numbering moved past what may have been sent (docs/disaster-recovery.md), and what the
+# partners and the ERP sent after the backup, they send again. What came before is not sent
+# again; what came after is, once more, under a new message and a new control reference.
+drill_restore() {
+  mkdir -p "$work/drills/keys"
+  drill_postgres_image=$(compose config --images postgres)
+  drill_keygen() {
+    docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$work/drills/keys:/keys" \
+      --entrypoint age-keygen "$drill_postgres_image" "$@"
+  }
+  drill_keygen -o /keys/identity.txt 2>/dev/null
+  drill_keygen -y /keys/identity.txt >"$work/drills/keys/recipients.txt"
+  ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$work/drills/keys/sign"
+  COMPOSE_PROJECT_NAME="$project" scripts/backup.sh --recipients "$work/drills/keys/recipients.txt" \
+    --sign-key "$work/drills/keys/sign" --out "$work/drills/backup" --archive "$work/archive" >/dev/null
+  echo "  Last night's backup is taken"
+
+  drill_start restore
+  drill_send
+  drill_settle 240
+  drill_counts
+  drill_checks
+  echo "  The day's traffic arrived; the machine is lost"
+  drill_first=$drill
+  # Every volume of Libredi's: those of the partners' servers are not on the machine.
+  compose down >/dev/null 2>&1
+  for drill_v in postgres-data sftpgo-data sftpgo-keys; do docker volume rm "${project}_$drill_v" >/dev/null; done
+  as_root rm -rf /w/archive/objects
+  compose up --detach --wait postgres sftp-gateway >/dev/null 2>&1
+  compose stop sftp-gateway >/dev/null 2>&1
+  COMPOSE_PROJECT_NAME="$project" scripts/restore.sh "$work/drills/backup" --signer "$work/drills/keys/sign.pub" \
+    --identity "$work/drills/keys/identity.txt" --archive "$work/archive" --no-config --advance-numbering 1000 --yes >/dev/null
+  # shellcheck disable=SC2086 # a list of services
+  compose up --detach --wait $drill_services >/dev/null 2>&1 || drill_bad "the restored stack did not start"
+  [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")" = 0 ] ||
+    drill_bad "the backup holds messages that came after it"
+  echo "  The backup is restored; the partners and the ERP send the day's files again"
+
+  # The same files, whose numbers are those of the drill: only where they arrive is new.
+  drill_tag=$((drill_tag + 1))
+  drill="$work/drills/$drill_tag"
+  cp -r "$drill_first/make" "$work/drills/make"
+  mkdir -p "$drill/pilot-sftp-in" "$drill/pilot-ftp-in" "$drill/erp-pilot-orders" "$drill/erp-ftp-orders" "$drill/erp-in"
+  mv "$work/drills/make" "$drill/make"
+  cp "$drill_first/sent" "$drill/sent"
+  chmod -R a+rwX "$drill"
+  for drill_who in "sftp $pilot_partner" "ftp $pilot_ftp_partner"; do
+    query "SELECT next_value FROM api.reference_counters WHERE environment_id = 1 AND partner_id = ${drill_who#* } AND kind = 'interchange'" >"$drill/first-${drill_who%% *}"
+  done
+  drill_dead_before=$(drill_dead)
+  drill_takers
+  drill_send
+  drill_settle 240
+  drill_counts
+  drill_checks
+  for drill_s in sftp ftp; do
+    drill_reused=$(comm -12 "$drill_first/references-$drill_s" "$drill/references-$drill_s" | wc -l)
+    [ "$drill_reused" = 0 ] || drill_bad "$drill_reused control references used again after the restore"
+  done
+  drill_dead_same
+  echo "  Received a second time, as docs/disaster-recovery.md says: the $((drill_rounds * 5)) files of the day, each once more; no control reference used again"
+  drill_end
+}
+
+# --- The run ------------------------------------------------------------------------------------
+
+echo
+echo "Failure drills (e2e/drills.sh): $E2E_DRILLS"
+# What the scenarios before left in the folders is not the drills'.
+mkdir -p "$work/drills/before"
+for drill_where in pilot/sftp/in pilot/ftp/in erp/pilot/orders erp/ftp/orders erp/in; do
+  find "$work/$drill_where" -maxdepth 1 -type f -exec mv {} "$work/drills/before/" \;
+done
+case "$E2E_DRILLS" in
+  all) drill_list="api worker translator connectors mcp postgres network archive down restore" ;;
+  *) drill_list=$E2E_DRILLS ;;
+esac
+for drill_one in $drill_list; do
+  case "$drill_one" in
+    api | worker | translator | connectors | mcp | postgres | network | down) drill_service "$drill_one" ;;
+    archive) drill_archive ;;
+    restore) drill_restore ;;
+    *) echo "No drill named $drill_one" >&2; exit 2 ;;
+  esac
+done
+
+# Every object of the archive the database names, there and whole, after all of it.
+query "SELECT encode(sha256, 'hex') FROM api.archive_objects ORDER BY 1" >"$work/drills/named"
+as_root sh -c 'cd /w/archive/objects && find . -type f -exec sha256sum {} +' |
+  awk '{ name = $2; sub(/.*\//, "", name); if ($1 == name) print name }' | sort >"$work/drills/whole"
+drill_absent=$(comm -23 "$work/drills/named" "$work/drills/whole" | wc -l)
+if [ "$drill_absent" = 0 ]; then
+  echo "  The archive holds the $(wc -l <"$work/drills/named") objects the database names, whole."
+else
+  echo "  NOT AS EXPECTED: $drill_absent objects the database names are missing from the archive, or broken"
+  drill_failed="$drill_failed archive-objects"
+fi
+[ -z "$drill_failed" ] || { echo "Failure drills not as expected:$drill_failed" >&2; exit 1; }
+echo "OK: failure drills: $drill_list."

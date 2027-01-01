@@ -17,6 +17,15 @@ on:
         required: false
         type: boolean
         default: true
+      drills:
+        description: "Also run the failure drills (e2e/drills.sh), each group on a machine of its own"
+        required: false
+        type: boolean
+        default: true
+      load:
+        description: "Also run the load of the pilot for this many seconds (e2e/load.sh); empty for none"
+        required: false
+        type: string
   pull_request:
     paths:
       - ".github/workflows/e2e.yml"
@@ -78,3 +87,80 @@ jobs:
             grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' e2e.log | tail -n 150
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
+
+  # Each part of the stack broken in the middle of the traffic, then every file counted
+  # (e2e/drills.sh). In groups, each on a machine of its own, so that they all end in time.
+  drills:
+    name: Failure drills (${{ matrix.drills }})
+    if: github.event_name != 'workflow_dispatch' || inputs.drills
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        drills:
+          - api worker translator
+          - connectors mcp postgres
+          - network archive
+          - down restore
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Break it in the middle of the traffic, mend it, and count
+        env:
+          E2E_SCENARIOS: "0"
+          E2E_DRILLS: ${{ matrix.drills }}
+        run: |
+          set -o pipefail
+          scripts/e2e-compose.sh 2>&1 | tee e2e.log
+      - name: Report
+        if: always()
+        env:
+          DRILLS: ${{ matrix.drills }}
+        run: |
+          {
+            echo "## Failure drills: $DRILLS"
+            echo
+            echo '```text'
+            sed -n '/^Failure drills/,$p' e2e.log | grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' | tail -n 150
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  # The pilot's volume, by hand only: its figures are those of GitHub's machine.
+  load:
+    name: Load of the pilot
+    if: github.event_name == 'workflow_dispatch' && inputs.load != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Send the pilot's volume, and count
+        env:
+          E2E_SCENARIOS: "0"
+          E2E_LOAD: ${{ inputs.load }}
+        run: |
+          set -o pipefail
+          scripts/e2e-compose.sh 2>&1 | tee e2e.log
+      - name: Report
+        if: always()
+        run: |
+          sed -n '/^## .* files a second/,/^OK: the load/p' e2e.log >>"$GITHUB_STEP_SUMMARY"
