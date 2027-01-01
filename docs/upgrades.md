@@ -313,6 +313,14 @@ earlier version gives the versions in jsonb's order, so the command, which compa
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
 
+### The command line and plain http (#828)
+
+`libredi flow import` and `libredi recheck` send their token over https, or over http to this
+machine only (`localhost`, `127.0.0.1`, `::1`). A job that calls an api of another machine over
+http stops with a message that says so: put https in front of that api, or, on a network that is
+yours from end to end, add `--allow-http`. In the scripts, `scripts/new-admin-token.sh` refuses an
+argument, and a shell where `LIBREDI_ADMIN_TOKEN` is set, which would win over the one it writes.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous
