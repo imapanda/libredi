@@ -359,7 +359,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
 		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
-			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
+			obs.LogWarn(ctx, log, intakeFailure(err), err)
 			return err
 		}
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
