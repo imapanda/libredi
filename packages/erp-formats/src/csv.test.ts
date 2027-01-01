@@ -437,6 +437,39 @@ describe("readCsv", () => {
     expect(measured).toBeLessThanOrEqual(bytes.length);
   });
 
+  it("counts each character of a file once at most, whatever the order of its columns (#703)", () => {
+    const rows = 5_000;
+    const lines = Array.from({ length: rows }, (_, i) => `"é${i}";"b";"c\nd"`).join("\n");
+    const columns = ["c", "b", "a"].map((field) => ({ name: field, field }));
+    const format = loadCsvFormat({
+      formatVersion: 1,
+      format: "csv",
+      separator: ";",
+      files: [
+        {
+          name: "f.csv",
+          header: true,
+          columnsByName: true,
+          records: [{ name: "line", source: "lines", columns }],
+        },
+      ],
+    });
+    let measured = 0;
+    const byteLength = Buffer.byteLength;
+    const spy = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) => {
+      if (typeof value === "string") measured += value.length;
+      return byteLength(value, encoding);
+    });
+    const file = bytes(`a;b;c\n${lines}\n`);
+    try {
+      const [document] = readCsv(format, { "f.csv": file });
+      expect(document?.["lines"]).toHaveLength(rows);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(measured).toBeLessThanOrEqual(file.length);
+  });
+
   it("refuses the values it could not read back", () => {
     expect(() => renderCsv(simple(), [{ documentNumber: "\uFEFFA", lines: [{}] }])).toThrow(
       "file lines.csv, line 1, character 1: the file would start with a byte order mark",

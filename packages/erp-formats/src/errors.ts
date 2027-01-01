@@ -50,6 +50,16 @@ export class FormatError extends Error {
   }
 }
 
+/** Characters of a value that a message quotes: a file can hold one of any length. */
+const SHOWN = 80;
+
+/** A value as a message quotes it, cut when it is long. */
+export function shown(text: string): string {
+  return text.length > SHOWN
+    ? `${JSON.stringify(text.slice(0, SHOWN))}... (${text.length} characters)`
+    : JSON.stringify(text);
+}
+
 /** One problem of a format configuration: the JSON Pointer of the offending value and why. */
 export interface LayoutProblem {
   path: string;

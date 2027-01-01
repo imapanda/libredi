@@ -353,6 +353,74 @@ describe("format configurations", () => {
     ]);
   });
 
+  it("refuses what it would write and could not read, or never write", () => {
+    const at = "/files/0/records/0/columns/0";
+    const date = (options: object) => ({ name: "A", field: "a", type: "date", ...options });
+    expect(
+      problems(loadCsvFormat, csv([lineFile([date({ datePattern: "dd/MM/yyyy " })])])),
+    ).toEqual([`${at}/datePattern starts or ends with a space, which a reader takes for padding`]);
+    // The pattern of the format is checked once, used or not.
+    expect(
+      problems(
+        loadCsvFormat,
+        csv([lineFile([date({}), { name: "B", field: "b" }])], { datePattern: "dd/mm" }),
+      ),
+    ).toEqual(["/datePattern gives no year"]);
+    expect(
+      problems(
+        loadCsvFormat,
+        csv([lineFile([{ name: " ID", field: "a" }], { header: true })], { trimValues: true }),
+      ),
+    ).toEqual([`${at}/name starts or ends with a space, which a reader drops (trimValues)`]);
+
+    const never = { quoting: "none", separator: "," };
+    const amount = { name: "A", field: "a", type: "decimal" };
+    const cases: [object, object, string][] = [
+      [
+        amount,
+        { decimalMark: "," },
+        "decimalMark writes the separator, and the format never quotes",
+      ],
+      [
+        amount,
+        { thousandsSeparator: "," },
+        "thousandsSeparator writes the separator, and the format never quotes",
+      ],
+      [
+        date({ datePattern: "dd,MM,yyyy" }),
+        {},
+        "datePattern writes the separator, and the format never quotes",
+      ],
+      [
+        { name: "A", value: "x,y" },
+        {},
+        "value holds the separator or a line break, and the format never quotes",
+      ],
+      [
+        { name: "A", field: "a", emptyAs: "x,y" },
+        {},
+        "emptyAs holds the separator or a line break, and the format never quotes",
+      ],
+    ];
+    for (const [column, options, expected] of cases) {
+      const config = (quoting: object) => csv([lineFile([column])], { ...options, ...quoting });
+      expect(problems(loadCsvFormat, config(never))).toEqual([`${at}/${expected}`]);
+      expect(problems(loadCsvFormat, config({}))).toEqual([]);
+    }
+
+    const fixed = (column: object) => ({
+      ...csv([lineFile([date({ width: 10, ...column })])]),
+      format: "fixed-width",
+    });
+    expect(problems(loadFixedWidthFormat, fixed({}))).toEqual([]);
+    expect(problems(loadFixedWidthFormat, fixed({ width: 9 }))).toEqual([
+      `${at}/width is shorter than a date written yyyy-MM-dd, of 10 characters`,
+    ]);
+    expect(problems(loadFixedWidthFormat, fixed({ align: "right", pad: "0" }))).toEqual([
+      `${at}/pad a date is padded with spaces: a digit it starts with would be taken for padding`,
+    ]);
+  });
+
   it("refuses records out of their place", () => {
     const type = (value: string) => ({ name: "T", value });
     const start = { name: "start", placement: "file-start", columns: [type("A")] };

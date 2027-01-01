@@ -1,7 +1,7 @@
 // The record model shared by CSV and fixed width: which records a document gives, what text each
 // column holds, and, when reading, how records become documents again.
 import { formatDate, parseDate } from "./dates.ts";
-import { FormatError, type Position } from "./errors.ts";
+import { FormatError, type Position, shown } from "./errors.ts";
 import {
   type Column,
   documentPaths,
@@ -48,33 +48,30 @@ export function formatCell(column: Column, value: unknown, where: Position): str
     return column.emptyAs ?? "";
   }
   const text = formatValue(column, value, where);
-  if (text === column.emptyAs) {
-    throw new FormatError(
-      `${JSON.stringify(text)} is what the format writes for no value (emptyAs): a reader would drop it`,
-      where,
-    );
-  }
+  if (text === column.emptyAs) throw standsForNothing(text, where);
   return text;
 }
 
+/** The refusal of a value written as the format writes no value. */
+export const standsForNothing = (written: string, where: Position): FormatError =>
+  new FormatError(
+    `would be written ${shown(written)}, which stands for no value (emptyAs): a reader would drop it`,
+    where,
+  );
+
 /**
  * What the file holds for a cell that `formatCell` gave: the digits alone for a number with implied
- * decimals. Refuses a value that would then read as no value.
+ * decimals, and what `finish` makes of it. Refuses a value that would then read as no value.
  */
 export function toFileText(
   column: Column,
   cell: string,
-  where: Position,
+  where: () => Position,
   finish: (text: string) => string = (text) => text,
 ): string {
   if (column.value !== undefined || cell === "" || cell === column.emptyAs) return cell;
   const text = finish(withoutMark(column, cell));
-  if (text === column.emptyAs) {
-    throw new FormatError(
-      `would be written ${JSON.stringify(text)}, which stands for no value (emptyAs)`,
-      where,
-    );
-  }
+  if (text === column.emptyAs) throw standsForNothing(text, where());
   return text;
 }
 
@@ -117,24 +114,44 @@ export function itemsOf(document: JsonObject, source: string, at: Position): [un
   return (list ?? []).map((item, i): [unknown, string] => [item, `${source}[${i}]`]);
 }
 
-/** How many records of each type some documents give in `file`, those of the file included. */
-function countRecords(
+/** A document, which a renderer takes from its list each time: the list may read it then. */
+export function documentAt(
+  documents: readonly unknown[],
+  index: number,
+  file?: string,
+): JsonObject {
+  const document = documents[index];
+  if (isObject(document)) return document;
+  throw new FormatError(`is ${kind(document)}, not an object`, {
+    ...(file === undefined ? {} : { file }),
+    document: index + 1,
+  });
+}
+
+/** Adds the number of records of each type that a document gives in `file` to `counts`. */
+function countDocument(
   file: RecordFile,
-  documents: readonly JsonObject[],
-  first: number,
-): Map<string, number> {
-  return new Map(
-    file.records.map((record) => {
-      if (isFileRecord(record)) return [record.name, 1];
-      if (record.source === undefined) return [record.name, documents.length];
-      let total = 0;
-      for (const [d, document] of documents.entries()) {
-        const at = { file: file.name, document: first + d };
-        total += itemsOf(document, record.source, at).length;
-      }
-      return [record.name, total];
-    }),
+  document: JsonObject,
+  at: Position,
+  counts: Map<string, number>,
+): void {
+  for (const record of file.records) {
+    if (isFileRecord(record)) continue;
+    const records = record.source === undefined ? 1 : itemsOf(document, record.source, at).length;
+    counts.set(record.name, (counts.get(record.name) ?? 0) + records);
+  }
+}
+
+/** The records of each type in the whole file, those of the file included. */
+function countFile(file: RecordFile, documents: readonly unknown[]): Map<string, number> {
+  const counts = new Map(
+    file.records.filter(isFileRecord).map((record): [string, number] => [record.name, 1]),
   );
+  for (let d = 0; d < documents.length; d++) {
+    const at = { file: file.name, document: d + 1 };
+    countDocument(file, documentAt(documents, d, file.name), at, counts);
+  }
+  return counts;
 }
 
 const sumOf = (counts: ReadonlyMap<string, number>, names: readonly string[]) =>
@@ -142,15 +159,17 @@ const sumOf = (counts: ReadonlyMap<string, number>, names: readonly string[]) =>
 
 /** The value that every document has at `path`: a record of the file holds one for all. */
 export function sharedValue(
-  documents: readonly JsonObject[],
+  documents: readonly unknown[],
   path: string,
   where: Position,
+  file?: string,
 ): unknown {
-  const first = getPath(documents[0] ?? {}, path, { ...where, document: 1 });
-  for (const [d, document] of documents.entries()) {
+  let first: unknown;
+  for (let d = 0; d < documents.length; d++) {
     const at = { ...where, document: d + 1, path };
-    const value = getPath(document, path, at);
-    if ((value ?? "") !== (first ?? "")) {
+    const value = getPath(documentAt(documents, d, file), path, at);
+    if (d === 0) first = value;
+    else if ((value ?? "") !== (first ?? "")) {
       throw new FormatError(
         `is ${JSON.stringify(value) ?? "missing"}, and ${JSON.stringify(first) ?? "missing"} in document 1: the ${where.record} record holds one value for the whole file`,
         at,
@@ -162,37 +181,32 @@ export function sharedValue(
 
 /**
  * Every record that `documents` give in `file`, in order: the one that starts the file, then per
- * document, per record type, and the one that ends the file.
+ * document, per record type, and the one that ends the file. The documents are gone through one
+ * at a time, more than once when a record of the file speaks of them all, and none is kept: a list
+ * that reads each one when it is asked for never holds them together.
  */
 export function* renderRecords<C extends Column>(
   file: RecordFile<C>,
   documents: readonly unknown[],
 ): Generator<RenderedRecord<C>> {
-  const objects = documents.map((document, d): JsonObject => {
-    if (isObject(document)) return document;
-    throw new FormatError(`is ${kind(document)}, not an object`, {
-      file: file.name,
-      document: d + 1,
-    });
-  });
   const counting = (of: (record: RecordType<C>) => boolean) =>
     file.records.some((record) => of(record) && record.columns.some((column) => column.count));
-  const fileRecord = (record: RecordType<C>): RenderedRecord<C> => {
-    const where: Position = { file: file.name, record: record.name };
-    const counts = counting(isFileRecord) ? countRecords(file, objects, 1) : new Map();
-    return cellsOf(record, where, (column, at) => {
-      if (column.count !== undefined) return [sumOf(counts, column.count), at];
+  const fileCounts = counting(isFileRecord) ? countFile(file, documents) : new Map();
+  const fileRecord = (record: RecordType<C>): RenderedRecord<C> =>
+    cellsOf(record, { file: file.name, record: record.name }, (column, at) => {
+      if (column.count !== undefined) return [sumOf(fileCounts, column.count), at];
       const path = column.field ?? "";
-      return [sharedValue(objects, path, at), { ...at, path }];
+      return [sharedValue(documents, path, at, file.name), { ...at, path }];
     });
-  };
   for (const record of file.records) {
     if (record.placement === "file-start") yield fileRecord(record);
   }
   const counted = counting((record) => !isFileRecord(record));
-  for (const [d, document] of objects.entries()) {
+  for (let d = 0; d < documents.length; d++) {
     const at: Position = { file: file.name, document: d + 1 };
-    const counts = counted ? countRecords(file, [document], d + 1) : new Map<string, number>();
+    const document = documentAt(documents, d, file.name);
+    const counts = new Map<string, number>();
+    if (counted) countDocument(file, document, at, counts);
     for (const record of file.records) {
       if (isFileRecord(record)) continue;
       const items: [unknown, string][] =
@@ -238,7 +252,10 @@ function cellsOf<C extends Column>(
 export function parseCell(column: Column, text: string, where: Position): JsonValue | undefined {
   if (column.value !== undefined) {
     if (text !== column.value) {
-      throw new FormatError(`"${text}" found where the format expects "${column.value}"`, where);
+      throw new FormatError(
+        `${shown(text)} found where the format expects ${shown(column.value)}`,
+        where,
+      );
     }
     return undefined;
   }
@@ -253,18 +270,46 @@ export function parseCell(column: Column, text: string, where: Position): JsonVa
   if (column.type === "boolean") {
     if (text === "true" || text === "1") return true;
     if (text === "false" || text === "0") return false;
-    throw new FormatError(`${JSON.stringify(text)} is not true or false`, where);
+    throw new FormatError(`${shown(text)} is not true or false`, where);
   }
   return text;
 }
 
+/**
+ * `parseCell` with a position made only for an error: making one counts the characters of the line
+ * and the bytes of the file before it, which must not be done for each cell of a large file (#703).
+ */
+export function parseCellAt(
+  column: Column,
+  text: string,
+  where: () => Position,
+): JsonValue | undefined {
+  try {
+    return parseCell(column, text, {});
+  } catch (error) {
+    if (error instanceof FormatError) throw new FormatError(error.reason, where());
+    throw error;
+  }
+}
+
 /** One record found in a file, cut into the text of its columns. */
 export interface ReadRecord<C extends Column> {
-  record: RecordType<C>;
-  cells: string[];
-  /** Position of the record, and of each of its cells. */
-  where: Position;
+  readonly record: RecordType<C>;
+  readonly cells: string[];
+  /** Line of the file where it starts, from 1. */
+  readonly line: number;
+  /** Position of the record, and of each of its cells. Each is made when it is asked for. */
+  readonly where: Position;
   cellWhere(index: number): Position;
+}
+
+/** The most records that a file may have, unless the one who reads it says another number. */
+export const MAX_RECORDS = 200_000;
+
+/** What a reader refuses to go beyond, whatever the format. */
+export interface ReadLimits {
+  /** Records in one file, the header line and blank lines left out. Default: MAX_RECORDS. */
+  maxRecords?: number;
 }
 
 /** How many records of some types a file says it holds, to check once they are all read. */
@@ -282,15 +327,17 @@ interface Part {
   /** The values that tell this document from the next one in its file (see groupKeys). */
   group: Map<string, JsonValue | undefined>;
   where: Position;
-  /** Records read for this document, by type, and what it says of them. */
-  counts: Map<string, number>;
-  claims: Claim[];
+  /** Records read for this document, by type, and what it says of them; none without a count. */
+  counts: Map<string, number> | undefined;
+  claims: Claim[] | undefined;
   /** Whether its record at the end of the document was read. */
   ended: boolean;
 }
 
-const show = (value: JsonValue | undefined) =>
-  value === undefined ? "nothing" : JSON.stringify(value);
+const show = (value: JsonValue | undefined) => {
+  if (value === undefined) return "nothing";
+  return typeof value === "string" ? shown(value) : JSON.stringify(value);
+};
 
 const increment = (counts: Map<string, number>, name: string) =>
   counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -319,8 +366,16 @@ export class FileAssembler<C extends Column> {
   /** What the records written once for the file hold, and where. */
   readonly #fileValues: { path: string; value: JsonValue; where: Position }[] = [];
   readonly #fileClaims: Claim[] = [];
+  /** Whether the format counts the records of each document. */
+  readonly #countsDocuments: boolean;
+  readonly #maxRecords: number;
+  #records = 0;
 
-  constructor(file: RecordFile<C>) {
+  constructor(file: RecordFile<C>, { maxRecords = MAX_RECORDS }: ReadLimits = {}) {
+    this.#maxRecords = maxRecords;
+    this.#countsDocuments = file.records.some(
+      (record) => !isFileRecord(record) && record.columns.some((column) => column.count),
+    );
     this.#file = file;
     this.#documentRecord = documentRecord(file);
     this.#documentEnd = file.records.find((record) => record.placement === "document-end");
@@ -328,23 +383,30 @@ export class FileAssembler<C extends Column> {
 
   add(read: ReadRecord<C>): void {
     const { record } = read;
-    this.#checkPlace(record, read.where);
+    this.#records++;
+    if (this.#records > this.#maxRecords) {
+      throw new FormatError(
+        `is record ${this.#records}, and a file may have ${this.#maxRecords}: split it`,
+        read.where,
+      );
+    }
+    this.#checkPlace(record, read);
     increment(this.#counts, record.name);
     const values = new Map<string, JsonValue>();
     const parsed = new Map<number, JsonValue>();
     const claims: Claim[] = [];
     const item: JsonObject = {};
     record.columns.forEach((column, index) => {
-      const where = read.cellWhere(index);
-      const value = parseCell(column, read.cells[index] ?? "", where);
+      const where = () => read.cellWhere(index);
+      const value = parseCellAt(column, read.cells[index] ?? "", where);
       if (value === undefined) return;
       if (column.count !== undefined) {
-        claims.push({ counted: column.count, value: value as number, where });
+        claims.push({ counted: column.count, value: value as number, where: where() });
         return;
       }
       parsed.set(index, value);
       if (isFileRecord(record)) {
-        this.#fileValues.push({ path: column.field as string, value, where });
+        this.#fileValues.push({ path: column.field as string, value, where: where() });
       } else if (record.source === undefined && column.field !== undefined)
         values.set(column.field, value);
       else if (column.documentField !== undefined) values.set(column.documentField, value);
@@ -381,10 +443,10 @@ export class FileAssembler<C extends Column> {
       }
       // A record type seen for the first time in this document adds its own keys.
       for (const [key, value] of group) if (!part.group.has(key)) part.group.set(key, value);
-      for (const [path, value] of values) this.#share(part, path, value, read.where);
+      for (const [path, value] of values) this.#share(part, path, value, () => read.where);
     }
-    increment(part.counts, record.name);
-    part.claims.push(...claims);
+    if (part.counts) increment(part.counts, record.name);
+    part.claims?.push(...claims);
     if (record.placement === "document-end") part.ended = true;
     if (record.source !== undefined) {
       const list = this.#list(part.document, record.source);
@@ -409,15 +471,17 @@ export class FileAssembler<C extends Column> {
     }
     checkClaims(this.#fileClaims, this.#counts, "file");
     for (const part of this.parts) {
-      for (const { path, value, where } of this.#fileValues) this.#share(part, path, value, where);
+      for (const { path, value, where } of this.#fileValues) {
+        this.#share(part, path, value, () => where);
+      }
     }
   }
 
   /** The records written once per file have their place: nothing before the first, or after. */
-  #checkPlace(record: RecordType<C>, where: Position): void {
+  #checkPlace(record: RecordType<C>, read: ReadRecord<C>): void {
     const end = this.#file.records.find((other) => other.placement === "file-end");
     if (end && this.#counts.has(end.name)) {
-      throw new FormatError(`comes after the ${end.name} record, which ends the file`, where);
+      throw new FormatError(`comes after the ${end.name} record, which ends the file`, read.where);
     }
     const start = this.#file.records.find((other) => other.placement === "file-start");
     if (start && (record === start) === this.#counts.has(start.name)) {
@@ -425,13 +489,13 @@ export class FileAssembler<C extends Column> {
         record === start
           ? "starts the file, and comes a second time"
           : `comes before the ${start.name} record, which starts the file`,
-        where,
+        read.where,
       );
     }
   }
 
   /** Sets a value that the records of a document repeat, refusing two that differ. */
-  #share(part: Part, path: string, value: JsonValue, where: Position): void {
+  #share(part: Part, path: string, value: JsonValue, where: () => Position): void {
     const known = part.values.get(path);
     if (known === undefined) {
       part.values.set(path, value);
@@ -439,7 +503,7 @@ export class FileAssembler<C extends Column> {
     } else if (known !== value) {
       throw new FormatError(
         `${path} is ${show(value)}, but the document it belongs to has ${show(known)}`,
-        where,
+        where(),
       );
     }
   }
@@ -454,7 +518,7 @@ export class FileAssembler<C extends Column> {
         part.where,
       );
     }
-    checkClaims(part.claims, part.counts, "document");
+    if (part.claims && part.counts) checkClaims(part.claims, part.counts, "document");
   }
 
   #start(
@@ -483,8 +547,8 @@ export class FileAssembler<C extends Column> {
       values,
       group,
       where,
-      counts: new Map(),
-      claims: [],
+      counts: this.#countsDocuments ? new Map() : undefined,
+      claims: this.#countsDocuments ? [] : undefined,
       ended: false,
     };
     this.parts.push(part);
@@ -509,6 +573,7 @@ export function assemble<C extends Column, F extends RecordFile<C>>(
   formatFiles: readonly F[],
   files: Readonly<Record<string, Uint8Array>>,
   read: (file: F, bytes: Uint8Array) => Iterable<ReadRecord<C>>,
+  limits: ReadLimits,
 ): JsonObject[] {
   for (const name of Object.keys(files)) {
     if (!formatFiles.some((file) => file.name === name)) {
@@ -518,7 +583,7 @@ export function assemble<C extends Column, F extends RecordFile<C>>(
   const assemblers = formatFiles.map((file) => {
     const bytes = Object.hasOwn(files, file.name) ? files[file.name] : undefined;
     if (!bytes) throw new FormatError("is missing", { file: file.name });
-    const assembler = new FileAssembler<C>(file);
+    const assembler = new FileAssembler<C>(file, limits);
     for (const record of read(file, bytes)) assembler.add(record);
     assembler.finish();
     return assembler;

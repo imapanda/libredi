@@ -578,3 +578,42 @@ describe("a JSON format that describes its documents", () => {
     expect(problems(overrides).join("\n")).toContain(expected);
   });
 });
+
+describe("the size of a file", () => {
+  it("is limited in records, lists in the documents included", () => {
+    const format = loadJsonFormat({
+      formatVersion: 1,
+      format: "json",
+      layout: "lines",
+      fields: [A],
+      records: [{ path: "l", source: "l", fields: [B] }],
+    });
+    if (!isDescribedJson(format)) throw new Error("the format describes its documents");
+    const file = bytes('{"a":"1","l":[{"b":"1"},{"b":"2"}]}\n{"a":"2"}\n');
+    expect(readJson(format, file, "f.json", { maxRecords: 4 })).toHaveLength(2);
+    expect(message(() => readJson(format, file, "f.json", { maxRecords: 3 }))).toBe(
+      "file f.json, line 2, character 1, byte 36: is record 4, and a file may have 3: split it",
+    );
+  });
+
+  it("does not make a writer hold all its documents", () => {
+    const format = loadJsonFormat({
+      formatVersion: 1,
+      format: "json",
+      layout: "lines",
+      fields: [A],
+    });
+    let asked = 0;
+    const lazy = new Proxy(["1", "2"], {
+      get(target, key) {
+        if (typeof key === "string" && /^[0-9]+$/.test(key)) {
+          asked++;
+          return { a: target[Number(key)] };
+        }
+        return Reflect.get(target, key);
+      },
+    });
+    expect(text(renderJson(format, lazy))).toBe('{"a":"1"}\n{"a":"2"}\n');
+    expect(asked).toBe(2);
+  });
+});

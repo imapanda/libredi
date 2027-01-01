@@ -1,4 +1,4 @@
-import { FormatError, type Position } from "./errors.ts";
+import { FormatError, type Position, shown } from "./errors.ts";
 
 export type DecimalMark = "." | ",";
 export type ThousandsSeparator = "." | "," | " " | "\u00a0" | "\u202f" | "'" | "\u2019";
@@ -163,7 +163,7 @@ export function formatDecimal(
   where: Position,
 ): string {
   if (!DECIMAL.test(value)) {
-    throw new FormatError(`"${value}" is not a decimal number such as 12 or -2.50`, where);
+    throw new FormatError(`${shown(value)} is not a decimal number such as 12 or -2.50`, where);
   }
   const negative = value.startsWith("-");
   const [whole, rest = ""] = (negative ? value.slice(1) : value).split(".") as [string, string?];
@@ -172,7 +172,7 @@ export function formatDecimal(
     const kept = decimals.slice(0, scale);
     if (/[1-9]/.test(decimals.slice(scale))) {
       throw new FormatError(
-        `"${value}" has ${decimals.length} decimals, the format writes ${scale}: it would be rounded`,
+        `${shown(value)} has ${decimals.length} decimals, the format writes ${scale}: it would be rounded`,
         where,
       );
     }
@@ -196,7 +196,10 @@ export function readDecimal(text: string, style: NumberStyle): string | undefine
 export function parseDecimal(text: string, style: NumberStyle, where: Position): string {
   const value = readDecimal(text, style);
   if (value === undefined) {
-    throw new FormatError(`"${text}" is not a decimal number${describeStyle(style, true)}`, where);
+    throw new FormatError(
+      `${shown(text)} is not a decimal number${describeStyle(style, true)}`,
+      where,
+    );
   }
   return value;
 }
@@ -210,7 +213,10 @@ export function formatInteger(value: unknown, style: NumberStyle, where: Positio
         ? value
         : undefined;
   if (text === undefined) {
-    throw new FormatError(`${JSON.stringify(value)} is not a whole number`, where);
+    throw new FormatError(
+      `${typeof value === "string" ? shown(value) : JSON.stringify(value)} is not a whole number`,
+      where,
+    );
   }
   const negative = text.startsWith("-");
   return styled(negative ? text.slice(1) : text, "", negative, style);
@@ -222,7 +228,7 @@ export function parseInteger(text: string, style: NumberStyle, where: Position):
   const value = number && Number(`${number.negative ? "-" : ""}${number.whole}`);
   if (value === undefined || !Number.isSafeInteger(value)) {
     throw new FormatError(
-      `"${text}" is not a whole number between -${Number.MAX_SAFE_INTEGER} and ${Number.MAX_SAFE_INTEGER}${describeStyle(style, false)}`,
+      `${shown(text)} is not a whole number between -${Number.MAX_SAFE_INTEGER} and ${Number.MAX_SAFE_INTEGER}${describeStyle(style, false)}`,
       where,
     );
   }
@@ -240,19 +246,22 @@ export const withoutMark = (column: Implied, text: string): string =>
   column.impliedDecimals ? text.replace(column.decimalMark, "") : text;
 
 /**
- * The inverse of withoutMark: puts back the mark before the last `scale` digits. `shown` is the
- * text as the file has it, for the message.
+ * The inverse of withoutMark: puts back the mark before the last `scale` digits. `asWritten` is
+ * the text as the file has it, for the message.
  */
 export function withMark(
   column: Implied,
   text: string,
   where: () => Position,
-  shown = text,
+  asWritten = text,
 ): string {
   if (!column.impliedDecimals) return text;
   const number = unstyled(text, column, true);
   if (number === undefined) {
-    throw new FormatError(`"${shown}" is not a number written with implied decimals`, where());
+    throw new FormatError(
+      `${shown(asWritten)} is not a number written with implied decimals`,
+      where(),
+    );
   }
   const scale = column.scale ?? 0;
   const digits = number.whole.padStart(scale + 1, "0");
@@ -261,13 +270,28 @@ export function withMark(
   return column.sign === "trailing" ? `${marked}-` : `-${marked}`;
 }
 
-/** A text without the spaces and the line breaks around it, as XML and JSON have them. */
-export function trimSpace(text: string): string {
-  const space = (char: string | undefined) =>
+/** A text without the spaces around it: spaces only, and linear whatever the text. */
+export function trimSpaces(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === " ") start++;
+  while (end > start && text[end - 1] === " ") end--;
+  return text.slice(start, end);
+}
+
+/** Whether a text holds nothing but spaces. A tab or a no-break space is a character. */
+export function isBlank(text: string): boolean {
+  for (let index = 0; index < text.length; index++) if (text[index] !== " ") return false;
+  return true;
+}
+
+/** A text without the spaces, tabs and line breaks around it: what XML and JSON call white space. */
+export function trimBlanks(text: string): string {
+  const blank = (char: string | undefined) =>
     char === " " || char === "\n" || char === "\t" || char === "\r";
   let start = 0;
   let end = text.length;
-  while (start < end && space(text[start])) start++;
-  while (end > start && space(text[end - 1])) end--;
+  while (start < end && blank(text[start])) start++;
+  while (end > start && blank(text[end - 1])) end--;
   return text.slice(start, end);
 }

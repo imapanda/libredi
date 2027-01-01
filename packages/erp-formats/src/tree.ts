@@ -6,10 +6,20 @@ import {
   type Column,
   type ColumnConfig,
   columnProblems,
+  formatProblems,
   normalizeColumn,
   type ValueDefaults,
 } from "./layout.ts";
-import { formatCell, fromFileText, itemsOf, parseCell, sharedValue } from "./records.ts";
+import {
+  documentAt,
+  formatCell,
+  fromFileText,
+  itemsOf,
+  MAX_RECORDS,
+  parseCellAt,
+  type ReadLimits,
+  sharedValue,
+} from "./records.ts";
 import { getPath, isObject, type JsonObject, type JsonValue, setPath } from "./values.ts";
 
 /** A value of the file: a column whose place is a path, which is also its name in messages. */
@@ -112,7 +122,7 @@ export function treeLayout<F extends TreeField>(
   problems: LayoutProblem[],
   complete: (field: TreeField, raw: TreeFieldConfig, at: string) => F,
 ): TreeLayout<F> {
-  const defaults = { ...raw, files: [] };
+  problems.push(...formatProblems(raw));
   const fieldsOf = (fields: readonly TreeFieldConfig[], at: string): F[] =>
     fields.map((config, index) => {
       const { value, ...rest } = config;
@@ -122,7 +132,7 @@ export function treeLayout<F extends TreeField>(
         ...(value === undefined ? {} : { value: String(value) }),
       };
       const normalized = normalizeColumn(column, raw);
-      for (const { path, message } of columnProblems(normalized, column, defaults)) {
+      for (const { path, message } of columnProblems(normalized, column, raw)) {
         problems.push({ path: `${at}/${index}${path}`, message });
       }
       return complete({ ...normalized, path: config.path }, config, `${at}/${index}`);
@@ -312,14 +322,7 @@ export class ItemReader<F extends TreeField> {
   /** Gives a field the value of its cell in the file. */
   set({ index, column }: PlannedField<F>, text: string, where: () => Position): void {
     this.#seen[index] = 1;
-    let value: JsonValue | undefined;
-    try {
-      value = parseCell(column, fromFileText(column, text, where), {});
-    } catch (error) {
-      // The position costs a walk through the file: it is made for an error only.
-      if (error instanceof FormatError) throw new FormatError(error.reason, where());
-      throw error;
-    }
+    const value = parseCellAt(column, fromFileText(column, text, where), where);
     if (value !== undefined && column.field !== undefined) setPath(this.value, column.field, value);
   }
 
@@ -342,6 +345,25 @@ export class ItemReader<F extends TreeField> {
         ? "is required but missing"
         : `is missing: the format expects ${JSON.stringify(missing.value)}`,
       { ...at, column: missing.path },
+    );
+  }
+}
+
+/** Counts the items of a file, and refuses more than it may have (see ReadLimits). */
+export class ItemCounter {
+  readonly #most: number;
+  #count = 0;
+
+  constructor({ maxRecords = MAX_RECORDS }: ReadLimits = {}) {
+    this.#most = maxRecords;
+  }
+
+  add(where: () => Position): void {
+    this.#count++;
+    if (this.#count <= this.#most) return;
+    throw new FormatError(
+      `is record ${this.#count}, and a file may have ${this.#most}: split it`,
+      where(),
     );
   }
 }
@@ -403,17 +425,33 @@ export interface WrittenItem {
   where: Position;
 }
 
-/** The items that a file repeats, from its documents: the documents, or their rows. */
+/**
+ * The items that a file repeats, from its documents: the documents, or their rows. The documents
+ * are taken from their list one at a time, and none is kept.
+ */
 export function* itemsToWrite<F extends TreeField>(
-  layout: TreeLayout<F>,
+  tree: TreeLayout<F>,
   documents: readonly unknown[],
 ): Generator<WrittenItem> {
-  for (const [d, document] of documents.entries()) {
+  for (let d = 0; d < documents.length; d++) {
     const where: Position = { document: d + 1 };
-    if (!isObject(document)) throw new FormatError("is not an object", where);
-    if (layout.rows === undefined) yield { value: document, where };
-    else yield* writtenItems(document, layout.rows.source, where);
+    const document = documentAt(documents, d);
+    if (tree.rows === undefined) yield { value: document, where };
+    else yield* writtenItems(document, tree.rows.source, where);
   }
+}
+
+/** The only item of a file that holds one; an error when there are more, or none. */
+export function onlyItem<F extends TreeField>(
+  tree: TreeLayout<F>,
+  documents: readonly unknown[],
+  refusal: (found: string) => string,
+): WrittenItem {
+  const items = itemsToWrite(tree, documents);
+  const first = items.next();
+  if (first.done) throw new FormatError(refusal("none"));
+  if (!items.next().done) throw new FormatError(refusal("several"));
+  return first.value;
 }
 
 /** The items of a list of `value`, each with its path. */
@@ -444,11 +482,10 @@ export function writtenCell(column: TreeField, item: WrittenItem): { text: strin
 
 /** An object with the values that the file says once, which every document must share. */
 export function fileValues(tree: TreeLayout, documents: readonly unknown[]): JsonObject {
-  const objects = documents.filter(isObject);
   const values: JsonObject = {};
   for (const { field, path } of tree.file) {
     if (field === undefined) continue;
-    const value = sharedValue(objects, field, { record: "file", column: path });
+    const value = sharedValue(documents, field, { record: "file", column: path });
     if (value !== undefined && value !== null) setPath(values, field, value as JsonValue);
   }
   return values;

@@ -1,8 +1,15 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
 import { decode, type TextEncoding } from "./encoding.ts";
-import { FormatError, type Position } from "./errors.ts";
-import { DocumentCollector, ItemReader, type PlanNode, type TreeField } from "./tree.ts";
-import { type JsonObject, trimSpace } from "./values.ts";
+import { FormatError, type Position, shown } from "./errors.ts";
+import type { ReadLimits } from "./records.ts";
+import {
+  DocumentCollector,
+  ItemCounter,
+  ItemReader,
+  type PlanNode,
+  type TreeField,
+} from "./tree.ts";
+import { type JsonObject, trimBlanks } from "./values.ts";
 import type { DescribedXml, XmlFormat } from "./xml.ts";
 import { keyOf } from "./xml-names.ts";
 
@@ -51,11 +58,13 @@ export function readXml(
   format: XmlFormat & DescribedXml,
   bytes: Uint8Array,
   file = "file.xml",
+  limits: ReadLimits = {},
 ): JsonObject[] {
   const { text, offsetOf } = decode(bytes, format.encoding, file);
   const { tree, plan } = format;
   const open: Open[] = [];
   const collector = new DocumentCollector(tree);
+  const counter = new ItemCounter(limits);
   const fileItem = new ItemReader(plan);
 
   const placeOf = (elements: readonly Open[], last = "") =>
@@ -128,7 +137,7 @@ export function readXml(
       if (attribute.uri === XMLNS || attribute.name === "xmlns") continue;
       if (attribute.uri === XSI) {
         // The others, such as schemaLocation, are about the file and hold no value of it.
-        if (attribute.local === "nil") element.nil = /^(true|1)$/.test(trimSpace(attribute.value));
+        if (attribute.local === "nil") element.nil = /^(true|1)$/.test(trimBlanks(attribute.value));
         continue;
       }
       const field = node?.attributes.get(keyOf(attribute.uri, attribute.local));
@@ -148,7 +157,7 @@ export function readXml(
     // Spaces around a number or a date are never part of it (XML Schema: whiteSpace collapse).
     const { column } = field;
     const exact = column.type === "string" && column.value === undefined && !format.trimValues;
-    element.item?.set(field, exact ? value : trimSpace(value), at);
+    element.item?.set(field, exact ? value : trimBlanks(value), at);
   };
 
   parser.on("opentag", (tag) => {
@@ -189,6 +198,7 @@ export function readXml(
     }
     element.node = node;
     if (node.record) {
+      counter.add(() => position(element.start, placeOf(open)));
       element.item = new ItemReader(node.record);
       element.owns = true;
       element.node = node.record.node;
@@ -212,9 +222,9 @@ export function readXml(
     const element = open[open.length - 1];
     if (element?.node === undefined) return;
     if (element.node.field) element.text.push(value);
-    else if (!ignores && trimSpace(value) !== "") {
+    else if (!ignores && trimBlanks(value) !== "") {
       fail(
-        `holds the text ${JSON.stringify(shorten(trimSpace(value)))}, which the format does not describe${leftOut}`,
+        `holds the text ${shown(trimBlanks(value))}, which the format does not describe${leftOut}`,
         element.start,
         placeOf(open),
       );
@@ -247,8 +257,6 @@ export function readXml(
   fileItem.finish(() => position(text.indexOf("<"), undefined));
   return collector.finish(fileItem.value);
 }
-
-const shorten = (text: string) => (text.length > 40 ? `${text.slice(0, 40)}...` : text);
 
 /** The namespace that the format gives to a name it writes, in words. */
 function namespaceOf(format: XmlFormat, name: string): string {

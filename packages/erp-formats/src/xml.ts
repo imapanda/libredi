@@ -1,5 +1,5 @@
 import { encode, firstUnencodable, type TextEncoding } from "./encoding.ts";
-import { FormatError, type LayoutProblem, type Position } from "./errors.ts";
+import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
 import { checkJsonValue } from "./json.ts";
 import { throwIfAny, validateSchema } from "./layout.ts";
 import { toFileText } from "./records.ts";
@@ -8,6 +8,7 @@ import {
   emptyNode,
   fileValues,
   itemsToWrite,
+  onlyItem,
   type ParsedPath,
   type Plan,
   type PlanNode,
@@ -21,7 +22,7 @@ import {
   writtenCell,
   writtenItems,
 } from "./tree.ts";
-import { isObject, trimSpace } from "./values.ts";
+import { isObject, trimBlanks } from "./values.ts";
 import { isName, keyOf } from "./xml-names.ts";
 
 /** An XML format, checked and with its defaults filled in: see contracts/erp-formats. */
@@ -167,7 +168,7 @@ function describe(format: XmlFormat, raw: XmlConfig, problems: LayoutProblem[]):
   const tree = treeLayout(raw, problems, (field, config, place) => {
     for (const key of ["value", "emptyAs"] as const) {
       const text = field[key];
-      if (text !== undefined && text !== trimSpace(text)) {
+      if (text !== undefined && text !== trimBlanks(text)) {
         at(`${place}/${key}`, "starts or ends with a space, which a reader drops");
       }
     }
@@ -430,12 +431,6 @@ function renderDescribed(
   documents: readonly unknown[],
 ): Uint8Array {
   const { tree, plan, encoding } = format;
-  const items = [...itemsToWrite(tree, documents)];
-  if (format.wrapper === undefined && items.length !== 1) {
-    throw new FormatError(
-      `without a wrapper element, an XML file holds one <${format.root}>, not ${items.length}`,
-    );
-  }
   const eol = format.lineEnding === "crlf" ? "\r\n" : "\n";
   const declarations = [
     ...(format.namespace === undefined ? [] : [["xmlns", format.namespace] as const]),
@@ -456,12 +451,12 @@ function renderDescribed(
   ): string | undefined => {
     const { text: value, at } = writtenCell(column, item);
     if (value === "") return format.missingValues === "empty" ? "" : undefined;
-    const text = toFileText(column, value, at);
+    const text = toFileText(column, value, () => at);
     if (column.type === "string" && column.value === undefined && text !== column.emptyAs) {
-      const trimmed = trimSpace(text);
+      const trimmed = trimBlanks(text);
       if (format.trimValues && trimmed !== text) {
         throw new FormatError(
-          `${JSON.stringify(text)} starts or ends with a space, which a reader would drop (trimValues)`,
+          `${shown(text)} starts or ends with a space, which a reader would drop (trimValues)`,
           at,
         );
       }
@@ -509,7 +504,7 @@ function renderDescribed(
   const repeated = (node: PlanNode, item: WrittenItem, depth: number): void => {
     const record = node.record as Plan;
     const list = record.isDocument
-      ? items
+      ? itemsToWrite(tree, documents)
       : writtenItems(item.value, record.source as string, item.where);
     for (const inner of list) element(record.node, inner, depth, true);
   };
@@ -519,7 +514,12 @@ function renderDescribed(
   }
   const top = plan.node.children.values().next().value as PlanNode;
   if (top.record) {
-    element(top.record.node, items[0] as WrittenItem, 0, true, declarations);
+    const item = onlyItem(
+      tree,
+      documents,
+      (found) => `without a wrapper element, an XML file holds one <${format.root}>, not ${found}`,
+    );
+    element(top.record.node, item, 0, true, declarations);
   } else {
     element(top, { value: fileValues(tree, documents), where: {} }, 0, true, declarations);
   }

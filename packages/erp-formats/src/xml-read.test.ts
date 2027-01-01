@@ -443,6 +443,21 @@ describe("a hostile XML file", () => {
     );
   });
 
+  it("is limited in records, lists in the documents included", () => {
+    const format = loadXmlFormat({
+      formatVersion: 1,
+      format: "xml",
+      root: "Doc",
+      records: [{ path: "L", source: "l", fields: [A] }],
+    });
+    if (!isDescribedXml(format)) throw new Error("the format describes its documents");
+    const file = bytes("<Doc><L/><L/></Doc>");
+    expect(readXml(format, file, "f.xml", { maxRecords: 3 })).toEqual([{ l: [{}, {}] }]);
+    expect(message(() => readXml(format, file, "f.xml", { maxRecords: 2 }))).toBe(
+      "file f.xml, line 1, character 10, byte 9, /Doc/L: is record 3, and a file may have 2: split it",
+    );
+  });
+
   it("does not change the prototype of an object", () => {
     expect(problems({ fields: [{ path: "A", field: "__proto__.x" }] })[0]).toContain(
       "must NOT be valid",

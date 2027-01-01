@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
@@ -58,6 +59,33 @@ describe("the reference flows", () => {
       "ordrsp-to-csv",
       "xml-to-desadv",
     ]);
+  });
+
+  // Each flow is complete in its folder, so some hold the mapping of the same partner: one copy
+  // corrected alone would leave the other wrong.
+  it.each([
+    ["orders-to-json/orders.mapping.yaml", "orders-to-csv/orders.mapping.yaml"],
+    ["xml-to-desadv/desadv.mapping.yaml", "csv-to-desadv/desadv.mapping.yaml"],
+  ])("has the same mapping in %s and %s", (copy, original) => {
+    expect(readFileSync(`${flows}${copy}`, "utf8")).toBe(
+      readFileSync(`${flows}${original}`, "utf8"),
+    );
+  });
+
+  it("reads XML only through a format that describes it", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "libredi-flow-"));
+    try {
+      await cp(`${flows}xml-to-desadv`, folder, { recursive: true });
+      await writeFile(
+        join(folder, "despatches.xml.yaml"),
+        "formatVersion: 1\nformat: xml\nroot: Despatch\n",
+      );
+      await expect(loadFlow(join(folder, "flow.yaml"))).rejects.toThrow(
+        "despatches.xml.yaml: an outbound flow reads ERP files, and it describes no fields or records, without which xml is written only",
+      );
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 
   // Numeric data elements (type n in the registry): a quantity is of type an in the sample

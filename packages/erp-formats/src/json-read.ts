@@ -1,14 +1,16 @@
 import { decode } from "./encoding.ts";
 import { FormatError, type Position } from "./errors.ts";
 import type { DescribedJson, JsonField, JsonFormat } from "./json.ts";
+import type { ReadLimits } from "./records.ts";
 import {
   DocumentCollector,
+  ItemCounter,
   ItemReader,
   type Plan,
   type PlanNode,
   type PlannedField,
 } from "./tree.ts";
-import { type JsonObject, trimSpace } from "./values.ts";
+import { type JsonObject, trimBlanks } from "./values.ts";
 
 /*
  * Reads a JSON or JSON Lines file described by a format. JSON.parse is not used: it reads 12.10 as
@@ -29,9 +31,10 @@ export function readJson(
   format: JsonFormat & DescribedJson,
   bytes: Uint8Array,
   file = "file.json",
+  limits: ReadLimits = {},
 ): JsonObject[] {
   const { text, offsetOf } = decode(bytes, "utf-8", file);
-  return new JsonReader(format, text, offsetOf, file).documents();
+  return new JsonReader(format, text, offsetOf, file, limits).documents();
 }
 
 class JsonReader {
@@ -40,6 +43,7 @@ class JsonReader {
   readonly #offsetOf: (index: number) => number;
   readonly #file: string;
   readonly #collector: DocumentCollector<JsonField>;
+  readonly #counter: ItemCounter;
   readonly #ignores: boolean;
   /** The names and numbers that lead to the value being read. */
   readonly #path: (string | number)[] = [];
@@ -50,7 +54,9 @@ class JsonReader {
     text: string,
     offsetOf: (index: number) => number,
     file: string,
+    limits: ReadLimits,
   ) {
+    this.#counter = new ItemCounter(limits);
     this.#format = format;
     this.#text = text;
     this.#offsetOf = offsetOf;
@@ -107,6 +113,7 @@ class JsonReader {
     const item = new ItemReader(plan);
     const start = this.#index;
     const at = () => this.#position(start);
+    this.#counter.add(at);
     if (plan.node.field === undefined && this.#text[start] !== "{") {
       this.#fail(`is ${this.#what()}, and the format reads an object`);
     }
@@ -183,7 +190,7 @@ class JsonReader {
     }
     let { text } = scalar;
     if (scalar.kind === "number") text = this.#number(column, text, start);
-    else if (column.type !== "string" || this.#format.trimValues) text = trimSpace(text);
+    else if (column.type !== "string" || this.#format.trimValues) text = trimBlanks(text);
     item.set(field, text, at);
   }
 

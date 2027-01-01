@@ -26,7 +26,9 @@ const documents = readCsv(format, { "order-lines.csv": bytes }); // one per docu
 - `renderCsv` and `renderFixedWidth` return one file per file of the format; `renderJson` and
   `renderXml` return the bytes of one file.
 - `readCsv` and `readFixedWidth` take the bytes of each file of the format, by name, and return
-  the documents.
+  the documents. They refuse a file of more than `maxRecords` records (200,000 by default, a third
+  option changes it), and make a position only for an error, so that reading takes a time that
+  grows with the size of the file (#703).
 - `readXml` and `readJson` take a format that describes its documents (`isDescribedXml`,
   `isDescribedJson`) and the bytes of one file. XML is parsed by
   [saxes](https://github.com/lddubeau/saxes), a strict parser tested against the W3C conformance

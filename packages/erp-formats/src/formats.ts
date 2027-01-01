@@ -8,6 +8,7 @@ import {
 } from "./fixed-width.ts";
 import { isDescribedJson, type JsonFormat, loadJsonFormat, renderJson } from "./json.ts";
 import { readJson } from "./json-read.ts";
+import type { ReadLimits } from "./records.ts";
 import { isObject, type JsonObject } from "./values.ts";
 import { isDescribedXml, loadXmlFormat, renderXml, type XmlFormat } from "./xml.ts";
 import { readXml } from "./xml-read.ts";
@@ -52,17 +53,20 @@ export function whyNotReadable(format: ErpFormat): string | undefined {
 export function readFiles(
   format: ErpFormat,
   files: Readonly<Record<string, Uint8Array>>,
+  limits: ReadLimits = {},
 ): JsonObject[] {
-  if (format.format === "csv") return readCsv(format, files);
-  if (format.format === "fixed-width") return readFixedWidth(format, files);
+  if (format.format === "csv") return readCsv(format, files, limits);
+  if (format.format === "fixed-width") return readFixedWidth(format, files, limits);
   const [first, second] = Object.entries(files);
   if (first === undefined) throw new FormatError("there is no file to read");
   if (second !== undefined) {
     throw new FormatError(`is a second file, and the format is of one`, { file: second[0] });
   }
   const [name, bytes] = first;
-  if (format.format === "xml" && isDescribedXml(format)) return readXml(format, bytes, name);
-  if (format.format === "json" && isDescribedJson(format)) return readJson(format, bytes, name);
+  if (format.format === "xml" && isDescribedXml(format))
+    return readXml(format, bytes, name, limits);
+  if (format.format === "json" && isDescribedJson(format))
+    return readJson(format, bytes, name, limits);
   throw new FormatError(`the format cannot read a file: ${whyNotReadable(format)}`);
 }
 

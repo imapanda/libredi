@@ -1,5 +1,5 @@
 import { describeCharacter, encode, firstUnencodable } from "./encoding.ts";
-import { FormatError, type LayoutProblem, type Position } from "./errors.ts";
+import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
 import { throwIfAny, validateSchema } from "./layout.ts";
 import { toFileText } from "./records.ts";
 import {
@@ -7,6 +7,7 @@ import {
   emptyNode,
   fileValues,
   itemsToWrite,
+  onlyItem,
   type ParsedPath,
   type Plan,
   type PlanNode,
@@ -20,7 +21,7 @@ import {
   writtenCell,
   writtenItems,
 } from "./tree.ts";
-import { trimSpace } from "./values.ts";
+import { trimBlanks } from "./values.ts";
 
 /** A value of a JSON file, and what it is there. */
 export interface JsonField extends TreeField {
@@ -119,7 +120,7 @@ function describe(format: JsonFormat, raw: JsonConfig, problems: LayoutProblem[]
     }
     for (const key of ["value", "emptyAs"] as const) {
       const text = column[key];
-      if (format.trimValues && text !== undefined && trimSpace(text) !== text) {
+      if (format.trimValues && text !== undefined && trimBlanks(text) !== text) {
         at(`${place}/${key}`, "starts or ends with a space, which a reader drops (trimValues)");
       }
     }
@@ -246,75 +247,87 @@ export function renderJson(format: JsonFormat, documents: readonly unknown[]): U
   } else if (format.layout === "array") {
     text = write(documents, format.indent) + eol;
   } else {
-    onlyOne(documents.length);
+    if (documents.length !== 1) throw new FormatError(onlyOne(String(documents.length)));
     text = write(documents[0], format.indent) + eol;
   }
   return encode(text, "utf-8", format.bom);
 }
 
-function onlyOne(count: number): void {
-  if (count === 1) return;
-  throw new FormatError(
-    `the document layout writes one document per file, not ${count}: use the array or lines layout`,
-  );
-}
+const onlyOne = (found: string): string =>
+  `the document layout writes one document per file, not ${found}: use the array or lines layout`;
 
-/** What is written: the text of a value, an object or an array. */
-type Written = string | { entries: [string, Written][] } | { items: Written[] };
-
-/** Writes documents as the fields and records of the format describe them. */
+/** Writes documents as the fields and records of the format describe them, one at a time. */
 function renderDescribed(
   format: JsonFormat & DescribedJson,
   documents: readonly unknown[],
   eol: string,
 ): Uint8Array {
   const { tree, plan } = format;
-  const items = [...itemsToWrite(tree, documents)];
   const nulls = format.missingValues === "null";
+  const indent = format.layout === "lines" ? 0 : format.indent;
 
-  /** A node of an item, or undefined when it holds nothing and is left out. */
-  const written = (node: PlanNode<JsonField>, item: WrittenItem): Written | undefined => {
+  /** What an object or an array holds, between its brackets, laid out as JSON.stringify does. */
+  const between = (open: string, close: string, parts: readonly string[], depth: number) => {
+    if (parts.length === 0) return `${open}${close}`;
+    if (indent === 0) return `${open}${parts.join(",")}${close}`;
+    const inner = `${eol}${" ".repeat((depth + 1) * indent)}`;
+    return `${open}${inner}${parts.join(`,${inner}`)}${eol}${" ".repeat(depth * indent)}${close}`;
+  };
+  /** The text of a node of an item, or undefined when it holds nothing and is left out. */
+  const written = (
+    node: PlanNode<JsonField>,
+    item: WrittenItem,
+    depth: number,
+  ): string | undefined => {
     if (node.field) return scalar(format, node.field.column, item) ?? (nulls ? "null" : undefined);
     if (node.record) {
       const { source, isDocument, node: inner } = node.record;
-      const list = isDocument ? items : writtenItems(item.value, source as string, item.where);
-      const values: Written[] = [];
-      for (const each of list) values.push(written(inner, each) ?? emptyItem(inner));
-      return values.length > 0 || nulls || isDocument ? { items: values } : undefined;
+      const list = isDocument
+        ? itemsToWrite(tree, documents)
+        : writtenItems(item.value, source as string, item.where);
+      const parts: string[] = [];
+      for (const each of list) parts.push(whole(inner, each, depth + 1));
+      return parts.length > 0 || nulls || isDocument ? between("[", "]", parts, depth) : undefined;
     }
-    const entries: [string, Written][] = [];
+    const parts: string[] = [];
     for (const child of node.children.values()) {
-      const value = written(child, item);
-      if (value !== undefined) entries.push([child.name, value]);
+      const value = written(child, item, depth + 1);
+      if (value !== undefined) {
+        parts.push(`${JSON.stringify(child.name)}:${indent > 0 ? " " : ""}${value}`);
+      }
     }
-    return entries.length > 0 ? { entries } : undefined;
+    return parts.length > 0 ? between("{", "}", parts, depth) : undefined;
   };
+  /** An item, which keeps its place in its array when it holds nothing. */
+  const whole = (node: PlanNode<JsonField>, item: WrittenItem, depth: number): string =>
+    written(node, item, depth) ?? (node.field ? "null" : "{}");
 
-  const whole = plan.node;
-  let text: string;
-  if (format.layout === "lines" || format.layout === "document") {
-    if (format.layout === "document") onlyOne(items.length);
-    const { node } = whole.record as Plan<JsonField>;
-    const indent = format.layout === "lines" ? 0 : format.indent;
-    text = items
-      .map((item) => print(written(node, item) ?? emptyItem(node), indent, eol) + eol)
-      .join("");
-  } else {
+  let text = "";
+  if (format.layout === "array") {
     const file: WrittenItem = { value: fileValues(tree, documents), where: {} };
-    text = print(written(whole, file) as Written, format.indent, eol) + eol;
+    text = whole(plan.node, file, 0) + eol;
+  } else {
+    const { node } = plan.node.record as Plan<JsonField>;
+    if (format.layout === "document") {
+      text = whole(node, onlyItem(tree, documents, onlyOne), 0) + eol;
+    } else {
+      for (const item of itemsToWrite(tree, documents)) text += whole(node, item, 0) + eol;
+    }
   }
   return encode(text, "utf-8", format.bom);
 }
-
-/** An item that holds nothing keeps its place in its array. */
-const emptyItem = (node: PlanNode<JsonField>): Written => (node.field ? "null" : { entries: [] });
 
 /** The text of a field as JSON writes it, or undefined for no value. */
 function scalar(format: JsonFormat, column: JsonField, item: WrittenItem): string | undefined {
   const { text: cell, at } = writtenCell(column, item);
   if (cell === "") return undefined;
   // A JSON number has no zeros in front: with implied decimals, 0.05 is 5 and not 005.
-  const text = toFileText(column, cell, at, column.kind === "number" ? withoutZeros : undefined);
+  const text = toFileText(
+    column,
+    cell,
+    () => at,
+    column.kind === "number" ? withoutZeros : undefined,
+  );
   if (column.kind !== "string") return text;
   const bad = firstUnencodable(text, "utf-8");
   if (bad >= 0) {
@@ -328,26 +341,9 @@ function scalar(format: JsonFormat, column: JsonField, item: WrittenItem): strin
 const withoutZeros = (digits: string) => digits.replace(/^(-?)0+(?=[0-9])/, "$1");
 
 function refusePadding(format: JsonFormat, column: JsonField, text: string, at: Position): void {
-  if (!format.trimValues || column.type !== "string" || trimSpace(text) === text) return;
+  if (!format.trimValues || column.type !== "string" || trimBlanks(text) === text) return;
   throw new FormatError(
-    `${JSON.stringify(text)} starts or ends with a space, which a reader would drop (trimValues)`,
+    `${shown(text)} starts or ends with a space, which a reader would drop (trimValues)`,
     at,
   );
-}
-
-/** The text of what is written, indented as JSON.stringify does. */
-function print(value: Written, indent: number, eol: string, depth = 0): string {
-  if (typeof value === "string") return value;
-  const isArray = "items" in value;
-  const parts = isArray
-    ? value.items.map((item) => print(item, indent, eol, depth + 1))
-    : value.entries.map(
-        ([name, item]) =>
-          `${JSON.stringify(name)}:${indent > 0 ? " " : ""}${print(item, indent, eol, depth + 1)}`,
-      );
-  const [open, close] = isArray ? ["[", "]"] : ["{", "}"];
-  if (parts.length === 0) return `${open}${close}`;
-  if (indent === 0) return `${open}${parts.join(",")}${close}`;
-  const inner = `${eol}${" ".repeat((depth + 1) * indent)}`;
-  return `${open}${inner}${parts.join(`,${inner}`)}${eol}${" ".repeat(depth * indent)}${close}`;
 }

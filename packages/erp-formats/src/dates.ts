@@ -1,4 +1,4 @@
-import { FormatError, type Position } from "./errors.ts";
+import { FormatError, type Position, shown } from "./errors.ts";
 
 /*
  * Dates as an ERP writes them, described by an explicit pattern: dd/MM/yyyy, yyyyMMdd,
@@ -46,6 +46,9 @@ const isDigit = (char: string | undefined) => char !== undefined && char >= "0" 
 
 /** Cuts a pattern into its parts. Throws a DatePatternError when it does not name one date. */
 export function compileDatePattern(text: string, twoDigitYearsFrom?: number): DatePattern {
+  if (/^['\s]*\s|\s['\s]*$/.test(text)) {
+    throw new DatePatternError("starts or ends with a space, which a reader takes for padding");
+  }
   const parts: (Token | string)[] = [];
   for (let index = 0; index < text.length; ) {
     const char = text[index] as string;
@@ -109,6 +112,14 @@ export function compileDatePattern(text: string, twoDigitYearsFrom?: number): Da
   };
 }
 
+/** The most characters a date written with the pattern has. */
+export const widthOf = (pattern: DatePattern): number =>
+  pattern.parts.reduce(
+    (total, part) =>
+      total + (typeof part === "string" ? part.length : part.variable ? 2 : part.width),
+    0,
+  );
+
 /** Whether the pattern has a two-digit year, which twoDigitYearsFrom explains. */
 export const hasTwoDigitYear = (text: string): boolean => {
   const letters = text.replace(/'[^']*'/g, " ");
@@ -155,7 +166,7 @@ export function formatDate(value: string, pattern: DatePattern, where: Position)
   };
   if (!match || !exists(fields)) {
     throw new FormatError(
-      `${JSON.stringify(value)} is not a date such as 2030-10-15${pattern.hasTime ? "T08:30:00" : ""}`,
+      `${shown(value)} is not a date such as 2030-10-15${pattern.hasTime ? "T08:30:00" : ""}`,
       where,
     );
   }
@@ -231,10 +242,10 @@ export function parseDate(text: string, pattern: DatePattern, where: Position): 
   const date = readDate(text, pattern);
   if (date !== undefined) return date;
   const hint = /^[0 ./:-]*$/.test(text)
-    ? ` (if the file writes ${JSON.stringify(text)} for no date, say so with emptyAs)`
+    ? ` (if the file writes ${shown(text)} for no date, say so with emptyAs)`
     : "";
   throw new FormatError(
-    `${JSON.stringify(text)} is not a date of the calendar written ${pattern.text}${hint}`,
+    `${shown(text)} is not a date of the calendar written ${pattern.text}${hint}`,
     where,
   );
 }

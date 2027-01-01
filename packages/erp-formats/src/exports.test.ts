@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
 import { FormatError } from "./errors.ts";
 import { loadFixedWidthFormat, readFixedWidth, renderFixedWidth } from "./fixed-width.ts";
+import { MAX_RECORDS } from "./records.ts";
 import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
 import type { JsonObject } from "./values.ts";
 
@@ -42,6 +43,7 @@ const csv = (columns: object[], options: object = {}, file: object = {}) => {
 const A = { name: "A", field: "a" };
 const B = { name: "B", field: "b" };
 const C = { name: "C", field: "c" };
+const N = { name: "N", field: "n", type: "decimal" };
 
 const fixed = (columns: object[], options: object = {}) => {
   const format = loadFixedWidthFormat({
@@ -154,9 +156,9 @@ describe("emptyAs, what the file holds for no value", () => {
   it("is never the text of a value", () => {
     const format = csv(columns);
     expect(message(() => format.write([{ b: "-" }]))).toBe(
-      'file f.csv, document 1, record line, column B, lines[0].b: "-" is what the format writes for no value (emptyAs): a reader would drop it',
+      'file f.csv, document 1, record line, column B, lines[0].b: would be written "-", which stands for no value (emptyAs): a reader would drop it',
     );
-    expect(message(() => format.write([{ n: 0 }]))).toContain('"0" is what the format writes');
+    expect(message(() => format.write([{ n: 0 }]))).toContain('would be written "0"');
     // Nor what the guard of spreadsheets makes of one.
     const guarded = csv([A, { name: "B", field: "b", emptyAs: "'=" }], {
       unquoteFormulaGuard: true,
@@ -168,6 +170,18 @@ describe("emptyAs, what the file holds for no value", () => {
     const format = csv([{ name: "B", field: "b", emptyAs: "NULL", required: true }]);
     expect(message(() => format.write([{}]))).toContain("is required but missing");
     expect(message(() => format.read("NULL\n"))).toContain("column B: is required but empty");
+  });
+});
+
+describe("amounts in cents and emptyAs", () => {
+  it("do not make nothing of a zero", () => {
+    const format = csv([A, { ...N, scale: 2, impliedDecimals: true, emptyAs: "000" }]);
+    expect(format.write([{ a: "x" }, { a: "y", n: "10.00" }])).toBe("x;000\ny;1000\n");
+    for (const zero of ["0", "0.00"]) {
+      expect(message(() => format.write([{ a: "x", n: zero }]))).toBe(
+        'file f.csv, document 1, record line, column N, lines[0].n: would be written "000", which stands for no value (emptyAs): a reader would drop it',
+      );
+    }
   });
 });
 
@@ -203,6 +217,22 @@ describe("lines of a CSV export", () => {
     const required = csv([A, B, { ...C, required: true }], { shortRecords: "accept" });
     expect(message(() => required.read("1;2;3\n4;5\n"))).toBe(
       "file f.csv, line 2, character 4, byte 9, record line, column C: is required but empty",
+    );
+  });
+
+  it("shortRecords: accept still refuses a last line that stops early without a line end", () => {
+    const format = csv([A, B], { shortRecords: "accept" });
+    expect(format.read("1;2\n3\n")).toEqual([{ lines: [{ a: "1", b: "2" }, { a: "3" }] }]);
+    expect(format.read("1;2\n3;4")).toEqual([
+      {
+        lines: [
+          { a: "1", b: "2" },
+          { a: "3", b: "4" },
+        ],
+      },
+    ]);
+    expect(message(() => format.read("1;2\n3"))).toBe(
+      "file f.csv, line 2, character 2, byte 5, record line: has 1 values of 2 and no line end: the file may be cut",
     );
   });
 
@@ -268,6 +298,36 @@ describe("lines of a CSV export", () => {
     expect(message(() => typed.read("B;N\nb;x\n"))).toBe(
       'file f.csv, line 2, character 3, byte 6, record line, column N: "x" is not a whole number between -9007199254740991 and 9007199254740991',
     );
+  });
+
+  it("refuses more records than a file may have, and says so", () => {
+    const format = loadCsvFormat({
+      formatVersion: 1,
+      format: "csv",
+      files: [{ name: "f.csv", records: [{ name: "line", source: "lines", columns: [A] }] }],
+    });
+    const read = (content: string, maxRecords?: number) =>
+      readCsv(format, { "f.csv": bytes(content) }, maxRecords === undefined ? {} : { maxRecords });
+    expect(read("1\n2\n3\n", 3)).toEqual([{ lines: [{ a: "1" }, { a: "2" }, { a: "3" }] }]);
+    expect(message(() => read("1\n2\n3\n4\n", 3))).toBe(
+      "file f.csv, line 4, character 1, byte 6, record line: is record 4, and a file may have 3: split it",
+    );
+    expect(message(() => read("1\n".repeat(MAX_RECORDS + 1)))).toContain(
+      `a file may have ${MAX_RECORDS}`,
+    );
+  });
+
+  it("quotes no more than the start of a long value in an error", () => {
+    const long = "9".repeat(1_000_000);
+    for (const column of [
+      { name: "N", field: "n", type: "integer" },
+      { name: "N", field: "n", type: "date" },
+      { name: "N", value: "1" },
+    ]) {
+      const error = message(() => csv([A, column]).read(`x;${long}\n`));
+      expect(error.length).toBeLessThan(400);
+      expect(error).toContain("... (1000000 characters)");
+    }
   });
 
   it("refuses a line with more values than any record has, before it fills the memory", () => {
@@ -455,6 +515,50 @@ describe("fixed width", () => {
     expect(message(() => signed.read("x 1\n"))).toContain("stops inside the value");
   });
 
+  it("shortRecords: accept still refuses a last line that stops early without a line end", () => {
+    const amount = { name: "N", field: "n", type: "decimal", scale: 2, sign: "trailing", width: 7 };
+    const format = fixed([{ ...A, width: 1 }, amount], { shortRecords: "accept" });
+    expect(format.read("x  1.50\ny  1.50-\n")).toEqual([
+      {
+        lines: [
+          { a: "x", n: "1.50" },
+          { a: "y", n: "-1.50" },
+        ],
+      },
+    ]);
+    // The same line cut before its sign, at the end of a file that was cut.
+    expect(message(() => format.read("x  1.50-\ny  1.50"))).toBe(
+      "file f.txt, line 2, character 8, byte 16, record line: is 7 characters long of 8 and has no line end: the file may be cut",
+    );
+  });
+
+  it("takes only spaces for nothing, and a carriage return only before a line feed", () => {
+    const format = fixed([{ ...A, width: 3 }], { blankLines: "skip" });
+    expect(format.read("\t\t\t\n\u00a0\u00a0\u00a0\n   \n")).toEqual([
+      { lines: [{ a: "\t\t\t" }, { a: "\u00a0\u00a0\u00a0" }] },
+    ]);
+    expect(message(() => format.read("abc\r"))).toContain(
+      "character 4, byte 3: a carriage return not followed by a line feed",
+    );
+  });
+
+  it("reads a sign before the zeros of padding, never among them, nor alone", () => {
+    const format = fixed([
+      { name: "N", field: "n", type: "integer", width: 5, pad: "0" },
+      { name: "M", field: "m", type: "integer", width: 4 },
+    ]);
+    expect(format.read("-0005  -7\n")).toEqual([{ lines: [{ n: -5, m: -7 }] }]);
+    expect(message(() => format.read("00-05  -7\n"))).toContain('"00-05" is not a whole number');
+    expect(message(() => format.read("-0005   -\n"))).toContain('"   -" is not a whole number');
+  });
+
+  it("refuses a line far longer than its records before cutting it into characters", () => {
+    const format = fixed([{ ...A, width: 3 }]);
+    expect(message(() => format.read("x".repeat(3_000_000)))).toBe(
+      "file f.txt, line 1, character 1, byte 0: is 3000000 characters long, and the longest record type is 3",
+    );
+  });
+
   it("blankLines: skip reads on after a line of spaces", () => {
     const columns = [{ ...A, width: 3 }];
     const format = fixed(columns, { blankLines: "skip" });
@@ -553,6 +657,27 @@ describe("records of the file and at the end of a document", () => {
     expect(edited((lines) => lines.splice(6, 0, "T;3;"))).toContain(
       "record total: comes after the total",
     );
+  });
+
+  it("are written from documents that are read one at a time", () => {
+    // What the worker gives: a list whose items are parsed when they are asked for.
+    const files = [order, second, order].map((document, index) =>
+      JSON.stringify({ ...document, documentNumber: `PO-${index}` }),
+    );
+    let asked = 0;
+    const lazy = new Proxy(files, {
+      get(target, key) {
+        if (typeof key === "string" && /^[0-9]+$/.test(key)) {
+          asked++;
+          return JSON.parse(target[Number(key)] as string);
+        }
+        return Reflect.get(target, key);
+      },
+    }) as readonly unknown[];
+    const all = files.map((text) => JSON.parse(text));
+    expect(renderCsv(control, lazy)).toEqual(renderCsv(control, all));
+    // Once to write it, once to count its records, and once for each value of the file.
+    expect(asked).toBe(files.length * 4);
   });
 
   it("hold one value for all the documents of a file", () => {
