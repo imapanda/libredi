@@ -794,7 +794,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       ]);
       // Its removal is planned, then the same text is sent again.
       await send("connectors_deliver", job(again));
-      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
       await run(aged(40), true);
       expect(await archive.has(again)).toBe(true);
       await owner.query("SELECT pgmq.purge_queue(q) FROM unnest($1::text[]) q", [
