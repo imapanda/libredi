@@ -62,7 +62,7 @@ and its dead-letter queue (`api.grant_queue`), and a service that only sends to 
 `worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
 msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
 sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer runs
-with the rights of its owner ([`0099`](migrations/0099_queue_claims.sql)): no service writes when a
+with the rights of its owner ([`0043`](migrations/0043_queue_claims.sql)): no service writes when a
 queue was last notified, nor how often it may be.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
@@ -403,7 +403,7 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### The queues at volume ([`0099`](migrations/0099_queue_claims.sql))
+### The queues at volume ([`0043`](migrations/0043_queue_claims.sql))
 
 - **`api.prepare_queue(queue)`** makes a queue ready for the claims of its consumer
   (`packages/queue/src/claims.ts` and the connectors): two partial indexes on
