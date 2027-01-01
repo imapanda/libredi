@@ -153,6 +153,7 @@ groups:
         annotations:
           summary: "The endpoint {{ $labels.endpoint }} of {{ $labels.environment }} is disabled"
           description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
   # Storage and backups, from the files that scripts/check-storage.sh, backup.sh and
   # verify-backup.sh write for the textfile collector of node_exporter (--metrics), scraped by the

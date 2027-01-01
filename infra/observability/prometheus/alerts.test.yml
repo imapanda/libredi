@@ -230,6 +230,7 @@ tests:
             exp_annotations:
               summary: "The endpoint old-mailbox of production is disabled"
               description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
   - name: failed messages and late acknowledgements alert once, whatever the number of api replicas
     interval: 1m

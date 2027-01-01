@@ -85,6 +85,18 @@ needs someone now, even at night; `warning` the same day.
 - **Resolved when**: the endpoint is trusted again (checked every 10 minutes, or at a restart of
   the connectors).
 
+### LibrediEndpointDisabled
+
+- **Means**: the connectors left an endpoint off at start, because its configuration cannot be
+  used (such as a mailbox without `authServId` while the sender check is on). The other
+  endpoints run; this one moves no file.
+- **Confirm**: the line `endpoint disabled` of the connectors' log, with its error code:
+  `docker compose logs connectors | grep 'endpoint disabled'`.
+- **Do**: fix the endpoint in `connectors.json` ([files in](connectors.md#files-in) for a
+  mailbox), then `docker compose restart connectors`.
+- **Resolved when**: the connectors start the endpoint
+  (`libredi_connector_endpoint_disabled` back at 0).
+
 ## Messages
 
 ### LibrediMessagesFailed
