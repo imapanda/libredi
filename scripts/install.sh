@@ -237,7 +237,8 @@ fi
 # --- 2. The release -------------------------------------------------------------------------------
 
 if [ -z "$version" ] && [ -z "$source_dir" ]; then
-  latest=$(curl --fail --silent --show-error --location --max-time 30 \
+  latest=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --max-time 30 \
     "https://api.github.com/repos/$repository/releases/latest" 2>/dev/null |
     sed -n 's/^ *"tag_name": *"\(v[0-9A-Za-z.-]*\)".*/\1/p' | head -n 1) || latest=""
   [ -n "$latest" ] || fail "no release found: choose one with --version (https://github.com/$repository/releases)"
@@ -513,7 +514,8 @@ install_files() {
     return
   fi
   for file in "$archive" SHA256SUMS SHA256SUMS.sigstore.json; do
-    curl --fail --silent --show-error --location --max-time 300 --output "$work/$file" "$base/$file" ||
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --max-time 300 --output "$work/$file" "$base/$file" ||
       fail "cannot download $file of $version from $base: is it a release of $repository?"
   done
   expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
@@ -537,7 +539,8 @@ install_files() {
     echo "    $archive matches SHA256SUMS; install cosign to check the signature of SHA256SUMS too"
   fi
   mkdir "$work/bundle"
-  tar -xzf "$work/$archive" -C "$work/bundle" --strip-components=1
+  # Run by root, tar would give the files the owners and the modes of the archive.
+  tar -xzf "$work/$archive" -C "$work/bundle" --strip-components=1 --no-same-owner --no-same-permissions
   [ -f "$work/bundle/compose.yaml" ] && [ -f "$work/bundle/compose.images.yaml" ] ||
     fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
   check_migrations "$work/bundle"
@@ -719,6 +722,40 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     # The new version for this command only: .env keeps the old one until the backup is taken.
     (LIBREDI_VERSION=$image_tag && export LIBREDI_VERSION && compose pull --quiet) ||
       fail "cannot pull the images $image_tag: Libredi $previous still runs"
+  fi
+  # How long the migrations of the new version would hold the large tables, asked of its own image
+  # while the old one runs: over the limit, its `migrate` would refuse once everything is stopped
+  # (docs/upgrades.md). Asked from the network of PostgreSQL's container: the networks of the new
+  # version are not there yet.
+  step "Asking the $origin how long its migrations hold the tables"
+  if [ -n "$dry" ]; then
+    echo "    would run its migrate --plan, which changes nothing"
+  else
+    plan_image=$(cd "$dir" && LIBREDI_VERSION=$image_tag docker compose config --images migrate |
+      grep -E '(/libredi-api:[^/]*|-migrate)$' | head -n 1)
+    [ -n "$plan_image" ] || fail "cannot tell the image of the migrations: Libredi $previous still runs"
+    # An image from before --plan would take it for nothing, and migrate for good: never asked.
+    knows=0
+    docker run --rm --network none --entrypoint grep "$plan_image" -q -e '--plan' dist/migrate.js || knows=$?
+    planned=0
+    case "$knows" in
+      0)
+        database=$(cd "$dir" && docker compose ps --quiet postgres)
+        # The password through the environment, never on a command line.
+        PGPASSWORD=$(env_get POSTGRES_PASSWORD) docker run --rm --network "container:$database" \
+          --read-only --cap-drop ALL --security-opt no-new-privileges:true --env PGPASSWORD \
+          --env LIBREDI_DATABASE_URL=postgres://libredi@127.0.0.1:5432/libredi \
+          --env "LIBREDI_MIGRATE_MAX_WAIT_SECONDS=$(env_get LIBREDI_MIGRATE_MAX_WAIT_SECONDS)" \
+          "$plan_image" node dist/migrate.js --plan || planned=$?
+        ;;
+      1) echo "    it cannot say: a version from before migrate --plan" ;;
+      *) planned=$knows ;;
+    esac
+    case "$planned" in
+      0) ;;
+      1) fail "the migrations of the $origin cannot start, for the reason above, and Libredi $previous still runs: nothing was stopped. To accept the time they take, set LIBREDI_MIGRATE_MAX_WAIT_SECONDS in .env, then run this again" ;;
+      *) fail "cannot ask the $origin what its migrations would do (exit $planned): Libredi $previous still runs, and nothing was stopped" ;;
+    esac
   fi
   takers="api worker connectors"
   case ",$(env_get COMPOSE_PROFILES)," in *,sftp,*) takers="$takers sftp-gateway" ;; esac

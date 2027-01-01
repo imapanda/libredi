@@ -56,6 +56,10 @@ case "$*" in
   "ps --all "*) exit "\${STUB_LIST_FAILS:-0}" ;;
   *libredi_migrations.applied*) echo "\${STUB_MIGRATION-2}" ;;
   "compose up "*) [ -z "\${STUB_UP_FAILS:-}" ] || exit 1 ;;
+  "compose config --images migrate") echo "postgres:18"; echo "ghcr.io/imapanda/libredi-api:$LIBREDI_VERSION" ;;
+  "compose ps --quiet postgres") echo c0ffee ;;
+  *"--entrypoint grep "*) exit "\${STUB_KNOWS_PLAN:-1}" ;;
+  *"migrate.js --plan") echo "the database is at migration 21, 13 to apply"; exit "\${STUB_PLAN:-0}" ;;
   "compose config --quiet") [ -z "\${STUB_CONFIG_FAILS:-}" ] || { echo "undefined network edge" >&2; exit 1; } ;;
 esac
 exit 0`,
@@ -286,6 +290,38 @@ describe("an upgrade", () => {
     // Before the checks, the pull and the stop: the old version runs as it did.
     expect(steps(stopped.calls)).toEqual([]);
     expect(install(upgrade).status).toBe(0);
+  });
+
+  // #820, #821: migrate refused once the services were stopped and the backup taken.
+  it("learns that the migrations would hold the tables too long while the old version runs", () => {
+    installed();
+    const plan = (env: Record<string, string>) =>
+      install(upgrade, { STUB_KNOWS_PLAN: "0", ...env });
+    const long = plan({ STUB_PLAN: "1" });
+    expect(long.status).toBe(1);
+    expect(long.out).toContain("the database is at migration 21, 13 to apply");
+    expect(long.err).toContain("set LIBREDI_MIGRATE_MAX_WAIT_SECONDS in .env");
+    expect(steps(long.calls)).toEqual(["check", "pull"]);
+    const asked = long.calls.find((call) => call.endsWith("migrate.js --plan"));
+    // The new version's own image, in the network of the database that runs, and no password in sight.
+    expect(asked).toContain("--network container:c0ffee");
+    expect(asked).toContain("ghcr.io/imapanda/libredi-api:sha-2222222 node dist/migrate.js");
+    expect(asked).not.toContain("POSTGRES_PASSWORD");
+    expect(asked).toMatch(/--env PGPASSWORD --env/);
+    // An error is not a plan.
+    const broken = plan({ STUB_PLAN: "3" });
+    expect(broken.status).toBe(1);
+    expect(broken.err).toContain("cannot ask the source");
+    expect(steps(broken.calls)).toEqual(["check", "pull"]);
+    expect(plan({}).status).toBe(0);
+  });
+
+  it("never runs the migrate of a version that takes --plan for nothing: it would migrate", () => {
+    installed();
+    const result = install(upgrade);
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("it cannot say: a version from before migrate --plan");
+    expect(result.calls.filter((call) => call.includes("migrate.js --plan"))).toEqual([]);
   });
 
   it("goes on with --accept-checks, once the operator has read what the checks list", () => {
