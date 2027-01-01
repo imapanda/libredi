@@ -7,15 +7,15 @@ records the design of the `sftp-gateway` service and the licence terms that come
 
 Status: the Compose service and its database exist, behind the `sftp` profile (below), and the
 connectors serve its upload hook (#105, below). The configuration names below were checked
-against SFTPGo v2.7.6.
+against SFTPGo v2.7.6, and the gateway's end-to-end test passes on v2.8.0.
 
 Outbound transfers to a partner's own SFTP server are not the gateway's job: the
 `connectors` service pushes and polls those (`services/connectors/internal/remote`).
 
 ## Attribution and source
 
-SFTPGo is licensed under the [GNU AGPL v3.0](https://github.com/drakkan/sftpgo/blob/v2.7.6/LICENSE)
-with [additional terms](https://github.com/drakkan/sftpgo/blob/v2.7.6/NOTICE) under its
+SFTPGo is licensed under the [GNU AGPL v3.0](https://github.com/drakkan/sftpgo/blob/v2.8.0/LICENSE)
+with [additional terms](https://github.com/drakkan/sftpgo/blob/v2.8.0/NOTICE) under its
 sections 7.3(b) and 13.1. When SFTPGo is offered through a network and configured through
 another product's frontend, which is how Libredi uses it, the product must:
 
@@ -29,7 +29,7 @@ Libredi honours these terms as follows:
 - **Attribution text**, used wherever SFTPGo is mentioned to users: "File transfers over
   SFTP and FTPS are served by SFTPGo, by Nicola Murino and contributors, licensed under the
   GNU AGPL v3.0. Libredi is not affiliated with or endorsed by the SFTPGo project. Source
-  code of the SFTPGo version in use: <https://github.com/drakkan/sftpgo/tree/v2.7.6>."
+  code of the SFTPGo version in use: <https://github.com/drakkan/sftpgo/tree/v2.8.0>."
 - **Documentation**: this page and the "Third-party components" section of the
   [README](../README.md).
 - **Console**: every page, the sign-in page included, ends with a footer that gives the
@@ -49,7 +49,7 @@ Libredi honours these terms as follows:
 
 ## Image
 
-`drakkan/sftpgo:v2.7.6-alpine@sha256:484f430b2115ec8e015644b1a5e54a5f5b8568f883cb5146e9043885f691d8f7`
+`drakkan/sftpgo:v2.8.0-alpine@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd`
 (multi-platform index digest). It runs as user 1000, reads `/etc/sftpgo/sftpgo.json`, and
 takes any setting from an environment variable named `SFTPGO_<SECTION>__<KEY>`, for
 example `SFTPGO_DATA_PROVIDER__DRIVER`. Libredi configures it through environment
