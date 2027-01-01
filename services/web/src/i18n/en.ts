@@ -591,9 +591,11 @@ export const en = {
   "firstRun.flow.partnerSource": "Endpoint of the partner the files come from (optional)",
   "firstRun.flow.partnerDestination": "Endpoint of the partner the files go to",
   "firstRun.flow.erpDestination": "Endpoint of the ERP the files go to",
-  "firstRun.flow.erpSource": "Endpoint of the ERP the files come from (optional)",
+  "firstRun.flow.erpSource": "Endpoint of the ERP the files come from",
   "firstRun.flow.needsErp":
     "The flow delivers to an endpoint of the ERP, and the test environment has none yet.",
+  "firstRun.flow.needsErpSource":
+    "An outbound flow takes the files of an endpoint of the ERP, and the test environment has none yet.",
   "firstRun.flow.needsPartnerEndpoint":
     "The flow delivers to an endpoint of the partner, and this partner has none yet.",
   "firstRun.flow.settings":
@@ -609,6 +611,12 @@ export const en = {
   "firstRun.message.title": "A test message",
   "firstRun.message.text":
     "Send the example file to the intake of the test environment, then open the message to see what happened to it, or why it failed.",
+  "firstRun.message.textErp":
+    "A file of the ERP comes in as in production: through the ERP's endpoint that is the flow's source. Put the example file there, then open the message to see what happened to it, or why it failed.",
+  "firstRun.message.putInto": "Put {file} where the endpoint {endpoint} reads it.",
+  "firstRun.message.noSource":
+    "The flow has no endpoint of the ERP as its source: a file of the ERP finds no flow without one. Choose one in the flow.",
+  "firstRun.message.download": "Download {file}",
   "firstRun.message.noExample":
     "This flow was not made from an example here: send it a file of the partner from its endpoint, or make a flow from an example above.",
   "firstRun.message.send": "Send the example file {file}",

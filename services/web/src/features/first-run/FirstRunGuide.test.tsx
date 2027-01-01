@@ -71,6 +71,21 @@ function seedFlow(api: Api) {
     ...stamp,
   });
 }
+/** The flow of the outbound example, from the ERP's endpoint (or none) to the partner's. */
+function seedOutboundFlow(api: Api, sourceEndpointId: string | null = "3") {
+  seedFlow(api);
+  const flow = api.config.flows[0];
+  if (flow !== undefined) {
+    Object.assign(flow, {
+      name: EXAMPLES[1]?.flowName ?? "",
+      direction: "outbound",
+      messageType: "DESADV",
+      associationCode: "EAN007",
+      sourceEndpointId,
+      destinationEndpointId: "2",
+    });
+  }
+}
 
 async function open(
   api: Api,
@@ -227,6 +242,10 @@ describe("the first-run guide", () => {
     const { user } = await open(api);
     await step("A flow from an example");
     await user.selectOptions(screen.getByLabelText("Example"), "csv-to-desadv");
+    // A file of the ERP finds its flow by the endpoint it came through: the source is required.
+    const erp = screen.getByLabelText("Endpoint of the ERP the files come from");
+    expect(erp.hasAttribute("required")).toBe(true);
+    expect(within(erp).queryByRole("option", { name: "None" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Create the flow" }));
     await screen.findByText("The flow ERP despatches to the distributor was created in test.");
     const posts = api.config.mappingPosts.map((post) => post.path);
@@ -379,6 +398,40 @@ describe("the first-run guide", () => {
     await step("A test message");
     expect(await screen.findByText(/^This flow was not made from an example here/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Send the example file/ })).toBeNull();
+    expect(api.config.intakes).toEqual([]);
+  });
+
+  it("has the ERP's file of an outbound example put in the flow's source, never sent as the partner's", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    seedEndpoint(api);
+    seedOutboundFlow(api);
+    await open(api);
+    const heading = await step("A test message");
+    const item = within(heading.closest("li") as HTMLElement);
+    expect(item.getByText("Put des-0001.csv where the endpoint erp orders reads it.")).toBeTruthy();
+    const download = item.getByRole("link", { name: "Download des-0001.csv" });
+    expect(download.getAttribute("download")).toBe("des-0001.csv");
+    const href = download.getAttribute("href") ?? "";
+    expect(href.startsWith("data:text/csv;charset=utf-8,")).toBe(true);
+    expect(Buffer.from(decodeURIComponent(href.slice(href.indexOf(",") + 1)))).toEqual(
+      original("csv-to-desadv", "fixtures", "des-0001.csv"),
+    );
+    // The intake records a file as the partner's, inbound: no flow would take the ERP's there.
+    expect(item.queryByRole("button", { name: /^Send the example file/ })).toBeNull();
+    expect(api.config.intakes).toEqual([]);
+  });
+
+  it("says when the outbound flow has no endpoint of the ERP to take its file from", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    seedEndpoint(api);
+    seedOutboundFlow(api, null);
+    await open(api);
+    const heading = await step("A test message");
+    const item = within(heading.closest("li") as HTMLElement);
+    expect(item.getByText(/^The flow has no endpoint of the ERP as its source/)).toBeTruthy();
+    expect(item.getByRole("link", { name: "See the flows" }).getAttribute("href")).toBe("/flows");
     expect(api.config.intakes).toEqual([]);
   });
 

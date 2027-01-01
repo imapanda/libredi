@@ -245,6 +245,7 @@ function GuideBody({
               flow={target}
               example={targetExample}
               partner={testPartners.find((partner) => partner.id === target?.partnerId)}
+              endpoints={testEndpoints}
               firstMessageId={
                 recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
                 recent[0]?.id
@@ -504,7 +505,9 @@ function FlowStep({
   const chosenErpEndpoint = pick(erpEndpointId, ofErp);
   const inbound = example.direction !== "outbound";
   // The worker delivers to the destination (#478): the ERP's endpoint for an inbound flow, the
-  // partner's for an outbound one. It is required; the source may be left out.
+  // partner's for an outbound one. It is required. So is the ERP's endpoint of an outbound flow, its
+  // source: a file of the ERP finds its flow by the endpoint it came through. A partner's file finds
+  // its partner's only inbound flow without one.
   const destination = inbound ? chosenErpEndpoint : chosenPartnerEndpoint;
   const source = inbound ? chosenPartnerEndpoint : chosenErpEndpoint;
 
@@ -638,27 +641,37 @@ function FlowStep({
           </label>
           <select
             id={`${id}-erp-endpoint`}
-            required={inbound}
+            required
             value={chosenErpEndpoint}
             onChange={(event) => setErpEndpointId(event.target.value)}
           >
-            {!inbound && <option value="">{t("flows.noEndpoint")}</option>}
             {ofErp.map((endpoint) => (
               <option key={endpoint.id} value={endpoint.id}>
                 {endpoint.name}
               </option>
             ))}
           </select>
-          {destination === "" && (
+          {(destination === "" || chosenErpEndpoint === "") && (
             <p role="alert">
-              {t(inbound ? "firstRun.flow.needsErp" : "firstRun.flow.needsPartnerEndpoint")}{" "}
+              {t(
+                chosenErpEndpoint === ""
+                  ? inbound
+                    ? "firstRun.flow.needsErp"
+                    : "firstRun.flow.needsErpSource"
+                  : "firstRun.flow.needsPartnerEndpoint",
+              )}{" "}
               <Link to="/endpoints">{t("firstRun.endpoint.add")}</Link>
             </p>
           )}
           <p className="hint">{t("firstRun.flow.settings")}</p>
           <button
             type="submit"
-            disabled={create.isPending || chosenPartner === "" || destination === ""}
+            disabled={
+              create.isPending ||
+              chosenPartner === "" ||
+              destination === "" ||
+              chosenErpEndpoint === ""
+            }
           >
             {t("firstRun.flow.create")}
           </button>
@@ -675,6 +688,7 @@ function MessageStep({
   flow,
   example,
   partner,
+  endpoints,
   firstMessageId,
   lastFailed,
   onProgress,
@@ -683,6 +697,7 @@ function MessageStep({
   flow: Flow | undefined;
   example: ExampleFlow | undefined;
   partner: Partner | undefined;
+  endpoints: Components["schemas"]["Endpoint"][];
   firstMessageId: string | undefined;
   /** The last test message, when it failed: the step says so and links to why. */
   lastFailed: string | undefined;
@@ -700,14 +715,23 @@ function MessageStep({
     key.current = null;
   }, [flow?.id, example?.flowName]);
 
+  // A file sent to the intake is a partner's, inbound (#480): the partner of the flow. A file of
+  // the ERP comes in through the ERP's endpoint that is the flow's source, which finds its flow: it
+  // is never sent here as the partner's.
+  const fromErp = example?.direction === "outbound";
+  const source = endpoints.find((endpoint) => endpoint.id === flow?.sourceEndpointId);
   const send = useMutation({
-    mutationFn: ({ key: idempotencyKey, file }: { key: string; file: ExampleFlow["fixture"] }) =>
+    mutationFn: ({
+      key: idempotencyKey,
+      partnerId,
+      file,
+    }: {
+      key: string;
+      partnerId: string;
+      file: ExampleFlow["fixture"];
+    }) =>
       api.receiveMessage({
-        query: {
-          environment: "test",
-          ...(flow === undefined ? {} : { partnerId: flow.partnerId }),
-          fileName: file.fileName,
-        },
+        query: { environment: "test", partnerId, fileName: file.fileName },
         headers: { "Idempotency-Key": idempotencyKey },
         body: new TextEncoder().encode(file.text),
       }),
@@ -723,19 +747,44 @@ function MessageStep({
 
   return (
     <>
-      <p>{t("firstRun.message.text")}</p>
+      <p>{t(fromErp ? "firstRun.message.textErp" : "firstRun.message.text")}</p>
       {state === "current" && example === undefined && (
         <p className="hint">{t("firstRun.message.noExample")}</p>
       )}
-      {state === "current" && example !== undefined && (
+      {state === "current" && example !== undefined && fromErp && (
+        <>
+          <p>
+            {source === undefined ? (
+              <>
+                {t("firstRun.message.noSource")} <Link to="/flows">{t("firstRun.flow.link")}</Link>
+              </>
+            ) : (
+              t("firstRun.message.putInto", {
+                file: example.fixture.fileName,
+                endpoint: source.name,
+              })
+            )}
+          </p>
+          <p>
+            <a
+              href={`data:text/csv;charset=utf-8,${encodeURIComponent(example.fixture.text)}`}
+              download={example.fixture.fileName}
+            >
+              {t("firstRun.message.download", { file: example.fixture.fileName })}
+            </a>
+          </p>
+        </>
+      )}
+      {state === "current" && example !== undefined && !fromErp && (
         <p>
           <button
             type="button"
             disabled={send.isPending || flow === undefined}
             onClick={() => {
+              if (flow === undefined) return;
               setStatus("");
               key.current ??= newKey();
-              send.mutate({ key: key.current, file: example.fixture });
+              send.mutate({ key: key.current, partnerId: flow.partnerId, file: example.fixture });
             }}
           >
             {t("firstRun.message.send", { file: example.fixture.fileName })}

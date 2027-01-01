@@ -607,9 +607,11 @@ export const fr: Messages = {
     "Point d’échange du partenaire d’où viennent les fichiers (facultatif)",
   "firstRun.flow.partnerDestination": "Point d’échange du partenaire où vont les fichiers",
   "firstRun.flow.erpDestination": "Point d’échange de l’ERP où vont les fichiers",
-  "firstRun.flow.erpSource": "Point d’échange de l’ERP d’où viennent les fichiers (facultatif)",
+  "firstRun.flow.erpSource": "Point d’échange de l’ERP d’où viennent les fichiers",
   "firstRun.flow.needsErp":
     "Le flux livre à un point d’échange de l’ERP, et l’environnement de test n’en a pas encore.",
+  "firstRun.flow.needsErpSource":
+    "Un flux sortant prend les fichiers d’un point d’échange de l’ERP, et l’environnement de test n’en a pas encore.",
   "firstRun.flow.needsPartnerEndpoint":
     "Le flux livre à un point d’échange du partenaire, et ce partenaire n’en a pas encore.",
   "firstRun.flow.settings":
@@ -625,6 +627,12 @@ export const fr: Messages = {
   "firstRun.message.title": "Un message de test",
   "firstRun.message.text":
     "Envoyez le fichier d’exemple à la réception de l’environnement de test, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
+  "firstRun.message.textErp":
+    "Un fichier de l’ERP arrive comme en production : par le point d’échange de l’ERP qui est la source du flux. Déposez-y le fichier d’exemple, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
+  "firstRun.message.putInto": "Déposez {file} là où le point d’échange {endpoint} le lit.",
+  "firstRun.message.noSource":
+    "Le flux n’a pas de point d’échange de l’ERP comme source : sans lui, un fichier de l’ERP ne trouve aucun flux. Choisissez-en un dans le flux.",
+  "firstRun.message.download": "Télécharger {file}",
   "firstRun.message.noExample":
     "Ce flux n’a pas été créé à partir d’un exemple ici : envoyez-lui un fichier du partenaire par son point d’accès, ou créez un flux à partir d’un exemple ci-dessus.",
   "firstRun.message.send": "Envoyer le fichier d’exemple {file}",

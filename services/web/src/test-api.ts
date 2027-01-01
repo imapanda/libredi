@@ -283,6 +283,8 @@ export function fakeApi() {
     }
     if (path === "/messages" && method === "POST") {
       if (me.role === "viewer") return problem(403, "Forbidden");
+      // As the api (#480): a file sent to the intake is a partner's, who must be named.
+      if (!url.searchParams.get("partnerId")) return problem(422, "Unprocessable Content");
       const sent = init?.body;
       // Bytes from another realm (jsdom, node) are not `instanceof Uint8Array`: look at the view.
       const bytes = ArrayBuffer.isView(sent)

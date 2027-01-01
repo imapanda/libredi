@@ -58,16 +58,19 @@ marked as the current step, and the later ones say they come after the previous 
    settings and secrets, so the step links to the Endpoints page.
 3. **A flow from an example**: choose a bundled example (orders to CSV, inbound; CSV to DESADV,
    outbound), the partner, the partner's endpoint and the ERP's. The destination is required: the
-   ERP's endpoint for an inbound flow, the partner's for an outbound one. The guide adds the
-   mappings, or reuses the ones of the same name and their latest version when the document is
-   the same. It then creates the flow in test, with what `libredi flow import` stores: the
-   directory of the partner's message (`D.96A`), the example's ERP format and, outbound, its
-   envelope in the flow's settings, so the worker can run it at once. A click again after a lost
-   answer updates that flow instead of making a second one.
-4. **A test message**: *Send the example file* posts the first file of the example to the intake
-   of test for the partner, with an idempotency key kept until the file is received, then links to
-   the message, whose page says what happened to it or why it failed. When the last test message
-   failed, the step says so and links to it.
+   ERP's endpoint for an inbound flow, the partner's for an outbound one. So is the ERP's endpoint
+   of an outbound flow, its source: a file of the ERP finds its flow by the endpoint it came
+   through. The guide adds the mappings, or reuses the ones of the same name and their latest
+   version when the document is the same. It then creates the flow in test, with what
+   `libredi flow import` stores: the directory of the partner's message (`D.96A`), the example's
+   ERP format and, outbound, its envelope in the flow's settings, so the worker can run it at
+   once. A click again after a lost answer updates that flow instead of making a second one.
+4. **A test message**: inbound, *Send the example file* posts the first file of the example to
+   the intake of test as the flow's partner's, with an idempotency key kept until the file is
+   received, then links to the message, whose page says what happened to it or why it failed.
+   Outbound, the file is the ERP's, and the intake records every file it is sent as a partner's:
+   the guide offers the file to download and names the ERP's endpoint to put it in, the flow's
+   source. When the last test message failed, the step says so and links to it.
 5. **Promotion to production**: *Review and promote* opens the promotion page of the flow. A token
    without production sees that production is for an administrator of production.
 
