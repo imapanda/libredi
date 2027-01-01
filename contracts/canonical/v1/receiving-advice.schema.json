@@ -101,10 +101,7 @@
           ]
         },
         "quantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
-        "note": {
-          "description": "The reason in words.",
-          "$ref": "common.schema.json#/$defs/text"
-        }
+        "note": { "$ref": "common.schema.json#/$defs/text" }
       },
       "required": ["reason"],
       "additionalProperties": false

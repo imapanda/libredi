@@ -70,10 +70,6 @@ export type Sscc = string;
  */
 export type TaxCategory =
   "standard" | "zero" | "exempt" | "reverseCharge" | "intraCommunity" | "export" | "notSubject";
-/**
- * The reason in words.
- */
-export type Text1 = string;
 
 /**
  * A purchase order from a buyer to a supplier (canonical document, version 1).
@@ -427,7 +423,7 @@ export interface ReceivingDiscrepancy {
     | "late"
     | "other";
   quantity?: UnsignedQuantity;
-  note?: Text1;
+  note?: Text;
 }
 /**
  * A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.

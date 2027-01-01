@@ -1140,7 +1140,6 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "note": {
-              "description": "The reason in words.",
               "$ref": "common.schema.json#/$defs/text"
             }
           },
