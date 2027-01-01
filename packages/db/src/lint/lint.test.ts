@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+import { type Migration, readMigrations } from "../migrate.ts";
+import { ALLOWED } from "./allowed.ts";
+import { describeFinding, type Finding, lintMigrations, RULES } from "./rules.ts";
+import { OTHER_SAMPLES, SIZE_SAMPLES } from "./samples.ts";
+
+const MERGED = await readMigrations();
+const NEXT = Math.max(...MERGED.map((m) => m.version)) + 1;
+
+/** What the linter finds in `sql`, as the migration after those of the package. */
+async function lint(sql: string): Promise<Finding[]> {
+  const next: Migration = { version: NEXT, name: "sample", sql, checksum: "" };
+  return (await lintMigrations([...MERGED, next])).filter((f) => f.version === NEXT);
+}
+
+describe("the migrations of this package", () => {
+  it("have nothing that is not explained", async () => {
+    const refused = (await lintMigrations(MERGED)).filter((f) => f.allowed === undefined);
+    expect(refused.map(describeFinding)).toEqual([]);
+  });
+
+  it("are explained for what the linter finds, and nothing else", async () => {
+    const stale = {
+      version: 34,
+      rule: "table-rewrite",
+      object: "api.messages",
+      reason: "",
+    } as const;
+    const findings = await lintMigrations(MERGED, [...ALLOWED, stale]);
+    expect(findings.filter((f) => f.allowed === undefined)).toMatchObject([
+      { version: 34, rule: "allowance", object: "table-rewrite on api.messages, in allowed.ts," },
+    ]);
+  });
+});
+
+describe("the rules", () => {
+  const samples = [...SIZE_SAMPLES, ...OTHER_SAMPLES];
+
+  it("each have a sample that breaks them", () => {
+    const covered = new Set(samples.map((sample) => sample.rule));
+    expect(Object.keys(RULES).filter((rule) => !covered.has(rule as never))).toEqual(["allowance"]);
+  });
+
+  it.each(samples)("$rule refuses $name", async ({ rule, refused }) => {
+    expect((await lint(refused)).map((finding) => finding.rule)).toEqual([rule]);
+  });
+
+  it.each(samples.filter((sample) => sample.accepted !== undefined))(
+    "$rule accepts the other form of $name",
+    async ({ accepted }) => {
+      expect(await lint(accepted ?? "")).toEqual([]);
+    },
+  );
+
+  it("leave alone what a migration does to the table it has just made", async () => {
+    expect(
+      await lint(`CREATE TABLE api.new_ones (id bigint, name text);
+        CREATE INDEX ON api.new_ones (name);
+        ALTER TABLE api.new_ones ALTER COLUMN name SET NOT NULL;
+        UPDATE api.new_ones SET name = '';
+        DROP TABLE api.new_ones;`),
+    ).toEqual([]);
+  });
+
+  it("let a constraint be validated on its own, and not under a stronger lock", async () => {
+    const validate = "ALTER TABLE api.messages VALIDATE CONSTRAINT short;";
+    expect(await lint(validate)).toEqual([]);
+    for (const locks of [
+      "CREATE TRIGGER t AFTER INSERT ON api.messages FOR EACH ROW EXECUTE FUNCTION api.x();",
+      "ALTER TABLE api.messages ADD COLUMN x text;",
+    ]) {
+      expect(await lint(`${locks} ${validate}`)).toMatchObject([
+        { rule: "one-step-constraint", object: "api.messages.short" },
+      ]);
+    }
+  });
+
+  it("take a table that nobody has sized for a large one", async () => {
+    const made = {
+      version: NEXT,
+      name: "made",
+      sql: "CREATE TABLE api.y (id bigint);",
+      checksum: "",
+    };
+    const used = {
+      version: NEXT + 1,
+      name: "used",
+      sql: "CREATE INDEX y_id ON api.y (id);",
+      checksum: "",
+    };
+    const findings = await lintMigrations([...MERGED, made, used]);
+    expect(findings.filter((f) => f.allowed === undefined)).toMatchObject([
+      { version: NEXT + 1, rule: "large-index", object: "y_id", table: "api.y" },
+    ]);
+  });
+});
+
+describe("an allowance", () => {
+  const INDEX = "CREATE INDEX by_name ON api.messages (file_name);";
+
+  it("explains the statement below it, on as many lines as it takes", async () => {
+    expect(
+      await lint(`-- Why the index is there.
+-- lint: allow large-index: 6 s on 2,000,000 messages,
+-- with the services stopped
+${INDEX}`),
+    ).toMatchObject([
+      { rule: "large-index", allowed: "6 s on 2,000,000 messages, with the services stopped" },
+    ]);
+  });
+
+  it("does not reach another statement, nor another rule", async () => {
+    const findings = await lint(`-- lint: allow large-index: measured
+SELECT 1;
+${INDEX}
+-- lint: allow table-rewrite: measured
+${INDEX}`);
+    expect(findings.map((f) => [f.line, f.rule, f.allowed])).toEqual([
+      [1, "allowance", undefined],
+      [3, "large-index", undefined],
+      [5, "large-index", undefined],
+      [4, "allowance", undefined],
+    ]);
+  });
+
+  it.each([
+    "-- lint: allow large-index",
+    "-- lint: allow large-index:",
+    "-- lint: allow big-index: measured",
+    "-- lint allow large-index: measured",
+  ])("is refused when it is badly written: %s", async (comment) => {
+    const findings = await lint(`${comment}\n${INDEX}`);
+    expect(findings.map((f) => [f.rule, f.allowed])).toEqual([
+      ["large-index", undefined],
+      ["allowance", undefined],
+    ]);
+  });
+
+  it("gives the line of the statement, whatever the characters before it", async () => {
+    expect(await lint(`-- é, ü, 「」\n\n${INDEX}`)).toMatchObject([{ line: 3 }]);
+  });
+});
