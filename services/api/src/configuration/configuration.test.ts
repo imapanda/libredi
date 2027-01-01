@@ -86,6 +86,29 @@ describe("mapping documents", () => {
   });
 });
 
+/** The envelope of an outbound flow, as its settings keep it. */
+const outboundEnvelope = {
+  syntax: { identifier: "UNOC", version: 3 },
+  sender: { id: "9520000000035", qualifier: "14" },
+  recipient: { id: "9520000000011", qualifier: "14" },
+};
+
+describe("a flow stored with a test indicator by an earlier version (#604)", () => {
+  it("is still renamed, and promoted without it", async () => {
+    const repository = new InMemoryConfigurationRepository();
+    const service = new ConfigurationService({ repository });
+    const { flow } = await testFlow(service);
+    await repository.saveFlow({
+      ...flow,
+      settings: { envelope: { ...outboundEnvelope, test: true }, fileNames: "per-message" },
+    });
+    await service.updateFlow("test", flow.id, { name: "Renamed" });
+    const { flow: promoted } = await service.promoteFlow("test", flow.id);
+    expect(promoted).toMatchObject({ name: "Renamed", environment: "production" });
+    expect(promoted.settings).toEqual({ envelope: outboundEnvelope, fileNames: "per-message" });
+  });
+});
+
 /**
  * A test flow with one mapping and two endpoints, ready to promote. The partner exists in both
  * environments, as two partners with the same name.
@@ -327,6 +350,35 @@ export function describeConfigurationService(
         },
       ]);
       expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
+    });
+
+    it("refuses a test indicator in a flow's envelope: the environment says it (#604)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const envelope = outboundEnvelope;
+      for (const test of [true, false]) {
+        const settings = { envelope: { ...envelope, test } };
+        const refused = {
+          statusCode: 400,
+          message: expect.stringContaining("settings.envelope.test is not a setting"),
+        };
+        await expect(service.updateFlow("test", flow.id, { settings })).rejects.toMatchObject(
+          refused,
+        );
+        await expect(
+          service.createFlow("test", {
+            partnerId: flow.partnerId,
+            name: "Invoices",
+            direction: "outbound",
+            messageType: "INVOIC",
+            messageVersion: "D.96A",
+            settings,
+            mappings: flow.mappings,
+          }),
+        ).rejects.toMatchObject(refused);
+      }
+      const updated = await service.updateFlow("test", flow.id, { settings: { envelope } });
+      expect(updated.settings).toEqual({ envelope });
     });
 
     it("keeps the expected parties of a flow by environment, and refuses a list the worker cannot check", async () => {

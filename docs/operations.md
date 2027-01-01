@@ -535,6 +535,13 @@ What a delivery sent twice does depends on the endpoint:
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
 
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
+their control reference) means that something else writes those names in that folder. Partners that
+share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
+one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
+flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
+message.
+
 ### A letter of the worker's pipeline (`messages_dlq`)
 
 A pipeline job (reading, mapping, writing the ERP files) is tried again for about 50 minutes

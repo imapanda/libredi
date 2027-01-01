@@ -1,4 +1,4 @@
-import { appendFile, cp, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,6 +112,27 @@ describe("a flow file as the api stores it", () => {
     });
     expect(flow.mappings.map((m) => m.name)).toHaveLength(2);
     expect(flow.mappings[0]?.document).toHaveProperty("fields");
+  });
+});
+
+describe("the test indicator of a flow file (#604)", () => {
+  it("stays in the file, for libredi convert: the environment says it on the platform", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "libredi-indicator-"));
+    try {
+      await cp(
+        fileURLToPath(new URL("../../../examples/flows/csv-to-desadv/", import.meta.url)),
+        folder,
+        { recursive: true },
+      );
+      const path = join(folder, "flow.yaml");
+      const file = await readFile(path, "utf8");
+      await writeFile(path, file.replace("envelope:\n", "envelope:\n  test: true\n"));
+      const flow = await readFlowImport(path);
+      expect(flow.settings["envelope"]).toHaveProperty("sender");
+      expect(flow.settings["envelope"]).not.toHaveProperty("test");
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 });
 

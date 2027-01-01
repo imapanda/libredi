@@ -87,6 +87,34 @@ const SECRET_WORDS = new Set([
 ]);
 /** Names ending with `key` that name no secret. */
 const PUBLIC_KEYS = new Set(["publickey", "hostkey"]);
+const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Refuses a test indicator in the envelope of a flow (`settings.envelope.test`, #604): the
+ * environment of a message says whether what it sends is a test (UNB 0035), and the worker reads
+ * nothing else. Kept in the settings, it would say what does not happen.
+ */
+function checkEnvelope(settings: Readonly<Record<string, unknown>> | undefined): void {
+  const envelope = settings?.["envelope"];
+  if (isObject(envelope) && "test" in envelope) {
+    throw new ConfigurationError(
+      400,
+      "settings.envelope.test is not a setting of a flow: every interchange of a test environment is marked as a test (UNB 0035), and none of production is. Remove it.",
+    );
+  }
+}
+
+/** The settings of a flow without the test indicator that an earlier version let in. */
+function withoutTestIndicator(
+  settings: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  const envelope = settings["envelope"];
+  if (!isObject(envelope) || !("test" in envelope)) return settings;
+  const { test: _dropped, ...rest } = envelope;
+  return { ...settings, envelope: rest };
+}
+
 /** Deeper settings are refused: no endpoint needs them, and a check must not exhaust the stack. */
 const SETTINGS_DEPTH = 16;
 const SECRET_SOURCES = ["env", "file", "stored"] as const;
@@ -538,6 +566,7 @@ export class ConfigurationService {
 
   async createFlow(environment: string, input: NewFlowInput) {
     const key = this.#editable(environment);
+    checkEnvelope(input.settings);
     return this.#repository.transaction(async () => {
       const now = this.#now();
       const flow: Flow = {
@@ -568,6 +597,7 @@ export class ConfigurationService {
 
   async updateFlow(environment: string, id: string, input: FlowUpdateInput) {
     const key = this.#editable(environment);
+    checkEnvelope(input.settings);
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
@@ -821,6 +851,7 @@ export class ConfigurationService {
         partnerId,
         sourceEndpointId: gate.sourceEndpointId,
         destinationEndpointId: gate.destinationEndpointId,
+        settings: withoutTestIndicator(flow.settings),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };

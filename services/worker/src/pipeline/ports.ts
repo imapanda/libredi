@@ -226,7 +226,11 @@ export interface InboundFlow {
    * Where the CONTRL of an interchange that asks for one (UNB 0031) goes: an outbound endpoint of
    * the connectors, back to the partner. Without it, no CONTRL is written.
    */
-  readonly acknowledgements?: { readonly endpoint: string };
+  readonly acknowledgements?: {
+    readonly endpoint: string;
+    /** As {@link OutboundFlow.fileNames}, for the CONTRLs. */
+    readonly fileNames?: "per-message";
+  };
   /** The parties each message must name (NAD), for this environment; no check without them. */
   readonly parties?: readonly PartyExpectation[];
 }
@@ -248,10 +252,19 @@ export interface OutboundFlow {
   readonly mappings: readonly FlowMapping[];
   /** The ERP format it reads: CSV or fixed width. */
   readonly format: CsvFormat | FixedWidthFormat;
-  /** The envelope of the interchanges, without the reference and the date of each. */
-  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
+  /**
+   * The envelope of the interchanges, without the reference and the date of each, nor the test
+   * indicator, which the environment of the message gives (#604).
+   */
+  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt" | "test">;
   /** The outbound endpoint of the connectors that sends the interchanges to the partner. */
   readonly endpoint: string;
+  /**
+   * How the interchanges are named: by their control reference, `<reference>.edi`, unless
+   * `per-message`, which adds the id of the message. References are numbered per partner, so two
+   * partners whose interchanges go to one folder would write the same names (#608).
+   */
+  readonly fileNames?: "per-message";
   /** The parties each message it writes must name (NAD), for this environment. */
   readonly parties?: readonly PartyExpectation[];
 }

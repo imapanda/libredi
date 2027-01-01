@@ -234,6 +234,10 @@ The worker runs the flows the api stores, in each environment, never files (#452
    retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
    production has an endpoint of the name it sends them to.
 
+**What is a test** is not in the flow: every interchange and CONTRL of the test environment is marked
+as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is. A partner with one
+inbox for both tells them apart by it: check in test that it does, before you promote.
+
 **Optional: check the parties of a message against the flow's expected parties.** When a partner's
 messages must always name the same buyer, supplier or delivery party (NAD segments), list them in
 the flow file under `parties`, by environment, with their identifiers (their GLN) and import it

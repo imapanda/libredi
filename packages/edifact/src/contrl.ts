@@ -20,7 +20,8 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
  * CONTRL interchange that accepts, rejects or partly rejects what was received. The layout is the
  * one of the sample corpus (samples/edifact, the CONTRL samples):
  *
- *     UNB   sender and recipient swapped, its own reference, date and time
+ *     UNB   sender and recipient swapped, its own reference, date and time, and the test
+ *           indicator (0035) when the interchange answered has it
  *     UNH   CONTRL:D:3:UN (syntax 3) or CONTRL:4:2:UN (syntax 4)
  *     UCI   reference, sender and recipient of the interchange answered, action [error, tag, position]
  *     UCM   one per message: reference, identifier, action [error, tag, position]
@@ -68,6 +69,11 @@ export interface ContrlOptions {
   readonly syntaxVersion?: "3" | "4";
   /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
   readonly always?: boolean;
+  /**
+   * Mark the CONTRL as a test (UNB 0035 = 1), as a writer that sends nothing but tests does. The
+   * CONTRL of an interchange marked as a test always is one. Default false.
+   */
+  readonly test?: boolean;
   /** CR and LF after the UNA string and every segment. Default one LF, as in the corpus. */
   readonly lineBreak?: string;
   /**
@@ -333,6 +339,8 @@ export function contrlData(
           party(sender),
           [date, time],
           options.reference,
+          // 0035 is the eleventh element of UNB, and the reference the fifth: five empty between.
+          ...(options.test === true || summary.testIndicator ? ["", "", "", "", "", "1"] : []),
         ],
       },
       ...body,

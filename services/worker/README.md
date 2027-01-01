@@ -158,7 +158,7 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 | --- | --- | --- |
 | `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed` |
 | `message.map` | `validated` → `mapped` | The mappings of the flow (the ERP mappings, then the partner's), through the translator |
-| `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it as `<reference>.edi`, and sends it to the connectors with `transport.deliver` |
+| `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it, and sends it to the connectors with `transport.deliver` as `<reference>.edi` ([names](#what-goes-to-a-partner)) |
 
 - **Numbering without gaps.** The interchange is first built and checked with a provisional
   reference; only one that will leave takes the next control reference from the `References`
@@ -166,6 +166,20 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   transaction), so a refused interchange, or a step that rolls back, spends no number.
 - **Nothing invalid leaves.** An interchange that the registries refuse, or that the mapping
   cannot make, fails the message at `mapped` with the reason.
+
+## What goes to a partner
+
+- **Marked as a test in test only** (#604). The environment of the message gives the test indicator
+  (UNB 0035) of its interchange or CONTRL: always in test, never in production, whatever the flow's
+  settings say, since flows reach production with the settings they had in test. The CONTRL of an
+  interchange marked as a test is one too, in production as well.
+- **Named so that no two files meet** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with
+  `.test` after the reference in the test environment, whose endpoint may be the folder of
+  production's. Where another partner's files go to the same endpoint, whose references are numbered
+  apart, the id of the message follows the reference: `12-<message id>.edi`. `api.worker_flow` says
+  it (`destination_shared`, `acknowledgements_shared`, migration 0035), and the setting `fileNames`
+  asks for it ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)).
+  Without it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
 
 ## Results of deliveries
 
@@ -212,8 +226,8 @@ The other way: an inbound interchange that asks for an acknowledgement (UNB 0031
 CONTRL in the `message.parse` step, whatever its check found: written by
 [`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
 rejected with the syntax error codes), numbered by the `References` port (only interchanges that
-will be answered take a number), archived as `<reference>.contrl.edi`, and sent with
-`transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
+will be answered take a number), archived, and sent as `<reference>.contrl.edi`
+([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
 flow without that endpoint sends none.
 
 A file is processed whole or not at all: one message of the lifecycle for the file, mapped,

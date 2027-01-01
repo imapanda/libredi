@@ -56,16 +56,42 @@ import {
   type Translator,
 } from "./ports.ts";
 
-/**
- * The message a job is about. Every job of the pipeline is (its job types keep the default
- * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
- */
 /** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
 export function perMessage(name: string, id: string): string {
   const dot = name.lastIndexOf(".");
   return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
 }
 
+/**
+ * The name of what goes to a partner (#608): `<reference>.edi` for an interchange and
+ * `<reference>.contrl.edi` for a CONTRL. References are numbered per partner and environment, so
+ * the name says what they do not: `.test` in the test environment, whose endpoint may be the
+ * folder of production's, and the id of the message (`per-message`) where the files of other
+ * partners go too.
+ */
+export function partnerFileName(
+  reference: string,
+  kind: "interchange" | "contrl",
+  message: Pick<StoredMessage, "id" | "environment">,
+  fileNames?: "per-message",
+): string {
+  const base = fileNames === "per-message" ? perMessage(reference, message.id) : reference;
+  const test = isTest(message) ? ".test" : "";
+  return `${base}${test}${kind === "contrl" ? ".contrl" : ""}.edi`;
+}
+
+/**
+ * Whether what a message sends is a test (UNB 0035): all of the test environment is, and nothing
+ * of production, whatever the flow's settings say (#604). Flows reach production by promotion,
+ * with the settings they had in test.
+ */
+const isTest = (message: Pick<StoredMessage, "environment">): boolean =>
+  message.environment !== "production";
+
+/**
+ * The message a job is about. Every job of the pipeline is (its job types keep the default
+ * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
+ */
 function messageIdOf(job: Job): string {
   if (job.messageId === undefined) {
     throw new PermanentError(`${job.type} is about a message, and this one names none`);
@@ -567,6 +593,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       reference: () => references[given++] as string,
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
+      test: isTest(message),
       rejected,
       refusedMessage,
       refusedInterchange,
@@ -576,7 +603,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (interchange.contrl === null) continue;
       const reference = references[sent++] as string;
       const output: OutputFile = {
-        name: `${reference}.contrl.edi`,
+        name: partnerFileName(reference, "contrl", message, flow.acknowledgements.fileNames),
         sha256: await archive.put(interchange.contrl),
         size: interchange.contrl.length,
       };
@@ -924,7 +951,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const write = (reference: string) =>
       serializeData(
         buildInterchange(
-          { ...flow.envelope, reference, preparedAt: at },
+          { ...flow.envelope, test: isTest(message), reference, preparedAt: at },
           documents.map((document, i) => ({
             ...flow.message,
             reference: String(i + 1),
@@ -969,7 +996,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const reference = await dependencies.references.allocate(client, flow, message.environment);
     const bytes = write(reference);
     const output: OutputFile = {
-      name: `${reference}.edi`,
+      name: partnerFileName(reference, "interchange", message, flow.fileNames),
       sha256: await archive.put(bytes),
       size: bytes.length,
     };
