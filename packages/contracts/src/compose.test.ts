@@ -561,6 +561,19 @@ describe("the hardening check", () => {
         ).toEqual([]);
       }
     });
+
+    // Compose reads the variables of every service, those of a profile that is off included: one
+    // that only the mail part sets would stop scripts/upgrade-drill.sh, which runs without it.
+    it("requires no variable for a service of a profile only", () => {
+      const required = (behindProfile: boolean) =>
+        Object.values(override.services ?? {})
+          .filter((service) => "profiles" in service === behindProfile)
+          .flatMap((service) =>
+            [...JSON.stringify(service).matchAll(/\$\{(\w+):?\?/g)].map((match) => match[1]),
+          );
+      const always = required(false);
+      expect(required(true).filter((name) => !always.includes(name))).toEqual([]);
+    });
   });
 });
 

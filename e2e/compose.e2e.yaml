@@ -40,3 +40,36 @@ services:
       SFTPGO_DEFAULT_ADMIN_PASSWORD: ${E2E_PASSWORD:?}
     ports:
       - "127.0.0.1:${E2E_SFTPGO_API_PORT:?}:8080"
+
+  # A test mail server for the mail endpoints (e2e/mail.sh): GreenMail, with the mailboxes of the
+  # run (edi for Libredi, retail for the partner), IMAPS with the run's certificate for the
+  # connectors, and SMTP and IMAP published on 127.0.0.1 for the script. Its variables are not
+  # required here (`:-`): Compose reads them even when the profile is off, as it is for
+  # scripts/upgrade-drill.sh; e2e/mail.sh always sets them. Fictitious data only.
+  mail:
+    image: greenmail/standalone:2.1.16@sha256:6922187fce3d4947e558f13e19f0902344506361f45aa765f952d42c0b508a3a
+    profiles: [mail]
+    networks: [egress]
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.tls.keystore.file=/certs/mail.p12
+        -Dgreenmail.tls.keystore.password=${E2E_MAIL_PASSWORD:-}
+        -Dgreenmail.users=edi:${E2E_MAIL_PASSWORD:-}@libredi.test,retail:${E2E_MAIL_PASSWORD:-}@retail.test
+    volumes:
+      - ${E2E_DIR:?}/mail/mail.p12:/certs/mail.p12:ro
+    ports:
+      - "127.0.0.1:${E2E_SMTP_PORT:-}:3025"
+      - "127.0.0.1:${E2E_IMAP_PORT:-}:3143"
+
+  # The ERP's webhook receiver (e2e/webhook-sink.mjs): writes each request to the run's folder. It
+  # runs as its image's user, since an E2E overlay sets nothing that hardens or weakens a container
+  # (#532): the script reads the files it writes, and removes them as root.
+  webhook-sink:
+    image: node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
+    profiles: [mail]
+    networks: [egress]
+    command: [node, /e2e/webhook-sink.mjs, /out]
+    volumes:
+      - ./e2e/webhook-sink.mjs:/e2e/webhook-sink.mjs:ro
+      - ${E2E_DIR:?}/webhook:/out
