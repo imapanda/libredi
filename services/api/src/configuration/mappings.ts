@@ -210,7 +210,9 @@ export class PooledFixtureRunner implements FixtureRunner {
   }
 
   async runInput(document: Readonly<Record<string, unknown>>, input: unknown): Promise<MappingRun> {
-    if (this.#pending >= (this.#options.maxPending ?? 4)) throw new FixturesBusy();
+    // One place is kept for the fixtures of a promotion: runs asked for by hand cannot take them
+    // all (#469).
+    if (this.#pending >= Math.max(1, (this.#options.maxPending ?? 4) - 1)) throw new FixturesBusy();
     this.#pending += 1;
     try {
       const output = await this.#started().run(document as unknown as Mapping, input);

@@ -76,7 +76,9 @@ service cannot read or delete the jobs of a queue it was not given.
   marks `production` as production when an older setup left the flag off (the protections of
   promotion and replay read it), and never takes the flag off. The api writes every row of
   configuration and every message for an environment named by its key, and refuses with 503 a
-  write for one the database does not have.
+  write for one the database does not have. It only reads the environments: its role cannot
+  change one since [`0022`](migrations/0022_sealed_to_public_keys.sql), nor create one since
+  [`0028`](migrations/0028_environments_read_only_for_the_api.sql) (#441).
 
 - **The worker never reads the tables of the api.** It changes a message through
   `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
@@ -326,6 +328,17 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
 - A move to `failed` with either code adds an entry to the audit log (`message.sender-refused`,
   with the transition, the code, the partner and the endpoint), written by a trigger whoever makes
   the move, as for a late delivery (0008).
+
+### What a partner sent ([`0027`](migrations/0027_partner_count.sql))
+
+The api's intake counts the inbound files of a partner since midnight (UTC) and in the last
+minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
+a message (`clock_timestamp()` by default, the time of the insert): the count reads it, not
+`received_at`, which a connector gives for the files it archived, on the partial index
+`messages_partner_recorded` (environment, partner, `recorded_at`; inbound, replays left out). The
+messages recorded before the migration have no `recorded_at`: they are not in the index, and not
+counted, on the day of the upgrade only. The index is built in the migration's transaction, under
+its lock of the table: the api waits meanwhile.
 
 ### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
 

@@ -63,8 +63,13 @@ describe("the api service over HTTP, through the generated client", () => {
   it("receives a file idempotently through the client", async () => {
     const admin = createApiClient({ baseUrl, token: ADMIN_TOKEN });
     const body = new TextEncoder().encode("UNB+UNOC:3+A:14+B:14+261201:0100+REF1'UNZ+0+REF1'");
+    // A file sent to the api is a partner's, of the environment (#480).
+    const partner = await admin.createPartner({
+      params: { environment: "test" },
+      body: { name: "Client Retail", identifiers: [] },
+    });
     const intake = {
-      query: { environment: "test" },
+      query: { environment: "test", partnerId: partner.id },
       headers: { "Idempotency-Key": "upload-1" },
       body,
     };
