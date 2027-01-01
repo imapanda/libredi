@@ -148,13 +148,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the queues of the migrations", () => 
   it("looks once per transaction at whether to wake them, however many jobs it sent", async () => {
     await interval("messages", 0); // each look would notify
     const sender = await begin("libredi_api");
+    // What this connection has updated, the transactions before this one included.
+    const updates = async (): Promise<number> =>
+      (
+        await sender.query(
+          "SELECT pg_stat_get_xact_tuples_updated('pgmq.notify_insert_throttle'::regclass)::int AS n",
+        )
+      ).rows[0].n;
+    const before = await updates();
     await sender.query("SELECT pgmq.send('messages', '{}'::jsonb) FROM generate_series(1, 2000)");
     await sender.query("SET CONSTRAINTS ALL IMMEDIATE"); // as the commit does
-    const { rows } = await sender.query(
-      "SELECT pg_stat_get_xact_tuples_updated('pgmq.notify_insert_throttle'::regclass)::int AS n",
-    );
+    expect((await updates()) - before).toBe(1);
     await sender.end("COMMIT");
-    expect(rows).toEqual([{ n: 1 }]);
   });
 
   it("still wakes them after a crash, which empties pgmq's table of notifications", async () => {
