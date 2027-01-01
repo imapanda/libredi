@@ -124,6 +124,8 @@ case "$*" in
   *pg_database_size*) echo "\${STUB_NEED:-1000}" ;;
   *"df -Pk"*) printf 'Filesystem blocks used free\\n/dev/x 9 9 %s 1%% /\\n' "\${STUB_ROOM:-5000000}" ;;
   *pg_tables*) echo "\${STUB_TABLES:-12}" ;;
+  *"COPY (SELECT environment_id"*)
+    case "$*" in *libredi_restoring*) printf "$STUB_BACKUP_COUNTERS" ;; *) printf "$STUB_COUNTERS" ;; esac ;;
   *"SELECT environment_id ||"*|*"SELECT p.environment_id ||"*) [ -z "$STUB_LIST_FAILS" ] || exit 1 ;;
   *pg_restore*) cat >/dev/null; [ -z "$STUB_RESTORE_FAILS" ] || exit 1 ;;
   *--command*|*dropdb*) ;;
@@ -159,6 +161,8 @@ exit 0
           STUB_RESTORE_FAILS: "",
           STUB_RENAME_FAILS: "",
           STUB_VOLUME_FAILS: "",
+          STUB_COUNTERS: "",
+          STUB_BACKUP_COUNTERS: "",
           SERVER: server,
           STUB_LIST_FAILS: "",
           ...env,
@@ -255,6 +259,38 @@ exit 0
     if (!later.log.includes(`libredi RENAME TO ${aside}`)) {
       expect(later.out).toContain(`Set aside by earlier restores, and still on the disk: ${aside}`);
     }
+  });
+
+  it("does not say that it moved the counters when they were left as another option asked", () => {
+    const from = backup({}, { "sftpgo-keys.tar": "the host keys\n" });
+    expect(restore(["--no-advance", "--yes"], { STUB_VOLUME_FAILS: "1" }, from).status).toBe(1);
+    for (const other of [["--advance-numbering", "5000"], ["--keep-numbering"]]) {
+      const changed = restore([...other, "--yes"], {}, from);
+      expect(changed.status).toBe(1);
+      expect(changed.err).toContain("with --no-advance: its numbering is done");
+      expect(changed.out).not.toContain("advanced by");
+    }
+    expect(restore(["--no-advance", "--yes"], {}, from).status).toBe(0);
+  });
+
+  it.each([
+    ["is empty", ""],
+    ["has one lower", "1\\t7\\tinterchange\\t4\\t\\t0\\n"],
+    ["lacks one", "1\\t8\\tinterchange\\t90\\t\\t0\\n"],
+  ])("does not keep the numbering of a database that did not number: one that %s", (_, inUse) => {
+    const result = restore(["--keep-numbering", "--yes"], {
+      STUB_COUNTERS: inUse,
+      STUB_BACKUP_COUNTERS: "1\\t7\\tinterchange\\t5\\t\\t0\\n",
+    });
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("behind the backup for these counters");
+    expect(result.err).toContain("1 7 interchange");
+    expect(result.log).not.toContain("RENAME");
+    const ahead = restore(["--keep-numbering", "--yes"], {
+      STUB_COUNTERS: "1\\t7\\tinterchange\\t10\\t\\t0\\n",
+      STUB_BACKUP_COUNTERS: "1\\t7\\tinterchange\\t5\\t\\t0\\n",
+    });
+    expect(ahead.status).toBe(0);
   });
 
   it("does not take another backup for the end of a run that stopped", () => {

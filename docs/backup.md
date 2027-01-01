@@ -160,7 +160,7 @@ script asks for one of these, and applies it before any service numbers again:
 
 | Option | When |
 | --- | --- |
-| `--keep-numbering` | The database in use is the one that numbered what was sent since: data deleted by mistake, a [rollback](upgrades.md#rolling-back). Each counter goes on from there |
+| `--keep-numbering` | The database in use is the one that numbered what was sent since: data deleted by mistake, a [rollback](upgrades.md#rolling-back). Each counter goes on from there. Refused when that database is behind the backup: it is another one, of a new machine for example |
 | `--advance-numbering <n>` | That database is lost or damaged: each counter moves `n` past the backup's, more than any partner was sent since ([disaster recovery](disaster-recovery.md#on-the-new-machine), step 4) |
 | `--no-advance` | Nothing was sent to a partner since the backup |
 
@@ -191,8 +191,8 @@ partners and the ERP of the period, or look at the messages in flight before you
    the disk until you drop it, with the command that the script prints. Backups leave it out.
 
    When a later step fails (the gateway's volumes, the configuration, the archive), fix the cause
-   and run the same command again: it goes on after the databases, which are in place, and names the
-   ones set aside again.
+   and run the same command again, with the same numbering option: it goes on after the databases,
+   which are in place, and names the ones set aside again.
 5. **The configuration folder** gets back the files of the backup, with their modes, which
    replace those of the folder; the others (the `secrets/` you put back, a flow added since) are
    left. Restored as root, the files it wrote are given to the owner of the folder, `LIBREDI_UID`,

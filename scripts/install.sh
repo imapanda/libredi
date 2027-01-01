@@ -370,17 +370,22 @@ esac
 # The Compose project: one per installation, since its name is the one of the containers and of the
 # volumes. The name of .env, of --project, else the one of compose.yaml.
 kept_project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$dir/.env" 2>/dev/null | tail -n 1 | tr -d "\"'")
+# A first run that stopped before .env had the name left it in the marker.
+[ -n "$kept_project" ] || [ -z "$installed" ] ||
+  kept_project=$(sed -n 's/^project=//p' "$marker" | head -n 1)
 wanted_project=${project:-${COMPOSE_PROJECT_NAME:-${kept_project:-libredi}}}
 if [ -n "$installed" ] && [ "$wanted_project" != "${kept_project:-libredi}" ]; then
   fail "the installation in $dir is the project ${kept_project:-libredi}, whose volumes hold its data, not $wanted_project (--project, or COMPOSE_PROJECT_NAME in the environment)"
 fi
-# As Compose reads it: the environment of this run first, then .env.
-if [ -n "$project" ]; then
-  COMPOSE_PROJECT_NAME=$project
+# For every Compose command of this run, whether .env has it yet or not.
+project_name=$wanted_project
+if [ "$project_name" != libredi ]; then
+  COMPOSE_PROJECT_NAME=$project_name
   export COMPOSE_PROJECT_NAME
 fi
-project_name=${COMPOSE_PROJECT_NAME:-${kept_project:-libredi}}
-if [ -z "$installed" ]; then
+# Until a first installation is complete, another one may have the name: the run that stopped may
+# have looked before it was there.
+if [ -z "$installed" ] || { [ "${installed_state:-complete}" != complete ] && [ -z "$previous" ]; }; then
   folders=$(docker ps --all --filter "label=com.docker.compose.project=$project_name" \
     --format '{{.Label "com.docker.compose.project.working_dir"}}') ||
     fail "cannot list the containers of this machine, so cannot tell whether another installation has the project $project_name"
@@ -407,11 +412,13 @@ fi
 # "Rolling back"): the services of the newer one do not start on it again, whatever happens.
 downgrade=""
 again="Libredi $previous is started again"
+still="Libredi $previous still runs"
 case "$version:$previous" in
   v*:v*" (release)")
     if version_before "$version" "${previous%% (*}"; then
       downgrade=1
       again="the services stay stopped, since the database may be the one of $version already"
+      still="leave the services stopped: started now, they would run on the database restored for $version"
     fi
     ;;
 esac
@@ -436,10 +443,16 @@ fi
 # are copied leaves state=incomplete, and the next run takes it up again.
 write_marker() {
   [ -z "$dry" ] || return 0
-  printf 'version=%s\nfrom=%s\nstate=%s\n' "$label" "$from" "$1" >"$marker"
-  [ -z "$token_done" ] || printf 'token=%s\n' "$token_done" >>"$marker"
-  [ -z "$previous" ] || printf 'previous=%s\n' "$previous" >>"$marker"
-  [ -z "$backup_done" ] || printf 'backup=%s\n' "$backup_done" >>"$marker"
+  # Beside, then renamed: cut short, a marker without `previous` would let the next run upgrade
+  # with no check and no backup.
+  {
+    printf 'version=%s\nfrom=%s\nstate=%s\n' "$label" "$from" "$1"
+    [ "$project_name" = libredi ] || printf 'project=%s\n' "$project_name"
+    [ -z "$token_done" ] || printf 'token=%s\n' "$token_done"
+    [ -z "$previous" ] || printf 'previous=%s\n' "$previous"
+    [ -z "$backup_done" ] || printf 'backup=%s\n' "$backup_done"
+  } >"$marker.new"
+  mv -f "$marker.new" "$marker"
 }
 
 # --- 3. The files ---------------------------------------------------------------------------------
@@ -635,14 +648,16 @@ else
   # an upgrade, only once the old version is backed up: until then, a `docker compose up` or a
   # restart of the machine runs the old images, which cannot migrate the database forward.
   env_set COMPOSE_FILE compose.yaml:compose.images.yaml:compose.override.yaml
-  if [ -z "$previous" ] || [ -n "$backup_done" ]; then
+  # Going back, at once: the database is the older version's already, and a `docker compose up` of
+  # the newer one would migrate it forward again.
+  if [ -z "$previous" ] || [ -n "$backup_done" ] || [ -n "$downgrade" ]; then
     env_set LIBREDI_VERSION "$image_tag"
   fi
 fi
 [ -z "$port" ] || env_set LIBREDI_PORT "$port"
 # The name this first run used, when it is not the one of compose.yaml: every later command, from cron
 # for example, must find the same containers and volumes.
-if [ -z "$installed" ] && [ "$project_name" != "${kept_project:-libredi}" ]; then
+if [ "$project_name" != libredi ]; then
   env_set COMPOSE_PROJECT_NAME "$project_name"
 fi
 
@@ -713,22 +728,22 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
       0) ;;
       1)
         [ -n "$accept_checks" ] ||
-          fail "the $origin would refuse what is listed above: fix it while Libredi $previous runs, then run this command again (nothing was migrated; docs/upgrades.md, \"Checks before an upgrade\"). If all of it is past and cannot be fixed, such as a test file received from no partner, run it again with --accept-checks"
+          fail "the $origin would refuse what is listed above. $still: fix it, then run this command again (nothing was migrated; docs/upgrades.md, \"Checks before an upgrade\"). If all of it is past and cannot be fixed, such as a test file received from no partner, run it again with --accept-checks"
         echo "    going on with what is listed above, as --accept-checks says"
         ;;
-      *) fail "cannot run the checks before an upgrade on the database: is the stack running (docker compose ps)? Libredi $previous still runs, and nothing was migrated" ;;
+      *) fail "cannot run the checks before an upgrade on the database: is PostgreSQL running (docker compose ps)? Nothing was migrated; $still" ;;
     esac
   else
     echo "    the $origin has no checks before an upgrade"
   fi
   if [ -n "$build" ]; then
     step "Building the images of the new version, while Libredi $previous runs"
-    compose build || fail "the images did not build: Libredi $previous still runs"
+    compose build || fail "the images did not build: $still"
   else
     step "Pulling the images $image_tag, while Libredi $previous runs"
     # The new version for this command only: .env keeps the old one until the backup is taken.
     (LIBREDI_VERSION=$image_tag && export LIBREDI_VERSION && compose pull --quiet) ||
-      fail "cannot pull the images $image_tag: Libredi $previous still runs"
+      fail "cannot pull the images $image_tag: $still"
   fi
   # How long the migrations of the new version would hold the large tables, asked of its own image
   # while the old one runs: over the limit, its `migrate` would refuse once everything is stopped
@@ -740,7 +755,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   else
     plan_image=$(cd "$dir" && LIBREDI_VERSION=$image_tag docker compose config --images migrate |
       grep -E '(/libredi-api:[^/]*|-migrate)$' | head -n 1)
-    [ -n "$plan_image" ] || fail "cannot tell the image of the migrations: Libredi $previous still runs"
+    [ -n "$plan_image" ] || fail "cannot tell the image of the migrations: $still"
     # An image from before --plan would take it for nothing, and migrate for good: never asked.
     knows=0
     docker run --rm --network none --entrypoint grep "$plan_image" -q -e '--plan' dist/migrate.js || knows=$?
@@ -760,8 +775,8 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     esac
     case "$planned" in
       0) ;;
-      1) fail "the migrations of the $origin cannot start, for the reason above, and Libredi $previous still runs: nothing was stopped. To accept the time they take, set LIBREDI_MIGRATE_MAX_WAIT_SECONDS in .env, then run this again" ;;
-      *) fail "cannot ask the $origin what its migrations would do (exit $planned): Libredi $previous still runs, and nothing was stopped" ;;
+      1) fail "the migrations of the $origin cannot start, for the reason above. Nothing was stopped; $still. To accept the time they take, set LIBREDI_MIGRATE_MAX_WAIT_SECONDS in .env, then run this again" ;;
+      *) fail "cannot ask the $origin what its migrations would do (exit $planned). Nothing was stopped; $still" ;;
     esac
   fi
   takers="api worker connectors"

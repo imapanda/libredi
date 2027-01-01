@@ -501,7 +501,7 @@ describe("scripts/install.sh", () => {
     for (const [check, said] of [
       [
         "1",
-        "would refuse what is listed above: fix it while Libredi images:sha-1111111 (source) runs",
+        "would refuse what is listed above. Libredi images:sha-1111111 (source) still runs: fix it",
       ],
       ["2", "cannot run the checks before an upgrade on the database"],
     ] as const) {

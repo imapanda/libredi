@@ -204,6 +204,28 @@ describe("a second installation on the same machine", () => {
     expect(install([...fromCheckout("edge"), "--project", "libredi-test"], there).status).toBe(0);
   });
 
+  it("is taken up after a first run that stopped early, and never takes the other one over", () => {
+    const production = { STUB_PROJECT: "libredi", STUB_PROJECT_DIR: "/srv/libredi" };
+    const broken = files(join(folder, `checkout-broken-${n}`), 2);
+    write(join(broken, "scripts/init-env.sh"), "echo 'no room left' >&2; exit 1\n");
+    const test = ["--project", "libredi-test"];
+    const stopped = install(["--source", broken, "--images", "edge", ...test], production);
+    expect(stopped.status).toBe(1);
+    expect(marker()).toContain("state=incomplete\nproject=libredi-test\n");
+    // Without the option, it is still that project.
+    const again = install(fromCheckout("edge"), production);
+    expect([again.status, again.err]).toEqual([0, ""]);
+    expect(setting("COMPOSE_PROJECT_NAME")).toBe("libredi-test");
+
+    // The same, when the run that stopped had no name of its own and the other came since.
+    dir = `${dir}-unnamed`;
+    expect(install(["--source", broken, "--images", "edge"]).status).toBe(1);
+    const taken = install(fromCheckout("edge"), production);
+    expect(taken.status).toBe(1);
+    expect(taken.err).toContain("already runs on this machine, from /srv/libredi");
+    expect(steps(taken.calls)).toEqual([]);
+  });
+
   it("does not go on when it cannot tell", () => {
     const blind = install(fromCheckout("edge"), { STUB_LIST_FAILS: "1" });
     expect(blind.status).toBe(1);
@@ -349,6 +371,7 @@ describe("an upgrade", () => {
     const stopped = install(upgrade, { STUB_CHECK: "1" });
     expect(stopped.status).toBe(1);
     expect(stopped.err).toContain("run it again with --accept-checks");
+    expect(stopped.err).toContain("Libredi images:sha-1111111 (source) still runs: fix it");
     expect(steps(stopped.calls)).toEqual(["check"]);
     const accepted = install([...upgrade, "--accept-checks"], { STUB_CHECK: "1" });
     expect([accepted.status, accepted.err]).toEqual([0, ""]);
@@ -517,6 +540,16 @@ describe("the way back to an older release", () => {
     expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toContain("# knows 2");
     // The checks of the newer version went with it.
     expect(readdirSync(join(dir, "scripts/upgrade-checks"))).toEqual(["senders.sql"]);
+  });
+
+  it("says that the services are to stay stopped, and runs the older one from then on", () => {
+    onNewer();
+    const listed = go("1.0.0", back, { STUB_CHECK: "1" });
+    expect(listed.status).toBe(1);
+    expect(listed.err).toContain("leave the services stopped");
+    expect(listed.err).not.toContain("still runs");
+    // A `docker compose up` by hand, to correct it, does not migrate the database forward.
+    expect(setting("LIBREDI_VERSION")).toBe("1.0.0");
   });
 
   it("never starts the newer one again on it, when a step fails", () => {
