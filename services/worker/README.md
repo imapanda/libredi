@@ -154,7 +154,10 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
     the flow's change meanwhile, the new ones start from the first document. A call to the
     translator that fails is made once more; a job that then fails keeps its work if it did its
     share;
-  - 8 files are written or read and 4 documents mapped at a time (`src/pipeline/in-parallel.ts`);
+  - 8 files are written or read and 4 documents mapped at a time (`src/pipeline/in-parallel.ts`).
+    The jobs of a replica have as many calls to the translator in hand together as it runs jobs, so
+    a large file takes the places that the others leave. A translator that has all it can take is
+    waited for as it asks (`Retry-After`), which is no failure of the job;
   - what writes the files holds one document at a time as an object, the others compressed
     (`src/pipeline/packed-documents.ts`), and a job keeps the addresses of its files, not their
     bytes;

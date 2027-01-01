@@ -32,7 +32,7 @@ import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
-import { advance, inParallel } from "./in-parallel.ts";
+import { advance, inParallel, places } from "./in-parallel.ts";
 import {
   DELIVER_QUEUE,
   deliverJobs,
@@ -117,6 +117,13 @@ export interface PipelineDependencies {
   readonly mostMessagesPerFile?: number;
   /** The room for the large files in hand ({@link createRoom}), for a test to say less. */
   readonly room?: Room;
+  /**
+   * Calls to the translator that the jobs of this replica have in hand together: as many as it runs
+   * jobs, so that a file of many documents takes the places the others leave, and the replica never
+   * asks more of the translator, which refuses what is past its capacity, than a call a job.
+   * Default {@link MAPPINGS_AT_ONCE}.
+   */
+  readonly mappingsAtOnce?: number;
   /** How long a job maps documents: {@link MAPPING_SLICE_MS}, unless a test says less. */
   readonly mappingSliceMs?: number;
 }
@@ -140,7 +147,7 @@ const MOST_DOCUMENTS_CHAINED = 100;
 
 /** Trees and documents of a file written to the archive at the same time. */
 const WRITES_AT_ONCE = 8;
-/** Documents of a message that the translator maps at the same time. */
+/** Documents of a message that the translator maps at the same time, when no other needs it. */
 const MAPPINGS_AT_ONCE = 4;
 
 /**
@@ -337,6 +344,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   const archive = guard.archive;
   const component = dependencies.component ?? "worker";
   const room = dependencies.room ?? createRoom();
+  const calling = places(dependencies.mappingsAtOnce ?? MAPPINGS_AT_ONCE);
 
   const chainSteps = dependencies.chainSteps ?? true;
   const mappingSliceMs = dependencies.mappingSliceMs ?? MAPPING_SLICE_MS;
@@ -916,7 +924,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     let current = document;
     for (const mapping of flow.mappings) {
       try {
-        current = await translator.runMapping(mapping, current);
+        const input = current;
+        current = await calling(() => translator.runMapping(mapping, input));
       } catch (error) {
         if (!(error instanceof MappingFailed)) throw error;
         throw new DocumentNotMapped(mapping.name, error);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, inParallel } from "./in-parallel.ts";
+import { advance, inParallel, places } from "./in-parallel.ts";
 
 const pause = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -89,5 +89,28 @@ describe("work on many items, a few at a time", () => {
     );
     expect(results).toEqual([1, 2, 3, 4, 5, 6]);
     expect(await advance([], 4, async (item) => item)).toEqual({ results: [], failure: null });
+  });
+});
+
+describe("places shared by several jobs", () => {
+  it("are taken in order, never more than there are, and given back by work that fails", async () => {
+    const take = places(2);
+    let now = 0;
+    let most = 0;
+    const started: number[] = [];
+    const work = (i: number) =>
+      take(async () => {
+        started.push(i);
+        most = Math.max(most, ++now);
+        await pause();
+        now--;
+        if (i % 3 === 0) throw new Error(`work ${i}`);
+        return i;
+      });
+    const ended = await Promise.allSettled([0, 1, 2, 3, 4, 5, 6, 7].map(work));
+    expect(ended.filter((end) => end.status === "rejected")).toHaveLength(3);
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(most).toBe(2);
+    await expect(work(8)).resolves.toBe(8);
   });
 });

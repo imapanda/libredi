@@ -56,3 +56,24 @@ export async function inParallel<T, R>(
   if (failure !== null) throw failure.error;
   return results;
 }
+
+/**
+ * Places shared by work that different jobs do at once: each waits for one, in the order they came.
+ * It bounds together what {@link advance} bounds for each.
+ */
+export function places(count: number): <T>(work: () => Promise<T>) => Promise<T> {
+  let free = count;
+  const waiting: (() => void)[] = [];
+  return async (work) => {
+    if (free > 0) free--;
+    // The place of the one that ends, handed over without being free in between.
+    else await new Promise<void>((enter) => waiting.push(enter));
+    try {
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next === undefined) free++;
+      else next();
+    }
+  };
+}

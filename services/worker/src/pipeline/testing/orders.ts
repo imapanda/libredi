@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
@@ -24,9 +24,9 @@ import {
  * left is the pipeline. Fictitious orders.
  */
 
-/** An inbound file of `orders` ORDERS of `lines` lines each. */
-export function ordersFile(orders: number, lines: number): Uint8Array {
-  const parts = ["UNA:+.? 'UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+IC000112'"];
+/** An inbound file of `orders` ORDERS of `lines` lines each, in one interchange. */
+export function ordersFile(orders: number, lines: number, reference = "IC000112"): Uint8Array {
+  const parts = [`UNA:+.? 'UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+${reference}'`];
   for (let n = 1; n <= orders; n++) {
     parts.push(
       `UNH+${n}+ORDERS:D:01B:UN'BGM+220+PO-${n}+9'DTM+137:20301015:102'` +
@@ -37,7 +37,7 @@ export function ordersFile(orders: number, lines: number): Uint8Array {
     }
     parts.push(`UNS+S'CNT+2:${lines}'UNT+${8 + 2 * lines}+${n}'`);
   }
-  parts.push(`UNZ+${orders}+IC000112'`);
+  parts.push(`UNZ+${orders}+${reference}'`);
   return new TextEncoder().encode(parts.join(""));
 }
 
@@ -119,7 +119,10 @@ export async function countingArchive(): Promise<
     put: (bytes) =>
       during("writes", async () => {
         const sha256 = createHash("sha256").update(bytes).digest("hex");
-        await writeFile(join(folder, sha256), bytes);
+        // Whole or not there, as the archive has it: others may read or write the same file.
+        const part = join(folder, `${randomUUID()}.part`);
+        await writeFile(part, bytes);
+        await rename(part, join(folder, sha256));
         return sha256;
       }),
     get: (sha256) =>
@@ -171,54 +174,32 @@ export interface Run {
   readonly delivered: string[];
 }
 
-/**
- * Receives a file and runs the worker until no job is left. A job that fails is run again, as the
- * queue does, up to 3 times, unless a retry cannot fix it. `between` is called after each job.
- */
-export async function runFile(
+export type WorkerOptions = Partial<PipelineDependencies> & {
+  readonly flow?: () => Flow;
+  /** Called after each job. */
+  readonly between?: (job: Job) => Promise<void> | void;
+};
+
+/** {@link startWorker}, for one file. */
+export const runFile = (
   file: Uint8Array,
   archive: Archive,
   translator: Translator,
-  options: Partial<PipelineDependencies> & {
-    readonly flow?: () => Flow;
-    readonly between?: (job: Job) => Promise<void> | void;
-  } = {},
-): Promise<Run> {
+  options: WorkerOptions = {},
+): Promise<Run> => startWorker(archive, translator, options)(file);
+
+/**
+ * A replica of the worker, as a function that receives a file and runs its jobs until none is left;
+ * called several times at once, it runs as many jobs at once. A job that fails is run again, as the
+ * queue does, up to 3 times, unless a retry cannot fix it.
+ */
+export function startWorker(
+  archive: Archive,
+  translator: Translator,
+  { flow = () => ordersFlow, between, ...dependencies }: WorkerOptions = {},
+): (file: Uint8Array) => Promise<Run> {
   const store = new MemoryMessageStore();
   store.identifiers.set("1", [{ qualifier: "14", value: "9520000000011" }]);
-  const fileSha256 = await archive.put(file);
-  const id = randomUUID();
-  const { flow = () => ordersFlow, between, ...dependencies } = options;
-  store.add({
-    id,
-    environment: "test",
-    flowId: "orders",
-    state: "received",
-    fileSha256,
-    partner: "1",
-  });
-  const queue: Job[] = [
-    {
-      type: "message.parse",
-      version: 1,
-      messageId: id,
-      environment: "test",
-      enqueuedAt: new Date().toISOString(),
-      payload: { fileSha256 },
-    },
-  ];
-  const delivered: string[] = [];
-  let sent: Job[] = [];
-  const client = {
-    query: async (text: string, values: unknown[] = []) => {
-      if (text.includes("pgmq.send")) {
-        const job = JSON.parse(values[1] as string) as Job;
-        if (values[0] === MESSAGES_QUEUE) sent.push(job);
-        else delivered.push(job.payload["archiveSha256"] as string);
-      }
-      return { rows: [{ id: "1" }] };
-    },
-  } as unknown as SqlClient;
   const handler = createPipeline({
     store,
     archive,
@@ -226,31 +207,65 @@ export async function runFile(
     flows: { get: (flowId, request) => new MemoryFlows([flow()]).get(flowId, request) },
     ...dependencies,
   });
-  const jobs: Run["jobs"][number][] = [];
-  let attempt = 1;
-  for (let job = queue[0]; job !== undefined; job = queue[0]) {
-    const bytes = JSON.stringify(job.payload).length;
-    sent = [];
-    const delivery = { msgId: "1", attempt, signal: new AbortController().signal };
-    try {
-      await handler(job, client, delivery);
-    } catch (error) {
-      jobs.push({ type: job.type, bytes, failed: String(error) });
-      if (error instanceof PermanentError || ++attempt > 3) throw error;
-      continue;
+  return async (file) => {
+    const fileSha256 = await archive.put(file);
+    const id = randomUUID();
+    store.add({
+      id,
+      environment: "test",
+      flowId: "orders",
+      state: "received",
+      fileSha256,
+      partner: "1",
+    });
+    const queue: Job[] = [
+      {
+        type: "message.parse",
+        version: 1,
+        messageId: id,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: { fileSha256 },
+      },
+    ];
+    const delivered: string[] = [];
+    let sent: Job[] = [];
+    const client = {
+      query: async (text: string, values: unknown[] = []) => {
+        if (text.includes("pgmq.send")) {
+          const job = JSON.parse(values[1] as string) as Job;
+          if (values[0] === MESSAGES_QUEUE) sent.push(job);
+          else delivered.push(job.payload["archiveSha256"] as string);
+        }
+        return { rows: [{ id: "1" }] };
+      },
+    } as unknown as SqlClient;
+    const jobs: Run["jobs"][number][] = [];
+    let attempt = 1;
+    for (let job = queue[0]; job !== undefined; job = queue[0]) {
+      const bytes = JSON.stringify(job.payload).length;
+      sent = [];
+      const delivery = { msgId: "1", attempt, signal: new AbortController().signal };
+      try {
+        await handler(job, client, delivery);
+      } catch (error) {
+        jobs.push({ type: job.type, bytes, failed: String(error) });
+        if (error instanceof PermanentError || ++attempt > 3) throw error;
+        continue;
+      }
+      jobs.push({ type: job.type, bytes });
+      attempt = 1;
+      queue.shift();
+      queue.push(...sent);
+      await between?.(job);
     }
-    jobs.push({ type: job.type, bytes });
-    attempt = 1;
-    queue.shift();
-    queue.push(...sent);
-    await between?.(job);
-  }
-  const transitions = store.transitions.get(id) ?? [];
-  return {
-    transitions: transitions.map((t) => [t.to, t.error?.code ?? null]),
-    errors: transitions.map((t) => t.error?.message),
-    versions: transitions.find((t) => t.to === "mapped")?.configuration?.mappingVersionIds,
-    jobs,
-    delivered,
+    const transitions = store.transitions.get(id) ?? [];
+    return {
+      transitions: transitions.map((t) => [t.to, t.error?.code ?? null]),
+      errors: transitions.map((t) => t.error?.message),
+      versions: transitions.find((t) => t.to === "mapped")?.configuration?.mappingVersionIds,
+      jobs,
+      delivered,
+    };
   };
 }
