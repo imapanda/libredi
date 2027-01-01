@@ -182,12 +182,22 @@ export class PgAuditLog implements AuditLog {
     // Each filter has an index in the order of the ids (migration NNNN), which stops at the end of
     // the page. Of some environments only, the entries of each are read apart, and those of none,
     // then merged: in one read, a quiet environment would be looked for among the entries of all.
-    const environments =
+    // Their ids are read first, not in the query: PostgreSQL then knows how few entries each has.
+    const wanted =
       query.environment !== undefined
         ? [query.environment]
         : everyEnvironment
           ? undefined
-          : [...new Set(visible)];
+          : [...visible];
+    const environments =
+      wanted === undefined
+        ? undefined
+        : (
+            await this.#pool.query<{ id: number }>(
+              "SELECT id FROM api.environments WHERE key = ANY($1::text[])",
+              [wanted],
+            )
+          ).rows.map((row) => row.id);
     const page = (among: string) =>
       `SELECT a.id, a.at, coalesce(e.key, a.details->>'environment') AS environment,
           a.actor, a.action, a.entity_type, a.entity_id, a.details
@@ -217,9 +227,7 @@ export class PgAuditLog implements AuditLog {
         ? [page("")]
         : [
             ...environments.map((_, index) =>
-              page(
-                `a.environment_id = (SELECT id FROM api.environments WHERE key = $${11 + index}) AND`,
-              ),
+              page(`a.environment_id = $${11 + index}::smallint AND`),
             ),
             page("a.environment_id IS NULL AND"),
           ];

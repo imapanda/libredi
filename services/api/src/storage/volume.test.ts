@@ -62,6 +62,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the lists, on tables of some size", (
   let database: TestDatabase;
   /** The id of the partner named, in production. */
   const partners = new Map<string, string>();
+  /** Message n was received n minutes after this moment. */
+  const started = Date.parse("2030-10-15T00:00:00Z");
 
   beforeAll(async () => {
     database = await freshDatabase();
@@ -74,8 +76,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the lists, on tables of some size", (
       );
       const { rows } = await owner.query<{ id: string; name: string }>(
         `INSERT INTO api.partners (environment_id, name)
-          SELECT id, name FROM api.environments, unnest(ARRAY['Busy', 'Quiet', 'Silent']) AS name
-          WHERE key = 'production' RETURNING id::text, name`,
+          SELECT id, partner FROM api.environments, unnest(ARRAY['Busy', 'Quiet', 'Silent']) AS partner
+          WHERE key = 'production' RETURNING id::text AS id, name`,
       );
       for (const row of rows) partners.set(row.name, row.id);
       // Triggers off: they refuse a message that is not new.
@@ -86,9 +88,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the lists, on tables of some size", (
           SELECT e.id, 'inbound', CASE WHEN n <= 10 THEN $2::bigint ELSE $1::bigint END,
             'order-' || n || '.edi',
             CASE WHEN n IN (7, 15000) THEN 'mapped' ELSE 'delivered' END,
-            now() - make_interval(mins => $3 - n)
+            $4::timestamptz + make_interval(mins => n)
           FROM api.environments e, generate_series(1, $3) AS n WHERE e.key = 'production'`,
-        [partners.get("Busy"), partners.get("Quiet"), MESSAGES],
+        [partners.get("Busy"), partners.get("Quiet"), MESSAGES, new Date(started)],
       );
       await owner.query(
         `INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
@@ -100,8 +102,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the lists, on tables of some size", (
           FROM api.environments e, generate_series(1, $1) AS n WHERE e.key = 'production'`,
         [MESSAGES],
       );
+      // What the trigger would have written.
+      await owner.query(
+        "INSERT INTO api.messages_in_progress SELECT id FROM api.messages WHERE state = 'mapped'",
+      );
       await owner.query("RESET session_replication_role");
-      await owner.query("VACUUM (ANALYZE) api.messages, api.audit_log");
+      await owner.query("VACUUM (ANALYZE) api.messages, api.messages_in_progress, api.audit_log");
     } finally {
       await owner.end();
     }
@@ -145,9 +151,30 @@ describe.skipIf(TEST_DATABASE_URL === "")("the lists, on tables of some size", (
     expect(mapped.files).toEqual(["order-15000.edi", "order-7.edi"]);
     expect(mapped.whole).toEqual([]);
     expect(mapped.pages).toBeLessThan(200);
-    const received = await list({ state: "received" });
-    expect(received).toMatchObject({ files: [], whole: [] });
-    expect(received.pages).toBeLessThan(100);
+    for (const state of ["received", "failed", "duplicate"] as const) {
+      const none = await list({ state });
+      expect(none, state).toMatchObject({ files: [], whole: [] });
+      expect(none.pages, state).toBeLessThan(20);
+    }
+  });
+
+  it("finds a part of a file name, or that none has it, without reading the others", async () => {
+    const one = await list({ text: "ER-12345." });
+    expect(one).toMatchObject({ files: ["order-12345.edi"], whole: [] });
+    expect(one.pages).toBeLessThan(300);
+    const none = await list({ text: "no such file" });
+    expect(none).toMatchObject({ files: [], whole: [] });
+    expect(none.pages).toBeLessThan(100);
+  });
+
+  it("lists a day long past without reading the days since", async () => {
+    const day = 24 * 60;
+    const at = (n: number) => new Date(started + n * 60_000);
+    const past = await list({ receivedFrom: at(day), receivedTo: at(2 * day) });
+    expect(past.files).toHaveLength(51);
+    expect(past.files[0]).toBe(`order-${2 * day - 1}.edi`);
+    expect(past.whole).toEqual([]);
+    expect(past.pages).toBeLessThan(400);
   });
 
   it.each<[string, Partial<AuditQuery>, number]>([

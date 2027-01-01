@@ -1773,7 +1773,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "List messages",
-        "description": "The messages of one environment, newest first, filtered. A page holds `limit` messages;\npass `nextCursor` as `cursor` for the next one.\n",
+        "description": "The messages of one environment, newest first by reception, filtered. A page holds `limit` messages;\npass `nextCursor` as `cursor` for the next one.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -1832,7 +1832,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "q",
             "in": "query",
-            "description": "Text found in the file name or the message id.",
+            "description": "Text found in the file name, or the start of a message id (8 characters or more).",
             "schema": {
               "type": "string",
               "minLength": 1,

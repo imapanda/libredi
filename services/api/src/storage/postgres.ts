@@ -417,9 +417,11 @@ export class PgMessageRepository implements MessageRepository {
 
   /**
    * Newest first by the time of reception, each page on an index (migration NNNN): that of the
-   * environment or of the partner, both in that order; that of the states, for one few messages are
-   * in; that of the file names. The environment is given by its id, read first: joined by its key,
-   * it would be a filter on the messages of every environment.
+   * environment or of the partner, those of the failed messages and of the duplicates, all in that
+   * order; the table of the messages in progress; the index of the file names. Only a state that
+   * most messages end in (delivered, acknowledged) has none: a list of it is read from the newest
+   * messages, and is slow where no message is in it. The environment is given by its id, read
+   * first: joined by its key, it would be a filter on the messages of every environment.
    */
   async list(filter: MessageFilter): Promise<StoredMessage[]> {
     if (filter.partnerId !== undefined && !isRowId(filter.partnerId)) return [];
@@ -429,9 +431,18 @@ export class PgMessageRepository implements MessageRepository {
       values.push(value);
       return `$${values.length}`;
     };
-    if (filter.state !== undefined) where.push(`m.state = ${parameter(filter.state)}`);
+    // No index has `state`: a failed message and a duplicate are found by what only they have, which
+    // the schema guarantees (an error, an original). Not with `state` besides: PostgreSQL would take
+    // the two conditions for independent, and expect next to nothing.
+    if (filter.state === "failed") where.push("m.error IS NOT NULL");
+    else if (filter.state === "duplicate") where.push("m.duplicate_of IS NOT NULL");
+    else if (filter.state !== undefined) {
+      where.push(`m.state = ${parameter(filter.state)}`);
+      if (IN_PROGRESS.includes(filter.state))
+        where.push("m.id IN (SELECT message_id FROM api.messages_in_progress)");
+    }
     if (filter.partnerId !== undefined)
-      where.push(`m.partner_id = ${parameter(filter.partnerId)}::bigint`);
+      where.push(`m.partner_id =${parameter(filter.partnerId)}::bigint`);
     if (filter.receivedFrom !== undefined)
       where.push(`m.received_at >= ${parameter(filter.receivedFrom)}`);
     if (filter.receivedTo !== undefined)

@@ -25,14 +25,60 @@ DROP INDEX api.messages_environment_id_received_at_idx;
 -- lint: allow large-index: 13 s on 2081612 rows of api.messages, services stopped
 CREATE INDEX messages_partner ON api.messages (environment_id, partner_id, received_at, id);
 
--- The messages in a state that few are in: those a step is working on, or left behind. Still no
--- btree has `state` (0003), or every move of a message would write to every index of the table. A
--- BRIN index only notes which states each range of 16 pages has held, and PostgreSQL keeps an update
--- on its page (HOT) when BRIN indexes are all it changes. A range is noted when the table is
--- vacuumed, by which time its messages have reached their last state.
--- lint: allow large-index: 2 s on 2081612 rows of api.messages, services stopped
-CREATE INDEX messages_states ON api.messages
-  USING brin (state text_bloom_ops) WITH (pages_per_range = 16);
+-- The messages in a state that few are in. No index has `state`, not even as its condition (0003), or
+-- every move of a message would write to every index of the table. A BRIN index would not have that
+-- cost, but it only ever adds the states a range of pages has held: once retention frees room in old
+-- pages and new messages take it, every range has held them all.
+--
+-- Failed: a message has an error when it is failed, and only then (@libredi/lifecycle says so, and
+-- now the database), which no other move changes.
+UPDATE api.messages
+  SET error = '{"code": "UNKNOWN", "message": "The message failed, and its error was not recorded."}'
+  WHERE state = 'failed' AND error IS NULL;
+UPDATE api.messages SET error = NULL WHERE state <> 'failed' AND error IS NOT NULL;
+ALTER TABLE api.messages ADD CONSTRAINT messages_failed_error
+  CHECK ((state = 'failed') = (error IS NOT NULL));
+-- lint: allow large-index: 1 s on 2081612 rows of api.messages, services stopped
+CREATE INDEX messages_failed ON api.messages (environment_id, received_at, id)
+  WHERE error IS NOT NULL;
+-- A duplicate has an original, and only it (0003).
+-- lint: allow large-index: 1 s on 2081612 rows of api.messages, services stopped
+CREATE INDEX messages_duplicates ON api.messages (environment_id, received_at, id)
+  WHERE duplicate_of IS NOT NULL;
+
+-- In progress: the messages that a step is working on, or left behind, each from its reception until
+-- it is delivered, acknowledged, failed or a duplicate. A few rows, whatever the size of
+-- api.messages. Written by triggers, whoever moves the message.
+CREATE TABLE api.messages_in_progress (
+  message_id uuid PRIMARY KEY REFERENCES api.messages ON DELETE CASCADE
+);
+GRANT SELECT ON api.messages_in_progress TO libredi_api;
+
+CREATE FUNCTION api.track_message_in_progress() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO api.messages_in_progress (message_id) VALUES (NEW.id);
+  ELSE
+    DELETE FROM api.messages_in_progress p WHERE p.message_id = NEW.id;
+  END IF;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION api.track_message_in_progress() FROM PUBLIC;
+-- No move leads back to a step (api.state_moves).
+CREATE TRIGGER enters_progress AFTER INSERT ON api.messages
+  FOR EACH ROW WHEN (NEW.state IN ('received', 'parsed', 'validated', 'mapped'))
+  EXECUTE FUNCTION api.track_message_in_progress();
+CREATE TRIGGER leaves_progress AFTER UPDATE OF state ON api.messages
+  FOR EACH ROW WHEN (OLD.state IN ('received', 'parsed', 'validated', 'mapped')
+    AND NEW.state NOT IN ('received', 'parsed', 'validated', 'mapped'))
+  EXECUTE FUNCTION api.track_message_in_progress();
+INSERT INTO api.messages_in_progress (message_id)
+SELECT m.id FROM api.messages m WHERE m.state IN ('received', 'parsed', 'validated', 'mapped');
 
 -- GET /messages?q=: a part of a file name. Each new message writes its entries at once
 -- (fastupdate = off): kept for later, they would all be written by one unlucky file, for seconds.

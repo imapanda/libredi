@@ -109,12 +109,12 @@ export function createReadTools(
     {
       title: "List messages",
       description:
-        "Lists the messages of one environment, newest first, a page at a time (up to 100). Filters: state, partner id, text in the file name or id. Each message gives its id, direction, state, partner, file name, size and reception time; pass `nextCursor` back as `cursor` for the next page.",
+        "Lists the messages of one environment, newest first, a page at a time (up to 100). Filters: state, partner id, text in the file name or the start of an id. Each message gives its id, direction, state, partner, file name, size and reception time; pass `nextCursor` back as `cursor` for the next page.",
       inputSchema: z.object({
         environment,
         state: z.enum(states).optional().describe("Only messages in this state."),
         partnerId: z.string().min(1).max(64).optional(),
-        text: z.string().min(1).max(200).optional().describe("Found in the file name or the id."),
+        text: z.string().min(1).max(200).optional().describe("Found in the file name, or the start of an id (8 characters or more)."),
         limit: z.int().min(1).max(100).optional().describe("Messages per page, 50 by default."),
         cursor: z.string().min(1).max(64).optional(),
       }),
