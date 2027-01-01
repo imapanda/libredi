@@ -3,6 +3,7 @@ export {
   type EnvelopeSettings,
   type InterchangeParty,
   type MessageToBuild,
+  writeInterchange,
 } from "./build.ts";
 export type { CharacterSet } from "./charset.ts";
 export { decodeText } from "./charset.ts";
@@ -100,11 +101,13 @@ export {
   type ElementData,
   type InterchangeData,
   type InterchangeDataOptions,
+  type InterchangeSettings,
   interchangeData,
   type SegmentData,
   type SerializeOptions,
   serialize,
   serializeData,
+  serializeSegments,
   type ValueData,
 } from "./serialize.ts";
 export {
