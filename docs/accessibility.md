@@ -24,6 +24,10 @@ What axe checks there: names of controls, links and landmarks; roles and their s
 of headings; tables and their headers; labels of form fields; the language of the document;
 duplicate ids. A new page is added to `PAGES` in the test.
 
+`E2E_CONSOLE=1 scripts/e2e-compose.sh` also runs axe in a real browser (Playwright, on the Compose
+stack) on the dashboard, the message list and each tab of a message, with the contrast of colours
+measured on the real layout.
+
 Two more tests cover what axe cannot see in jsdom:
 
 - `contrast.test.ts` reads the tokens of `styles.css` and `mappings.css` and computes WCAG
