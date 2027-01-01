@@ -46,8 +46,9 @@ type IMAPConfig struct {
 	// AuthServID is the authserv-id the receiving mail server writes at the start of its
 	// Authentication-Results headers (often its host name); required unless
 	// RequireAuthentication is "none". Only the topmost
-	// Authentication-Results header counts, and only with this id: a sender can add its
-	// own, even with this id, below it. The receiving server must also remove the
+	// Authentication-Results headers count, one or one per check, and only with this id: a
+	// sender can add its
+	// own, even with this id, below them. The receiving server must also remove the
 	// Authentication-Results headers that arrive from outside with its id (RFC 8601,
 	// section 5): turn it on in the mail server, for example the option of OpenDMARC or
 	// of the milter that writes the header that drops foreign ones.
@@ -108,12 +109,15 @@ const (
 // Received is one attachment stored in the archive.
 type Received struct {
 	Endpoint  string
-	MessageID string // Message-ID header, for idempotency: the same message is never processed twice
-	From      string
-	Subject   string
-	Filename  string
-	Ref       archive.Ref
-	Size      int64
+	MessageID string // Message-ID header
+	// MailID names the mail, for idempotency: its Message-ID, or its place in the mailbox when
+	// it has none. The same mail is never processed twice; the same file in another mail is.
+	MailID   string
+	From     string
+	Subject  string
+	Filename string
+	Ref      archive.Ref
+	Size     int64
 }
 
 // ErrRefused marks, in the error Deliver returns, a refusal of the file itself (over what its
@@ -126,7 +130,7 @@ type Poller struct {
 	Endpoint string
 	Config   IMAPConfig
 	Archive  archive.Archive
-	// Deliver hands an attachment over. It must be idempotent on MessageID and Ref: a crash
+	// Deliver hands an attachment over. It must be idempotent on MailID, Filename and Ref: a crash
 	// before the message is flagged delivers it again. An error that wraps ErrRefused refuses
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
 	// for a later poll.
@@ -148,6 +152,9 @@ type Poller struct {
 	// mailbox keeps its UIDVALIDITY. PollOnce is not called concurrently (Run calls it in turn).
 	cut      []imap.UID
 	validity uint32
+	stopped  map[imap.UID]bool // the messages earlier polls stopped at: they go last
+	// The logins refused in a row, for other reasons than their credentials.
+	failedLogins int
 }
 
 // NewPoller validates the configuration and reads the password once.
@@ -165,18 +172,47 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 // PollOnce processes the unseen messages under the mailbox lease. It returns
 // lease.ErrHeld when another replica holds it.
 func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
-	var got []Received
+	got, _, err := p.pollOnce(ctx, 0)
+	return got, err
+}
+
+func (p *Poller) leaseKey() string { return "imap:" + p.Endpoint }
+
+// pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
+// leaves the mailbox alone until then.
+func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Received, wait time.Duration, err error) {
+	wait = interval
 	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
-		return nil, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
+		return nil, wait, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
 	}
-	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // bounds one poll
 		defer cancel()
 		var err error
 		got, err = p.poll(ctx, h)
+		if interval > 0 {
+			wait = p.waitAfter(err, interval)
+			h.Rest(wait)
+		}
 		return err
 	})
-	return got, err
+	return got, wait, err
+}
+
+// waitAfter is the wait after a poll: the interval, or the wait the intake asked for
+// (Retry-After), whichever is longer; longer each time after login failures in a row.
+func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
+	var failed loginFailed
+	if errors.As(err, &failed) {
+		p.failedLogins++
+	} else {
+		p.failedLogins = 0
+	}
+	wait := retry.Wait(err, interval)
+	if p.failedLogins > 1 {
+		wait = max(wait, loginBackoff(interval, p.failedLogins))
+	}
+	return wait
 }
 
 // dial connects to the server. It returns the TCP connection under the client too: closing it
@@ -261,7 +297,7 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		return nil, false, fmt.Errorf("imap %s: select %s: %w", c.Host, mailbox, err)
 	}
 	if selected.UIDValidity != p.validity {
-		p.cut, p.validity = nil, selected.UIDValidity
+		p.cut, p.stopped, p.validity = nil, nil, selected.UIDValidity
 		clear(tried) // the UIDs name other messages now
 	}
 	search, err := client.UIDSearch(&imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}}, nil).Wait()
@@ -270,9 +306,20 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 	}
 	unseen := search.AllUIDs()
 	p.cut = slices.DeleteFunc(p.cut, func(uid imap.UID) bool { return !slices.Contains(unseen, uid) })
-	// The messages cut before go first, so that a new cut does not leave them for a later poll.
+	stopped := map[imap.UID]bool{}
+	for _, uid := range unseen {
+		if p.stopped[uid] {
+			stopped[uid] = true
+		}
+	}
+	p.stopped = stopped
+	// The messages cut before go first, so that a new cut does not leave them for a later poll;
+	// those an earlier poll stopped at go last, so that they do not hold the others back.
 	slices.SortStableFunc(unseen, func(a, b imap.UID) int {
-		return cmpBool(!slices.Contains(p.cut, a), !slices.Contains(p.cut, b))
+		if c := cmpBool(!slices.Contains(p.cut, a), !slices.Contains(p.cut, b)); c != 0 {
+			return c
+		}
+		return cmpBool(p.stopped[a], p.stopped[b])
 	})
 	var errs []error
 	for _, uid := range unseen {
@@ -286,7 +333,9 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		r, err := p.process(ctx, client, conn, h, uid)
 		got = append(got, r...)
 		if _, later := retry.AfterOf(err); later {
-			// The intake asked to wait (a partner's quota): no other message before it says.
+			// The intake asked to wait (a partner's quota), or refuses what is not the file's: no
+			// other message in this poll.
+			p.stopped[uid] = true
 			return got, false, errors.Join(append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))...)
 		}
 		if err != nil {
@@ -373,7 +422,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
 	}
 	if mode := p.Config.Authentication(); mode != AuthNone && (!singleFrom(reader.Header, from) ||
-		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode)) {
+		!Authenticated(fieldsOf(reader.Header), domainOf(from), p.Config.AuthServID, mode)) {
 		if p.Rejected != nil {
 			p.Rejected(RefusedAuthentication, from, env.MessageID)
 		}
@@ -382,6 +431,10 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	messageID := env.MessageID
 	if id, err := reader.Header.MessageID(); err == nil && id != "" {
 		messageID = id
+	}
+	mailID := messageID
+	if mailID == "" {
+		mailID = fmt.Sprintf("uid:%d:%d", p.validity, uid)
 	}
 	// The files are counted first, so that a mail that does not parse, holds no file or too
 	// many delivers none. Marked as done, a mail without a file would be consumed without a
@@ -426,7 +479,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		if err != nil {
 			return got, stopped(fmt.Errorf("archive %q: %w", name, err))
 		}
-		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
+		r := Received{Endpoint: p.Endpoint, MessageID: messageID, MailID: mailID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
 		if err := p.Deliver(ctx, r); err != nil {
 			if errors.Is(err, ErrRefused) {
@@ -446,6 +499,15 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 			p.failed(client, uids))
 	}
 	return got, p.done(client, uids)
+}
+
+// fieldsOf are the header fields of a mail, top first.
+func fieldsOf(h mail.Header) []Field {
+	var fields []Field
+	for f := h.Fields(); f.Next(); {
+		fields = append(fields, Field{f.Key(), f.Value()})
+	}
+	return fields
 }
 
 // refusedFile is a file Deliver refused for good. It does not unwrap: its permanence stays the
@@ -678,44 +740,19 @@ func safeName(name string) string {
 	return name
 }
 
-// Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A login refused for its
+// Run polls every interval until ctx is done: one poll an interval for all the replicas of a
+// database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
+// other errors go to onError, which may be nil. A login refused for its
 // credentials stops Run after reporting it; after other login failures in a row, Run waits
 // longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	failedLogins := 0
-	for {
-		_, err := p.PollOnce(ctx)
-		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			if onError != nil {
-				onError(err)
-			}
-			if retry.IsPermanent(err) {
-				return err
-			}
+	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
+		_, wait, err := p.pollOnce(ctx, interval)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
+			onError(err)
 		}
-		var failed loginFailed
-		if errors.As(err, &failed) {
-			failedLogins++
-		} else if !errors.Is(err, lease.ErrHeld) {
-			failedLogins = 0
-		}
-		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
-		timer := time.NewTimer(retry.Wait(err, interval))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-		if failedLogins > 1 {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(loginBackoff(interval, failedLogins) - interval):
-			}
-		}
-	}
+		return wait, err
+	})
 }
 
 // errConnectionCut ends a session whose connection was closed in the middle of a message.
