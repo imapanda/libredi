@@ -189,56 +189,56 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `getHealth` | None | A probe of the deployment, or the contract itself: nothing an operator does. |
 | `getReadiness` | None | A probe of the deployment, or the contract itself: nothing an operator does. |
 | `getOpenApi` | None | A probe of the deployment, or the contract itself: nothing an operator does. |
-| `getCurrentToken` | `get_connection` |  |
-| `listTokens` | `list_tokens` |  |
+| `getCurrentToken` | `get_connection` | - |
+| `listTokens` | `list_tokens` | - |
 | `createToken` | None | An API token decides what an assistant may do, and belongs to no test environment: a person manages tokens in the console (ADR 8: write tools act on test only). |
 | `revokeToken` | None | An API token decides what an assistant may do, and belongs to no test environment: a person manages tokens in the console (ADR 8: write tools act on test only). |
 | `rotateToken` | None | An API token decides what an assistant may do, and belongs to no test environment: a person manages tokens in the console (ADR 8: write tools act on test only). |
-| `listEnvironments` | `get_connection` |  |
-| `listPartners` | `message_statistics`, `send_test_file`, `list_partners`, `create_partner`, `update_partner`, `create_endpoint`, `create_flow` |  |
-| `createPartner` | `create_partner` |  |
-| `updatePartner` | `update_partner` |  |
-| `listEndpoints` | `list_endpoints`, `get_endpoint`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow` |  |
-| `createEndpoint` | `create_endpoint` |  |
-| `updateEndpoint` | `update_endpoint` |  |
-| `listEndpointSecrets` | `get_endpoint` |  |
+| `listEnvironments` | `get_connection` | - |
+| `listPartners` | `message_statistics`, `send_test_file`, `list_partners`, `create_partner`, `update_partner`, `create_endpoint`, `create_flow` | - |
+| `createPartner` | `create_partner` | - |
+| `updatePartner` | `update_partner` | - |
+| `listEndpoints` | `list_endpoints`, `get_endpoint`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow` | - |
+| `createEndpoint` | `create_endpoint` | - |
+| `updateEndpoint` | `update_endpoint` | - |
+| `listEndpointSecrets` | `get_endpoint` | - |
 | `setEndpointSecret` | None | A secret would pass through the assistant and its model: a person enters it in the console (ADR 8: what an assistant reads goes to the model of its user). |
 | `deleteEndpointSecret` | None | No tool can store a secret, so none removes one that only a person can put back. |
-| `testEndpoint` | `test_endpoint` |  |
-| `getSampleLibrary` | `validate_sample` |  |
-| `validateSample` | `validate_sample` |  |
-| `listSpecifications` | `list_specifications`, `delete_specification` |  |
-| `ingestSpecification` | `ingest_specification` |  |
-| `getSpecification` | `read_specification` |  |
-| `deleteSpecification` | `delete_specification` |  |
-| `runMappingVersion` | `run_mapping` |  |
-| `listMappings` | `list_mappings`, `create_mapping` |  |
-| `createMapping` | `create_mapping` |  |
-| `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` |  |
-| `createMappingVersion` | `create_mapping_version` |  |
-| `getMappingVersion` | `get_mapping_version`, `run_mapping`, `create_flow`, `update_flow` |  |
-| `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` |  |
-| `createFlow` | `create_flow` |  |
-| `updateFlow` | `update_flow` |  |
-| `checkFlowPromotion` | `check_promotion` |  |
+| `testEndpoint` | `test_endpoint` | - |
+| `getSampleLibrary` | `validate_sample` | - |
+| `validateSample` | `validate_sample` | - |
+| `listSpecifications` | `list_specifications`, `delete_specification` | - |
+| `ingestSpecification` | `ingest_specification` | - |
+| `getSpecification` | `read_specification` | - |
+| `deleteSpecification` | `delete_specification` | - |
+| `runMappingVersion` | `run_mapping` | - |
+| `listMappings` | `list_mappings`, `create_mapping` | - |
+| `createMapping` | `create_mapping` | - |
+| `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` | - |
+| `createMappingVersion` | `create_mapping_version` | - |
+| `getMappingVersion` | `get_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
+| `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` | - |
+| `createFlow` | `create_flow` | - |
+| `updateFlow` | `update_flow` | - |
+| `checkFlowPromotion` | `check_promotion` | - |
 | `promoteFlow` | None | A promotion to production is always a person's action, in the console or the api (ADR 8); `check_promotion` says whether the flow is ready. |
 | `replayMessage` | None | `replay_messages` replays one message as well as several. |
-| `replayMessages` | `replay_messages` |  |
-| `listMessages` | `list_messages` |  |
-| `receiveMessage` | `send_test_file` |  |
+| `replayMessages` | `replay_messages` | - |
+| `listMessages` | `list_messages` | - |
+| `receiveMessage` | `send_test_file` | - |
 | `receiveArchivedMessage` | None | For the services of the deployment, on its private network; `send_test_file` sends a file in test. |
-| `getMessage` | `get_message`, `read_message_file`, `replay_messages` |  |
-| `getMessageContent` | `read_message_file` |  |
-| `getMessageCounts` | `message_statistics` |  |
-| `getMessageHistory` | `get_message`, `get_message_history`, `read_message_file` |  |
-| `getMessageFile` | `read_message_file` |  |
-| `listAuditEntries` | `list_audit_log` |  |
-| `getAlertSettings` | `get_alert_settings`, `save_alert_settings`, `send_test_alert` |  |
-| `saveAlertSettings` | `save_alert_settings` |  |
-| `sendTestAlert` | `send_test_alert` |  |
-| `listAlertIncidents` | `list_incidents`, `acknowledge_incident` |  |
-| `acknowledgeAlertIncident` | `acknowledge_incident` |  |
-| `getUsage` | `get_usage` |  |
+| `getMessage` | `get_message`, `read_message_file`, `replay_messages` | - |
+| `getMessageContent` | `read_message_file` | - |
+| `getMessageCounts` | `message_statistics` | - |
+| `getMessageHistory` | `get_message`, `get_message_history`, `read_message_file` | - |
+| `getMessageFile` | `read_message_file` | - |
+| `listAuditEntries` | `list_audit_log` | - |
+| `getAlertSettings` | `get_alert_settings`, `save_alert_settings`, `send_test_alert` | - |
+| `saveAlertSettings` | `save_alert_settings` | - |
+| `sendTestAlert` | `send_test_alert` | - |
+| `listAlertIncidents` | `list_incidents`, `acknowledge_incident` | - |
+| `acknowledgeAlertIncident` | `acknowledge_incident` | - |
+| `getUsage` | `get_usage` | - |
 
 <!-- mcp-coverage end -->
 

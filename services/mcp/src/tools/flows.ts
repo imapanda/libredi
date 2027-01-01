@@ -4,6 +4,7 @@ import {
   changesOf,
   environment,
   given,
+  ifThere,
   isConflict,
   itemId,
   json,
@@ -51,7 +52,7 @@ const fields = {
   enabled: z.boolean(),
 };
 
-/** What of a promotion's report is given: the first lines of a long difference. */
+/** Failed fixtures of a promotion's report, and differences of each, given at most. */
 const DIFFERENCES = 20;
 
 /** The flows of an environment, and whether one is ready for a person to promote. */
@@ -249,12 +250,15 @@ export function registerFlowTools(tools: Toolbox): void {
         name: mapping.name,
         version: mapping.version,
         fixturesPassed: mapping.fixtures.filter((fixture) => fixture.passed).length,
-        fixturesFailed: mapping.fixtures
+        fixturesFailed: mapping.fixtures.filter((fixture) => !fixture.passed).length,
+        // Enough to correct the mapping; the counts say what is not here.
+        failures: mapping.fixtures
           .filter((fixture) => !fixture.passed)
           .slice(0, DIFFERENCES)
           .map((fixture) => ({
             name: fixture.name,
             error: fixture.error,
+            differencesFound: fixture.differences.length,
             differences: fixture.differences.slice(0, DIFFERENCES),
           })),
         lowConfidence: mapping.lowConfidence,
@@ -266,7 +270,7 @@ export function registerFlowTools(tools: Toolbox): void {
         `${
           report.passed
             ? "Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted."
-            : `Not ready.${low}`
+            : `Not ready.${low} At most ${DIFFERENCES} failures of a mapping are given, and ${DIFFERENCES} differences of each.`
         }\n${untrusted(json({ problems: report.problems, mappings }))}`,
       );
     },
@@ -296,11 +300,10 @@ async function missingVersions(
 ): Promise<string[]> {
   const found = await Promise.all(
     mappings.map(({ mappingId, version }) =>
-      read({ id: mappingId, version: String(version) }).then(
-        () => undefined,
-        () => `mapping ${mappingId} has no version ${version}`,
-      ),
+      ifThere(read({ id: mappingId, version: String(version) })),
     ),
   );
-  return found.filter((problem) => problem !== undefined);
+  return mappings.flatMap(({ mappingId, version }, at) =>
+    found[at] === undefined ? [`mapping ${mappingId} has no version ${version}`] : [],
+  );
 }

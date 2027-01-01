@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { ApiError, type LibrediApi } from "@libredi/api-client";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { restrictedTo, type ToolName } from "./permissions.ts";
+import { operationsOf, restrictedTo, type ToolName } from "./permissions.ts";
 
 /*
  * What every tool of the remote MCP server is made of: its results, the marks around text that
@@ -42,28 +42,57 @@ export function untrusted(text: string): string {
  * How long a call of the API may take, in milliseconds: longer than the API itself gives its routes
  * (services/api/src/limits.ts: 30 s, and 120 s for those that run fixtures), so that what reaches the
  * assistant is the API's answer, which says what was too long, and not a guess of this server.
- * access.test.ts compares them.
+ * tool.test.ts compares them.
  */
 export const API_TIMEOUT_MS = 35_000;
 export const SLOW_API_TIMEOUT_MS = 125_000;
 
-/** A call without an answer: nobody knows here whether the API did it. */
-const unanswered = (error: ApiError) =>
-  (error.cause as { name?: unknown } | undefined)?.name === "TimeoutError"
-    ? "The API did not answer in time."
-    : "The API cannot be reached.";
+const MAYBE_DONE = "It may have been done all the same: read what is there before you call again.";
+
+/** What an API call that failed means, and what to do next. */
+function failureOf(error: ApiError, acted: boolean): string {
+  const { status } = error;
+  // No answer, or one of the server's own failures: nobody knows here whether the API did it.
+  const next = acted ? MAYBE_DONE : "Try again in a moment.";
+  if (status === 0) {
+    const late = (error.cause as { name?: unknown } | undefined)?.name === "TimeoutError";
+    return `${late ? "The API did not answer in time." : "The API cannot be reached."} ${next}`;
+  }
+  if (status >= 500) return `The API answered ${status}: it could not do it now. ${next}`;
+  switch (status) {
+    case 400:
+    case 413:
+    case 422:
+      return `The API answered ${status}: what was asked is not right. Correct it, then call again.`;
+    case 401:
+      return "The API answered 401: the token of this connection was revoked or has expired. The user gives another.";
+    case 403:
+      return "The API refused it: the token of this connection may not do this there, or an assistant may not. get_connection says what the token may do.";
+    case 404:
+      return "There is no such item.";
+    case 409:
+      return "The API answered 409: what is already there stops it. Read it, then change the call.";
+    case 429:
+      return "The API answered 429: too many calls. Nothing was done: wait a minute, then call again.";
+    default:
+      return `The API answered ${status}.`;
+  }
+}
+
+/** Told of a failure that is none of the API's: a fault of this server, which its log must say. */
+export type OnFault = (error: unknown) => void;
 
 /** A call the API refused, in words the assistant can act on. */
-export function apiFailure(error: unknown, before = "", acted = false): ToolResult {
+export function apiFailure(
+  error: unknown,
+  {
+    before = "",
+    acted = false,
+    onFault,
+  }: { before?: string; acted?: boolean; onFault?: OnFault } = {},
+): ToolResult {
   if (error instanceof ApiError) {
-    const why =
-      error.status === 403
-        ? "The API refused it: the token of this connection may not do this there, or an assistant may not."
-        : error.status === 404
-          ? "There is no such item."
-          : error.status === 0
-            ? `${unanswered(error)}${acted ? " It may have been done all the same: read what is there before you call again." : " Try again in a moment."}`
-            : `The API answered ${error.status}.`;
+    const why = failureOf(error, acted);
     const said = [
       error.problem?.detail,
       ...(error.problem?.errors ?? []).map(
@@ -75,8 +104,22 @@ export function apiFailure(error: unknown, before = "", acted = false): ToolResu
       true,
     );
   }
-  return result(`${before}Something went wrong while calling the API.`, true);
+  onFault?.(error);
+  return result(
+    `${before}This server failed, and its log says why.${acted ? ` ${MAYBE_DONE}` : ""}`,
+    true,
+  );
 }
+
+/**
+ * Reads an item that may not be there: undefined when the API says there is none (404). Any other
+ * failure is not an answer to that question, and goes on.
+ */
+export const ifThere = <T>(reading: Promise<T>): Promise<T | undefined> =>
+  reading.catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 404) return undefined;
+    throw error;
+  });
 
 /** Whether the API refused a call because of what is already there. */
 export const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409;
@@ -164,54 +207,76 @@ export const dryRun = z
   .default(false)
   .describe("Say what would be done, and what would be refused, without doing it.");
 
-/** Registers the tools of one connection on its MCP server. */
-export class Toolbox {
-  readonly #server: McpServer;
-  readonly #apiFor: ApiFor;
+/** A tool as it is registered, its schema built: the same for every request. */
+interface Built {
+  readonly name: ToolName;
+  readonly config: {
+    readonly title: string;
+    readonly description: string;
+    readonly inputSchema: z.ZodObject;
+    readonly annotations: Record<string, boolean>;
+  };
+  readonly run: (input: unknown, api: LibrediApi, onFault?: OnFault) => Promise<ToolResult>;
+}
 
-  constructor(server: McpServer, apiFor: ApiFor) {
-    this.#server = server;
-    this.#apiFor = apiFor;
-  }
+/**
+ * The tools of the server. They are described once, when the service starts; the server is
+ * stateless, so each request registers them on an MCP server of its own, for the token it carries.
+ */
+export class Toolbox {
+  readonly #tools: Built[] = [];
 
   /**
-   * The API client of a tool has only the operations the tool declares (permissions.ts): a tool
-   * that declares none is refused here, an operation it does not declare when it asks for it.
-   * What the API refuses comes back in words.
+   * Registers the tools on the MCP server of one request. The API client of a tool has only the
+   * operations the tool declares (permissions.ts): a tool that declares none is refused here, an
+   * operation it does not declare when it asks for it. It is made when the tool is called.
    */
-  #register<S extends Shape>(
+  serve(server: McpServer, apiFor: ApiFor, onFault?: OnFault): void {
+    for (const { name, config, run } of this.#tools) {
+      operationsOf(name);
+      server.registerTool(name, config, (input: unknown) =>
+        run(input, restrictedTo(apiFor(name), name), onFault),
+      );
+    }
+  }
+
+  /** What the API refuses comes back in words. */
+  #add<S extends Shape>(
     tool: Described<S>,
     annotations: Record<string, boolean>,
     run: (input: InputOf<S>, api: LibrediApi) => Promise<ToolResult>,
     acts = false,
   ): void {
-    const api = restrictedTo(this.#apiFor(tool.name), tool.name);
-    this.#server.registerTool(
-      tool.name,
-      {
+    this.#tools.push({
+      name: tool.name,
+      config: {
         title: tool.title,
         description: tool.description,
         inputSchema: z.strictObject(tool.input) as z.ZodObject,
         annotations,
       },
-      async (input: unknown) => {
+      run: async (input, api, onFault) => {
+        const dry = (input as { dry_run?: boolean }).dry_run === true;
         try {
           return await run(input as InputOf<S>, api);
         } catch (error) {
-          const dry = (input as { dry_run?: boolean }).dry_run === true;
-          return apiFailure(error, "", acts && !dry);
+          return apiFailure(error, {
+            before: dry ? "Dry run, nothing was done, and it could not be checked. " : "",
+            acted: acts && !dry,
+            ...(onFault === undefined ? {} : { onFault }),
+          });
         }
       },
-    );
+    });
   }
 
   read<S extends Shape>(tool: ReadTool<S>): void {
-    this.#register(tool, { readOnlyHint: true, idempotentHint: true }, tool.run);
+    this.#add(tool, { readOnlyHint: true, idempotentHint: true }, tool.run);
   }
 
   action<S extends Shape>(tool: ActionTool<S>): void {
     const input = { ...tool.input, dry_run: dryRun };
-    this.#register(
+    this.#add(
       { ...tool, input },
       {
         readOnlyHint: tool.tries === true,
@@ -229,19 +294,15 @@ export class Toolbox {
         if (access.length > 0) {
           return result(`${nothing}${tool.name} would be refused: ${access.join("; ")}.`, true);
         }
-        try {
-          const plan = await tool.plan(asked, api);
-          const problems = plan.problems ?? [];
-          const refused =
-            problems.length === 0 ? "" : ` It would be refused: ${problems.join("; ")}.`;
-          const details = plan.details === undefined ? "" : `\n${untrusted(json(plan.details))}`;
-          return result(
-            `${nothing}${tool.name} would ${plan.would}.${refused}${details}`,
-            problems.length > 0,
-          );
-        } catch (error) {
-          return apiFailure(error, `${nothing}${tool.name} would be refused. `);
-        }
+        const plan = await tool.plan(asked, api);
+        const problems = plan.problems ?? [];
+        const refused =
+          problems.length === 0 ? "" : ` It would be refused: ${problems.join("; ")}.`;
+        const details = plan.details === undefined ? "" : `\n${untrusted(json(plan.details))}`;
+        return result(
+          `${nothing}${tool.name} would ${plan.would}.${refused}${details}`,
+          problems.length > 0,
+        );
       },
       tool.tries !== true,
     );
@@ -271,6 +332,20 @@ export const idempotencyKey = z
 
 export const keyed = (key: string | undefined) =>
   key === undefined ? {} : { headers: { "Idempotency-Key": key } };
+
+// A file given as an argument.
+
+export type Encoding = "text" | "base64";
+
+/** The bytes of a file given as text (UTF-8) or as base64. */
+export const bytesOf = (content: string, encoding: Encoding): Uint8Array<ArrayBuffer> =>
+  new Uint8Array(Buffer.from(content, encoding === "base64" ? "base64" : "utf8"));
+
+/** Why a file given cannot be read: what is not base64 would be read as other bytes, silently. */
+export const contentProblems = (content: string, encoding: Encoding): string[] =>
+  encoding === "base64" && (content.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(content))
+    ? ["the content is not base64"]
+    : [];
 
 // A long list, a page at a time.
 

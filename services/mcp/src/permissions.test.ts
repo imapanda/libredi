@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { LibrediApi } from "@libredi/api-client";
+import { McpServer } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import {
   restrictedTo,
@@ -11,6 +12,7 @@ import {
   WITHOUT_TOOL,
 } from "./permissions.ts";
 import { OPERATIONS, type Operation } from "./testing.ts";
+import { result, Toolbox } from "./tool.ts";
 import { createTools } from "./tools.ts";
 
 /*
@@ -77,7 +79,7 @@ function coverage(): string {
       const tools = TOOLS.filter(([tool, operations]) =>
         ofItsOwn(tool, operations).includes(operationId),
       );
-      const reason = WITHOUT_TOOL[operationId as keyof LibrediApi] ?? "";
+      const reason = WITHOUT_TOOL[operationId as keyof LibrediApi] ?? "-";
       const shown = tools.map(([tool]) => `\`${tool}\``).join(", ");
       return `| \`${operationId}\` | ${shown === "" ? "None" : shown} | ${reason} |`;
     }),
@@ -160,13 +162,24 @@ describe("the permissions of the remote MCP tools (#149)", () => {
     expect(Object.getOwnPropertyDescriptors(restricted)).not.toHaveProperty("revokeToken");
     expect("revokeToken" in restricted).toBe(false);
     expect(() => restricted.revokeToken).toThrow(UndeclaredOperation);
-    // The server's tools are built with it: every tool name it registers is declared.
+    // The tools of the server are built with it (access.test.ts calls each): registering them
+    // asks for no client, and throws for a tool that declares nothing.
     const asked: string[] = [];
     createTools((tool) => {
       asked.push(tool);
       return api;
     });
-    expect(asked.sort()).toEqual(Object.keys(TOOL_OPERATIONS).sort());
+    expect(asked).toEqual([]);
+    const undeclared = new Toolbox();
+    undeclared.read({
+      name: "write_everything" as never,
+      title: "Undeclared",
+      description: "A tool that is not in permissions.ts.",
+      input: {},
+      run: async () => result("done"),
+    });
+    const server = new McpServer({ name: "test", version: "0.0.0" });
+    expect(() => undeclared.serve(server, () => api)).toThrow(/declares no API operation/);
   });
 
   it.each([

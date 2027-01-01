@@ -64,8 +64,10 @@ export interface TestInstance {
   close(): Promise<void>;
 }
 
+/** `troubled` gives the status of a call the api does not do, for a test of what goes wrong. */
 export async function startInstance(
   options: Parameters<typeof startTestApi>[0] = {},
+  troubled: (url: string) => number | undefined = () => undefined,
 ): Promise<TestInstance> {
   const api = await startTestApi(options);
   const called = new Map<string, Set<string>>();
@@ -75,6 +77,8 @@ export async function startInstance(
       const operation = operationOf(init?.method ?? "GET", new URL(String(input)).pathname);
       if (operation === undefined) throw new Error(`${tool} called ${String(input)}: no operation`);
       called.set(tool, (called.get(tool) ?? new Set()).add(operation));
+      const status = troubled(new URL(String(input)).pathname);
+      if (status !== undefined) return new Response("trouble", { status });
     }
     return fetch(input, init);
   };

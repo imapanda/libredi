@@ -124,6 +124,17 @@ export class UndeclaredOperation extends Error {
   override readonly name = "UndeclaredOperation";
 }
 
+/** The operations a tool declares; throws for a tool that declares none. */
+export function operationsOf(tool: string): readonly string[] {
+  const declared: readonly string[] | undefined = Object.hasOwn(TOOL_OPERATIONS, tool)
+    ? (TOOL_OPERATIONS as Record<string, readonly string[]>)[tool]
+    : undefined;
+  if (declared === undefined) {
+    throw new UndeclaredOperation(`The tool ${tool} declares no API operation in permissions.ts.`);
+  }
+  return declared;
+}
+
 /**
  * The API client of one tool, which gives it the operations the tool declares and nothing else,
  * however its code reaches them (a call, an alias, a helper, the keys or descriptors of the
@@ -132,12 +143,7 @@ export class UndeclaredOperation extends Error {
  * registered.
  */
 export function restrictedTo(api: LibrediApi, tool: string): LibrediApi {
-  const allowed: readonly string[] | undefined = Object.hasOwn(TOOL_OPERATIONS, tool)
-    ? (TOOL_OPERATIONS as Record<string, readonly string[]>)[tool]
-    : undefined;
-  if (allowed === undefined) {
-    throw new UndeclaredOperation(`The tool ${tool} declares no API operation in permissions.ts.`);
-  }
+  const allowed = operationsOf(tool);
   const declared: Readonly<Record<string, unknown>> = Object.freeze(
     Object.fromEntries(
       allowed.map((operation) => [operation, api[operation as keyof LibrediApi]] as const),

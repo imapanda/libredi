@@ -480,8 +480,9 @@ describe("the mcp service over HTTP", () => {
     });
     expect(failed["processedWith"]).toBeNull();
     // A history that cannot be read now leaves the message.
-    const alone = body((await call(client, "get_message", { id: messages[2]?.id })).text);
-    expect(alone).toMatchObject({ id: messages[2]?.id, history: "not available now" });
+    const alone = (await call(client, "get_message", { id: messages[2]?.id })).text;
+    expect(alone).toMatch(/^Its history could not be read now/);
+    expect(body(alone)).toMatchObject({ id: messages[2]?.id });
     const missing = await call(client, "get_message", { id: "nope" });
     expect(missing).toMatchObject({ isError: true });
     expect(missing.text).toMatch(/^There is no such item\./);

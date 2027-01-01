@@ -109,9 +109,9 @@ The arguments in bold are required; `environment` is `test` by default for the t
 - **The same call made twice does no more than one.** Creating a partner, an endpoint, a mapping, a
   version or a flow that is already as asked gives it back. `replay_messages` needs an
   `idempotency_key`, one for each replay decided, so that a retry never delivers twice. With
-  `idempotency_key`, `validate_sample` and `run_mapping` give the first result again for 24 hours (per
-  replica of the api), and `send_test_file` the message already recorded; without one, the same file
-  sent again is recorded as a duplicate, and not processed.
+  `idempotency_key`, `validate_sample` and `run_mapping` give the first result again for 24 hours
+  (per replica of the api), and `send_test_file` the message already recorded; without one, the same
+  file sent again is recorded as a duplicate, and not processed.
 - **A draft says where it comes from.** `create_mapping_version` refuses a version where a field that
   reads the input, and that the assistant added or changed, has no `confidence` or no `specRef` with a
   source and a location. A field of `low` confidence blocks the promotion until a person raises it:
@@ -122,10 +122,10 @@ The arguments in bold are required; `environment` is `test` by default for the t
   base64 of a sample of 1 MiB fits in; a text full of characters that JSON escapes may not.
   `read_message_file` reads files of 4 MiB at most; a person downloads a larger one in the console.
 
-The tools that only read, or that try something and keep nothing (`validate_sample`, `run_mapping`), are
-marked `readOnlyHint`, and `delete_specification` `destructiveHint`. When the api refuses a call, the
-tool answers an error in words: the token may not do it (403), there is no such item (404), what is
-already there stops it (409), or the api cannot be reached.
+The tools that only read, or that try something and keep nothing (`validate_sample`,
+`run_mapping`), are marked `readOnlyHint`, and `delete_specification` `destructiveHint`. When the api
+refuses a call, the tool answers an error in words: the token may not do it (403), there is no such
+item (404), what is already there stops it (409), or the api cannot be reached.
 
 Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
 the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the

@@ -25,7 +25,7 @@ describe("a call of the api that fails", () => {
     const late = new ApiError("POST /x failed", 0, undefined, undefined, {
       name: "TimeoutError",
     });
-    expect(textOf(apiFailure(late, "", true))).toBe(
+    expect(textOf(apiFailure(late, { acted: true }))).toBe(
       "The API did not answer in time. It may have been done all the same: read what is there before you call again.",
     );
     const down = new ApiError("GET /x failed", 0, undefined, undefined, new TypeError("fetch"));
@@ -41,9 +41,28 @@ describe("a call of the api that fails", () => {
       errors: [{ location: "body", path: "/name", message: "Too short" }],
     });
     expect(textOf(apiFailure(refused))).toMatch(
-      /^The API answered 400\.\n.*\n<untrusted-content id="\w+">\nThe body does not match the schema\.\nbody\/name: Too short\n/,
+      /^The API answered 400: what was asked is not right\. Correct it, then call again\.\n.*\n<untrusted-content id="\w+">\nThe body does not match the schema\.\nbody\/name: Too short\n/,
     );
-    expect(textOf(apiFailure(new TypeError("a bug")))).not.toContain("a bug");
+  });
+
+  it("says what to do next, whatever the api answers, and that a failed action may be done", () => {
+    const answered = (status: number) => new ApiError("x", status);
+    for (const status of [400, 401, 403, 409, 413, 422, 429, 500, 502, 503]) {
+      expect(textOf(apiFailure(answered(status))), String(status)).toMatch(
+        /Correct it|gives another|get_connection says|Read it|wait a minute|Try again/,
+      );
+    }
+    expect(textOf(apiFailure(answered(502), { acted: true }))).toContain("It may have been done");
+    expect(textOf(apiFailure(answered(429), { acted: true }))).toContain("Nothing was done");
+  });
+
+  it("tells the log of a fault of this server, and the assistant that there was one", () => {
+    const faults: unknown[] = [];
+    const bug = new TypeError("a bug");
+    const said = textOf(apiFailure(bug, { acted: true, onFault: (error) => faults.push(error) }));
+    expect(said).toMatch(/^This server failed, and its log says why\. It may have been done/);
+    expect(said).not.toContain("a bug");
+    expect(faults).toEqual([bug]);
   });
 });
 

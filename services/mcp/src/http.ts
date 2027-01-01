@@ -347,6 +347,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const handler = createMcpHandler(({ authInfo }) =>
     createTools(
       toolClient(authInfo?.token ?? "", String(authInfo?.extra?.["clientAddress"] ?? "")),
+      options.onError,
     ),
   );
   const health = { status: "ok", service: options.service };

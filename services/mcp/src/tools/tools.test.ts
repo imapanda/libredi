@@ -243,7 +243,7 @@ describe("mappings and flows", () => {
     expect(early).toMatch(/^Not ready\. A person reviews the fields of low confidence/);
     expect(dataOf(early)).toMatchObject({
       problems: [expect.stringContaining("erp-orders")],
-      mappings: [{ version: 2, fixturesPassed: 2, lowConfidence: [DATE] }],
+      mappings: [{ version: 2, fixturesPassed: 2, fixturesFailed: 0, lowConfidence: [DATE] }],
     });
 
     await ok(admin, "update_flow", { id, mappings: [{ mappingId, version: 1 }] });
@@ -374,6 +374,13 @@ describe("messages", () => {
     expect(
       await refused(operator, "send_test_file", { ...file, partnerId: "none", dry_run: true }),
     ).toContain("there is no partner none in test");
+    // What is not base64 would be other bytes, sent without a word.
+    const broken = { ...file, content: "UNB+", encoding: "base64" };
+    for (const dry_run of [true, false]) {
+      expect(
+        await refused(operator, "send_test_file", { ...broken, content: "VU5C!", dry_run }),
+      ).toContain("the content is not base64");
+    }
     const found = await ok(operator, "list_messages", { environment: "test", partnerId, limit: 1 });
     expect(found).toMatch(/^1 messages; next page: cursor /);
   });
@@ -396,7 +403,9 @@ describe("messages", () => {
     expect(planned).toContain(`there is no message ${missing} in test`);
     const call = { messageIds: [failed, received], mappings, idempotency_key: "fix-1" };
     const replayed = await ok(operator, "replay_messages", call);
-    expect(replayed).toMatch(/^1 replayed, 0 replayed before with this key, 1 refused\./);
+    expect(replayed).toMatch(
+      /^1 replayed, 0 replayed before with this key, 1 refused\. Those refused were not replayed/,
+    );
     expect(await ok(operator, "replay_messages", call)).toMatch(/^0 replayed, 1 replayed before/);
     const [item] = dataOf(replayed) as { replayId: string }[];
     const replay = dataOf(await ok(operator, "get_message", { id: item?.replayId }));
@@ -447,6 +456,61 @@ describe("alerts, usage and the audit log", () => {
     expect(usage).toMatch(/^From \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. Totals:\n\{/);
     const log = await ok(admin, "list_audit_log", { action: "flow.update", environment: "test" });
     expect(dataOf(log)).toMatchObject([{ via: "mcp", details: { fields: ["mappings"] } }]);
+  });
+});
+
+describe("an api that does not answer as expected", () => {
+  /** An assistant whose calls of some paths get a status, as from an api that is overloaded. */
+  async function troubled(path: RegExp, status: number) {
+    const faulty = await startInstance({}, (url) => (path.test(url) ? status : undefined));
+    const secret = await faulty.api.token("admin");
+    return { faulty, assistant: await faulty.connect(secret) };
+  }
+
+  it("never says that something is missing when it could not be read", async () => {
+    const { faulty, assistant } = await troubled(/\/messages\/|\/versions\//, 503);
+    try {
+      const replay = { messageIds: [messageId(1)], idempotency_key: "k", dry_run: true };
+      const version = { id: "1", mappings: [{ mappingId: "1", version: 1 }], dry_run: true };
+      await faulty.api.configuration.createPartner("test", { name: "Sample" });
+      const partnerId = ((await faulty.api.configuration.listPartners("test"))[0] as { id: string })
+        .id;
+      const flow = {
+        partnerId,
+        name: "Sample",
+        direction: "inbound",
+        messageType: "ORDERS",
+        messageVersion: "D.96A",
+        mappings: version.mappings,
+        dry_run: true,
+      };
+      for (const [tool, args] of [
+        ["replay_messages", replay],
+        ["create_flow", flow],
+      ] as const) {
+        const answer = await refused(assistant, tool, args);
+        expect(answer, tool).toMatch(
+          /^Dry run, nothing was done, and it could not be checked\. The API answered 503/,
+        );
+        expect(answer, tool).not.toMatch(/there is no message|has no version/);
+      }
+    } finally {
+      await faulty.close();
+    }
+  });
+
+  it("says that a change without an answer may have been made", async () => {
+    const { faulty, assistant } = await troubled(/\/partners$/, 502);
+    try {
+      expect(await refused(assistant, "create_partner", { name: "Sample" })).toMatch(
+        /^The API answered 502: .* It may have been done all the same/,
+      );
+      expect(await refused(assistant, "list_partners", { environment: "test" })).toMatch(
+        /Try again in a moment/,
+      );
+    } finally {
+      await faulty.close();
+    }
   });
 });
 

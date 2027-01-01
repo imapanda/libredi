@@ -1,9 +1,12 @@
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import {
+  bytesOf,
+  contentProblems,
   environment,
   given,
   idempotencyKey,
+  ifThere,
   itemId,
   json,
   keyed,
@@ -117,12 +120,13 @@ export function registerMessageTools(tools: Toolbox): void {
       const params = { params: { id: input.id } };
       const message = await api.getMessage(params);
       // What happened to it, when the history can be read: the message is given either way.
-      const history = await api.getMessageHistory(params).then(
-        (found) => found,
-        () => undefined,
-      );
-      if (history === undefined) {
-        return result(untrusted(json({ ...message, history: "not available now" })));
+      let history: Awaited<ReturnType<typeof api.getMessageHistory>>;
+      try {
+        history = await api.getMessageHistory(params);
+      } catch {
+        return result(
+          `Its history could not be read now (why in detail, the versions that mapped it, its replays): call again in a moment.\n${untrusted(json(message))}`,
+        );
       }
       // The error without its issues, which quote the file: get_message_history gives them.
       const error =
@@ -330,10 +334,11 @@ export function registerMessageTools(tools: Toolbox): void {
       const looked = input.messageIds.slice(0, 20);
       const messages = await Promise.all(
         looked.map((id) =>
-          api.getMessage({ params: { id } }).then(
-            (message) => ({ id, state: message.state, environment: message.environment }),
-            () => ({ id, state: undefined, environment: undefined }),
-          ),
+          ifThere(api.getMessage({ params: { id } })).then((message) => ({
+            id,
+            state: message?.state,
+            environment: message?.environment,
+          })),
         ),
       );
       const replayable = ["failed", "delivered", "acknowledged"];
@@ -362,8 +367,12 @@ export function registerMessageTools(tools: Toolbox): void {
         headers: { "Idempotency-Key": input.idempotency_key },
         body,
       });
+      const refused =
+        done.refused === 0
+          ? ""
+          : " Those refused were not replayed: each `detail` says why. Once it is fixed, the same call with the same key replays them, and only them.";
       return result(
-        `${done.replayed} replayed, ${done.alreadyReplayed} replayed before with this key, ${done.refused} refused. Follow each replay with get_message (its id is replayId).\n${untrusted(json(done.items))}`,
+        `${done.replayed} replayed, ${done.alreadyReplayed} replayed before with this key, ${done.refused} refused.${refused} Follow each replay with get_message (its id is replayId).\n${untrusted(json(done.items))}`,
         done.replayed + done.alreadyReplayed === 0,
       );
     },
@@ -401,6 +410,7 @@ export function registerMessageTools(tools: Toolbox): void {
         would: `send a file of ${size} bytes in ${input.environment} as partner ${input.partnerId}`,
         ...(partner === undefined ? {} : { details: { partner: partner.name } }),
         problems: [
+          ...contentProblems(input.content, input.encoding),
           ...(partner === undefined
             ? [`there is no partner ${input.partnerId} in ${input.environment}`]
             : []),
@@ -409,6 +419,8 @@ export function registerMessageTools(tools: Toolbox): void {
       };
     },
     run: async (input, api) => {
+      const problems = contentProblems(input.content, input.encoding);
+      if (problems.length > 0) return result(`Nothing was sent: ${problems.join("; ")}.`, true);
       const message = await api.receiveMessage({
         query: {
           environment: input.environment,
@@ -426,6 +438,3 @@ export function registerMessageTools(tools: Toolbox): void {
     },
   });
 }
-
-const bytesOf = (content: string, encoding: "text" | "base64"): Uint8Array<ArrayBuffer> =>
-  new Uint8Array(Buffer.from(content, encoding === "base64" ? "base64" : "utf8"));

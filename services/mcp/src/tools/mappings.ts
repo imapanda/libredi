@@ -289,7 +289,10 @@ export function registerMappingTools(tools: Toolbox): void {
         // Any JSON value: the generated type of a property without a schema says an object.
         body: { input: input.input as Document },
       });
-      if (!run.ok && run.error !== null) {
+      if (!run.ok) {
+        if (run.error === null) {
+          return result("The mapping stopped, and the API does not say why: try again.", true);
+        }
         const where = run.error.field === null ? "" : ` in ${run.error.field}`;
         return result(
           `The mapping stopped (${run.error.code}${where}) after ${run.durationMs} ms.\n${untrusted(run.error.message)}`,

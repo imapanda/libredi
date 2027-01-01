@@ -1,6 +1,8 @@
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import {
+  bytesOf,
+  contentProblems,
   given,
   idempotencyKey,
   itemId,
@@ -21,9 +23,6 @@ const MAX_SAMPLE_BYTES = 1024 * 1024;
 const MAX_SPECIFICATION_BYTES = 4 * 1024 * 1024;
 /** Characters of a specification given at once: a long guide is read a part at a time. */
 const READ_PART = 100_000;
-
-const isBase64 = (content: string) =>
-  content.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(content);
 
 /** A partner's sample files and specifications: checked, and kept privately in test. */
 export function registerSampleTools(tools: Toolbox): void {
@@ -54,10 +53,7 @@ export function registerSampleTools(tools: Toolbox): void {
     plan: async (input, api) => {
       // What the instance would check the sample against: read only, nothing is validated.
       const library = await api.getSampleLibrary({ params: { environment: input.environment } });
-      const size = Buffer.from(
-        input.content,
-        input.encoding === "base64" ? "base64" : "utf8",
-      ).byteLength;
+      const size = bytesOf(input.content, input.encoding).byteLength;
       const named = input.overrides ?? [];
       const unknown = named.filter((name) => !library.overrides.some((o) => o.name === name));
       const against =
@@ -67,6 +63,7 @@ export function registerSampleTools(tools: Toolbox): void {
       return {
         would: `check ${size} bytes in ${input.environment} against ${against}`,
         problems: [
+          ...contentProblems(input.content, input.encoding),
           ...(size > MAX_SAMPLE_BYTES
             ? [`the file is ${size} bytes, over the 1 MiB a sample may be`]
             : []),
@@ -89,8 +86,14 @@ export function registerSampleTools(tools: Toolbox): void {
           : `Checked against the registries of ${report.registries.join(", ")}${report.overrides.length === 0 ? "" : `, with the overrides ${report.overrides.join(", ")}`}.`;
       const summary = `${report.valid ? "Valid" : "Not valid"}: ${report.errorCount} errors, ${report.warningCount} warnings in ${report.messageCount} messages${report.complete ? "" : "; the file could not be read to the end"}. ${checked}`;
       // The issues quote the file (what was found): data, not instructions.
+      const cut =
+        report.issueCount > report.issues.length
+          ? ` The first ${report.issues.length} of ${report.issueCount} issues are given: correct them, then validate again.`
+          : "";
       return result(
-        report.issues.length === 0 ? summary : `${summary}\n${untrusted(json(report.issues))}`,
+        report.issues.length === 0
+          ? summary
+          : `${summary}${cut}\n${untrusted(json(report.issues))}`,
       );
     },
   });
@@ -124,17 +127,12 @@ export function registerSampleTools(tools: Toolbox): void {
     role: "operator",
     idempotent: true,
     plan: async (input) => {
-      const size = Buffer.from(
-        input.content,
-        input.encoding === "base64" ? "base64" : "utf8",
-      ).byteLength;
+      const size = bytesOf(input.content, input.encoding).byteLength;
       const limit = input.kind === "specification" ? MAX_SPECIFICATION_BYTES : MAX_SAMPLE_BYTES;
       return {
         would: `keep a ${input.kind} of ${size} bytes in ${input.environment}`,
         problems: [
-          ...(input.encoding === "base64" && !isBase64(input.content)
-            ? ["the content is not base64"]
-            : []),
+          ...contentProblems(input.content, input.encoding),
           ...(size > limit
             ? [`it is ${size} bytes, over the ${limit} a ${input.kind} may be`]
             : []),
