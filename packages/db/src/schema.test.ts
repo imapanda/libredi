@@ -332,12 +332,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         anyone: boolean;
       }>(
         `SELECT p.oid::regprocedure::text AS name,
-           has_function_privilege('libredi_worker', p.oid, 'EXECUTE') AS worker,
-           has_function_privilege('libredi_api', p.oid, 'EXECUTE') AS api,
-           has_function_privilege('public', p.oid, 'EXECUTE') AS anyone
-         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'api' AND p.proname LIKE 'worker\\_%'
-         ORDER BY 1`,
+            has_function_privilege('libredi_worker', p.oid, 'EXECUTE') AS worker,
+            has_function_privilege('libredi_api', p.oid, 'EXECUTE') AS api,
+            has_function_privilege('public', p.oid, 'EXECUTE') AS anyone
+          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'api' AND p.proname LIKE 'worker\\_%'
+          ORDER BY 1`,
       );
       expect(rows.length).toBeGreaterThan(10);
       expect(rows.filter((row) => !row.worker || row.anyone)).toEqual([]);
