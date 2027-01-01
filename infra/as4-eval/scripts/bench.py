@@ -29,12 +29,24 @@ DOCUMENT_TYPE = "busdox-docid-qns::urn:libredi:bench:order-1::Order##urn:libredi
 B_URL, A_URL = "http://b:8080/holodeckb2b/as4", "http://a:8080/holodeckb2b/as4"
 MIB = 1 << 20
 
-results: list[tuple[str, str, str, bool]] = []
+# What a gateway needs and Holodeck B2B 8.1.1 does not do, by its documentation (README.md). These do
+# not fail the command; if one passes one day, it does, so that the list is corrected.
+KNOWN_GAPS = {
+    "signed by another partner of the same authority",
+    "unencrypted message, when the P-Mode asks for both",
+}
+
+results: list[tuple[str, str, str, str]] = []
 
 
-def check(phase: str, name: str, passed: bool, detail: str) -> None:
-    results.append((phase, name, detail, passed))
-    print(f"{'ok  ' if passed else 'FAIL'} {phase}: {name}: {detail}", flush=True)
+def check(phase: str, name: str, passed: bool, detail: str) -> bool:
+    if name in KNOWN_GAPS:
+        verdict = "**no**: now met, correct KNOWN_GAPS" if passed else "known gap"
+    else:
+        verdict = "yes" if passed else "**no**"
+    results.append((phase, name, detail, verdict))
+    print(f"{verdict:10} {phase}: {name}: {detail}", flush=True)
+    return passed
 
 
 def docker(*arguments: str, check_exit: bool = True) -> str:
@@ -64,7 +76,7 @@ def wait_for(condition, seconds: float, step: float = 0.25):
 # --- Configuration -----------------------------------------------------------------------------
 
 
-def security(station: str, *, own: bool, sign: bool, encrypt: bool) -> str:
+def security(station: str, *, own: bool, sign: bool, encrypt: bool, token: bool = False) -> str:
     """One party of a P-Mode: its key when it is the station itself, its certificate otherwise."""
     password = ' password="testas4"' if own else ""
     parts = ""
@@ -74,7 +86,10 @@ def security(station: str, *, own: bool, sign: bool, encrypt: bool) -> str:
             "<KeyReferenceMethod>BSTReference</KeyReferenceMethod></Signing>"
         )
     if encrypt:
-        parts += f"<Encryption><KeystoreAlias{password}>{station}</KeystoreAlias></Encryption>"
+        # Holodeck refers to the key by issuer and serial number unless told otherwise; the Peppol AS4
+        # profile wants the certificate itself, in a binary security token.
+        reference = "<KeyTransport><KeyReferenceMethod>BSTReference</KeyReferenceMethod></KeyTransport>" if token else ""
+        parts += f"<Encryption><KeystoreAlias{password}>{station}</KeystoreAlias>{reference}</Encryption>"
     return f"<SecurityConfiguration>{parts}</SecurityConfiguration>" if parts else ""
 
 
@@ -124,7 +139,7 @@ def pmode(
         f"<Initiator><PartyId{party_type}>BENCH-{sender.upper()}</PartyId><Role>{CORE}initiator</Role>"
         f"{security(sender, own=sends, sign=sign, encrypt=False)}</Initiator>"
         f"<Responder><PartyId{party_type}>BENCH-{receiver.upper()}</PartyId><Role>{CORE}responder</Role>"
-        f"{security(receiver, own=not sends, sign=not sends, encrypt=encrypt)}</Responder>"
+        f"{security(receiver, own=not sends, sign=not sends, encrypt=encrypt, token=peppol_shape)}</Responder>"
         f"<Agreement><name>{agreement}</name></Agreement><Leg>{leg}"
         f"<DefaultDelivery>{delivery('mmd' if not sends else 'ebms')}</DefaultDelivery>"
         f"<UserMessageFlow><BusinessInfo><Action>{xml.sax.saxutils.escape(action)}</Action>"
@@ -288,7 +303,9 @@ def ready() -> None:
 # --- Phases ----------------------------------------------------------------------------------------
 
 
-def exchange(phase: str, name: str, sender: str, receiver: str, pmode_id: str, size: int = 0, seconds: float = 60):
+def exchange(
+    phase: str, name: str, sender: str, receiver: str, pmode_id: str, size: int = 0, seconds: float = 60
+) -> bool:
     path, sha256 = unique_file(sender, name.replace(" ", "-"), size)
     started = time.monotonic()
     message_id = submit(sender, pmode_id, path, "application/octet-stream" if size else "application/EDIFACT")
@@ -296,7 +313,7 @@ def exchange(phase: str, name: str, sender: str, receiver: str, pmode_id: str, s
     receipt = wait_for(lambda: notified(sender, message_id, "Receipt"), 20)
     took = time.monotonic() - started
     detail = f"{'delivered identical' if delivered else 'not delivered'}, {'receipt reported' if receipt else 'no receipt'}"
-    check(phase, name, bool(delivered and receipt), f"{detail}, {took:.1f} s from submission")
+    return check(phase, name, bool(delivered and receipt), f"{detail}, {took:.1f} s from submission")
 
 
 def interop() -> None:
@@ -322,26 +339,27 @@ def interop() -> None:
     check("interop", "Holodeck A to Python library", passed, f"{received}, {'receipt reported' if receipt else 'no receipt'}")
 
 
-def refused(name: str, before: int, answer: dict, expected: str) -> None:
+def refused(name: str, before: int, answer: dict, *expected: str) -> None:
     time.sleep(3)
     stored = len(inbox("b")) - before
     got = ", ".join(answer.get("errors") or []) or str(answer.get("answer") or answer.get("receipt"))
-    check("security", name, expected in got and not stored, f"{got}; files delivered: {stored}")
+    check("security", name, any(code in got for code in expected) and not stored, f"{got}; files delivered: {stored}")
 
 
 def security_phase() -> None:
     def attempt(*options: str) -> dict:
         return json.loads(partner("send", B_URL, "/data/order.edi", *options))[0]
 
-    for name, options, expected in (
+    for name, options, *expected in (
         ("signed with a certificate of another authority", ("--sign-as", "rogue"), "EBMS:0101"),
         ("signed by another partner of the same authority", ("--sign-as", "stranger"), "EBMS:0101"),
         ("encrypted for another station", ("--encrypt-for", "stranger"), "EBMS:0102"),
-        ("encrypted payload changed in transit", ("--tamper", "payload"), "EBMS:0102"),
+        # The payload is both signed and encrypted: either check may be the one that fails.
+        ("encrypted payload changed in transit", ("--tamper", "payload"), "EBMS:0101", "EBMS:0102"),
         ("signed header changed in transit", ("--tamper", "header"), "EBMS:0101"),
     ):
         before = len(inbox("b"))
-        refused(name, before, attempt(*options), expected)
+        refused(name, before, attempt(*options), *expected)
 
     for name in ("unprotected", "unsigned", "unencrypted"):
         path, sha256 = unique_file("a", name)
@@ -386,10 +404,6 @@ def reliability() -> None:
 
 def volume() -> None:
     check("volume", "memory of a station at rest", True, stats("a"))
-    for size in (1, 50):
-        exchange("volume", f"{size} MiB, A to B", "a", "b", "a-to-b", size * MIB, 300)
-    check("volume", "memory after 50 MiB", True, f"sender {stats('a')}; receiver {stats('b')}")
-
     count = 200
     sent = {}
     started = time.monotonic()
@@ -403,9 +417,15 @@ def volume() -> None:
     check("volume", f"{count} orders", bool(arrived) and once == count, f"{once} delivered exactly once, {took:.0f} s from the first submission")
     check("volume", "memory after the orders", True, f"sender {stats('a')}; receiver {stats('b')}")
 
+    for size in (1, 50):
+        exchange("volume", f"{size} MiB, A to B", "a", "b", "a-to-b", size * MIB, 120)
+    check("volume", "memory after 50 MiB", True, f"sender {stats('a')}; receiver {stats('b')}")
+
 
 def restarts() -> None:
     """A 50 MiB transfer at 5 MB/s, cut after four seconds."""
+    if not exchange("restarts", "the same transfer, not disturbed", "a", "b", "slow", 50 * MIB, 90):
+        raise RuntimeError("the transfer does not pass undisturbed, so cutting it would tell nothing (AS4_HEAP?)")
     for victim, signal in (("a", "TERM"), ("a", "KILL"), ("b", "TERM"), ("b", "KILL")):
         path, sha256 = unique_file("a", f"cut-{victim}-{signal}", 50 * MIB)
         message_id = submit("a", "slow", path, "application/octet-stream")
@@ -436,8 +456,8 @@ def report() -> None:
         "| Phase | Test | As expected | Outcome |",
         "| --- | --- | --- | --- |",
     ]
-    for phase, name, detail, passed in results:
-        lines.append(f"| {phase} | {name} | {'yes' if passed else '**no**'} | {detail.replace('|', '/')} |")
+    for phase, name, detail, verdict in results:
+        lines.append(f"| {phase} | {name} | {verdict} | {detail.replace('|', '/')} |")
     (ROOT / "results" / "report.md").write_text("\n".join(lines) + "\n")
 
 
@@ -472,7 +492,7 @@ def main() -> int:
             for station in ("a", "b", "partner"):
                 shutil.rmtree(RUN / station, ignore_errors=True)
         report()
-    return 0 if results and all(passed for *_, passed in results) else 1
+    return 0 if results and not any("**no**" in verdict for *_, verdict in results) else 1
 
 
 if __name__ == "__main__":

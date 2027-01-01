@@ -12,8 +12,8 @@ name: libredi-as4-eval
 
 x-holodeck: &holodeck
   profiles: [as4-eval]
-  build: ./holodeck
   image: libredi-as4-eval/holodeck:8.1.1
+  pull_policy: never # built here, by the service `a`
   environment:
     JAVA_TOOL_OPTIONS: -Xmx${AS4_HEAP:-384m}
   stop_grace_period: 30s
@@ -21,6 +21,8 @@ x-holodeck: &holodeck
 services:
   a:
     <<: *holodeck
+    # Only one service builds the image: two at once race for its name.
+    build: ./holodeck
     volumes:
       - ./run/a/certs:/opt/holodeckb2b/repository/certs
       - ./run/a/pmodes:/opt/holodeckb2b/repository/pmodes:ro
