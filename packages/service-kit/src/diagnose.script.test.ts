@@ -755,7 +755,7 @@ describe("scripts/diagnose.sh", () => {
   });
 
   it("writes JSON that a program reads even when a text is not UTF-8", () => {
-    script("check-stack.sh", "Services\n  ok       caf\u00e9 BYTES\nOK: nothing needs a person");
+    script("check-stack.sh", "Services\n  ok       Noël BYTES\nOK: nothing needs a person");
     const path = join(install, "scripts/check-stack.sh");
     const [before, after] = readFileSync(path, "latin1").split("BYTES") as [string, string];
     writeFileSync(path, `${before}\x9b31m \xe9 \xe2\x28${after}`, "latin1");
@@ -770,7 +770,7 @@ describe("scripts/diagnose.sh", () => {
     });
     const text = new TextDecoder("utf-8", { fatal: true }).decode(run.stdout);
     expect(JSON.parse(text).checks).toContainEqual(
-      expect.objectContaining({ check: "services", message: "caf\u00e9 ?31m ? ?(" }),
+      expect.objectContaining({ check: "services", message: "Noël ?31m ? ?(" }),
     );
   });
 
