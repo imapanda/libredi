@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -289,6 +290,85 @@ func (s *safeBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return 
 
 // A handler busy for a job (its endpoint at its limit) defers it: the job comes back later with
 // the same attempt, and is neither retried as a failure nor dead-lettered for waiting.
+// slowRenewals records the renewals and the deferrals of the claims, a renewal taking a while
+// as over a slow database.
+type slowRenewals struct {
+	*Memory
+	mu     sync.Mutex
+	events []string
+}
+
+func (q *slowRenewals) record(e string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.events = append(q.events, e)
+}
+
+func (q *slowRenewals) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	q.record("renewal")
+	time.Sleep(30 * time.Millisecond)
+	defer q.record("renewed")
+	return q.Memory.Extend(ctx, c, lease)
+}
+
+func (q *slowRenewals) Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
+	q.record("deferred")
+	return q.Memory.Defer(ctx, c, delay)
+}
+
+// A renewal under way when the handler answers busy ends before the job is deferred: the next
+// claim has the same attempt, so a renewal after the deferral would renew it.
+func TestConsumerDefersAJobOnlyOnceItsHeartbeatStopped(t *testing.T) {
+	q := &slowRenewals{Memory: &Memory{}}
+	send(t, q, `{"type":"transport.push"}`)
+	var calls atomic.Int32
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error {
+		if calls.Add(1) == 1 {
+			// Busy while a renewal is under way.
+			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				q.mu.Lock()
+				renewing := slices.Contains(q.events, "renewal")
+				q.mu.Unlock()
+				if renewing {
+					break
+				}
+			}
+			return retry.After(fmt.Errorf("%w: endpoint partner-sftp", ErrBusy), 10*time.Millisecond)
+		}
+		return nil
+	}, func(o *Options) { o.Heartbeat = 20 * time.Millisecond })
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "completion", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return calls.Load() == 2 && s.Depth == 0 && s.InFlight == 0
+	})
+	var events []string
+	eventually(t, "every renewal ended", func() bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		events = slices.Clone(q.events)
+		count := func(e string) (n int) {
+			for _, x := range events {
+				if x == e {
+					n++
+				}
+			}
+			return n
+		}
+		return count("renewal") == count("renewed")
+	})
+	at := slices.Index(events, "deferred")
+	if at < 0 || !slices.Contains(events[:at], "renewal") {
+		t.Fatalf("events %v: want renewals, then the deferral", events)
+	}
+	for _, e := range events[at+1:] {
+		if e == "renewed" {
+			t.Fatalf("events %v: a renewal of the deferred claim ended after the deferral", events)
+		}
+	}
+}
+
 func TestConsumerDefersABusyJobWithoutCountingItsAttempts(t *testing.T) {
 	q := &Memory{}
 	send(t, q, `{"type":"transport.push"}`)
