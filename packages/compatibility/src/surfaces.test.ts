@@ -159,14 +159,16 @@ describe("a change of what people rely on", () => {
   it("lets through a setting that only a new Compose file needs", () => {
     const path = "compose.region.yaml";
     const tree = {
-      ...now,
-      paths: [...now.paths, path],
-      has: (one: string) => one === path || now.has(one),
+      ...release,
+      paths: [...release.paths, path],
+      has: (one: string) => one === path || release.has(one),
       text: (one: string) =>
-        one === path ? "services: { api: { environment: { R: '${LIBREDI_REGION:?}' } } }" : now.text(one),
+        one === path
+          ? "services: { api: { environment: { R: '${LIBREDI_REGION:?}' } } }"
+          : release.text(one),
     };
     expect(settings(tree).get("LIBREDI_REGION")).toMatchObject({ required: true });
-    expect(compareSurfaces(now, tree)).toEqual([]);
+    expect(compareSurfaces(release, tree)).toEqual([]);
   });
 
   it("a script that is gone", () => {

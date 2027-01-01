@@ -94,7 +94,9 @@ export function settings(tree: Tree, chosen = (_: string) => true): Map<string, 
   for (const match of tree.text(".env.example").matchAll(/^([A-Z][A-Z0-9_]*)=/gm)) {
     found.set(match[1] as string, { default: undefined, required: false });
   }
-  for (const path of tree.paths.filter((name) => /^compose(\.[a-z]+)?\.yaml$/.test(name) && chosen(name))) {
+  for (const path of tree.paths.filter(
+    (name) => /^compose(\.[a-z]+)?\.yaml$/.test(name) && chosen(name),
+  )) {
     const text = tree.text(path).replace(/^\s*#.*$/gm, "");
     for (const match of text.matchAll(/(?<!\$)\$\{([A-Z][A-Z0-9_]*)(?::?([-?])([^{}]*))?\}/g)) {
       const [, name, operator, value] = match as unknown as [string, string, string?, string?];
