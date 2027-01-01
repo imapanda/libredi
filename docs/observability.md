@@ -12,8 +12,9 @@ here a file posted to the api through the proxy, which removes `/api` (inside Co
 `http://api:8080/messages`):
 
 ```bash
-curl -X POST 'http://127.0.0.1:8080/api/messages?environment=test&fileName=order.edi' \
-  -H "Authorization: Bearer $LIBREDI_API_TOKEN" \
+(umask 077 && read -rsp 'API token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
+curl -X POST 'http://127.0.0.1:8080/api/messages?environment=test&partnerId=<id>&fileName=order.edi' \
+  -H @.auth \
   -H 'Content-Type: application/octet-stream' --data-binary @order.edi \
   -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa09a902b7-01' \
   -H 'baggage: libredi.message_id=0b6c9f8e-6d5c-4d8e-9a53-7f1c2e1a4b11'

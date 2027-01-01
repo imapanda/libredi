@@ -99,9 +99,13 @@ of `api.audit_log` shows. Data-protection law may oblige you to notify a breach 
 within a short time: involve whoever is responsible for that in your organisation as soon as
 personal data may be involved.
 
+The commands below read your admin token from `.auth`, a file only you can read (`rm .auth` at the
+end): on a command line, every user of the machine would see it.
+
 ```bash
+(umask 077 && read -rsp 'Admin token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
 # The audit log, newest first, a page at a time (nextCursor), as JSON lines:
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+curl -s -H @.auth \
   "http://127.0.0.1:8080/api/audit?limit=100" | jq -c '.items[]'
 ```
 
@@ -110,9 +114,9 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 1. **Revoke it**, or rotate it with no grace period when a program must go on with a new secret:
 
    ```bash
-   curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
+   curl -s -X DELETE -H @.auth \
      http://127.0.0.1:8080/api/tokens/<id>
-   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+   curl -s -H @.auth -H 'content-type: application/json' \
      -d '{"graceHours":0}' http://127.0.0.1:8080/api/tokens/<id>/rotation
    ```
 
@@ -121,7 +125,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 2. **See what it did**: every entry it made, with `tokenId`:
 
    ```bash
-   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+   curl -s -H @.auth \
      "http://127.0.0.1:8080/api/audit?tokenId=<id>&limit=100" |
      jq -r '.items[] | "\(.at) \(.action) \(.environment) \(.targetId) \(.outcome)"'
    ```
@@ -161,7 +165,7 @@ you do not expect):
 2. List what came in under its name since the leak, and check each file with the partner:
 
    ```bash
-   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -G http://127.0.0.1:8080/api/messages \
+   curl -s -H @.auth -G http://127.0.0.1:8080/api/messages \
      --data-urlencode environment=production --data-urlencode partnerId=<id> \
      --data-urlencode receivedFrom=2026-12-01T00:00:00Z --data-urlencode limit=100 |
      jq -r '.items[] | "\(.receivedAt) \(.id) \(.state) \(.fileName)"'

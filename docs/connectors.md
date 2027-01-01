@@ -346,8 +346,8 @@ The pollers and the SFTP gateway hook record files through one client
 reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
 will not change (422: the object is missing or of another size; 413: over what the partner may
 send, #398), anything else is tried again (429: a rate or a quota of the partner, later). A file
-of a remote server refused for good (413 or 422) stays in place and is not downloaded again until
-it changes, or for an hour; it does not stop the polling of its endpoint. Any other refusal (a
+of a remote server refused for good (413 or 422) is [set aside](#files-that-keep-failing) until a
+person releases it or it changes; it does not stop the polling of its endpoint. Any other refusal (a
 token refused, a role missing) is the endpoint's, and stops its poller, which says why.
 
 ## Files out
@@ -631,14 +631,16 @@ A secret by environment variable (`{"env": "NAME"}`) or by file (`{"file": "/run
 that an endpoint of the loaded configuration uses is read only for a test of that endpoint: the
 request names the endpoint's `id` (the api always does) and connects where, and as, it does,
 with the same kind, host, port and user, the same TLS mode and CA file, and for SFTP the same
-host key settings. Testing an existing endpoint needs no setting, and a test cannot send its
-secret anywhere else. The configuration holds the endpoints of every environment, and an id
-belongs to one: a test uses the secrets of its own endpoint, never those of another endpoint
-that connects to the same place, in its environment or another. An endpoint without an `id`
-cannot be tested with its secrets. A file is the same under any of its names, compared when
-the test runs: another spelling, a link, a hard link or another mount of it. The drop folder of
-a `folder` endpoint is listed, and written to, only by a test of that endpoint. A variable no
-endpoint uses is read if it starts with one of `connectionTest.allowedEnvPrefixes` (none by
+host key settings. Testing an existing endpoint needs no setting for a secret that is stored or in
+a variable; one by file must lie under `allowedDirs` too, which those of Compose do not
+([above](#in-compose)). A test cannot send its secret anywhere else. The configuration holds the
+endpoints of every environment, and an id belongs to one: a test uses the secrets of its own
+endpoint, never those of another endpoint that connects to the same place, in its environment or
+another. An endpoint without an `id` cannot be tested with its secrets. A file is the same under any
+of its names, compared when the test runs: another spelling, a link, a hard link or another mount of
+it. The drop folder of a `folder` endpoint is listed, and written to, only by a test of that
+endpoint. A variable no endpoint uses is read if it starts with one of
+`connectionTest.allowedEnvPrefixes` (none by
 default), to test an endpoint before it is configured, for example `["LIBREDI_ENDPOINT_"]`:
 give the prefixes to such variables only.
 

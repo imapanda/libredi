@@ -65,8 +65,8 @@ claude mcp add libredi -- node /path/to/libredi/packages/mcp-local/src/main.ts /
 ```
 
 `claude mcp list` shows whether it is connected, and `/mcp` inside Claude Code shows its tools.
-Claude Code asks before the first use of each tool; the tools only read, so you can allow them
-for good with the permission rule `mcp__libredi`.
+Claude Code asks before the first use of each tool. Without `--drafts` the tools only read, so you
+can allow them for good with the permission rule `mcp__libredi`.
 
 To share the server with a team, put it in the project's `.mcp.json`, which Claude Code asks each
 person to approve:
@@ -121,7 +121,8 @@ specification to a draft mapping with its fixtures, and the flow around it (#143
 | `draft_flow` | Saves `<drafts>/<name>/flow.yaml` around the draft mapping, with a copy of the ERP format named (one in use, in a folder of the server). It checks the flow as `libredi convert` does, converts the samples given through it (the ERP files in `converted/`, only their count reported), and adds a Flow section to `REVIEW.md`. Then a person imports it into test with [`libredi flow import`](../packages/cli/README.md#libredi-flow-import) |
 
 ```sh
-libredi-mcp --drafts ~/libredi-drafts ~/partner-guides
+mkdir -p ~/libredi-drafts      # it must exist
+node /path/to/libredi/packages/mcp-local/src/main.ts --drafts ~/libredi-drafts ~/partner-guides
 ```
 
 - **Every field that reads the input cites the specification.** `draft_mapping` refuses a draft

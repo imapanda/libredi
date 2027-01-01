@@ -70,12 +70,12 @@ For a PostgreSQL data directory created before the password was set, create the 
 database once by hand, with the password of `.env`:
 
 ```sh
-docker compose exec -T postgres psql --username=libredi --dbname=libredi \
-  --set=password="$SFTPGO_DB_PASSWORD" <<'SQL'
+{ printf "\\set password '%s'\n" "$(sed -n 's/^SFTPGO_DB_PASSWORD=//p' .env)"; cat <<'SQL'; } |
 create role sftpgo login password :'password';
 create database sftpgo owner sftpgo;
 revoke all on database sftpgo from public;
 SQL
+  docker compose exec -T postgres psql --username=libredi --dbname=libredi
 ```
 
 No default admin is created: SFTPGo's own default would use well-known credentials. Users

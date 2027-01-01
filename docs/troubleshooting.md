@@ -39,7 +39,7 @@ registry or a document of overrides cannot be read or is not valid; 4: anything 
 | `UNEXPECTED_END_OF_FILE` | The file is cut off | Get the whole file again: a transfer stopped, or a mail client cut it |
 | `UNT_COUNT_MISMATCH`, `UNZ_COUNT_MISMATCH` | A count in the trailer is wrong | A tool of the partner counts wrongly; their hint says how to count |
 | `UNZ_REFERENCE_MISMATCH`, `UNT_REFERENCE_MISMATCH` | The trailer does not close what the header opened | The partner's software reuses or mixes references |
-| `UNKNOWN_CODE` that the partner uses on purpose | The partner adds codes of its own | Allow them in the partner's [overrides](partner-overrides.md), not in the registry |
+| `UNKNOWN_CODE` that the partner uses on purpose | The partner adds codes of its own | Allow them in the partner's [overrides](partner-overrides.md), not in the registry. The worker does not read overrides yet ([#711](https://github.com/imapanda/libredi/issues/711)) |
 | Strange characters in the output of the terminal | A value that holds control characters | They are shown as `?` on purpose, so that a file cannot act on your terminal; `--json` gives the exact value |
 
 ## `libredi test` (testing a mapping)

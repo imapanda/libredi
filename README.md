@@ -26,7 +26,8 @@ In the release candidate:
   positioned errors in plain language ([validation errors](docs/validation-errors.md)). The
   directories are built on your machine from the official UN/ECE files
   ([registry generator](docs/registry-generator.md)); partner rules go in
-  [overrides](docs/partner-overrides.md).
+  [overrides](docs/partner-overrides.md), for checking files today
+  ([#711](https://github.com/imapanda/libredi/issues/711)).
 - **Mappings**: declarative JSONata files, with fixtures as tests, run in a sandbox
   ([mapping reference](docs/mapping-reference.md)), and
   [reference flows](examples/README.md) for orders in, and for order responses, despatch advices
@@ -68,16 +69,12 @@ configure. Libredi aims to be the simple, reliable one.
 
 ## Planned features
 
-- **Formats**: UN/EDIFACT and EANCOM first, then ANSI X12; CSV, JSON and XML on the ERP side.
-- **Transports**: SFTP/FTP folders, HTTP API, AS2, email; more later.
-- **Reliability first**: every raw message archived, idempotent processing, retries,
-  replay, acknowledgements (CONTRL, APERAK), full audit trail.
-- **Environments**: separate test and production setups per partner, so you can validate
-  a new flow before going live.
-- **AI-assisted onboarding**: an MCP server that lets an AI assistant read a partner's
-  specification sheet (message implementation guide) and draft the matching mapping.
-- **Self-hosted or hosted**: run it on your own server with Docker Compose, or use a
-  managed instance (not available yet).
+- **Formats**: ANSI X12, and the partner's rules ([overrides](docs/partner-overrides.md)) applied to
+  its real files.
+- **Transports**: AS2, after v1.0.
+- **Acknowledgements**: APERAK, beside the CONTRL written and matched today.
+- **Several machines**: Kubernetes, a managed PostgreSQL, an S3 archive.
+- **A hosted offer**: a managed instance, for who does not want to run one.
 
 ## Contributing
 

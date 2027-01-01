@@ -1,8 +1,8 @@
 # worker
 
 Moves messages through their lifecycle ([architecture](../../docs/architecture.md),
-[#85](https://github.com/imapanda/libredi/issues/85)). Today the service starts, answers its health
-check and stops cleanly; with a database (below) it runs the pipeline of `src/pipeline`.
+[#85](https://github.com/imapanda/libredi/issues/85)): with a database (below) it runs the pipeline
+of `src/pipeline`; without one it only answers its health check.
 
 ## Running it
 
@@ -142,7 +142,7 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
   expects, and the ERP files only once.
 - **One transaction per step.** The next job is sent with the client of the job's transaction,
   and the queue removes the job in that transaction, fenced by its attempt: a step commits with
-  its next job, or not at all. The stores of the data model will write through the same client;
+  its next job, or not at all. The stores of the data model write through the same client;
   the in-memory stores of `src/pipeline/memory.ts`, for the tests, cannot.
 - **Ports.** `MessageStore`, `Archive`, `Translator` and `Flows` (`src/pipeline/ports.ts`) are
   what the pipeline needs of the rest of Libredi; `LocalTranslator` runs the same evaluator as

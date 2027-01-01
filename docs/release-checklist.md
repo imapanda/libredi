@@ -67,6 +67,7 @@ Releases are immutable once published, so their files are made before:
 
 ## After merging
 
+- [ ] The version that [install](install.md) and [the pilot](pilot.md) tell to install is this one.
 - [ ] The tag `vX.Y.Z` and the GitHub Release exist, with the notes and the four files of the
       bundle ([CI/CD](ci-cd.md#the-files-of-a-release)).
 - [ ] **Fresh install of the release**: run [`install.yml`](../.github/workflows/install.yml) by

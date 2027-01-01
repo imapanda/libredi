@@ -60,8 +60,8 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
   as the owner of the database, and granted to the services that use them. Services do not create
   queues.
 - **No driver here.** The package depends on no PostgreSQL client, so that the worker, the api and
-  the tests choose theirs. The redrive command of the operator (`libredi-worker redrive <queue>`)
-  belongs to the worker service, which has the connection; it calls `redrive`.
+  the tests choose theirs. No command wraps `redrive` yet: an operator sends a dead letter again in
+  SQL ([operations](../../docs/operations.md#the-dead-letter-queue)).
 
 ## Tests
 

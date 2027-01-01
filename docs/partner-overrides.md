@@ -32,8 +32,12 @@ the list is not an error, so `add` and `remove` change nothing there unless the 
 `"closed": true`, or the validator is asked to look at all the lists (`codeLists: "all"`), where
 the code is a warning. The registries the generator writes mark every list closed.
 
-For example, a retailer that sends orders with a 12-character order number, always dates them, uses
-its own code `AG` for agents, refuses the code `SU` and may repeat a quantity at most twice (`SG25`
+**For checking only, today**: `libredi inspect`, the local MCP server and the sample check of the
+api apply overrides. The worker does not: it validates a partner's real files with the directory
+alone ([#711](https://github.com/imapanda/libredi/issues/711)).
+
+For example, a retailer that sends orders with a 12-character order number, adds the code `ZAG` for
+its agents, refuses the code `SU` and may repeat a quantity at most twice (`SG25`
 is the line group of ORDERS in D.96A; group identifiers change from one directory to another,
 so look them up in the registry of yours):
 
@@ -43,8 +47,8 @@ so look them up in the registry of yours):
   "name": "Orders from Retailer",
   "directory": { "agency": "UN", "version": "D", "release": "96A" },
   "dataElements": { "1004": { "maxLength": 12 } },
-  "codeLists": { "3035": { "add": { "AG": { "name": "Agent" } }, "remove": ["SU"] } },
-  "messages": { "ORDERS": { "nodes": { "DTM": { "status": "M" }, "SG25/QTY": { "maxOccurs": 2 } } } }
+  "codeLists": { "3035": { "add": { "ZAG": { "name": "Agent" } }, "remove": ["SU"] } },
+  "messages": { "ORDERS": { "nodes": { "SG25/QTY": { "maxOccurs": 2 } } } }
 }
 ```
 

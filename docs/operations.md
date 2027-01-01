@@ -362,7 +362,8 @@ tells no one; without a file it says so at start (`no alert settings` in
   not use its entry.
 
 ```bash
-curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
+(umask 077 && read -rsp 'Admin token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
+curl --fail-with-body -X PUT -H @.auth \
   -H 'Content-Type: application/json' https://edi.example.org/api/environments/production/alert-settings \
   -d '{"failed": true, "stuckAfterMinutes": 60, "acknowledgementWithinMinutes": 1440,
        "consoleUrl": "https://edi.example.org",
@@ -950,15 +951,18 @@ cut at once: `"graceHours":0`, or revoke it. A revocation takes effect at once o
 (it is dated five minutes back); a grace period counts on the clocks of the servers, kept in time.
 
 ```bash
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+# Your token, in a file only you can read: on a command line, every user of the machine sees it.
+(umask 077 && read -rsp 'Admin token: ' t && printf 'Authorization: Bearer %s\n' "$t" >.auth)
+curl -s -H @.auth -H 'content-type: application/json' \
   -d '{"graceHours":24}' http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
 # The tokens that expire within 30 days:
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens |
+curl -s -H @.auth http://127.0.0.1:8080/api/tokens |
   jq -r --arg until "$(date -u -d '+30 days' +%FT%TZ)" \
     --arg now "$(date -u +%FT%TZ)" '.items[] | select(.revokedAt == null and .retiresAt == null
       and .expiresAt != null and .expiresAt > $now and .expiresAt < $until)
       | "\(.expiresAt) \(.name) \(.id)"'
-curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
+curl -s -X DELETE -H @.auth http://127.0.0.1:8080/api/tokens/<id>
+rm .auth
 ```
 
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
@@ -992,10 +996,11 @@ the command below prints it).
   Restart the connectors to use a new value:
 
   ```bash
-  curl -s -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-    -d '{"value":"<the password>"}' \
+  # The header of your token in .auth, as for the tokens (above); the value is typed, not shown.
+  read -rsp 'The value: ' value && export value
+  jq -n '{value: env.value}' | curl -s -X PUT -H @.auth -H 'content-type: application/json' -d @- \
     http://127.0.0.1:8080/api/environments/test/endpoints/<id>/secrets/password
-  docker compose restart connectors
+  unset value && docker compose restart connectors
   ```
 
 - **A new key pair**: a private key is 32 random bytes, `head -c 32 /dev/urandom | base64`, with
@@ -1005,7 +1010,8 @@ the command below prints it).
 - **Rotation**:
   1. Put the new private key first and keep the old ones after it:
      `LIBREDI_SEAL_PRIVATE_KEYS=2030-12:<new>,2030-06:<old>`, and set
-     `LIBREDI_SEAL_PUBLIC_KEY` to what `connectors seal-public-key` prints. Values sealed before
+     the line of `LIBREDI_SEAL_PUBLIC_KEY` to the one that `connectors seal-public-key` prints
+     (the whole line, name included). Values sealed before
      still open.
   2. Restart the services that use them: `docker compose up --detach api connectors`.
   3. Seal every stored value again to the new key, with the connectors' own configuration
