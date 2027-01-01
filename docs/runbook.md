@@ -42,8 +42,9 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediJobsFailing
 
 - **Means**: more than 10 % of the jobs of a queue are retried or dead-lettered over 15 minutes.
-- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'` (or `connectors`): the
-  error code of each failure, with its message id.
+- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'`, or
+  `docker compose logs --since 30m connectors | grep '"jobId"'`: the error code of each failure,
+  with its message id.
 - **Do**: a partner server or the ERP down (the retries will pass once it is back: check it); a
   configuration error (an endpoint, a flow); a bug (the same error on every job: report it with
   the code and the message id).
@@ -211,8 +212,8 @@ needs someone now, even at night; `warning` the same day.
   translator, connectors, delivery) for 30 minutes, while the probe runs: messages are received
   but not processed or not delivered, even if every service answers.
 - **Confirm**: the mail of its cron job, or `scripts/probe.sh --partner <id>` by hand: it says
-  where the message stopped (its state, the code of its error) and its id; the console shows its
-  history.
+  where the message stopped (its state) and its id; the console shows its history, with the code
+  of its error.
 - **Do**: as the step says: [LibrediServiceDown](#librediservicedown) or
   [LibrediQueueStuck](#librediqueuestuck) for a step that does not move; a `failed` probe with a
   code of mapping or delivery, when the configuration of the probe's flow or endpoint changed
