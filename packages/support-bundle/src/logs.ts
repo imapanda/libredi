@@ -164,7 +164,7 @@ export function redactLogLine(known: Known, service: string, line: string): stri
   // The one-shot that migrates the database writes sentences: what it applied, or why it stopped.
   if (
     service === "migrate" &&
-    /^(?:applied|nothing to apply|the database also|environment|login role|libredi-migrate:)\b/.test(
+    /^(?:applied|nothing to apply|the database also|environment|login role|libredi-migrate:)(?= |$)/.test(
       text,
     )
   ) {
