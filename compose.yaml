@@ -267,8 +267,9 @@ services:
     environment:
       # The api, reached directly on the edge network; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
-      # Requests a replica handles at once; empty: 16.
+      # Requests a replica handles at once, and the longest wait for a place; empty: 16 and 2 s.
       LIBREDI_MCP_REQUESTS_AT_ONCE: ${LIBREDI_MCP_REQUESTS_AT_ONCE:-}
+      LIBREDI_MCP_MAX_WAIT_MS: ${LIBREDI_MCP_MAX_WAIT_MS:-}
       # Who may say the address of a client (X-Forwarded-For): the proxies only.
       LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls
     depends_on:

@@ -22,9 +22,10 @@ export const DEFAULT_API_URL = "http://api:8080";
  * memory of the requests read, 1.5 MiB each at most.
  */
 export const DEFAULT_REQUESTS_AT_ONCE = 16;
-/** Requests that may wait for a place, for each place, and how long. */
+/** Requests that may wait for a place, for each place. */
 const WAITING_PER_PLACE = 4;
-const MAX_WAIT_MS = 2_000;
+/** How long they may wait, in milliseconds (LIBREDI_MCP_MAX_WAIT_MS). */
+export const DEFAULT_MAX_WAIT_MS = 2_000;
 /** From its place to the end of its answer; the reverse proxy gives up after 3 minutes. */
 const ANSWER_TIMEOUT_MS = 120_000;
 
@@ -34,6 +35,9 @@ export function createServer(
 ): Server {
   const atOnce = readWholeNumber(env, "LIBREDI_MCP_REQUESTS_AT_ONCE", DEFAULT_REQUESTS_AT_ONCE, {
     most: 1_000,
+  });
+  const maxWaitMs = readWholeNumber(env, "LIBREDI_MCP_MAX_WAIT_MS", DEFAULT_MAX_WAIT_MS, {
+    most: 10_000,
   });
   const logger = createLogger({ service: SERVICE, level: readLogLevel(env) });
   // Who may say the address of a client: the reverse proxy (LIBREDI_TRUSTED_FORWARDERS).
@@ -49,7 +53,7 @@ export function createServer(
   });
   limitRequests(server, {
     classes: {
-      tools: { atOnce, waiting: atOnce * WAITING_PER_PLACE, maxWaitMs: MAX_WAIT_MS },
+      tools: { atOnce, waiting: atOnce * WAITING_PER_PLACE, maxWaitMs },
     },
     classOf: () => "tools",
     answerTimeoutMs: ANSWER_TIMEOUT_MS,

@@ -27,7 +27,7 @@ import { registerEndpointTestRoutes } from "./connectors/routes.ts";
 import {
   type ApiLimits,
   DEFAULT_LIMITS,
-  registerPlaceHolding,
+  registerPlaces,
   registerRouteTimeouts,
   registerTokenRateLimit,
 } from "./limits.ts";
@@ -167,6 +167,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
   registerProblemHandlers(app);
+  // No route: said at once. Left to the not-found handler, it would be said once the whole body is
+  // received, whoever sends it.
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.is404) return sendProblem(request, reply, 404);
+  });
   // Every answer of the api is data, a partner's file included: nothing in it may run, be read
   // as another type, be framed or be read by another site, whatever proxy is in front.
   app.addHook("onSend", async (_request, reply, payload) => {
@@ -287,11 +292,11 @@ function v1Routes(
       scope.rateLimit({ max: limits.requestsPerMinute, timeWindow: 60_000 }),
     );
     registerRouteTimeouts(scope, limits.routeTimeoutMs);
-    registerPlaceHolding(scope);
     try {
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.
       registerTokenRateLimit(scope, limits.requestsPerMinutePerToken);
+      registerPlaces(scope);
       registerMcpAudit(scope, audit);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);

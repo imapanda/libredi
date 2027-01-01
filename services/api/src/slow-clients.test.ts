@@ -13,6 +13,8 @@ import { INTAKE_LIMIT_BYTES } from "./messages/routes.ts";
  * nothing meanwhile. The times are short here; docs/operations.md has the real ones.
  */
 
+const FILE = "/messages?environment=test&partnerId=1";
+
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -24,7 +26,7 @@ async function serve() {
   const limits = { ...DEFAULT_LIMITS, headersTimeoutMs: 200, requestTimeoutMs: 400 };
   const app = buildApp({ tokens, limits });
   await app.ready();
-  limitApi(app.server, { ...DEFAULT_PLACES, intake: 1, maxWaitMs: 10_000 }, limits);
+  limitApi(app.server, DEFAULT_PLACES, limits);
   await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
   cleanups.push(async () => {
     app.server.closeAllConnections();
@@ -46,7 +48,7 @@ async function serve() {
     });
   const post = (path: string, length: string) =>
     `POST ${path} HTTP/1.1\r\nhost: api\r\nauthorization: Bearer ${secret}\r\ncontent-type: application/json\r\n${length}\r\n\r\n`;
-  return { port, secret, send, post };
+  return { send, post };
 }
 
 describe("a client that sends slowly", () => {
@@ -57,21 +59,15 @@ describe("a client that sends slowly", () => {
     expect(performance.now() - started).toBeGreaterThanOrEqual(200);
   });
 
-  it("is cut off when its body does not end in time, and gives its place to the next file", async () => {
-    const { port, secret, send, post } = await serve();
-    const path = "/messages?environment=test&partnerId=1";
-    const slow = send(post(path, "content-length: 1000"), (socket) => {
+  it("is cut off when its body does not end in time", async () => {
+    const { send, post } = await serve();
+    const started = performance.now();
+    const answer = await send(post(FILE, "content-length: 1000"), (socket) => {
       const trickle = setInterval(() => socket.write("U"), 50);
       socket.once("close", () => clearInterval(trickle));
     });
-    // One file at a time here: the next one waits for the slow one to be cut off.
-    const next = await fetch(`http://127.0.0.1:${port}${path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${secret}` },
-      body: "UNB+UNOC:3",
-    });
-    expect(next.status).not.toBe(503);
-    expect(await slow).toMatch(/^(?:HTTP\/1\.1 408 |$)/);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(400);
+    expect(answer).toMatch(/^(?:HTTP\/1\.1 408 |$)/);
   });
 });
 
@@ -80,7 +76,7 @@ describe("a client that sends too much", () => {
   it.each([
     ["/tokens", DEFAULT_LIMITS.bodyBytes],
     ["/mappings/1/versions", MAPPING_VERSION_BYTES],
-    ["/messages?environment=test&partnerId=1", INTAKE_LIMIT_BYTES],
+    [FILE, INTAKE_LIMIT_BYTES],
   ])("is refused on %s over %i bytes, before it sends them", async (path, most) => {
     const { send, post } = await serve();
     const answer = await send(post(path, `content-length: ${most + 1}`));

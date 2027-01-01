@@ -44,7 +44,7 @@ describe("the defaults of docs/operations.md", () => {
 
   it("gives how long a request may hold its place", () => {
     expect(answerTimeoutMs(DEFAULT_LIMITS)).toBe((3 * 60 + 30) * 1000);
-    expect(operations).toContain("It is given back after 3 min 30 s whatever happens");
+    expect(operations).toContain("any answer that is not over 3 min 30 s after");
   });
 
   it("gives the connections of a replica", () => {

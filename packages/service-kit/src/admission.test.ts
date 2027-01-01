@@ -1,7 +1,15 @@
-import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
+import { Agent, createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { type AddressInfo, connect, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { type Admission, type AdmissionOptions, holdPlace, limitRequests } from "./admission.ts";
+import {
+  type Admission,
+  type AdmissionOptions,
+  holdPlace,
+  limitRequests,
+  pathOf,
+  retakePlace,
+  yieldPlace,
+} from "./admission.ts";
 import { currentContext } from "./context.ts";
 import { Registry } from "./metrics.ts";
 import { instrumentServer } from "./observe.ts";
@@ -40,7 +48,7 @@ async function setup(options: Partial<AdmissionOptions<"files" | "console">> = {
   });
   const admission: Admission = limitRequests(server, {
     classes: {
-      files: { atOnce: 4, waiting: 8, maxWaitMs: 10_000 },
+      files: { atOnce: 4, waiting: 8, maxWaitMs: 10_000, untilRead: true },
       console: { atOnce: 2, waiting: 0, maxWaitMs: 0 },
     },
     classOf: (_method, path) =>
@@ -219,7 +227,7 @@ describe("limitRequests, under a flood", () => {
 describe("limitRequests, and clients that leave or are slow", () => {
   const one = {
     classes: {
-      files: { atOnce: 1, waiting: 4, maxWaitMs: 10_000 },
+      files: { atOnce: 1, waiting: 4, maxWaitMs: 10_000, untilRead: true },
       console: { atOnce: 1, waiting: 0, maxWaitMs: 0 },
     },
   };
@@ -275,9 +283,134 @@ describe("limitRequests, and clients that leave or are slow", () => {
     held[0]?.response.end(Buffer.alloc(32 * 1024 * 1024));
     const next = call(port, "/files/next");
     await given(2);
-    expect(metric('libredi_http_answers_cut_total{class="files"}')).toBe(1);
+    expect(metric('libredi_http_clients_cut_total{reason="late"}')).toBe(1);
     held[1]?.response.end("next");
     expect((await next.answer).body).toBe("next");
+  });
+
+  it("cuts the one that has been reading the longest when others are refused for its place", async () => {
+    const { held, given, port, metric } = await setup({
+      classes: {
+        files: { atOnce: 1, waiting: 1, maxWaitMs: 10_000, untilRead: true },
+        console: { atOnce: 1, waiting: 0, maxWaitMs: 0 },
+      },
+      readingGraceMs: 200,
+    });
+    const slow = await raw(port);
+    slow.socket.pause();
+    slow.socket.write("GET /files/large HTTP/1.1\r\nhost: x\r\n\r\n");
+    await given(1);
+    held[0]?.response.end(Buffer.alloc(32 * 1024 * 1024));
+    const next = call(port, "/files/next");
+    await until(() => metric('libredi_http_requests_waiting{class="files"}') === 1);
+    // Within its grace, it keeps the place.
+    expect((await call(port, "/files/refused").answer).status).toBe(503);
+    expect(held).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect((await call(port, "/files/refused").answer).status).toBe(503);
+    await given(2);
+    expect(metric('libredi_http_clients_cut_total{reason="reading"}')).toBe(1);
+    held[1]?.response.end("next");
+    expect((await next.answer).body).toBe("next");
+  });
+
+  it("holds no place for a client that reads slowly an answer that is over", async () => {
+    const { held, given, port } = await setup(one);
+    const slow = await raw(port);
+    slow.socket.pause();
+    slow.socket.write("GET /console/large HTTP/1.1\r\nhost: x\r\n\r\n");
+    await given(1);
+    held[0]?.response.end(Buffer.alloc(32 * 1024 * 1024));
+    const next = call(port, "/console/next");
+    await given(2);
+    held[1]?.response.end("next");
+    expect((await next.answer).body).toBe("next");
+  });
+
+  it("gives its place back while a client sends its body, and another to go on with the work", async () => {
+    const { given, port, metric, handlers } = await setup(one);
+    const steps: string[] = [];
+    handlers.handle = ({ path, request: incoming, response }) => {
+      if (path !== "/files/body") return;
+      const work = async () => {
+        yieldPlace(incoming);
+        let size = 0;
+        for await (const chunk of incoming) size += (chunk as Buffer).length;
+        steps.push(`read ${size}`);
+        steps.push(`goes on: ${await retakePlace(incoming)}`);
+        response.end("stored");
+      };
+      void holdPlace(incoming, work());
+    };
+    const sender = await raw(port);
+    sender.socket.write("POST /files/body HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\n\r\n01234");
+    await given(1);
+    expect(metric('libredi_http_places_taken{class="files"}')).toBe(0);
+    expect(metric("libredi_http_clients_at_their_pace")).toBe(1);
+    sender.socket.write("56789");
+    await until(() => sender.text().includes("stored"));
+    expect(steps).toEqual(["read 10", "goes on: undefined"]);
+    await until(() => metric('libredi_http_places_taken{class="files"}') === 0);
+    expect(metric("libredi_http_clients_at_their_pace")).toBe(0);
+  });
+
+  it("says when the work cannot go on: refused, or its client gone", async () => {
+    const { given, port, handlers, admission } = await setup(one);
+    const ends: unknown[] = [];
+    handlers.handle = ({ path, request: incoming, response }) => {
+      if (path === "/files/holds") return;
+      yieldPlace(incoming);
+      incoming.once("data", async () => {
+        ends.push(await retakePlace(incoming));
+        response.end("over");
+      });
+    };
+    const post = `POST /files/body HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n`;
+    const gone = await raw(port);
+    gone.socket.write(post);
+    await given(1);
+    const stays = await raw(port);
+    stays.socket.write(post);
+    await given(2);
+    const holder = call(port, "/files/holds");
+    holder.answer.catch(() => {});
+    await given(3);
+    gone.socket.write("0");
+    stays.socket.write("0");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ends).toEqual([]);
+    gone.socket.destroy();
+    await until(() => ends.length === 1);
+    admission.close();
+    await until(() => ends.length === 2);
+    expect(ends).toEqual(["left", "closing"]);
+  });
+
+  it("cuts the slowest clients past their number, never the ones of the last second", async () => {
+    const { held, given, port, metric, handlers } = await setup({
+      ...one,
+      slowClients: 2,
+    });
+    handlers.handle = (entry) => yieldPlace(entry.request);
+    const post = "POST /files HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\n\r\n";
+    const connections = [];
+    for (let n = 0; n < 4; n++) {
+      const sender = await raw(port);
+      sender.socket.write(post);
+      await given(n + 1);
+      connections.push(sender);
+    }
+    // Four at once, two more than may: all began less than a second ago.
+    expect(metric("libredi_http_clients_at_their_pace")).toBe(4);
+    expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBeNaN();
+    await new Promise((resolve) => setTimeout(resolve, 1_050));
+    const last = await raw(port);
+    last.socket.write(post);
+    await given(5);
+    await Promise.all(connections.slice(0, 3).map((sender) => sender.closed));
+    expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBe(3);
+    expect(connections[3]?.socket.destroyed).toBe(false);
+    expect(held[4]?.request.socket.destroyed).toBe(false);
   });
 
   it("gives back the place of a handler that never ends, though its answer was sent", async () => {
@@ -334,5 +467,101 @@ describe("limitRequests, as the service shuts down", () => {
     }
     for (const entry of held) entry.response.end("done");
     for (const answer of await Promise.all(started)) expect(answer.status).toBe(200);
+  });
+});
+
+describe("limitRequests, and what HTTP/1.1 lets a client do", () => {
+  it("cuts a client that sends a request before the last one is answered", async () => {
+    const { held, given, port, metric } = await setup();
+    const eager = await raw(port);
+    eager.socket.write("GET /files/1 HTTP/1.1\r\nhost: x\r\n\r\n".repeat(3));
+    await given(1);
+    await eager.closed;
+    expect(held).toHaveLength(1);
+    expect(metric('libredi_http_clients_cut_total{reason="pipelined"}')).toBe(1);
+    await until(() => metric('libredi_http_places_taken{class="files"}') === 0);
+  });
+
+  it("never takes a client that waits for its answers for one that does not", async () => {
+    const { port, metric, handlers } = await setup({
+      classes: {
+        files: { atOnce: 8, waiting: 100, maxWaitMs: 10_000, untilRead: true },
+        console: { atOnce: 8, waiting: 100, maxWaitMs: 10_000 },
+      },
+    });
+    // Answers of every size, some larger than a socket takes at once.
+    handlers.handle = ({ path, response }) =>
+      response.end(Buffer.alloc((Number(path.split("/").at(-1)) % 7) * 200_000));
+    const agent = new Agent({ keepAlive: true, maxSockets: 8 });
+    cleanups.push(() => agent.destroy());
+    const statuses = await Promise.all(
+      Array.from(
+        { length: 1_000 },
+        (_, n) =>
+          new Promise((resolve, reject) => {
+            request({
+              port,
+              host: "127.0.0.1",
+              path: `/${n % 2 ? "files" : "console"}/${n}`,
+              agent,
+            })
+              .once("response", (response) => {
+                response.resume();
+                response.once("end", () => resolve(response.statusCode));
+              })
+              .once("error", reject)
+              .end();
+          }),
+      ),
+    );
+    expect(new Set(statuses)).toEqual(new Set([200]));
+    expect(metric('libredi_http_clients_cut_total{reason="pipelined"}')).toBeNaN();
+  });
+
+  it("invites a client to send its body only once its request has a place", async () => {
+    const { held, given, port } = await setup({
+      classes: {
+        files: { atOnce: 1, waiting: 1, maxWaitMs: 10_000 },
+        console: { atOnce: 1, waiting: 0, maxWaitMs: 0 },
+      },
+    });
+    const asks =
+      "POST /files HTTP/1.1\r\nhost: x\r\nexpect: 100-continue\r\ncontent-length: 2\r\n\r\n";
+    const first = await raw(port);
+    first.socket.write(asks);
+    await given(1);
+    await until(() => first.text() === "HTTP/1.1 100 Continue\r\n\r\n");
+    const second = await raw(port);
+    second.socket.write(asks);
+    const refused = await raw(port);
+    refused.socket.write(asks);
+    await until(() => refused.text() !== "");
+    expect(refused.text()).toMatch(/^HTTP\/1\.1 503 /);
+    expect(second.text()).toBe("");
+    held[0]?.response.end("done");
+    await given(2);
+    await until(() => second.text().startsWith("HTTP/1.1 100 Continue"));
+  });
+
+  it.each([
+    ["/messages", "/messages"],
+    ["/messages?environment=test", "/messages"],
+    ["/messages#top", "/messages"],
+    ["/%6dessages", "/messages"],
+    ["/messages/a%2Fb/content", "/messages/a%2Fb/content"],
+    ["http://api:8080/messages?x=1", "/messages"],
+    ["HTTP://api/messages", "/messages"],
+    ["http://api", "/"],
+    ["/%zz", "/%zz"],
+    ["", "/"],
+  ])("reads the path of %s as %s, as a router does", (url, path) => {
+    expect(pathOf({ url } as IncomingMessage)).toBe(path);
+  });
+
+  it("limits the requests of a server once", async () => {
+    const { server } = await setup();
+    expect(() =>
+      limitRequests(server, { classes: {}, classOf: () => undefined, answerTimeoutMs: 1 }),
+    ).toThrow(/limited already/);
   });
 });

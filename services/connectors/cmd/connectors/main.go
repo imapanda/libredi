@@ -31,9 +31,9 @@ import (
 // under the 20 s stop_grace_period of compose.yaml, with the HTTP drain after it.
 const jobsGrace = 8 * time.Second
 
-// testsAtOnce is how many connection tests a replica runs at once: each takes up to 9 seconds, and
-// connections to a partner's server that are not the transfers'. The api says so to the operator
-// who asked for one more.
+// testsAtOnce is how many connection tests a replica runs at once: each may take 9 seconds, and
+// opens connections to a partner's server beside those of the transfers. The api passes the
+// refusal of one more on to the operator who asked for it, with when to retry.
 const testsAtOnce = 4
 
 const name = "connectors"

@@ -63,8 +63,9 @@ type Timeouts struct {
 }
 
 // DefaultTimeouts are those of the service: its callers are the api, SFTPGo and the health
-// check, on the internal network, with small requests.
-var DefaultTimeouts = Timeouts{Header: 5 * time.Second, Read: 10 * time.Second, Write: 10 * time.Second, Idle: 30 * time.Second}
+// check, on the internal network, with small requests. Write counts from the headers: it covers
+// a body sent as slowly as Read allows, then a whole connection test.
+var DefaultTimeouts = Timeouts{Header: 5 * time.Second, Read: 10 * time.Second, Write: 20 * time.Second, Idle: 30 * time.Second}
 
 // MaxHeaderBytes is the largest request line and headers.
 const MaxHeaderBytes = 1 << 16

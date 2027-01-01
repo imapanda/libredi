@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { ApiError, createApiClient } from "@libredi/api-client";
-import { holdPlace } from "@libredi/service-kit";
+import { holdPlace, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
 import { createReadTools } from "./tools.ts";
 
@@ -533,7 +533,25 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       refusals.end(address, known);
     }
 
+    // A client that sends its body slowly has no place meanwhile (server.ts), and then goes ahead of
+    // the requests that have had none.
+    if (!request.complete) yieldPlace(request);
     const body = request.method === "POST" ? await readBody(request) : undefined;
+    const refusal = await retakePlace(request);
+    if (refusal === "left") return;
+    if (refusal !== undefined) {
+      const { retryAfterSeconds, code, detail } = refusalOf(refusal);
+      sendJson(
+        response,
+        503,
+        { ...problem(503, "Service Unavailable", detail), code },
+        {
+          "content-type": "application/problem+json",
+          "retry-after": String(retryAfterSeconds),
+        },
+      );
+      return;
+    }
     if (request.method === "POST" && body === undefined) {
       sendJson(
         response,
@@ -579,6 +597,9 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       response.end();
       return;
     }
+    // A JSON answer is ready: reading it takes no place. An event stream is the tool at work.
+    if (!/^text\/event-stream\b/.test(answer.headers.get("content-type") ?? ""))
+      yieldPlace(request);
     // At the pace the client reads it; a client that leaves ends it (and the error is the catch's).
     await pipeline(Readable.fromWeb(answer.body as NodeReadableStream<Uint8Array>), response);
   }

@@ -1,4 +1,4 @@
-import { holdPlace } from "@libredi/service-kit";
+import { holdPlace, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "./problem.ts";
 
@@ -145,14 +145,39 @@ export function registerRouteTimeouts(scope: FastifyInstance, defaultMs: number)
 }
 
 /**
- * Keeps the place of a request (admission.ts) until its handler has ended, whatever became of the
- * client: one that gave up, or that a route timeout answered, does not make room for another while
- * the query it asked for still runs. Registered in the authenticated plugin.
+ * Makes the place of a request (admission.ts) follow the work done for it. Registered in the
+ * authenticated plugin, after the token check.
+ *
+ * - While the client sends the body, the request has no place: one that sends slowly takes nothing
+ *   from the others. It has one again, ahead of the requests that have had none, before its body is
+ *   checked and its handler runs.
+ * - The place is then kept until the handler has ended, whatever became of the client: one that gave
+ *   up, or that a route timeout answered, does not make room for another while the query it asked
+ *   for still runs.
+ * - Nothing is started for a client that has left.
  */
-export function registerPlaceHolding(scope: FastifyInstance): void {
+export function registerPlaces(scope: FastifyInstance): void {
+  scope.addHook("preParsing", async (request) => {
+    if (!request.raw.complete) yieldPlace(request.raw);
+  });
+  scope.addHook("preValidation", async (request, reply) => {
+    const refusal = await retakePlace(request.raw);
+    if (refusal === undefined) return;
+    if (refusal === "left") {
+      reply.hijack();
+      return;
+    }
+    const { retryAfterSeconds, code, detail } = refusalOf(refusal);
+    reply.header("retry-after", String(retryAfterSeconds));
+    return sendProblem(request, reply, 503, { code, detail });
+  });
   scope.addHook("onRoute", (route) => {
     const { handler } = route;
     route.handler = function (request, reply) {
+      if (reply.raw.destroyed) {
+        reply.hijack();
+        return;
+      }
       return holdPlace(request.raw, handler.call(this, request, reply));
     };
   });

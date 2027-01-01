@@ -16,6 +16,7 @@ import { buildApp } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { type ApiLimits, DEFAULT_LIMITS, SLOW_ROUTE_TIMEOUT_MS } from "./limits.ts";
+import { IntakeService, UnknownPartner } from "./messages/intake.ts";
 import { createApiServer } from "./server.ts";
 
 const cleanups: (() => Promise<unknown> | undefined)[] = [];
@@ -128,12 +129,26 @@ async function setup(places: Partial<ApiPlaces>, limits: Partial<ApiLimits> = {}
         else waiters.push(waiter);
       }
     });
-  const effective = { ...DEFAULT_LIMITS, requestsPerMinute: 1_000_000, ...limits };
+  const effective = {
+    ...DEFAULT_LIMITS,
+    requestsPerMinute: 1_000_000,
+    requestsPerMinutePerToken: 1_000_000,
+    ...limits,
+  };
+  /** An intake that works on each file, once received, for as long as the test wants. */
+  class HeldIntake extends IntakeService {
+    override async receive(): Promise<never> {
+      await hold("intake");
+      throw new UnknownPartner("The test ended the intake of this file.");
+    }
+  }
   const app = buildApp({
     tokens,
     limits: effective,
+    intake: new HeldIntake(),
     v1Routes: (scope) => {
       scope.get("/test/held", { config: { access: "viewer" } }, (request) => hold(request.url));
+      scope.post("/test/echo", { config: { access: "viewer" } }, (request) => request.body);
     },
   });
   await app.ready();
@@ -185,39 +200,42 @@ async function setup(places: Partial<ApiPlaces>, limits: Partial<ApiLimits> = {}
     } else outgoing.end(options.body);
     return { answer, leave: () => outgoing.destroy() };
   };
-  /** Takes the only place of the intake with a file that never ends, as a slow partner does. */
-  const fillIntake = async (path: string) => {
-    const slow = upload(call, path, new Readable({ read() {} }));
-    slow.answer.catch(() => {});
-    cleanups.push(async () => slow.leave());
-    await expect
-      .poll(async () => (await upload(call, path).answer).json["code"], { timeout: 5_000 })
-      .toBe("OVERLOADED");
-  };
   const given = (count: number) =>
     new Promise<void>((resolve) => {
       if (running.length >= count) resolve();
       else waiters.push({ count, resolve });
     });
-  return { call, given, running, fillIntake };
+  return { call, given, running, port };
 }
 
-/** Sends a file of a partner to the intake; `body` is the file, small by default. */
-function upload(
-  call: Awaited<ReturnType<typeof setup>>["call"],
-  path: string,
-  body: string | Readable = "UNB",
-) {
-  return call(`${path}?environment=test&partnerId=1`, {
+const INTAKE = "/messages?environment=test&partnerId=1";
+
+/** A body of 1,000 bytes announced, of which nothing comes until the test ends it. */
+function slowly(call: Awaited<ReturnType<typeof setup>>["call"], path: string, token = true) {
+  const body = new Readable({ read() {} });
+  const sent = call(path, {
     method: "POST",
-    ...(typeof body === "string" ? {} : { headers: { "content-length": "1000" } }),
+    headers: {
+      "content-type": "application/json",
+      "content-length": "1000",
+      ...(token ? {} : { authorization: "" }),
+    },
     body,
   });
+  sent.answer.catch(() => {});
+  cleanups.push(async () => sent.leave());
+  return { ...sent, end: () => void body.push(JSON.stringify({ text: "x".repeat(989) })) };
+}
+
+/** Asks until it is so: for what has no event to wait for. */
+async function until(condition: () => Promise<boolean>): Promise<void> {
+  while (!(await condition())) await new Promise((resolve) => setTimeout(resolve, 5));
 }
 
 describe("the api under a flood", () => {
   it("refuses what it cannot handle with the problem the contract documents, and does the rest", async () => {
-    const { call, given, running } = await setup({ console: 2 });
+    // A long wait: on a busy machine, the ones that wait are not refused for that.
+    const { call, given, running } = await setup({ console: 2, maxWaitMs: 10_000 });
     const calls = Array.from(
       { length: 100 },
       () => call("/test/held", { headers: { "x-request-id": "flood-1" } }).answer,
@@ -227,7 +245,7 @@ describe("the api under a flood", () => {
     await new Promise<void>((resolve) => {
       for (const answer of calls) {
         void answer.then((value) => {
-          if (value.status === 503) refused += 1;
+          if (value.json["code"] === "OVERLOADED") refused += 1;
           // Two have a place, eight wait, and ninety are refused before anything ends.
           if (refused === 90) resolve();
         });
@@ -254,15 +272,66 @@ describe("the api under a flood", () => {
   });
 
   it("answers the console and the probes while partners' files take every place of theirs", async () => {
-    const { call, fillIntake } = await setup({ intake: 1, maxWaitMs: 100 });
-    await fillIntake("/messages");
-    const flood = Array.from({ length: 50 }, () => upload(call, "/messages").answer);
-    for (const answer of await Promise.all(flood)) {
-      expect(answer.json).toMatchObject({ status: 503, code: "OVERLOADED" });
+    const { call, given, running } = await setup({ intake: 2, maxWaitMs: 200 });
+    const flood = Array.from({ length: 2 }, () => call(INTAKE, { method: "POST", body: "UNB" }));
+    await given(2);
+    const more = Array.from({ length: 50 }, (_, n) =>
+      // However it is written, the path is that of the intake.
+      call(n % 2 === 0 ? INTAKE : INTAKE.replace("m", "%6d"), { method: "POST", body: "UNB" }),
+    );
+    for (const { answer } of more) {
+      expect((await answer).json).toMatchObject({ status: 503, code: "OVERLOADED" });
     }
+    expect(running).toHaveLength(2);
     expect((await call("/healthz").answer).status).toBe(200);
     expect((await call("/readyz").answer).status).toBe(200);
     expect((await call("/messages?environment=test").answer).status).toBe(200);
+    for (const { end } of running) end();
+    for (const { answer } of flood) expect((await answer).status).toBe(422);
+  });
+
+  it("goes on while clients send their requests slowly: they take no place meanwhile", async () => {
+    const { call } = await setup({ console: 2, intake: 1, maxWaitMs: 200 });
+    const slow = Array.from({ length: 20 }, () => slowly(call, "/test/echo"));
+    const files = Array.from({ length: 2 }, () => slowly(call, INTAKE));
+    // The slow ones are in: another request, twice as many as there are places, is answered.
+    for (let n = 0; n < 10; n++) {
+      const answers = await Promise.all(Array.from({ length: 4 }, () => call("/auth/me").answer));
+      expect(answers.map((answer) => answer.status)).toEqual([200, 200, 200, 200]);
+    }
+    // And once a slow one has sent its request, it is answered as any other.
+    for (const { end, answer } of slow) {
+      end();
+      expect((await answer).json).toEqual({ text: "x".repeat(989) });
+    }
+    expect(files).toHaveLength(2);
+  });
+
+  it("puts a request whose body has come ahead of the ones that wait", async () => {
+    const { call, given, running } = await setup({ console: 1, maxWaitMs: 10_000 });
+    const slow = slowly(call, "/test/echo");
+    // Its token is checked, and it has given its place back: the next one has it.
+    const held = call("/test/held?first");
+    await given(1);
+    const waiting = Array.from({ length: 4 }, (_, n) => call(`/test/held?waits-${n}`).answer);
+    await until(async () => (await call("/auth/me").answer).json["code"] === "OVERLOADED");
+    slow.end();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    running[0]?.end();
+    expect((await slow.answer).status).toBe(200);
+    expect((await held.answer).status).toBe(200);
+    for (let n = 1; n <= 4; n++) {
+      await given(n + 1);
+      running[n]?.end();
+    }
+    for (const answer of await Promise.all(waiting)) expect(answer.status).toBe(200);
+  });
+
+  it("answers a path no route has before its body comes, whoever asks", async () => {
+    const { call } = await setup({});
+    const nobody = await slowly(call, "/nowhere", false).answer;
+    expect(nobody).toMatchObject({ status: 404, json: { title: "Not Found" } });
+    expect((await slowly(call, "/test/echo", false).answer).status).toBe(401);
   });
 
   it("does not let a client that gives up make room while its request still runs", async () => {
@@ -293,20 +362,6 @@ describe("the api under a flood", () => {
     running[0]?.end();
     await given(1);
     expect((await call("/auth/me").answer).status).toBe(200);
-  });
-
-  it("puts a path in its class however it is written", async () => {
-    const { call, fillIntake } = await setup({ intake: 1, maxWaitMs: 100 });
-    // The router decodes the path: this is POST /messages, which refuses the empty file.
-    const empty = await call("/%6dessages?environment=test&partnerId=1", { method: "POST" }).answer;
-    expect(empty).toMatchObject({
-      status: 400,
-      json: { detail: expect.stringMatching(/it is empty/) },
-    });
-    await fillIntake("/%6dessages");
-    const refused = await upload(call, "/message%73").answer;
-    expect(refused.json).toMatchObject({ code: "OVERLOADED" });
-    expect((await call("/messages?environment=test").answer).status).toBe(200);
   });
 });
 

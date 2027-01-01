@@ -175,6 +175,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_API_REQUESTS_AT_ONCE` | `32` | Other requests handled at once by an api replica: the console, the ERP, the MCP server |
 | `LIBREDI_API_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
 | `LIBREDI_MCP_REQUESTS_AT_ONCE` | `16` | Requests handled at once by a replica of the MCP server |
+| `LIBREDI_MCP_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
@@ -263,13 +264,13 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 
 ## When more comes than a replica can handle
 
-On `main` since the night of 2027-01-01. A replica past its capacity goes on doing as much as it
-can, and refuses the rest at once rather than start everything and finish nothing. In the api, each
-kind of request has places of its own, so that a flood of one does not stop the others:
+On `main` since #PRNUMBER. A replica past its capacity goes on doing as much as it can, and refuses
+the rest at once rather than start everything and finish nothing. In the api, each kind of request
+has places of its own, so that a flood of one does not stop the others:
 
 | Requests | At once | Wait for a place | Why this many |
 | --- | --- | --- | --- |
-| Files that come in (`POST /messages`, and the connectors' `POST /messages/archived`) | 6 | 24, for 2 s at most | Each takes a PostgreSQL connection: 6 of the 10 leave 4 to the console while partners flood |
+| Files that come in, once received (`POST /messages`, and the connectors' `POST /messages/archived`) | 6 | 24, for 2 s at most | Each takes a PostgreSQL connection: 6 of the 10 leave 4 to the console while partners flood |
 | Files read (a message's file or its outputs) | 4 | 16, for 2 s | Up to 50 MiB each in memory, in a container of 512 MiB |
 | Everything else | 32 | 128, for 2 s | More than the connections, since many of them wait for something else (a connection test, a promotion) |
 | `healthz`, `readyz` | No limit | | They must answer when nothing else does |
@@ -287,13 +288,19 @@ from the SFTP gateway.
   complete**: check before sending it again).
 - **No file is lost.** The connectors keep a file the api refused, where they found it, and send it
   again at the next poll or after `Retry-After`.
-- **A place is held until the work ends**, not until the client leaves: clients that give up and try
-  again do not pile up queries in PostgreSQL. It is given back after 3 min 30 s whatever happens, and
-  the connection is cut, for a client that reads its answer too slowly.
-- **A client still sending the body of a request that was answered** (a file refused, a token
-  unknown) is cut off a second after the answer.
+- **A place stands for work, not for a client.** While a client sends its body, or reads an answer
+  that is ready, its request has no place: clients on a slow line, or that are slow on purpose, do
+  not stop the others. The bodies of `POST /messages` have a limit of their own, being held in
+  memory: 4 at once for a replica, 2 for a token. And a place is held until the work ends, not until
+  the client leaves: clients that give up and try again do not pile up queries in PostgreSQL.
+- **Who is cut off**: past 64 clients that send or read for more than a second, the slowest one; a
+  client that has been reading a file for more than 30 seconds, when another request is refused for
+  its place; any answer that is not over 3 min 30 s after its request had a place; a client still
+  sending a body a second after its request was answered (a file refused, a token unknown); one that
+  sends a request before the last one is answered (HTTP/1.1 pipelining, which no proxy does); and a
+  new connection past the 4,000 a service may have.
 - **How to see it**: `libredi_http_requests_refused_total`, `libredi_http_places_taken` against
-  `libredi_http_places`, and `libredi_http_place_wait_seconds`
+  `libredi_http_places`, `libredi_http_place_wait_seconds` and `libredi_http_clients_cut_total`
   ([metrics](observability.md#metrics)). Refusals count as 503 in `libredi_http_requests_total`.
 - **What to do.** A short burst needs nothing: the clients come back. When it lasts, find which kind
   is refused (`class`): `intake` with PostgreSQL busy is the disk or the processor of the machine;
@@ -301,6 +308,9 @@ from the SFTP gateway.
   [their budget](#connections)), and the intake follows, or add a replica. Raise
   `LIBREDI_API_FILES_AT_ONCE` only with the memory of the container. More places than the machine can
   serve make every request slower, and none more served.
+- **What it does not do**: share the places of a kind between tokens. A token that asks for a lot of
+  slow work at once takes the places of the others, within its requests a minute: revoke it
+  ([API tokens](#api-tokens)).
 
 ### Limits and several replicas
 

@@ -6,16 +6,16 @@ import { type ApiLimits, DEFAULT_DATABASE_CONNECTIONS, SLOW_ROUTE_TIMEOUT_MS } f
  * What the api does past its capacity (docs/operations.md#when-more-comes-than-a-replica-can-do).
  * Three classes of requests, each with places of its own, so that none takes what the others need:
  *
- * - `intake`: the files that come in. Partners decide how many, and each takes a connection to the
- *   database, for as long as it waits for the other files of its partner. Together they have part
- *   of the pool, never all of it: the console still answers while partners flood.
+ * - `intake`: the files that come in, once received. Partners decide how many, and each takes a
+ *   connection to the database, for as long as it waits for the other files of its partner. Together
+ *   they have part of the pool, never all of it: the console still answers while partners flood.
  * - `files`: the files that go out, up to 50 MiB each, held whole in memory until the client has
  *   read them: a few at once is what the memory of the container allows.
  * - `console`: everything else, what an operator, an ERP or an assistant reads and changes.
  */
 export type RequestClass = "intake" | "files" | "console";
 
-const FILE = /^\/messages\/[^/]+\/(?:content|files\/[^/]+)$/;
+const FILE = /^\/messages\/[^/]*\/(?:content|files\/[^/]*)$/;
 
 export function classOf(method: string, path: string): RequestClass {
   if (method === "POST" && (path === "/messages" || path === "/messages/archived")) return "intake";
@@ -24,7 +24,7 @@ export function classOf(method: string, path: string): RequestClass {
   return "console";
 }
 
-/** Requests handled at once by a replica, per class. */
+/** Requests worked on at once by a replica, per class. */
 export interface ApiPlaces {
   readonly intake: number;
   readonly files: number;
@@ -83,8 +83,8 @@ export function placesFromEnv(env: NodeJS.ProcessEnv, databaseConnections: numbe
 }
 
 /**
- * The time from the moment a request has its place to the end of its answer: its body, the longest
- * route, and a minute for the client to read a file.
+ * The time from the moment a request has its first place to the end of its answer: its body, the
+ * longest route, and a minute for the client to read a file.
  */
 export const answerTimeoutMs = (limits: ApiLimits): number =>
   limits.requestTimeoutMs + Math.max(limits.routeTimeoutMs, SLOW_ROUTE_TIMEOUT_MS) + 60_000;
@@ -97,7 +97,11 @@ export function limitApi(server: Server, places: ApiPlaces, limits: ApiLimits): 
     maxWaitMs: places.maxWaitMs,
   });
   limitRequests<RequestClass>(server, {
-    classes: { intake: of(places.intake), files: of(places.files), console: of(places.console) },
+    classes: {
+      intake: of(places.intake),
+      files: { ...of(places.files), untilRead: true },
+      console: of(places.console),
+    },
     classOf,
     answerTimeoutMs: answerTimeoutMs(limits),
   });

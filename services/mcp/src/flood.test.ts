@@ -46,7 +46,11 @@ async function serve(env: NodeJS.ProcessEnv) {
 
 describe("the MCP server under a flood", () => {
   it("asks the api for no more requests at once than it has places, and refuses the rest", async () => {
-    const { asked, ping, port } = await serve({ LIBREDI_MCP_REQUESTS_AT_ONCE: "2" });
+    const { asked, ping, port } = await serve({
+      LIBREDI_MCP_REQUESTS_AT_ONCE: "2",
+      // Long: on a busy machine, the ones that wait are not refused for that.
+      LIBREDI_MCP_MAX_WAIT_MS: "10000",
+    });
     const answers = Array.from({ length: 50 }, ping);
     let refused = 0;
     await new Promise<void>((resolve) => {
@@ -72,6 +76,31 @@ describe("the MCP server under a flood", () => {
     expect(asked).toHaveLength(10);
   });
 
+  it("goes on while clients send their requests slowly: they take no place meanwhile", async () => {
+    const { asked, ping, port } = await serve({
+      LIBREDI_MCP_REQUESTS_AT_ONCE: "1",
+      LIBREDI_MCP_MAX_WAIT_MS: "10000",
+    });
+    const slow = Array.from({ length: 5 }, () => {
+      const socket = connect(port, "127.0.0.1");
+      socket.on("error", () => {});
+      socket.write(
+        `POST / HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${TOKEN}\r\ncontent-length: 1000\r\n\r\n{`,
+      );
+      return socket;
+    });
+    // Each has a place while its token is checked, one after the other, and then none.
+    for (let n = 0; n < 5; n++) {
+      await expect.poll(() => asked.length, { timeout: 5_000 }).toBe(n + 1);
+      asked[n]?.();
+    }
+    const answer = ping();
+    await expect.poll(() => asked.length, { timeout: 5_000 }).toBe(6);
+    asked[5]?.();
+    expect((await answer).status).toBe(200);
+    for (const socket of slow) socket.destroy();
+  });
+
   it("refuses a number of places that is none at start-up", () => {
     expect(() => createServer({ LIBREDI_MCP_REQUESTS_AT_ONCE: "none" })).toThrow(
       "LIBREDI_MCP_REQUESTS_AT_ONCE must be a whole number from 1 to 1000",
@@ -83,7 +112,8 @@ describe("the MCP server under a flood", () => {
 
 describe("the MCP server and a client that sends slowly", () => {
   it("cuts off one that does not end its headers, or its request, in time", async () => {
-    const server = createServer({}, (() => new Promise(() => {})) as typeof globalThis.fetch);
+    const server = createServer({}, (async () =>
+      Response.json({ id: "1", name: "assistant", role: "viewer" })) as typeof globalThis.fetch);
     servers.push(server);
     expect([server.headersTimeout, server.requestTimeout, server.keepAliveTimeout]).toEqual([
       10_000, 60_000, 5_000,
@@ -104,8 +134,11 @@ describe("the MCP server and a client that sends slowly", () => {
         socket.write(text);
       });
     expect(await send("POST / HTTP/1.1\r\nhost: x\r\n")).toMatch(/^HTTP\/1\.1 408 /);
-    await send(
+    const started = performance.now();
+    const answer = await send(
       `POST / HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${TOKEN}\r\ncontent-length: 1000\r\n\r\n{`,
     );
+    expect(performance.now() - started).toBeGreaterThanOrEqual(400);
+    expect(answer).toMatch(/^(?:HTTP\/1\.1 408 |$)/);
   });
 });

@@ -93,6 +93,54 @@ describe("Places", () => {
     expect(places.taken).toBe(0);
   });
 
+  it("lets work that had a place come back ahead of the others, however many wait", () => {
+    const places = new Places(limits(1, 2), Date.now);
+    const log: string[] = [];
+    for (const name of ["a", "b", "c", "d"]) work(places, log, name);
+    // "e" had a place and gave it back while its client sent the rest: it always has room to wait.
+    places.enter(
+      () => log.push("e started"),
+      (reason) => log.push(`e ${reason}`),
+      { returning: true },
+    );
+    expect(places.waiting).toBe(3);
+    for (let n = 0; n < 3; n++) places.leave();
+    expect(log).toEqual(["a started", "d full", "e started", "b started", "c started"]);
+  });
+
+  it("refuses work that came back and waited its time, with the others'", () => {
+    const places = new Places(limits(1, 2, 1_000), Date.now);
+    const log: string[] = [];
+    work(places, log, "a");
+    work(places, log, "b");
+    vi.advanceTimersByTime(400);
+    places.enter(
+      () => log.push("e started"),
+      (reason) => log.push(`e ${reason}`),
+      { returning: true },
+    );
+    vi.advanceTimersByTime(600);
+    expect(log).toEqual(["a started", "b waited"]);
+    vi.advanceTimersByTime(400);
+    expect(log).toEqual(["a started", "b waited", "e waited"]);
+  });
+
+  it("starts any number of waiters whose work ends as it starts", () => {
+    const places = new Places(limits(1, 20_000), Date.now);
+    let started = 0;
+    const ignore = () => {};
+    places.enter(ignore, ignore);
+    for (let n = 0; n < 20_000; n++) {
+      places.enter(() => {
+        started += 1;
+        places.leave();
+      }, ignore);
+    }
+    places.leave();
+    expect(started).toBe(20_000);
+    expect([places.taken, places.waiting]).toEqual([0, 0]);
+  });
+
   it("starts work that waited in its own async context, not in the one that made room", () => {
     const places = new Places(limits(1, 1), Date.now);
     const storage = new AsyncLocalStorage<string>();

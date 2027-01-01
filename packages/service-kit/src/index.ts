@@ -4,6 +4,10 @@ export {
   holdPlace,
   limitRequests,
   pathOf,
+  type RequestClass,
+  refusalOf,
+  retakePlace,
+  yieldPlace,
 } from "./admission.ts";
 export { DEFAULT_PORT, readPort, readWholeNumber } from "./config.ts";
 export {
