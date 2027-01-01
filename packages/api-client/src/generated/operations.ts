@@ -49,7 +49,7 @@ export interface LibrediApi {
   /** Change a flow. */
   updateFlow(input: { params: { environment: string; id: string }; body: Schemas["FlowUpdate"] }, options?: CallOptions): Promise<Schemas["Flow"]>;
   /** Promote a flow to production. */
-  promoteFlow(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
+  promoteFlow(input: { params: { environment: string; id: string }; body: Schemas["PromotionRequest"] }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
   /** Check a promotion without promoting. */
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */

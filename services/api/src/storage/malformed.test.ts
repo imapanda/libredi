@@ -417,7 +417,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         },
       }),
       checkFlowPromotion: () => ({ parameters: { environment, id: flow } }),
-      promoteFlow: () => ({ parameters: { environment, id: flow } }),
+      promoteFlow: async () => ({
+        parameters: { environment, id: flow },
+        body: {
+          reviewed: (await api.call("POST", `${t}/flows/${flow}/promotion/check`)).body.digest,
+        },
+      }),
       replayMessage: () => ({
         parameters: {
           environment,

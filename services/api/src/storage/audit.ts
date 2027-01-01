@@ -11,6 +11,7 @@ import {
   UnknownAuditCursor,
 } from "../audit/log.ts";
 import { TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
+import { change, inOpenTransaction, inTransaction, sharedPool } from "./transaction.ts";
 
 /*
  * The audit log on api.audit_log (migration 0005), which the api's role may only add to and read
@@ -111,7 +112,11 @@ export class PgAuditLog implements AuditLog {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
+  }
+
+  atomically<T>(work: () => Promise<T>): Promise<T> {
+    return change(this.#pool, work);
   }
 
   async record(entry: NewAuditEntry): Promise<AuditEntry> {
@@ -135,6 +140,9 @@ export class PgAuditLog implements AuditLog {
       targetId: clip(entry.targetId),
       details,
     };
+    // In the transaction of a change, a refused insertion is undone alone, and the next one tried.
+    const alone = <T>(work: () => Promise<T>) =>
+      inOpenTransaction(this.#pool) ? inTransaction(this.#pool, work) : work();
     const insert = (row: NewAuditEntry) =>
       this.#pool.query<{ id: string; at: Date }>(
         `INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
@@ -160,7 +168,7 @@ export class PgAuditLog implements AuditLog {
     let rows: { id: string; at: Date }[];
     let kept = saved;
     try {
-      ({ rows } = await insert(saved));
+      ({ rows } = await alone(() => insert(saved)));
     } catch {
       // Whatever the database refused in what was recorded, who did what stays: the entry again,
       // with its details replaced by a mark. Only a database that refuses this too fails the entry.

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { type AuditLog, audit } from "../audit/log.ts";
+import { type AuditLog, audit, audited } from "../audit/log.ts";
 import { sendProblem } from "../problem.ts";
 import {
   Specification,
@@ -112,21 +112,27 @@ export function registerSpecificationRoutes(
       }
       const bytes =
         encoding === "base64" ? Buffer.from(content, "base64") : Buffer.from(content, "utf8");
-      const { info, created } = await specifications.ingest(environment, {
-        name,
-        kind,
-        partnerId,
-        content: bytes,
-      });
-      if (created) {
-        await audit(log, request, {
-          action: "specification.ingest",
-          environment,
-          targetType: "specification",
-          targetId: info.id,
-          details: facts(info),
-        });
-      }
+      const { info, created } = await audited(
+        log,
+        request,
+        () =>
+          specifications.ingest(environment, {
+            name,
+            kind,
+            partnerId,
+            content: bytes,
+          }),
+        ({ info, created }) =>
+          created
+            ? {
+                action: "specification.ingest",
+                environment,
+                targetType: "specification",
+                targetId: info.id,
+                details: facts(info),
+              }
+            : undefined,
+      );
       return reply.code(created ? 201 : 200).send(view(info));
     },
   );
@@ -163,14 +169,18 @@ export function registerSpecificationRoutes(
       const { environment, id } = request.params;
       const refusal = refused(request, reply, environment);
       if (refusal !== undefined) return refusal;
-      const info = await specifications.remove(environment, id);
-      await audit(log, request, {
-        action: "specification.delete",
-        environment,
-        targetType: "specification",
-        targetId: info.id,
-        details: facts(info),
-      });
+      await audited(
+        log,
+        request,
+        () => specifications.remove(environment, id),
+        (info) => ({
+          action: "specification.delete",
+          environment,
+          targetType: "specification",
+          targetId: info.id,
+          details: facts(info),
+        }),
+      );
       return reply.code(204).send(null);
     },
   );

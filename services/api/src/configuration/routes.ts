@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { type AuditLog, audit } from "../audit/log.ts";
+import { type AuditLog, audit, audited, recordChange } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
 import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
 import { maskedSettings } from "../masked.ts";
@@ -26,6 +26,7 @@ import {
   PartnerList,
   PartnerUpdate,
   PromotionReport,
+  PromotionRequest,
   PromotionResult,
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
@@ -60,6 +61,10 @@ const versionView = (version: model.MappingVersion) => ({
 });
 
 type ReportView = z.input<typeof PromotionResult>["report"];
+
+/** When what the caller read was last changed, when it says so (#687). */
+const expectedOf = (expectedUpdatedAt: string | undefined) =>
+  expectedUpdatedAt === undefined ? undefined : new Date(expectedUpdatedAt);
 
 const EnvironmentParams = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -124,14 +129,18 @@ export function registerConfigurationRoutes(
       schema: { params: EnvironmentParams, body: NewPartner, response: { 201: Partner } },
     },
     async (request, reply) => {
-      const partner = await config.createPartner(request.params.environment, request.body);
-      await audit(log, request, {
-        action: "partner.create",
-        environment: partner.environment,
-        targetType: "partner",
-        targetId: partner.id,
-        details: { name: partner.name },
-      });
+      const partner = await audited(
+        log,
+        request,
+        () => config.createPartner(request.params.environment, request.body),
+        (partner) => ({
+          action: "partner.create",
+          environment: partner.environment,
+          targetType: "partner",
+          targetId: partner.id,
+          details: { name: partner.name },
+        }),
+      );
       reply.code(201);
       return partnerView(partner);
     },
@@ -143,18 +152,25 @@ export function registerConfigurationRoutes(
       schema: { params: EnvironmentIdParams, body: PartnerUpdate, response: { 200: Partner } },
     },
     async (request) => {
-      const partner = await config.updatePartner(
-        request.params.environment,
-        request.params.id,
-        request.body,
+      const { expectedUpdatedAt, ...change } = request.body;
+      const partner = await audited(
+        log,
+        request,
+        () =>
+          config.updatePartner(
+            request.params.environment,
+            request.params.id,
+            change,
+            expectedOf(expectedUpdatedAt),
+          ),
+        (partner) => ({
+          action: "partner.update",
+          environment: partner.environment,
+          targetType: "partner",
+          targetId: partner.id,
+          details: { name: partner.name, ...fields(change) },
+        }),
       );
-      await audit(log, request, {
-        action: "partner.update",
-        environment: partner.environment,
-        targetType: "partner",
-        targetId: partner.id,
-        details: { name: partner.name, ...fields(request.body) },
-      });
       return partnerView(partner);
     },
   );
@@ -178,14 +194,18 @@ export function registerConfigurationRoutes(
       schema: { params: EnvironmentParams, body: NewEndpoint, response: { 201: Endpoint } },
     },
     async (request, reply) => {
-      const endpoint = await config.createEndpoint(request.params.environment, request.body);
-      await audit(log, request, {
-        action: "endpoint.create",
-        environment: request.params.environment,
-        targetType: "endpoint",
-        targetId: endpoint.id,
-        details: { name: endpoint.name, kind: endpoint.kind },
-      });
+      const endpoint = await audited(
+        log,
+        request,
+        () => config.createEndpoint(request.params.environment, request.body),
+        (endpoint) => ({
+          action: "endpoint.create",
+          environment: request.params.environment,
+          targetType: "endpoint",
+          targetId: endpoint.id,
+          details: { name: endpoint.name, kind: endpoint.kind },
+        }),
+      );
       reply.code(201);
       return endpointView(endpoint, true);
     },
@@ -198,14 +218,19 @@ export function registerConfigurationRoutes(
     },
     async (request) => {
       const { environment, id } = request.params;
-      const endpoint = await config.updateEndpoint(environment, id, request.body);
-      await audit(log, request, {
-        action: "endpoint.update",
-        environment,
-        targetType: "endpoint",
-        targetId: endpoint.id,
-        details: { name: endpoint.name, ...fields(request.body) },
-      });
+      const { expectedUpdatedAt, ...change } = request.body;
+      const endpoint = await audited(
+        log,
+        request,
+        () => config.updateEndpoint(environment, id, change, expectedOf(expectedUpdatedAt)),
+        (endpoint) => ({
+          action: "endpoint.update",
+          environment,
+          targetType: "endpoint",
+          targetId: endpoint.id,
+          details: { name: endpoint.name, ...fields(change) },
+        }),
+      );
       return endpointView(endpoint, true);
     },
   );
@@ -221,14 +246,18 @@ export function registerConfigurationRoutes(
     "/mappings",
     { config: write, schema: { body: NewMapping, response: { 201: Mapping } } },
     async (request, reply) => {
-      const mapping = await config.createMapping(request.body);
-      await audit(log, request, {
-        action: "mapping.create",
-        environment: null,
-        targetType: "mapping",
-        targetId: mapping.id,
-        details: { name: mapping.name },
-      });
+      const mapping = await audited(
+        log,
+        request,
+        () => config.createMapping(request.body),
+        (mapping) => ({
+          action: "mapping.create",
+          environment: null,
+          targetType: "mapping",
+          targetId: mapping.id,
+          details: { name: mapping.name },
+        }),
+      );
       reply.code(201);
       return mappingView(mapping);
     },
@@ -278,18 +307,22 @@ export function registerConfigurationRoutes(
         schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
       },
       async (request, reply) => {
-        const version = await config.createVersion(request.params.id, request.body.document);
+        const version = await audited(
+          log,
+          request,
+          () => config.createVersion(request.params.id, request.body.document),
+          (version) => ({
+            action: "mapping-version.create",
+            environment: null,
+            targetType: "mapping",
+            targetId: version.mappingId,
+            details: { version: version.version },
+          }),
+        );
         request.log.info(
           { mappingId: version.mappingId, version: version.version },
           "mapping version created",
         );
-        await audit(log, request, {
-          action: "mapping-version.create",
-          environment: null,
-          targetType: "mapping",
-          targetId: version.mappingId,
-          details: { version: version.version },
-        });
         reply.code(201);
         return versionView(version);
       },
@@ -317,14 +350,18 @@ export function registerConfigurationRoutes(
       schema: { params: EnvironmentParams, body: NewFlow, response: { 201: Flow } },
     },
     async (request, reply) => {
-      const flow = await config.createFlow(request.params.environment, request.body);
-      await audit(log, request, {
-        action: "flow.create",
-        environment: request.params.environment,
-        targetType: "flow",
-        targetId: flow.id,
-        details: { name: flow.name },
-      });
+      const flow = await audited(
+        log,
+        request,
+        () => config.createFlow(request.params.environment, request.body),
+        (flow) => ({
+          action: "flow.create",
+          environment: request.params.environment,
+          targetType: "flow",
+          targetId: flow.id,
+          details: { name: flow.name },
+        }),
+      );
       reply.code(201);
       return flowView(flow);
     },
@@ -337,14 +374,19 @@ export function registerConfigurationRoutes(
     },
     async (request) => {
       const { environment, id } = request.params;
-      const flow = await config.updateFlow(environment, id, request.body);
-      await audit(log, request, {
-        action: "flow.update",
-        environment,
-        targetType: "flow",
-        targetId: flow.id,
-        details: { name: flow.name, ...fields(request.body) },
-      });
+      const { expectedUpdatedAt, ...change } = request.body;
+      const flow = await audited(
+        log,
+        request,
+        () => config.updateFlow(environment, id, change, expectedOf(expectedUpdatedAt)),
+        (flow) => ({
+          action: "flow.update",
+          environment,
+          targetType: "flow",
+          targetId: flow.id,
+          details: { name: flow.name, ...fields(change) },
+        }),
+      );
       return flowView(flow);
     },
   );
@@ -366,26 +408,45 @@ export function registerConfigurationRoutes(
     // Production is changed by the promotion: an admin of test alone cannot promote (#274).
     {
       config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
-      schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } },
+      schema: {
+        params: EnvironmentIdParams,
+        body: PromotionRequest,
+        response: { 200: PromotionResult },
+      },
     },
     async (request, reply) => {
+      const { environment, id } = request.params;
       try {
-        const { flow, report } = await config.promoteFlow(
-          request.params.environment,
-          request.params.id,
-        );
-        request.log.info({ flowId: request.params.id, productionFlowId: flow.id }, "flow promoted");
-        await audit(log, request, {
-          action: "flow.promote",
-          environment: request.params.environment,
-          targetType: "flow",
-          targetId: request.params.id,
-          details: {
-            name: flow.name,
-            productionFlowId: flow.id,
-            versions: flow.mappings.map((step) => `${step.mappingId}@${step.version}`),
+        const { flow, report } = await config.promoteFlow(environment, id, {
+          reviewed: request.body.reviewed,
+          // Both environments were acted on: an administrator of either finds what was done (#696).
+          record: async ({ flow, partner, replaced }) => {
+            const versions = flow.mappings.map((step) => `${step.mappingId}@${step.version}`);
+            await recordChange(log, request, {
+              action: "flow.promote",
+              environment,
+              targetType: "flow",
+              targetId: id,
+              details: { name: flow.name, productionFlowId: flow.id, versions },
+            });
+            await recordChange(log, request, {
+              action: "flow.promote",
+              environment: flow.environment,
+              targetType: "flow",
+              targetId: flow.id,
+              details: { name: flow.name, from: environment, fromFlowId: id, versions, replaced },
+            });
+            if (partner === undefined) return;
+            await recordChange(log, request, {
+              action: "partner.create",
+              environment: partner.environment,
+              targetType: "partner",
+              targetId: partner.id,
+              details: { name: partner.name, promotedWith: flow.id },
+            });
           },
         });
+        request.log.info({ flowId: id, productionFlowId: flow.id }, "flow promoted");
         return { flow: flowView(flow), report: structuredClone(report) as ReportView };
       } catch (error) {
         if (!(error instanceof PromotionRefused)) throw error;

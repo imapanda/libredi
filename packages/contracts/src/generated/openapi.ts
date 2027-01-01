@@ -1608,7 +1608,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Promote a flow to production",
-        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n",
+        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n\nThe request names the report that was read (`reviewed`, the `digest` of\n`checkFlowPromotion`): when the flow, its partner or production changed since, so that the\npromotion would do anything else, nothing changes and the answer is 409\n(`PROMOTION_CHANGED`). The audit log has the promotion in both environments, and the partner\nit created in production.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "flow.promote",
         "x-libredi-environments": [
@@ -1633,6 +1633,16 @@ export const openapi: { readonly [key: string]: unknown } = {
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromotionRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The production flow, and the fixtures that passed.",
@@ -3035,6 +3045,11 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,\nand nothing is changed. Without it, the change is made to whatever is there.\n"
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -3163,6 +3178,11 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,\nand nothing is changed. Without it, the change is made to whatever is there.\n"
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -3654,6 +3674,11 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,\nand nothing is changed. Without it, the change is made to whatever is there.\n"
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -3771,6 +3796,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "required": [
           "passed",
+          "digest",
           "mappings",
           "problems"
         ],
@@ -3778,6 +3804,11 @@ export const openapi: { readonly [key: string]: unknown } = {
         "properties": {
           "passed": {
             "type": "boolean"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Names all that the promotion would put in production (the flow with its settings, the\nversions of its mappings, the endpoints found there, the partner) and the flow it would\nreplace there. The promotion is asked for with it.\n"
           },
           "mappings": {
             "type": "array",
@@ -3791,6 +3822,21 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "PromotionRequest": {
+        "type": "object",
+        "description": "The promotion of what a report said, and of nothing else.",
+        "required": [
+          "reviewed"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "reviewed": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The `digest` of the report that was read (`checkFlowPromotion`)."
           }
         }
       },
@@ -5533,6 +5579,14 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "additionalProperties": false,
         "properties": {
+          "expectedSavedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)\nwhen someone saved others since. Without it, the settings replace whatever is there.\n"
+          },
           "failed": {
             "type": "boolean"
           },
@@ -5895,7 +5949,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "code": {
             "type": "string",
             "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
-            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429).\n"
+            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller\nread (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.\n"
           },
           "detail": {
             "type": "string"

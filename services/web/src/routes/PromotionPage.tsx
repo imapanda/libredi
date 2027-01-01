@@ -88,8 +88,16 @@ export function PromotionPage() {
       (result) => result.data?.mappingId === mappingId && result.data.version === version,
     )?.data?.document;
   const promote = useMutation({
-    mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }, SLOW_CALL),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
+    // The promotion of the report on the page, and of nothing else: 409 when it changed since.
+    mutationFn: (reviewed: string) =>
+      api.promoteFlow({ params: { environment: "test", id }, body: { reviewed } }, SLOW_CALL),
+    // What production has now, and what there is to review.
+    onSettled: () =>
+      Promise.all(
+        [["flows"], ["partners"], ["promotion-check", id]].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
   });
 
   const all = [
@@ -285,7 +293,13 @@ export function PromotionPage() {
           type="button"
           disabled={promote.isPending || check.data?.passed !== true}
           onClick={() => {
-            if (globalThis.confirm(t("promotion.confirm", { name: flow.name }))) promote.mutate();
+            const reviewed = check.data?.digest;
+            if (
+              reviewed !== undefined &&
+              globalThis.confirm(t("promotion.confirm", { name: flow.name }))
+            ) {
+              promote.mutate(reviewed);
+            }
           }}
         >
           {t("flows.promote")}

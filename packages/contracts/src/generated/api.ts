@@ -318,6 +318,7 @@ export interface Components {
     FixtureResult: FixtureResult;
     MappingCheck: MappingCheck;
     PromotionReport: PromotionReport;
+    PromotionRequest: PromotionRequest;
     PromotionResult: PromotionResult;
     Message: Message;
     MessageCounts: MessageCounts;
@@ -508,6 +509,12 @@ export interface NewPartner {
   identifiers?: PartnerIdentifier[];
 }
 export interface PartnerUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
   active?: boolean;
   /**
@@ -544,6 +551,12 @@ export interface NewEndpoint {
   enabled?: boolean;
 }
 export interface EndpointUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
   settings?: {
     [k: string]: unknown;
@@ -728,6 +741,12 @@ export interface NewFlow {
       ];
 }
 export interface FlowUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
   sourceEndpointId?: string | null;
   destinationEndpointId?: string | null;
@@ -807,11 +826,27 @@ export interface MappingCheck {
 }
 export interface PromotionReport {
   passed: boolean;
+  /**
+   * Names all that the promotion would put in production (the flow with its settings, the
+   * versions of its mappings, the endpoints found there, the partner) and the flow it would
+   * replace there. The promotion is asked for with it.
+   *
+   */
+  digest: string;
   mappings: MappingCheck[];
   /**
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+}
+/**
+ * The promotion of what a report said, and of nothing else.
+ */
+export interface PromotionRequest {
+  /**
+   * The `digest` of the report that was read (`checkFlowPromotion`).
+   */
+  reviewed: string;
 }
 export interface PromotionResult {
   flow: Flow;
@@ -1521,6 +1556,12 @@ export interface AlertSettingsView {
   savedAt: string | null;
 }
 export interface AlertSettingsUpdate {
+  /**
+   * The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)
+   * when someone saved others since. Without it, the settings replace whatever is there.
+   *
+   */
+  expectedSavedAt?: string | null;
   failed: boolean;
   stuckAfterMinutes: number | null;
   acknowledgementWithinMinutes: number | null;
@@ -1742,7 +1783,8 @@ export interface Problem {
    * The intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),
    * `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
    * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
-   * `PARTNER_DAILY_BYTES_REACHED` (429).
+   * `PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller
+   * read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.
    *
    */
   code?: string;
@@ -1771,6 +1813,13 @@ export interface Problem {
  */
 export interface PromotionReport1 {
   passed: boolean;
+  /**
+   * Names all that the promotion would put in production (the flow with its settings, the
+   * versions of its mappings, the endpoints found there, the partner) and the flow it would
+   * replace there. The promotion is asked for with it.
+   *
+   */
+  digest: string;
   mappings: MappingCheck[];
   /**
    * What else stops the promotion, such as an endpoint missing in production.

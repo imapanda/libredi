@@ -281,7 +281,10 @@ export const NewPartner = z.strictObject({
   name: PartnerName,
   identifiers: Identifiers.optional(),
 });
+/** When what the caller read was last changed: a change made since is refused with 409 (#687). */
+const ExpectedUpdatedAt = DateTimeInput.optional();
 export const PartnerUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: PartnerName.optional(),
   active: z.boolean().optional(),
   identifiers: Identifiers.optional(),
@@ -317,6 +320,7 @@ export const NewEndpoint = z.strictObject({
   enabled: z.boolean().optional(),
 });
 export const EndpointUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -409,6 +413,7 @@ export const NewFlow = z.strictObject({
   mappings: Chain,
 });
 export const FlowUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
@@ -432,11 +437,15 @@ export const MappingCheck = z.strictObject({
   fixtures: z.array(FixtureResult),
   lowConfidence: z.array(z.string()),
 });
+const Digest = z.string().regex(/^[0-9a-f]{64}$/);
 export const PromotionReport = z.strictObject({
   passed: z.boolean(),
+  digest: Digest,
   mappings: z.array(MappingCheck),
   problems: z.array(z.string()),
 });
+/** The promotion of what a report said, and of nothing else: its digest (#687). */
+export const PromotionRequest = z.strictObject({ reviewed: Digest });
 export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionReport });
 
 const Minutes = z.int().min(1).max(10080).nullable();
@@ -470,6 +479,8 @@ export const AlertSettingsView = z.strictObject({
   savedAt: DateTime.nullable(),
 });
 export const AlertSettingsUpdate = z.strictObject({
+  /** The `savedAt` the caller read, null when none was saved (#687). */
+  expectedSavedAt: DateTimeInput.nullable().optional(),
   failed: z.boolean(),
   stuckAfterMinutes: Minutes,
   acknowledgementWithinMinutes: Minutes,
@@ -756,6 +767,7 @@ export const COMPONENTS = {
   FixtureResult,
   MappingCheck,
   PromotionReport,
+  PromotionRequest,
   PromotionResult,
   AlertChannelView,
   AlertChannelInput,

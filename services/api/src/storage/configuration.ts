@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type pg from "pg";
 import type {
   Endpoint,
@@ -11,7 +10,7 @@ import type {
   PartnerIdentifier,
 } from "../configuration/model.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
-import { inTransaction } from "./transaction.ts";
+import { change, inOpenTransaction, sharedPool } from "./transaction.ts";
 
 /*
  * The configuration of #288 (partners, endpoints, mappings and their versions, flows) on the tables
@@ -49,15 +48,6 @@ export class EnvironmentMissing extends Error {
 export const isRowId = (id: string): boolean =>
   /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
 
-/** How PostgreSQL refuses a change for another made at the same moment. */
-const CONCURRENT = new Set([
-  "23505", // unique_violation
-  "40001", // serialization_failure
-  "40P01", // deadlock_detected
-]);
-/** Times a change is tried while others are made at the same moment. */
-const TRANSACTION_ATTEMPTS = 5;
-
 /** lock_not_available: a lock waited for longer than lock_timeout. */
 const LOCK_NOT_AVAILABLE = "55P03";
 /** Longest a change of the partners of an environment waits for the others. */
@@ -71,24 +61,6 @@ export class PartnersBusy extends Error {
   readonly retryAfterSeconds = 5;
   constructor(environment: string) {
     super(`The partners of ${environment} are being changed by others: try again in a moment.`);
-  }
-}
-
-/**
- * A change refused by the database each time it was tried: by others made at the same moment, or by
- * a constraint that the service does not check first, which the log tells by its name.
- */
-export class ConcurrentChange extends Error {
-  override readonly name = "ConcurrentChange";
-  readonly statusCode = 503;
-  readonly expose = true;
-  readonly retryAfterSeconds = 1;
-  /** What PostgreSQL said: its code, and the constraint. */
-  readonly code: string;
-  constructor(cause: unknown) {
-    super("The configuration is being changed by others at the same moment: try again.", { cause });
-    const { code, constraint } = cause as { code?: unknown; constraint?: unknown };
-    this.code = [code, constraint].filter((part) => typeof part === "string").join(" ");
   }
 }
 
@@ -126,35 +98,15 @@ const versionInfo = (row: VersionRow): MappingVersionInfo => ({
 export class PgConfigurationRepository implements ConfigurationRepository {
   readonly #pool: pg.Pool;
   readonly #lockTimeoutMs: number;
-  readonly #current = new AsyncLocalStorage<pg.PoolClient>();
 
   constructor(pool: pg.Pool, options: { readonly lockTimeoutMs?: number } = {}) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
     this.#lockTimeoutMs = options.lockTimeoutMs ?? PARTNERS_LOCK_TIMEOUT_MS;
   }
 
-  #db(): pg.Pool | pg.PoolClient {
-    return this.#current.getStore() ?? this.#pool;
-  }
-
-  /**
-   * Two changes at the same moment may each find that nothing stands in the way, such as two
-   * mappings of one name: the database takes the first and refuses the second. The second is then
-   * done again, and finds what the first one wrote: it answers as it would have a moment later.
-   * `work` may so run several times: it reads and writes through this repository only.
-   */
-  async transaction<T>(work: () => Promise<T>): Promise<T> {
-    if (this.#current.getStore() !== undefined) return work();
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await inTransaction(this.#pool, (client) => this.#current.run(client, work));
-      } catch (error) {
-        if (!CONCURRENT.has(String((error as { code?: unknown }).code))) throw error;
-        if (attempt === TRANSACTION_ATTEMPTS) throw new ConcurrentChange(error);
-      }
-      // A little apart, so that those refused together do not meet again.
-      await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
-    }
+  /** One transaction, done again when a change made at the same moment stood in its way. */
+  transaction<T>(work: () => Promise<T>): Promise<T> {
+    return change(this.#pool, work);
   }
 
   /**
@@ -165,8 +117,10 @@ export class PgConfigurationRepository implements ConfigurationRepository {
    * PARTNERS_LOCK_TIMEOUT_MS, it gives it back and says so (PartnersBusy, #655).
    */
   async lockPartners(environment: string): Promise<void> {
-    const client = this.#current.getStore();
-    if (client === undefined) throw new Error("the partners are locked inside a transaction only");
+    const client = this.#pool;
+    if (!inOpenTransaction(client)) {
+      throw new Error("the partners are locked inside a transaction only");
+    }
     await client.query("SELECT set_config('lock_timeout', $1, true)", [`${this.#lockTimeoutMs}ms`]);
     let found: { rowCount: number | null };
     try {
@@ -184,14 +138,14 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   async nextId(): Promise<string> {
     return (
-      await this.#db().query<{ id: string }>("SELECT nextval('api.configuration_ids')::text AS id")
+      await this.#pool.query<{ id: string }>("SELECT nextval('api.configuration_ids')::text AS id")
     ).rows[0]?.id as string;
   }
 
   // Partners, with their identifiers: each in one environment (#237, #389).
 
   async #partners(where: string, values: unknown[]): Promise<Partner[]> {
-    const { rows } = await this.#db().query<{
+    const { rows } = await this.#pool.query<{
       id: string;
       environment: string;
       name: string;
@@ -228,7 +182,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   async savePartner(partner: Partner) {
     await this.transaction(async () => {
-      const db = this.#db();
+      const db = this.#pool;
       const saved = await db.query(
         `INSERT INTO api.partners (id, environment_id, name, active, created_at, updated_at)
           OVERRIDING SYSTEM VALUE
@@ -260,7 +214,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   // Endpoints.
 
   async #endpoints(where: string, values: unknown[]): Promise<Endpoint[]> {
-    const { rows } = await this.#db().query<{
+    const { rows } = await this.#pool.query<{
       id: string;
       environment: string;
       partner_id: string | null;
@@ -299,6 +253,12 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     return (await this.#endpoints("WHERE e.key = $1 AND en.id = $2::bigint", [environment, id]))[0];
   }
 
+  /** The row until the transaction ends: another change of it waits, then reads this one. */
+  async lockEndpoint(id: string): Promise<void> {
+    if (!isRowId(id)) return;
+    await this.#pool.query("SELECT FROM api.endpoints WHERE id = $1::bigint FOR UPDATE", [id]);
+  }
+
   /** One row by the primary key or by the name, which is unique in an environment. */
   async findEndpoint(environment: string, idOrName: string) {
     return (
@@ -311,7 +271,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async saveEndpoint(endpoint: Endpoint) {
-    const saved = await this.#db().query(
+    const saved = await this.#pool.query(
       `INSERT INTO api.endpoints (id, environment_id, partner_id, name, kind, settings, enabled, created_at, updated_at)
         OVERRIDING SYSTEM VALUE
         SELECT $1::bigint, e.id, $3::bigint, $4, $5, $6::jsonb, $7, $8, $9 FROM api.environments e WHERE e.key = $2
@@ -336,7 +296,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   /** With the newest version's number, from the index of (mapping_id, version): no row is read. */
   async #mappings(where: string, values: unknown[]): Promise<ListedMapping[]> {
-    const { rows } = await this.#db().query<{
+    const { rows } = await this.#pool.query<{
       id: string;
       name: string;
       created_at: Date;
@@ -370,11 +330,11 @@ export class PgConfigurationRepository implements ConfigurationRepository {
    */
   async lockMapping(id: string): Promise<void> {
     if (!isRowId(id)) return;
-    await this.#db().query("SELECT FROM api.mappings WHERE id = $1::bigint FOR UPDATE", [id]);
+    await this.#pool.query("SELECT FROM api.mappings WHERE id = $1::bigint FOR UPDATE", [id]);
   }
 
   async saveMapping(mapping: Mapping) {
-    await this.#db().query(
+    await this.#pool.query(
       `INSERT INTO api.mappings (id, name, created_at) OVERRIDING SYSTEM VALUE VALUES ($1::bigint, $2, $3)
         ON CONFLICT (id) DO UPDATE SET name = $2`,
       [mapping.id, mapping.name, mapping.createdAt],
@@ -383,7 +343,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   async listVersions(mappingId: string, page: { limit: number; before?: number | undefined }) {
     if (!isRowId(mappingId)) return [];
-    const { rows } = await this.#db().query<VersionRow>(
+    const { rows } = await this.#pool.query<VersionRow>(
       `SELECT ${VERSION_COLUMNS} FROM api.mapping_versions
         WHERE mapping_id = $1::bigint AND ($2::bigint IS NULL OR version < $2::bigint)
         ORDER BY version DESC LIMIT $3`,
@@ -395,7 +355,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   async getVersionInfo(mappingId: string, version: number) {
     if (!isRowId(mappingId) || !isVersionNumber(version)) return undefined;
     const [row] = (
-      await this.#db().query<VersionRow>(
+      await this.#pool.query<VersionRow>(
         `SELECT ${VERSION_COLUMNS} FROM api.mapping_versions
           WHERE mapping_id = $1::bigint AND version = $2`,
         [mappingId, version],
@@ -407,7 +367,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   async getVersion(mappingId: string, version: number): Promise<MappingVersion | undefined> {
     if (!isRowId(mappingId) || !isVersionNumber(version)) return undefined;
     const [row] = (
-      await this.#db().query<VersionRow & { document: Record<string, unknown> }>(
+      await this.#pool.query<VersionRow & { document: Record<string, unknown> }>(
         // As written (migration 0033): the order of the fields is the order of the output, which
         // the jsonb of `document` does not keep.
         `SELECT ${VERSION_COLUMNS}, written_document AS document FROM api.mapping_versions
@@ -422,7 +382,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     // An insertion alone: a version never takes the place of another one. The document as
     // written goes in as text, cast to json, which keeps it (migration 0033): a parameter takes
     // the type of its first use, and a jsonb one would come in jsonb's order.
-    await this.#db().query(
+    await this.#pool.query(
       `INSERT INTO api.mapping_versions (mapping_id, version, document, written_document, sha256, status, created_at, promoted_at)
         VALUES ($1::bigint, $2, $3::text::jsonb, $3::text::json, decode($4, 'hex'), $5, $6, $7)`,
       [
@@ -438,7 +398,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async promoteVersion(mappingId: string, version: number, at: Date) {
-    await this.#db().query(
+    await this.#pool.query(
       `UPDATE api.mapping_versions SET status = 'promoted', promoted_at = $3
         WHERE mapping_id = $1::bigint AND version = $2 AND status = 'draft'`,
       [mappingId, version, at],
@@ -448,7 +408,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   // Flows, with the chain of their mapping versions.
 
   async #flows(where: string, values: unknown[]): Promise<Flow[]> {
-    const { rows } = await this.#db().query<Record<string, unknown>>(
+    const { rows } = await this.#pool.query<Record<string, unknown>>(
       `SELECT f.id::text AS id, e.key AS environment, f.partner_id::text AS partner_id, f.name,
           f.direction, f.syntax, f.message_type, f.message_version, f.association_code,
           f.source_endpoint_id::text AS source_endpoint_id,
@@ -495,9 +455,14 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     return (await this.#flows("WHERE e.key = $1 AND f.id = $2::bigint", [environment, id]))[0];
   }
 
+  async lockFlow(id: string): Promise<void> {
+    if (!isRowId(id)) return;
+    await this.#pool.query("SELECT FROM api.flows WHERE id = $1::bigint FOR UPDATE", [id]);
+  }
+
   async saveFlow(flow: Flow) {
     await this.transaction(async () => {
-      const db = this.#db();
+      const db = this.#pool;
       const saved = await db.query(
         `INSERT INTO api.flows (id, environment_id, partner_id, name, direction, syntax, message_type,
             message_version, association_code, source_endpoint_id, destination_endpoint_id, validation,

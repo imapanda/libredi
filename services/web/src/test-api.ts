@@ -4,6 +4,9 @@ import type { ApiToken, Role } from "./session.tsx";
 type Message = Components["schemas"]["Message"];
 type Schemas = Components["schemas"];
 
+/** What names the one promotion there is to review. */
+export const DIGEST = "d".repeat(64);
+
 /**
  * A fake api for the tests: the routes the console calls, with tokens checked like the real
  * service does (401 unknown or revoked, 403 below the role). It answers through `fetch`.
@@ -68,6 +71,7 @@ export function fakeApi() {
   /** The report of a flow whose name contains "broken": a failing fixture and a low field. */
   const refusedReport = {
     passed: false,
+    digest: DIGEST,
     problems: [],
     mappings: [
       {
@@ -514,7 +518,7 @@ export function fakeApi() {
         200,
         flow?.name.includes("broken")
           ? refusedReport
-          : { passed: true, mappings: [], problems: [] },
+          : { passed: true, digest: DIGEST, mappings: [], problems: [] },
       );
     }
     if (path === "/mappings" && method === "POST") {
@@ -601,6 +605,7 @@ export function fakeApi() {
       return json(200, flow);
     }
     if (path.endsWith("/promotion") && method === "POST") {
+      if (body()["reviewed"] !== DIGEST) return problem(409, "Conflict");
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
       if (flow?.name.includes("broken")) {
         return json(422, {
@@ -616,7 +621,10 @@ export function fakeApi() {
         environment: "production",
       };
       config.flows.push(promoted);
-      return json(200, { flow: promoted, report: { passed: true, mappings: [], problems: [] } });
+      return json(200, {
+        flow: promoted,
+        report: { passed: true, digest: DIGEST, mappings: [], problems: [] },
+      });
     }
     if (path === "/tokens" && method === "GET") {
       return json(200, { items: [...tokens.values()] });

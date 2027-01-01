@@ -22,6 +22,8 @@ import {
   type TestAlert,
 } from "../alerts/service.ts";
 
+import { sharedPool } from "./transaction.ts";
+
 /*
  * What the console's list of alerts reads and writes on PostgreSQL, as libredi_api: the messages
  * the worker's sweeps look at (the rules of api.worker_alert_messages, migration 0016, on the
@@ -153,7 +155,7 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async get(environment: Environment): Promise<SavedAlertSettings | undefined> {
@@ -190,7 +192,7 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
     return problems.length > 0 ? undefined : { settings, savedAt: row.saved_at };
   }
 
-  async save(settings: AlertSettings): Promise<Date> {
+  async save(settings: AlertSettings, expectedSavedAt?: Date | null): Promise<Date | undefined> {
     const { environment, channels, ...rest } = settings;
     const stored: StoredSettings = {
       ...rest,
@@ -201,15 +203,21 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
       ),
     };
     const { rows } = await this.#pool.query<{ saved_at: Date }>(
+      // $3: whether the caller says what it read, $4: the time it read (null: nothing saved), in
+      // milliseconds, as it was answered.
       `INSERT INTO api.alert_settings (environment_id, settings)
-          SELECT id, $2::jsonb FROM api.environments WHERE key = $1
+          SELECT e.id, $2::jsonb FROM api.environments e
+            WHERE e.key = $1 AND (NOT $3 OR $4::timestamptz IS NULL
+              OR EXISTS (SELECT FROM api.alert_settings s WHERE s.environment_id = e.id))
         ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings, saved_at = now()
+          WHERE NOT $3 OR date_trunc('milliseconds', api.alert_settings.saved_at) = $4::timestamptz
         RETURNING saved_at`,
-      [environment, JSON.stringify(stored)],
+      [environment, JSON.stringify(stored), expectedSavedAt !== undefined, expectedSavedAt ?? null],
     );
     const row = rows[0];
-    if (row === undefined) throw new Error(`no environment ${environment}`);
-    return row.saved_at;
+    if (row !== undefined) return row.saved_at;
+    if (expectedSavedAt !== undefined) return undefined;
+    throw new Error(`no environment ${environment}`);
   }
 }
 
@@ -218,7 +226,7 @@ export class PgAlertOutbox implements AlertOutbox {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async request(alert: TestAlert): Promise<boolean> {

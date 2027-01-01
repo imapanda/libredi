@@ -358,6 +358,77 @@ export function describeConfigurationService(
       expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
     });
 
+    it("promotes what was reviewed, and nothing else (#687)", async () => {
+      const service = await makeService();
+      const { flow, partner, productionPartner } = await testFlow(service);
+      const check = async () => (await service.checkPromotion("test", flow.id)).digest;
+      const reviewed = await check();
+      expect(reviewed).toMatch(/^[0-9a-f]{64}$/);
+      // Read again, it is the same: it names what would be done, not when it was asked.
+      expect(await check()).toBe(reviewed);
+      // Everything that the promotion would copy, or meet in production, is another promotion.
+      const taken = [{ scheme: "other" as const, qualifier: "", value: "ANOTHER" }];
+      const changes: [string, () => Promise<unknown>][] = [
+        ["a setting", () => service.updateFlow("test", flow.id, { settings: { outputName: "x" } })],
+        ["its validation", () => service.updateFlow("test", flow.id, { validation: "lenient" })],
+        [
+          "the partner it goes to",
+          () => service.updatePartner("test", partner.id, { name: "New" }),
+        ],
+        [
+          "what it copies there",
+          () => service.updatePartner("test", partner.id, { identifiers: taken }),
+        ],
+      ];
+      let read = reviewed;
+      for (const [what, change] of changes) {
+        await change();
+        await expect(
+          service.promoteFlow("test", flow.id, { reviewed: read }),
+          what,
+        ).rejects.toMatchObject({ statusCode: 409, problemCode: "PROMOTION_CHANGED" });
+        const now = await check();
+        expect(now, what).not.toBe(read);
+        read = now;
+      }
+      expect(await service.listFlows("production")).toEqual([]);
+      const done = await service.promoteFlow("test", flow.id, { reviewed: read });
+      // Production did not have the partner under its new name: it came with the flow.
+      expect(done.partner).toMatchObject({ name: "New", environment: "production" });
+      expect(done.flow.partnerId).not.toBe(productionPartner.id);
+      expect(done.replaced).toBe(false);
+      // Production has it now: the same review does not promote a second time.
+      await expect(service.promoteFlow("test", flow.id, { reviewed: read })).rejects.toMatchObject({
+        problemCode: "PROMOTION_CHANGED",
+      });
+      const again = await service.promoteFlow("test", flow.id, { reviewed: await check() });
+      expect(again).toMatchObject({ replaced: true, partner: undefined });
+    });
+
+    it("refuses a change made from what is no longer there (#687)", async () => {
+      const service = await makeService();
+      const { flow, partner, productionEndpoint } = await testFlow(service);
+      const endpoint = productionEndpoint as { id: string; updatedAt: Date };
+      const earlier = new Date(partner.updatedAt.getTime() - 1);
+      const changes = [
+        [partner, (at: Date) => service.updatePartner("test", partner.id, { name: "Mine" }, at)],
+        [
+          endpoint,
+          (at: Date) => service.updateEndpoint("production", endpoint.id, { enabled: false }, at),
+        ],
+        [flow, (at: Date) => service.updateFlow("test", flow.id, { name: "Mine" }, at)],
+      ] as const;
+      for (const [read, change] of changes) {
+        await expect(change(earlier)).rejects.toMatchObject({
+          statusCode: 409,
+          problemCode: "CHANGED_SINCE_READ",
+        });
+        expect((await change(read.updatedAt)).updatedAt.getTime()).toBeGreaterThanOrEqual(
+          read.updatedAt.getTime(),
+        );
+      }
+    });
+
     it("holds up nobody while the fixtures of a promotion run (#655)", async () => {
       // A translator that does not answer, until it is let go.
       let letGo = () => {};
@@ -778,7 +849,13 @@ describe("configuration over HTTP", () => {
       mappings: [{ mappingId: mapping.id, version: 1 }],
     });
     expect(flow.statusCode).toBe(201);
-    const promoted = await call("POST", `/environments/test/flows/${flow.json().id}/promotion`);
+    const url = `/environments/test/flows/${flow.json().id}/promotion`;
+    // The promotion names the report that was read, and no other.
+    expect((await call("POST", url, {})).statusCode).toBe(400);
+    const stale = await call("POST", url, { reviewed: "0".repeat(64) });
+    expect([stale.statusCode, stale.json().code]).toEqual([409, "PROMOTION_CHANGED"]);
+    const reviewed = (await call("POST", `${url}/check`)).json().digest;
+    const promoted = await call("POST", url, { reviewed });
     expect(promoted.statusCode).toBe(200);
     expect(promoted.json().flow.environment).toBe("production");
     // The partner reached production with the flow: a copy of its own, identifiers included.
@@ -793,7 +870,10 @@ describe("configuration over HTTP", () => {
     expect((await call("GET", `/mappings/${mapping.id}/versions/1`)).json().status).toBe(
       "promoted",
     );
+    // The promotion in both environments, and the partner it created in production (#696).
     expect(await actions()).toEqual([
+      "partner.create success",
+      "flow.promote success",
       "flow.promote success",
       "flow.create success",
       "mapping-version.create success",
@@ -807,7 +887,10 @@ describe("configuration over HTTP", () => {
   it("refuses a promotion whose fixtures fail with 422 and the report", async () => {
     const { call, configuration, audit } = await setup();
     const { flow } = await testFlow(configuration, mappingDocument({ expectedNumber: "other" }));
-    const response = await call("POST", `/environments/test/flows/${flow.id}/promotion`);
+    const { digest: reviewed } = await configuration.checkPromotion("test", flow.id);
+    const response = await call("POST", `/environments/test/flows/${flow.id}/promotion`, {
+      reviewed,
+    });
     expect(response.statusCode).toBe(422);
     // A refused promotion is in the audit log too, with counts rather than the report.
     expect((await audit.list({ limit: 1 })).items[0]).toMatchObject({
@@ -1134,17 +1217,28 @@ describe("fixtures run in the translator", () => {
     const admin = (
       await tokens.create({ name: "admin", role: "admin", environments: ["test", "production"] })
     ).secret;
-    const configuration = new ConfigurationService({ fixtures: down });
+    const repository = new InMemoryConfigurationRepository();
+    const configuration = new ConfigurationService({ repository, fixtures: down });
     const app = buildApp({ tokens, configuration });
     onTestFinished(() => app.close());
     const { flow } = await testFlow(configuration);
     const headers = { authorization: `Bearer ${admin}` };
 
+    // The digest needs no fixture: a check by an api whose fixtures run gives the same.
+    const { digest: reviewed } = await new ConfigurationService({
+      repository,
+      fixtures: { run: async () => [] },
+    }).checkPromotion("test", flow.id);
     for (const url of [
       `/environments/test/flows/${flow.id}/promotion`,
       `/environments/test/flows/${flow.id}/promotion/check`,
     ]) {
-      const response = await app.inject({ method: "POST", url, headers });
+      const response = await app.inject({
+        method: "POST",
+        url,
+        headers,
+        ...(url.endsWith("/check") ? {} : { payload: { reviewed } }),
+      });
       expect(response.statusCode, url).toBe(503);
       expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
       expect(response.json().detail).toMatch(

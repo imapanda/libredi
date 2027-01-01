@@ -1161,6 +1161,12 @@ paths:
         direction and message is replaced, or created. A partner production does not have yet is
         copied there with its identifiers, unless one of them names another partner of production
         (422).
+
+        The request names the report that was read (`reviewed`, the `digest` of
+        `checkFlowPromotion`): when the flow, its partner or production changed since, so that the
+        promotion would do anything else, nothing changes and the answer is 409
+        (`PROMOTION_CHANGED`). The audit log has the promotion in both environments, and the partner
+        it created in production.
       x-libredi-role: admin
       x-libredi-audit: flow.promote
       x-libredi-environments: [production]
@@ -1176,6 +1182,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromotionRequest"
       responses:
         "200":
           description: The production flow, and the fixtures that passed.
@@ -2163,6 +2175,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2233,6 +2251,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2502,6 +2526,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2564,11 +2594,18 @@ components:
             type: string
     PromotionReport:
       type: object
-      required: [passed, mappings, problems]
+      required: [passed, digest, mappings, problems]
       additionalProperties: false
       properties:
         passed:
           type: boolean
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: |
+            Names all that the promotion would put in production (the flow with its settings, the
+            versions of its mappings, the endpoints found there, the partner) and the flow it would
+            replace there. The promotion is asked for with it.
         mappings:
           type: array
           items:
@@ -2578,6 +2615,16 @@ components:
           description: What else stops the promotion, such as an endpoint missing in production.
           items:
             type: string
+    PromotionRequest:
+      type: object
+      description: The promotion of what a report said, and of nothing else.
+      required: [reviewed]
+      additionalProperties: false
+      properties:
+        reviewed:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The `digest` of the report that was read (`checkFlowPromotion`).
     PromotionResult:
       type: object
       required: [flow, report]
@@ -3561,6 +3608,12 @@ components:
       required: [failed, stuckAfterMinutes, acknowledgementWithinMinutes, consoleUrl, channels]
       additionalProperties: false
       properties:
+        expectedSavedAt:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)
+            when someone saved others since. Without it, the settings replace whatever is there.
         failed:
           type: boolean
         stuckAfterMinutes:
@@ -3791,7 +3844,8 @@ components:
             The intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),
             `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
             (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
-            `PARTNER_DAILY_BYTES_REACHED` (429).
+            `PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller
+            read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.
         detail:
           type: string
         instance:

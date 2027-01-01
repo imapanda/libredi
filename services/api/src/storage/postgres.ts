@@ -53,7 +53,7 @@ import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 import { PgSpecificationRepository } from "./specifications.ts";
-import { inTransaction } from "./transaction.ts";
+import { inTransaction, sharedPool } from "./transaction.ts";
 import { PgUsageReader } from "./usage.ts";
 
 /*
@@ -943,8 +943,8 @@ export class PgTokens implements TokenRepository {
   readonly #repository: PgTokenRepository;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
-    this.#repository = new PgTokenRepository(pool);
+    this.#pool = sharedPool(pool);
+    this.#repository = new PgTokenRepository(this.#pool);
   }
 
   insert(token: StoredToken): Promise<void> {

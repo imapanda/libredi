@@ -32,10 +32,26 @@ export class ConfigurationError extends Error {
   readonly statusCode: number;
   /** The message is written for the caller, a 503 included: the problem shows it (problem.ts). */
   readonly expose = true;
-  constructor(statusCode: 400 | 404 | 409 | 503, message: string) {
+  /** For programs, when they tell this refusal from the others of its status. */
+  readonly problemCode: string | undefined;
+  constructor(statusCode: 400 | 404 | 409 | 503, message: string, problemCode?: string) {
     super(message);
     this.statusCode = statusCode;
+    this.problemCode = problemCode;
   }
+}
+
+/**
+ * Refuses a change made from an older state than the one there is (#687): the caller says when what
+ * it read was last changed, and another change came since.
+ */
+function unchangedSince(what: string, now: { readonly updatedAt: Date }, expected?: Date): void {
+  if (expected === undefined || expected.getTime() === now.updatedAt.getTime()) return;
+  throw new ConfigurationError(
+    409,
+    `The ${what} was changed at ${now.updatedAt.toISOString()}, after you read it: read it again, then make your change.`,
+    "CHANGED_SINCE_READ",
+  );
 }
 
 export interface MappingCheck {
@@ -54,8 +70,24 @@ interface CheckedVersion {
 
 export interface PromotionReport {
   readonly passed: boolean;
+  /**
+   * The SHA-256 of all that the promotion would put in production and of what it would replace: a
+   * promotion names the one of the report that a person read, and is refused when it is another.
+   */
+  readonly digest: string;
   readonly mappings: readonly MappingCheck[];
   readonly problems: readonly string[];
+}
+
+/** What a promotion did in production. */
+export interface Promotion {
+  /** The flow as production has it. */
+  readonly flow: Flow;
+  readonly report: PromotionReport;
+  /** The partner copied there with the flow, when production did not have it. */
+  readonly partner: Partner | undefined;
+  /** Whether the flow took the place of the one that handled the same message. */
+  readonly replaced: boolean;
 }
 
 /** A promotion that fails its gate: nothing was changed. */
@@ -356,12 +388,14 @@ export class ConfigurationService {
       active?: boolean | undefined;
       identifiers?: readonly PartnerIdentifier[] | undefined;
     },
+    expectedUpdatedAt?: Date,
   ) {
     const key = this.environment(environment).key;
     return this.#repository.transaction(async () => {
       await this.#repository.lockPartners(key);
       const partner = await this.#repository.getPartner(key, id);
       if (partner === undefined) throw notFound("partner");
+      unchangedSince("partner", partner, expectedUpdatedAt);
       if (input.name !== undefined) await this.#checkPartnerName(key, input.name, id);
       if (input.identifiers !== undefined) {
         await this.#checkIdentifiers(key, input.identifiers, id);
@@ -467,12 +501,15 @@ export class ConfigurationService {
       settings?: Readonly<Record<string, unknown>> | undefined;
       enabled?: boolean | undefined;
     },
+    expectedUpdatedAt?: Date,
   ) {
     const key = this.environment(environment).key;
     if (input.settings !== undefined) checkSettings(input.settings);
     return this.#repository.transaction(async () => {
+      await this.#repository.lockEndpoint(id);
       const endpoint = await this.#repository.getEndpoint(key, id);
       if (endpoint === undefined) throw notFound("endpoint");
+      unchangedSince("endpoint", endpoint, expectedUpdatedAt);
       if (input.name !== undefined) await this.#checkEndpointName(key, input.name, id);
       const updated = merge(endpoint, { ...input, updatedAt: this.#now() });
       await this.#repository.saveEndpoint(updated);
@@ -621,11 +658,18 @@ export class ConfigurationService {
     });
   }
 
-  async updateFlow(environment: string, id: string, input: FlowUpdateInput) {
+  async updateFlow(
+    environment: string,
+    id: string,
+    input: FlowUpdateInput,
+    expectedUpdatedAt?: Date,
+  ) {
     const key = this.#editable(environment);
     return this.#repository.transaction(async () => {
+      await this.#repository.lockFlow(id);
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
+      unchangedSince("flow", flow, expectedUpdatedAt);
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
       await this.#checkFlow(updated);
       await this.#repository.saveFlow(updated);
@@ -762,11 +806,11 @@ export class ConfigurationService {
           done.version === step.version &&
           sha256 === version?.sha256,
       )?.check;
+      if (version !== undefined) versions.push(version);
       if (version === undefined || check === undefined) {
         problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
         continue;
       }
-      versions.push(version);
       // A promotion freezes drafts; a retired version stays retired, and production runs none
       // (#452): it would fail every message of the flow there.
       if (version.status === "retired") {
@@ -827,14 +871,44 @@ export class ConfigurationService {
       }
     }
 
+    // The same message in production: same fields, with production's partner.
+    const partnerId = partner !== undefined && "id" in partner ? partner.id : undefined;
+    const replaced =
+      partnerId === undefined
+        ? undefined
+        : (await this.#repository.listFlows(target)).find(
+            (other) => flowKey(other) === flowKey({ ...flow, partnerId }),
+          );
+    const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...copied } = flow;
+    const digest = documentSha256({
+      flow: copied,
+      versions: versions.map(({ mappingId, version, sha256 }) => [mappingId, version, sha256]),
+      sourceEndpointId,
+      destinationEndpointId,
+      partner:
+        partner === undefined
+          ? null
+          : "id" in partner
+            ? partner
+            : {
+                name: partner.carry.name,
+                active: partner.carry.active,
+                identifiers: partner.carry.identifiers,
+              },
+      replaces:
+        replaced === undefined
+          ? null
+          : { id: replaced.id, updatedAt: replaced.updatedAt.toISOString() },
+    });
+
     const passed =
       problems.length === 0 &&
       checks.every(
         (check) =>
           check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
       );
-    const report: PromotionReport = { passed, mappings: checks, problems };
-    return { report, versions, sourceEndpointId, destinationEndpointId, partner };
+    const report: PromotionReport = { passed, digest, mappings: checks, problems };
+    return { report, versions, sourceEndpointId, destinationEndpointId, partner, replaced };
   }
 
   /**
@@ -855,15 +929,34 @@ export class ConfigurationService {
    * flow uses. Otherwise freezes the versions and writes the production flow, replacing the one
    * that handles the same message. The fixtures run first, before the transaction and its lock on
    * production's partners (#655); the rest of the gate runs under them, on what is there then.
+   *
+   * `reviewed` is the digest of the report the caller read: a promotion that would put anything
+   * else in production, or replace anything else there, is refused (#687). `record` runs in the
+   * transaction, for the audit log: a promotion that cannot be recorded is not made (#696).
    */
   async promoteFlow(
     environment: string,
     id: string,
-  ): Promise<{ flow: Flow; report: PromotionReport }> {
+    options: {
+      readonly reviewed?: string | undefined;
+      readonly record?: (promotion: Promotion) => Promise<void>;
+    } = {},
+  ): Promise<Promotion> {
     const source = this.#editable(environment);
     const target = this.#production().key;
+    const { reviewed } = options;
+    const asReviewed = (digest: string) => {
+      if (reviewed === undefined || reviewed === digest) return;
+      throw new ConfigurationError(
+        409,
+        "What the promotion would change in production is not what you reviewed: the flow, its partner or production changed since. Check the promotion again, then promote it.",
+        "PROMOTION_CHANGED",
+      );
+    };
     const asked = await this.#repository.getFlow(source, id);
     if (asked === undefined) throw notFound("flow");
+    // At once when it changed already: the fixtures take their time.
+    asReviewed((await this.#gate(source, target, asked, [])).report.digest);
     const checks = await this.#runFixtures(asked);
     return this.#repository.transaction(async () => {
       // The promotion may carry the partner into production, checked against its partners there.
@@ -877,6 +970,7 @@ export class ConfigurationService {
         );
       }
       const gate = await this.#gate(source, target, flow, checks);
+      asReviewed(gate.report.digest);
       if (!gate.report.passed) throw new PromotionRefused(gate.report);
 
       const now = this.#now();
@@ -885,37 +979,38 @@ export class ConfigurationService {
           await this.#repository.promoteVersion(version.mappingId, version.version, now);
         }
       }
-      let partnerId: string;
       if (gate.partner === undefined) throw new PromotionRefused(gate.report);
-      if ("id" in gate.partner) {
-        partnerId = gate.partner.id;
-      } else {
+      let partner: Partner | undefined;
+      if ("carry" in gate.partner) {
         // The partner reaches production with the flow: a copy, with its own id.
-        partnerId = await this.#repository.nextId();
-        await this.#repository.savePartner({
+        partner = {
           ...gate.partner.carry,
-          id: partnerId,
+          id: await this.#repository.nextId(),
           environment: target,
           createdAt: now,
           updatedAt: now,
-        });
+        };
+        await this.#repository.savePartner(partner);
       }
-      // The same message in production: same fields, with production's partner.
-      const existing = (await this.#repository.listFlows(target)).find(
-        (other) => flowKey(other) === flowKey({ ...flow, partnerId }),
-      );
       const promoted: Flow = {
         ...flow,
-        id: existing?.id ?? (await this.#repository.nextId()),
+        id: gate.replaced?.id ?? (await this.#repository.nextId()),
         environment: target,
-        partnerId,
+        partnerId: partner?.id ?? (gate.partner as { id: string }).id,
         sourceEndpointId: gate.sourceEndpointId,
         destinationEndpointId: gate.destinationEndpointId,
-        createdAt: existing?.createdAt ?? now,
+        createdAt: gate.replaced?.createdAt ?? now,
         updatedAt: now,
       };
       await this.#repository.saveFlow(promoted);
-      return { flow: promoted, report: gate.report };
+      const promotion = {
+        flow: promoted,
+        report: gate.report,
+        partner,
+        replaced: gate.replaced !== undefined,
+      };
+      await options.record?.(promotion);
+      return promotion;
     });
   }
 }
