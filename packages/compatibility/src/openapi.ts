@@ -187,20 +187,16 @@ function access(
       `${where}: authentication ${schemes.join(" or ") || "none"} becomes ${now.join(" or ")}`,
     );
   }
+  const rank = (operation: Json, rule: string) => ROLES.indexOf(String(operation[rule]));
+  const least = "x-libredi-role";
+  if (rank(other, least) > rank(one, least)) {
+    found.push(`${where}: ${least} ${one[least] ?? "none"} becomes ${other[least]}`);
+  }
   // The role in production, when the contract gives one, stands above the role of everywhere.
-  for (const rule of [
-    "x-libredi-role",
-    "x-libredi-production-role",
-    "x-libredi-role-in-production",
-  ]) {
-    const rank = (operation: Json) =>
-      Math.max(
-        ROLES.indexOf(String(operation[rule])),
-        ROLES.indexOf(String(operation["x-libredi-role"])),
-      );
-    if (rank(other) > rank(one)) {
-      const named = (operation: Json) => ROLES[rank(operation)] ?? "none";
-      found.push(`${where}: ${rule} ${named(one)} becomes ${named(other)}`);
+  for (const rule of ["x-libredi-production-role", "x-libredi-role-in-production"]) {
+    const earlier = Math.max(rank(one, rule), rank(one, least));
+    if (rank(other, rule) > Math.max(earlier, rank(other, least))) {
+      found.push(`${where}: ${rule} ${ROLES[earlier] ?? "none"} becomes ${other[rule]}`);
     }
   }
   const environments = (operation: Json) =>

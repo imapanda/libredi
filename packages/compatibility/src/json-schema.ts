@@ -56,8 +56,9 @@ function shown(value: unknown): string {
   if (value === undefined) return "none";
   const text = JSON.stringify(value);
   if (text.length <= 70) return text;
-  const hash = createHash("sha256").update(text).digest("hex").slice(0, 8);
-  return `${text.slice(0, 40)}... (sha256 ${hash})`;
+  // In digits: the spell checker reads words in a hexadecimal hash.
+  const hash = createHash("sha256").update(text).digest().readUInt32BE() % 10 ** 8;
+  return `${text.slice(0, 40)}... (hash ${String(hash).padStart(8, "0")})`;
 }
 
 /** Where a difference is: a name that stays, and the path from there. */
@@ -494,7 +495,9 @@ class Comparison {
       }
       if (schema["if"] !== undefined) {
         const only = (one: Keywords): Keywords =>
-          Object.fromEntries(["if", "then", "else"].flatMap((k) => (k in one ? [[k, one[k]]] : [])));
+          Object.fromEntries(
+            ["if", "then", "else"].flatMap((k) => (k in one ? [[k, one[k]]] : [])),
+          );
         if (!this.#kept(a, file, (one) => ("if" in one ? only(one) : undefined), only(schema))) {
           found.push(`${at(place)}: if, then, else change: ${shown(only(schema))}`);
         }

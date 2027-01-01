@@ -18,6 +18,8 @@ supported, how to run one, and the rules a change must follow to keep them safe.
   **Before 1.0**, a breaking change raises the minor version (`bump-minor-pre-major`), and the
   release notes say what to do.
 - **Release notes** list every step an operator must take; a release that needs none says so.
+- **What an upgrade may change, and never does**, contract by contract (the api, the files you write,
+  the settings, the metrics, what is stored), is in [Compatibility](compatibility.md).
 
 ## Supported upgrades
 
@@ -260,7 +262,9 @@ by the version before and after it ([contracts](../contracts/README.md)):
 
 - A new environment variable has a safe default, or the service refuses to start and says which
   variable is missing; it is added to `.env.example`.
-- A removed or renamed setting is still read, with a warning, for one minor version.
+- A removed or renamed setting is still read, with a warning: for one minor version before 1.0, then
+  until the next major version and six months at least
+  ([compatibility](compatibility.md#how-something-goes-away)).
 
 ### Contracts changed since 1.0.0-rc.1
 
@@ -277,7 +281,7 @@ added here.
 | A replay (`POST .../messages/{id}/replay`) needs an `Idempotency-Key` | Send one that is the same for every retry of one replay, such as a UUID made once |
 | `GET /messages` refuses a `cursor` that is not one it gave | Pass back the `nextCursor` of the page before, and nothing else |
 | The channels of the alert settings name an `endpoint` of the connectors, which holds the mail server or the secret of the webhook; `secret` and `secretSet` are gone | Write the settings again, in the console or the api. 1.0.0-rc.1 kept them in memory: none are stored |
-| The names of delivered files follow the rules of [the connectors](connectors.md): at most 200 bytes, none of `/ \ : * ? " < > |`, no space or dot at an end ([#654](https://github.com/imapanda/libredi/issues/654)) | Before the upgrade, change the `outputName` or the format of the flows whose names break them, and let the queue `connectors_deliver` empty |
+| The names of delivered files follow the rules of [the connectors](connectors.md): at most 200 bytes, none of `/ \ : * ? " < >` or the vertical bar, no space or dot at an end ([#654](https://github.com/imapanda/libredi/issues/654)) | Before the upgrade, change the `outputName` or the format of the flows whose names break them, and let the queue `connectors_deliver` empty |
 | `LIBREDI_MASTER_KEYS` is replaced by `LIBREDI_SEAL_PRIVATE_KEYS` (the connectors) and `LIBREDI_SEAL_PUBLIC_KEY` (the api) | `scripts/init-env.sh` adds both. Then store the secrets of the endpoints again ([the sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
 | The metric `libredi_acknowledgements_overdue`, which the shipped alert read and no service wrote, is gone | In your own alerts, read `libredi_acknowledgement_oldest_wait_seconds` |
 | The fixtures of a mapping must be valid canonical documents to promote it ([#537](https://github.com/imapanda/libredi/issues/537)); two of `examples/flows/csv-to-desadv` were not | A mapping already promoted keeps running. Run `libredi test` on your mapping files and complete the fixtures it names |

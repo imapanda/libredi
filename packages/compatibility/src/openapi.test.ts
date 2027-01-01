@@ -85,17 +85,17 @@ describe("a change of the contract of the api", () => {
     [
       "a field of a request that becomes required",
       (d) => {
-        const schema = d.components.schemas.TokenCreate;
+        const schema = d.components.schemas.NewApiToken;
         schema.required = [...schema.required, "expiresInDays"];
       },
-      ["api: request TokenCreate.expiresInDays: is now required"],
+      ["api: request NewApiToken.expiresInDays: is now required"],
     ],
     [
       "a field of a request that is gone",
       (d) => {
-        delete d.components.schemas.TokenCreate.properties.expiresInDays;
+        delete d.components.schemas.NewApiToken.properties.expiresInDays;
       },
-      ["api: request TokenCreate.expiresInDays: is no longer accepted"],
+      ["api: request NewApiToken.expiresInDays: is no longer accepted"],
     ],
     [
       "a field of an answer that is gone",

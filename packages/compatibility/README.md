@@ -1,10 +1,11 @@
 # @libredi/compatibility
 
 Checks that what the last release promised still holds. People build on Libredi: scripts against its
-api, flows and mappings in their own repositories, dashboards on its metrics, an assistant on its MCP
-tools. The tests of this package read the files of the last release from the Git history, run them on
-the code of this checkout, and fail on whatever breaks one of those people, unless somebody accepted
-the break, with a reason and a note for the users.
+api, flows and mappings in their own repositories, dashboards on its metrics, an assistant on its
+MCP tools. The tests of this package read the files of the last release from the Git history, run
+them on the code of this checkout, and fail on whatever breaks one of those people, unless somebody
+accepted the break, with a reason and a note for the users. What is promised, and for how long, is
+in [the compatibility policy](../../docs/compatibility.md).
 
 ## What is compared
 
@@ -22,27 +23,29 @@ the break, with a reason and a note for the users.
 Two comparisons run:
 
 - **against the release** of [`baseline.json`](baseline.json): all of the above;
-- **against `main` before the change**, for everything that is read without running it: what no release
-  has yet is used all the same, by the console, the other services and whoever runs `main`. In the CI
-  it is the first parent of the commit checked; on your machine, where your branch left `origin/main`.
+- **against `main` before the change**, for everything that is read without running it: what no
+  release has yet is used all the same, by the console, the other services and whoever runs `main`.
+  In the CI it is the first parent of the commit checked; on your machine, where your branch left
+  `origin/main`.
 
-A new operation, field, tool, option, setting or metric never fails: only what someone relies on and no
-longer finds does.
+A new operation, field, tool, option, setting or metric never fails: only what someone relies on and
+no longer finds does.
 
 ## When a test fails
 
 It lists what breaks, one line each, such as
-`contracts/openapi/api.yaml: request TokenCreate.role: is now required`.
+`contracts/openapi/api.yaml: request NewApiToken.role: is now required`.
 
-1. **Make the change compatible**, if you can: an optional field with a default, a second name beside
-   the first, a new version of the format ([contracts](../../contracts/README.md#rules)).
-2. **Otherwise, accept the break** in [`accepted-breaks.yaml`](accepted-breaks.yaml): the lines as the
-   test wrote them, why, and the note of the documentation that tells the users what to do, usually in
-   [the upgrade guide](../../docs/upgrades.md). The reviewer sees the break there.
+1. **Make the change compatible**, if you can: an optional field with a default, a second name
+   beside the first, a new version of the format ([contracts](../../contracts/README.md#rules)).
+2. **Otherwise, accept the break** in [`accepted-breaks.yaml`](accepted-breaks.yaml): the lines as
+   the test wrote them, why, and the note of the documentation that tells the users what to do,
+   usually in [the upgrade guide](../../docs/upgrades.md). The reviewer sees the break there.
    - `unreleased: true` when only the comparison with `main` sees it: no release had it.
    - `issue: <link>` when the break is a defect that is being fixed: the entry may outlive it.
 
-An accepted break that is no longer one fails too, so that the file says what an upgrade really meets.
+An accepted break that is no longer one fails too, so that the file says what an upgrade really
+meets.
 
 For the connectors' configuration, the accepted breaks are in the Go test itself.
 
@@ -68,11 +71,12 @@ and run the tests: nothing should break.
 ## Limits
 
 - The comparison of schemas proves, it does not guess: what it cannot prove compatible, such as
-  another pattern, is listed for a person to read. The other way round, random pairs of schemas check
-  against Ajv that what it lets through is compatible ([`json-schema.test.ts`](src/json-schema.test.ts)).
+  another pattern, is listed for a person to read. The other way round, random pairs of schemas
+  check against Ajv that what it lets through is compatible
+  ([`json-schema.test.ts`](src/json-schema.test.ts)).
 - It lets through a new optional property of an object that was open: a name that the contract does
   not define is not promised.
 - It does not see a field that keeps its name and its type and changes its meaning: that is the
   reviewer's to catch.
-- Metrics, settings, script options and codes are read from the sources by their usual form (a metric
-  registered by its literal name, `--option)` in a `case`).
+- Metrics, settings, script options and codes are read from the sources by their usual form (a
+  metric registered by its literal name, `--option)` in a `case`).

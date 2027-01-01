@@ -55,7 +55,9 @@ describe("a release whose files", () => {
     expect(whats(await mappingBreaks(tree))).toEqual([`${FLOW}/orders.mapping.yaml: is refused`]);
     const [broken] = await flowBreaks(tree, registries.folder, await mkdtemp(join(folder, "w-")));
     expect(broken).toMatchObject({
-      what: expect.stringMatching(/^examples\/flows\/orders-to-csv\/flow\.yaml: fixture ".*": fails$/),
+      what: expect.stringMatching(
+        /^examples\/flows\/orders-to-csv\/flow\.yaml: fixture ".*": fails$/,
+      ),
       how: expect.stringContaining("extraKey"),
     });
     expect(whats(await installationBreaks(tree))).toEqual([`${FLOW}/flow.yaml: is not imported`]);

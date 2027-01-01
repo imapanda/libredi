@@ -34,7 +34,7 @@ export async function installationBreaks(tree: Tree): Promise<Break[]> {
     const client = createApiClient({ baseUrl: url, token: TOKEN });
     for (const environment of ["test", "production"]) {
       const params = { environment };
-      const identifiers = [{ scheme: "gln", qualifier: "14", value: "9520000000011" }];
+      const identifiers = [{ scheme: "gln", qualifier: "14", value: "9520000000011" } as const];
       await client.createPartner({ params, body: { name: "Sample Retail", identifiers } });
       await client.createEndpoint({ params, body: { name: "destination", kind: "local-folder" } });
     }
@@ -61,8 +61,12 @@ export async function installationBreaks(tree: Tree): Promise<Break[]> {
       const report = await client.checkFlowPromotion({
         params: { environment: "test", id: flow.id },
       });
-      if (!report.passed) {
-        breaks.push({ what: `${path}: cannot be promoted`, how: JSON.stringify(report, null, 2) });
+      // A field of low confidence waits for a person: the gate of every release refuses it, and an
+      // example has one on purpose.
+      const failed = report.mappings.flatMap(({ fixtures }) => fixtures.filter((f) => !f.passed));
+      if (failed.length > 0 || report.problems.length > 0) {
+        const how = JSON.stringify([...failed, ...report.problems], null, 2);
+        breaks.push({ what: `${path}: cannot be promoted`, how });
       }
     }
   } finally {

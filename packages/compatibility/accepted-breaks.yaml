@@ -47,10 +47,10 @@ accepted:
 
   - breaks:
       - "contracts/jobs/transport-deliver.schema.json: fileName: maxLength 255 becomes 200"
-      - 'contracts/jobs/transport-deliver.schema.json: fileName: pattern "^[^/\\\\\\u0000-\\u001f\\u007f]+$" becomes "^[^ ./\\\\:*?\"<>|\\u0000-\\u001f\\u007... (sha256 ba74349a)'
-      - 'contracts/jobs/transport-deliver.schema.json: fileName: now refuses {"anyOf":[{"enum":[".",".."]},{"pattern"... (sha256 1e038fbc)'
+      - 'contracts/jobs/transport-deliver.schema.json: fileName: pattern "^[^/\\\\\\u0000-\\u001f\\u007f]+$" becomes "^[^ ./\\\\:*?\"<>|\\u0000-\\u001f\\u007... (hash 28177818)'
+      - 'contracts/jobs/transport-deliver.schema.json: fileName: now refuses {"anyOf":[{"enum":[".",".."]},{"pattern"... (hash 03549884)'
       - "contracts/jobs/transport-deliver.schema.json: contentType: maxLength none becomes 255"
-      - "contracts/jobs/transport-deliver.schema.json: contentType: pattern none becomes \"^[A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9... (sha256 e7070fc4)"
+      - "contracts/jobs/transport-deliver.schema.json: contentType: pattern none becomes \"^[A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9... (hash 75999684)"
       - "contracts/jobs/transport-deliver.schema.json: unknown properties are no longer accepted"
     why: >-
       A file name that the systems of a partner cannot store was delivered and lost, or refused there
@@ -76,6 +76,7 @@ accepted:
   - breaks:
       - 'examples/flows/csv-to-desadv/desadv.mapping.yaml: fixture "a despatch without packages puts every line in one level": is not valid'
       - 'examples/flows/csv-to-desadv/despatch.mapping.yaml: fixture "a line spread over two pallets": is not valid'
+      - "examples/flows/csv-to-desadv/flow.yaml: cannot be promoted"
     why: >-
       The canonical side of a fixture must be a valid canonical document, which these two were not
       (#537). The mappings give what they gave: only their promotion asks for better fixtures.

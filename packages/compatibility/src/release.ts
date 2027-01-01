@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { cli, type Ran } from "@libredi/cli/testing";
 import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { compileMapping, diffJson, type Mapping } from "@libredi/mapping";
-import Ajv2020 from "ajv/dist/2020.js";
+import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { parse } from "yaml";
 import type { Break } from "./accepted.ts";
@@ -178,12 +178,15 @@ export function exampleBreaks(tree: Tree, now: Tree = workingTree()): Break[] {
   for (const path of now.paths.filter((one) => one.endsWith("/common.schema.json"))) {
     ajv.addSchema(JSON.parse(now.text(path)) as object);
   }
+  const validators = new Map<string, ValidateFunction>();
   return tree.paths
     .filter((path) => /^contracts\/.*\/examples\/[^/]+\.json$/.test(path))
     .flatMap((path) => {
       const schema = schemaOf(path);
       if (!now.has(schema)) return [{ what: `${path}: has no schema`, how: `no ${schema}` }];
-      const validate = ajv.compile(JSON.parse(now.text(schema)) as object);
+      const validate =
+        validators.get(schema) ?? ajv.compile(JSON.parse(now.text(schema)) as object);
+      validators.set(schema, validate);
       if (validate(JSON.parse(tree.text(path)))) return [];
       return [{ what: `${path}: is no longer valid`, how: ajv.errorsText(validate.errors) }];
     });

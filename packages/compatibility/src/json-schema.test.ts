@@ -307,7 +307,7 @@ describe("the comparison", () => {
     const long = (end: string) => ({ ...text, pattern: `^${"[a-z]".repeat(30)}${end}$` });
     const [one] = accepts(text, long("a"));
     const [other] = accepts(text, long("b"));
-    expect(one).toMatch(/^a: pattern none becomes "\^(\[a-z\])+.*\.\.\. \(sha256 [0-9a-f]{8}\)$/);
+    expect(one).toMatch(/^a: pattern none becomes "\^(\[a-z\])+.*\.\.\. \(hash \d{8}\)$/);
     expect(one).not.toBe(other);
   });
 
