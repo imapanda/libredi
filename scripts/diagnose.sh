@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
       if [ "$1" = --backups ]; then backups=$folder; else metrics=$folder; fi
       shift 2
       ;;
-    -h | --help) usage; sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "diagnose: unknown argument $1" >&2; usage; exit 2 ;;
   esac
 done

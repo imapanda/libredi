@@ -420,12 +420,12 @@ SQL
     | (reduce rows($endpoints; 2) as $e ({}; .[$e[0] + "/" + $e[2]] = $e[1])) as $owner
     | (.sftpGateway // {}) as $gateway
     # Every source of files: where it records them, and whose they are (none: the ERP).
-    | [ (.endpoints // [])[] | select(.poll != null) | (.environment // $default) as $env
+    | ([ (.endpoints // [])[] | select(.poll != null) | (.environment // $default) as $env
         | {label: .name, env: $env, partner: ((.partner // $owner[$env + "/" + .name] // "") | tostring)} ]
       + [ ((($gateway.partners // {}) | keys) + (($gateway.endpoints // {}) | keys) + (($gateway.environments // {}) | keys)
             + ($gateway.sweep.users // []) | unique)[] as $user | ($gateway.environments[$user] // $default) as $env
         | {label: "\($user) (SFTP)", env: $env,
-            partner: (($gateway.partners[$user] // $owner[$env + "/" + ($gateway.endpoints[$user] // "sftp-gateway")] // "") | tostring)} ]
+            partner: (($gateway.partners[$user] // $owner[$env + "/" + ($gateway.endpoints[$user] // "sftp-gateway")] // "") | tostring)} ])
       as $source
     | if ($source | length) == 0 then "note|no endpoint polls and the gateway has no user: the connectors take nothing in"
       else
