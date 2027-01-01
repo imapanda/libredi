@@ -175,11 +175,12 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   interchange marked as a test is one too, in production as well.
 - **Named so that no two files meet** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with
   `.test` after the reference in the test environment, whose endpoint may be the folder of
-  production's. Where another partner's files go to the same endpoint, whose references are numbered
-  apart, the id of the message follows the reference: `12-<message id>.edi`. `api.worker_flow` says
-  it (`destination_shared`, `acknowledgements_shared`, migration 0036), and the setting `fileNames`
-  asks for it ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)).
-  Without it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
+  production's. Where another partner's files go to the same endpoint, whose references are
+  numbered apart, the id of the message follows the reference: `12-<message id>.edi`.
+  `api.worker_flow` says it (`destination_shared`, `acknowledgements_shared`, migration 0036), and
+  the setting `fileNames` asks for it
+  ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Without
+  it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
 
 ## Results of deliveries
 
@@ -246,17 +247,18 @@ CONTRL in the `message.parse` step, whatever its check found: written by
 [`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
 rejected with the syntax error codes), numbered by the `References` port (only interchanges that
 will be answered take a number), archived, and sent as `<reference>.contrl.edi`
-([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
-flow without that endpoint sends none.
+([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's
+`acknowledgements.endpoint`, in the transaction of the step. A flow without that endpoint sends
+none.
 
-**An interchange is answered once** (#606). A replay reads the file again for the ERP, and its partner,
-which sent it once, had its CONTRL: a replay sends none, even when it now accepts what was rejected
-(tell the partner, which may have sent a corrected copy since). It answers only when no message of
-the file did: the original, and its other replays, all left `received` refused before the answer, for
-their sender, their flow (`FLOW_NOT_CONFIGURED`), their size, or a job given up. The worker reads
-that in their history (`api.worker_earlier_readings`, migration 0037), which locks the first message
-of the file, so that two replays read at the same moment send one CONTRL. So a flow that is given an
-acknowledgement endpoint answers new files only.
+**An interchange is answered once** (#606). A replay reads the file again for the ERP, and its
+partner, which sent it once, had its CONTRL: a replay sends none, even when it now accepts what was
+rejected (tell the partner, which may have sent a corrected copy since). It answers only when no
+message of the file did: the original, and its other replays, all left `received` refused before
+the answer, for their sender, their flow (`FLOW_NOT_CONFIGURED`), their size, or a job given up.
+The worker reads that in their history (`api.worker_earlier_readings`, migration 0037), which locks
+the first message of the file, so that two replays read at the same moment send one CONTRL. So a
+flow that is given an acknowledgement endpoint answers new files only.
 
 A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
 delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at

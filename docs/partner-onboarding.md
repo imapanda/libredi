@@ -165,10 +165,11 @@ from the canonical document to its rows when the ERP needs another shape. One ER
 every partner whose mappings produce the same canonical document.
 
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
-envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
-turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
-the validator on the EDIFACT side. The reference flows of `examples/flows` show such chains, in
-both directions: orders, order responses, despatch advices and invoices.
+envelope of outbound interchanges, and [`libredi
+convert`](../packages/cli/README.md#libredi-convert) turns a sample into the files of the ERP, or
+the files of the ERP into an interchange, checked by the validator on the EDIFACT side. The
+reference flows of `examples/flows` show such chains, in both directions: orders, order responses,
+despatch advices and invoices.
 
 ## 7. Put it in test, and promote it
 
@@ -234,9 +235,9 @@ The worker runs the flows the api stores, in each environment, never files (#452
    retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
    production has an endpoint of the name it sends them to.
 
-**What is a test** is not in the flow: every interchange and CONTRL of the test environment is marked
-as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is. A partner with one
-inbox for both tells them apart by it: check in test that it does, before you promote.
+**What is a test** is not in the flow: every interchange and CONTRL of the test environment is
+marked as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is. A partner
+with one inbox for both tells them apart by it: check in test that it does, before you promote.
 
 **Optional: check the parties of a message against the flow's expected parties.** When a partner's
 messages must always name the same buyer, supplier or delivery party (NAD segments), list them in

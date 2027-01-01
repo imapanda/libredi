@@ -458,16 +458,16 @@ works in a database of its own, copied from a template.
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
   a changed or misnumbered migration is refused; versions from a newer release are reported.
 - **Constraints and privileges**: one original per content and per interchange reference, with
-  duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
-  that claims another environment; a partner, its name and identifiers per environment, and an
-  identifier, endpoint, flow, counter or message that points to the partner of another environment;
-  a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
-  lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
-  no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
-  read the tables of the api, the api cannot change a state directly, write a transition, move a
-  counter back or change an audit entry, no service writes in `public` or another service's schema;
-  a queue created by a migration used by the services it was granted to, and refused to the others;
-  a promoted mapping version frozen.
+  duplicates recorded, the same bytes from two partners, a message without a partner, an
+  interchange that claims another environment; a partner, its name and identifiers per environment,
+  and an identifier, endpoint, flow, counter or message that points to the partner of another
+  environment; a message that would enter beyond `received`; the HOT updates of three steps,
+  measured; the whole lifecycle through `record_transition` (as its owner), a move the lifecycle
+  does not have, a message no longer in the expected state, the error kept and cleared by a late
+  delivery; the worker cannot read the tables of the api, the api cannot change a state directly,
+  write a transition, move a counter back or change an audit entry, no service writes in `public`
+  or another service's schema; a queue created by a migration used by the services it was granted
+  to, and refused to the others; a promoted mapping version frozen.
 - **Outbox**: a move and its job in one call; a move that sends a job refused without it, and the
   reverse; a job about another message refused, with nothing sent; and a fast-check property with
   several workers at once, faults (stale state, wrong message, rollback): the jobs of the queue
