@@ -6,7 +6,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "vite build && esbuild server/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist-server/main.js",
+    "build": "vite build && esbuild server/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist-server/main.js && node ../../packages/service-kit/src/third-party-licences.ts dist dist-server",
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

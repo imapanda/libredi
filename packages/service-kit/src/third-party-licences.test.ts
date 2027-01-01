@@ -1,0 +1,95 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { allowed, thirdPartyLicences } from "./third-party-licences.ts";
+
+let root = "";
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "libredi-licences-"));
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+};
+/** A package in pnpm's store. */
+const install = (name: string, manifest: object, files: Record<string, string> = {}) => {
+  const folder = `node_modules/.pnpm/${name.replace("/", "+")}@1.2.3/node_modules/${name}`;
+  write(`${folder}/package.json`, JSON.stringify({ name, version: "1.2.3", ...manifest }));
+  for (const [file, text] of Object.entries(files)) write(`${folder}/${file}`, text);
+  return folder;
+};
+const bundle = (sources: (string | null)[], map = "dist/main.js.map") =>
+  write(map, JSON.stringify({ sources }));
+const licences = (...folders: string[]) =>
+  thirdPartyLicences((folders.length > 0 ? folders : ["dist"]).map((folder) => join(root, folder)));
+
+describe("the licences of what a bundle holds", () => {
+  it("gives the notices of each package whose code is in it, once, and of no other", () => {
+    const a = install("a", { license: "MIT" }, { LICENSE: "Copyright (c) Ada\n\nMIT of a" });
+    const b = install(
+      "@scope/b",
+      { license: "(Apache-2.0 OR GPL-3.0-only)" },
+      { "LICENSE.md": "Apache of b", NOTICE: "Notice of b", "licenses.js": "code" },
+    );
+    install("unused", { license: "MIT" }, { LICENSE: "MIT of unused" });
+    bundle([`../${a}/index.js`, `../${a}/lib/x.js?commonjs-module`, "../src/main.ts", null]);
+    bundle([`../../${b}/dist/index.js`], "dist/assets/worker.js.map");
+    const text = licences();
+    expect(text).toContain("holds code of these npm packages (2)");
+    expect(text.indexOf("@scope/b 1.2.3 ((Apache-2.0 OR GPL-3.0-only))")).toBeGreaterThan(0);
+    expect(text.match(/^a 1\.2\.3 \(MIT\)$/gm)).toHaveLength(1);
+    expect(text).toContain("Copyright (c) Ada\n\nMIT of a");
+    expect(text).toContain("Apache of b\n\nNotice of b");
+    expect(text).not.toContain("unused");
+    expect(text).not.toContain("code");
+  });
+
+  it("writes the MIT licence with the author when the package forgot its file", () => {
+    const a = install("a", { license: "MIT", author: { name: "Ada" } });
+    bundle([`../${a}/index.js`]);
+    expect(licences()).toMatch(
+      /Copyright \(c\) Ada\n\nPermission is hereby granted, free of charge/,
+    );
+  });
+
+  it("names the package that was installed, when it is a bundle of parts that are not here", () => {
+    const a = install("@scope/a", { license: "MIT" }, { LICENSE: "MIT of a" });
+    bundle([
+      `../${dirname(a)}/internal/src/x.ts`,
+      `../${dirname(a)}/../node_modules/.pnpm/c@1.0.5/node_modules/c/index.js`,
+    ]);
+    expect(licences()).toContain("holds code of these npm packages (1)");
+    expect(licences()).toContain("@scope/a 1.2.3 (MIT)");
+  });
+
+  it.each([
+    ["a licence that is not allowed", { license: "GPL-2.0-only" }, { LICENSE: "x" }, "may ship"],
+    ["no licence", {}, { LICENSE: "x" }, 'the licence "none"'],
+    ["no licence file, and another than MIT", { license: "ISC" }, {}, "has no licence file"],
+  ])("fails the build on %s", (_what, manifest, files, message) => {
+    const a = install("a", manifest, files as Record<string, string>);
+    bundle([`../${a}/index.js`]);
+    expect(() => licences()).toThrow(message);
+  });
+
+  it("fails on a bundle without source maps, which would hide what it holds", () => {
+    write("dist/main.js", "");
+    expect(() => licences()).toThrow("no source map");
+  });
+
+  it("says so when a bundle holds no package", () => {
+    bundle(["../src/main.ts"]);
+    expect(licences()).toContain("holds no code of an npm package");
+  });
+
+  it("reads SPDX expressions", () => {
+    expect(allowed("(MIT OR GPL-2.0-only)")).toBe(true);
+    expect(allowed("MIT AND BSD-3-Clause")).toBe(true);
+    expect(allowed("MIT AND GPL-2.0-only")).toBe(false);
+    expect(allowed("(MIT OR BSD-3-Clause) AND GPL-2.0-only")).toBe(false);
+    expect(allowed("SEE LICENSE IN LICENSE")).toBe(false);
+  });
+});
