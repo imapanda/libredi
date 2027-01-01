@@ -38,6 +38,14 @@ export class EnvironmentMissing extends Error {
   }
 }
 
+/**
+ * Whether an id can be one of a bigint column: digits without a leading zero, at most 2^63 - 1.
+ * Another one names no row, and is answered without a query: a cast would fail (a 500), and "007"
+ * would name partner 7 under another string (#480).
+ */
+export const isRowId = (id: string): boolean =>
+  /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
+
 /** Throws EnvironmentMissing when a write that selects its environment wrote no row. */
 export function wroteRow(result: { rowCount: number | null }, environment: string): void {
   if (result.rowCount === 0) throw new EnvironmentMissing(environment);
@@ -111,7 +119,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async getPartner(environment: string, id: string) {
-    if (!/^\d+$/.test(id)) return undefined;
+    if (!isRowId(id)) return undefined;
     return (await this.#partners("WHERE e.key = $1 AND p.id = $2::bigint", [environment, id]))[0];
   }
 
@@ -184,7 +192,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async getEndpoint(environment: string, id: string) {
-    if (!/^\d+$/.test(id)) return undefined;
+    if (!isRowId(id)) return undefined;
     return (await this.#endpoints("WHERE e.key = $1 AND en.id = $2::bigint", [environment, id]))[0];
   }
 
@@ -260,12 +268,12 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async listVersions(mappingId: string) {
-    if (!/^\d+$/.test(mappingId)) return [];
+    if (!isRowId(mappingId)) return [];
     return this.#versions("WHERE mapping_id = $1::bigint", [mappingId]);
   }
 
   async getVersion(mappingId: string, version: number) {
-    if (!/^\d+$/.test(mappingId)) return undefined;
+    if (!isRowId(mappingId)) return undefined;
     return (
       await this.#versions("WHERE mapping_id = $1::bigint AND version = $2", [mappingId, version])
     )[0];
@@ -340,7 +348,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async getFlow(environment: string, id: string) {
-    if (!/^\d+$/.test(id)) return undefined;
+    if (!isRowId(id)) return undefined;
     return (await this.#flows("WHERE e.key = $1 AND f.id = $2::bigint", [environment, id]))[0];
   }
 

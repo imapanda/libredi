@@ -143,6 +143,14 @@ The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
 `acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
 the `flows` folder of the configuration.
 
+### Numbers read from EDIFACT (#534)
+
+From this version, a value of a data element of type `n` comes to a mapping in the form of a
+canonical decimal: `012` as `12`, `02.50` as `2.50`, `24.` as `24`, `.5` as `0.5`. A line number
+sent as `0001` therefore reads `1`. A mapping that compared such a value with its zeros
+(`LIN.e1 = "0001"`) no longer matches: compare the number (`$number(LIN.e1) = 1`), run its
+fixtures with `libredi test`, and make a new version before the upgrade reaches production.
+
 ### Mapping documents as written (migration 0033)
 
 From migration 0033, the api keeps each mapping version as written, and the worker, the promotion

@@ -43,9 +43,7 @@ export type ValueData = string | Uint8Array;
  * separator, `{ repetitions }` with one list of components per repetition. Empty is `[]` or `""`.
  */
 export type ElementData =
-  | ValueData
-  | readonly ValueData[]
-  | { readonly repetitions: readonly (readonly ValueData[])[] };
+  ValueData | readonly ValueData[] | { readonly repetitions: readonly (readonly ValueData[])[] };
 
 export interface SegmentData {
   /** Three capital letters or digits. */
