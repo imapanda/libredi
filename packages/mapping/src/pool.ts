@@ -30,10 +30,11 @@ export interface PoolOptions {
    */
   readonly maxQueue?: number;
   /**
-   * Where each worker runs. `thread` (the default): a worker thread, light (about 16 MiB) and
-   * quick to start, but a document that exhausts its heap can now and then abort the whole
-   * process instead of the worker alone. `process`: a child process of its own (about 40 MiB),
-   * whose end never takes the pool down; use it where hostile mappings run, as in the translator.
+   * Where each worker runs. `thread` (the default): a worker thread, light (about 55 MiB once it
+   * has worked) and quick to start, but a document that exhausts its heap can now and then abort
+   * the whole process instead of the worker alone. `process`: a child process of its own (about
+   * 100 MiB), whose end never takes the pool down and which can reach nothing; use it where hostile
+   * mappings run, as in the translator.
    */
   readonly isolation?: "thread" | "process";
   /**
@@ -225,6 +226,13 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   let closed = false;
   let closing: Promise<void> | undefined;
 
+  /** The workers that are being stopped: `close` waits for them too. */
+  const ending = new Set<Promise<void>>();
+  const stop = (slot: Slot): void => {
+    const ended = slot.worker.terminate().finally(() => ending.delete(ended));
+    ending.add(ended);
+  };
+
   const settle = (slot: Slot): Pending | undefined => {
     const pending = slot.current;
     clearTimeout(slot.timer);
@@ -245,7 +253,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         retireWhenIdle(slot, 100);
         return;
       }
-      if (slots.delete(slot)) void slot.worker.terminate();
+      if (slots.delete(slot)) stop(slot);
     }, after);
     // An idle worker must not keep the process of the service alive either.
     slot.idleTimer.unref();
@@ -257,7 +265,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     clearTimeout(slot.idleTimer);
     clearTimeout(slot.startTimer);
     settle(slot)?.reject(error);
-    void slot.worker.terminate();
+    stop(slot);
     dispatch();
   };
 
@@ -530,14 +538,14 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         for (const pending of queue.splice(0)) {
           pending.reject(failure("WORKER_FAILED", "The pool is closed."));
         }
-        const stopping = [...slots].map((slot) => {
+        for (const slot of [...slots]) {
           slots.delete(slot);
           clearTimeout(slot.idleTimer);
           clearTimeout(slot.startTimer);
           settle(slot)?.reject(failure("WORKER_FAILED", "The pool is closed."));
-          return slot.worker.terminate();
-        });
-        await Promise.all(stopping);
+          stop(slot);
+        }
+        await Promise.all(ending);
       })();
       return closing;
     },

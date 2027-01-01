@@ -8,11 +8,14 @@ export interface Limits {
   readonly maxSequence: number;
   /** Most characters `$pad()` may add: it builds its padding in one allocation. */
   readonly maxPadLength: number;
+  /** Longest picture of a date or of a number, such as `[Y0001][M01][D01]`. */
+  readonly maxPictureLength: number;
   /** Longest string an expression, or a step of it, may give. */
   readonly maxStringLength: number;
   /**
    * Largest list or object an expression may build, in characters of JSON: a part shared in
-   * memory counts each time it appears. JSONata compares a value, writes it as text or looks for a
+   * memory counts each time it appears. Twice what the translator reads as an input (8 MiB), so
+   * that a list of a whole document can be sorted, filtered or added to another. JSONata compares a value, writes it as text or looks for a
    * name in it in one step, which no other limit can interrupt: this one bounds that step.
    */
   readonly maxValueSize: number;
@@ -36,8 +39,9 @@ export const DEFAULT_LIMITS: Limits = {
   maxDepth: 500,
   maxSequence: 1_000_000,
   maxPadLength: 100_000,
+  maxPictureLength: 1_000,
   maxStringLength: 1_000_000,
-  maxValueSize: 10_000_000,
+  maxValueSize: 20_000_000,
   maxNesting: 100,
   maxOutputSize: 10_000_000,
   maxFields: 2_000,

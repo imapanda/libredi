@@ -8,6 +8,7 @@ import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { MappingChecker } from "./configuration/document-checker.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
 import { ConfigurationService } from "./configuration/service.ts";
@@ -101,10 +102,15 @@ export async function createApiServer(
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
   const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
+  const bundledChecker = new URL("./mapping-checker.js", import.meta.url);
   const fixtures = fixtureRunner(env, bundledWorker);
+  const checker = new MappingChecker(
+    existsSync(fileURLToPath(bundledChecker)) ? { processUrl: bundledChecker } : {},
+  );
   // On PostgreSQL with the database (#288's interface, PgConfigurationRepository); in memory otherwise.
   const configuration = new ConfigurationService({
     fixtures,
+    checker,
     ...(storage === undefined ? {} : { repository: storage.configuration }),
   });
   // The public sealing key of the secrets of the endpoints (#397): without it, storing one answers

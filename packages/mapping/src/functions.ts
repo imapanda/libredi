@@ -18,6 +18,49 @@ export interface Focus {
   createSequence(...items: unknown[]): unknown[];
 }
 
+/** A function of JSONata, as it calls it. */
+type Native = (this: Focus, ...parameters: unknown[]) => unknown;
+
+/** The functions whose second argument is a picture, which JSONata reads in quadratic time. */
+const WITH_PICTURE: ReadonlySet<string> = new Set([
+  "formatInteger",
+  "parseInteger",
+  "formatNumber",
+  "fromMillis",
+  "toMillis",
+]);
+
+/**
+ * A function that first asks whether the document may go on. The time is checked after each step
+ * of an evaluation, and a function given to another one, as in `$reduce(list, $append)`, is called
+ * a million times within one step.
+ */
+export function guarded(
+  name: string,
+  implementation: Native,
+  parameters: number,
+  limits: Limits,
+  check: (focus: Focus) => void,
+): Native {
+  const picture = WITH_PICTURE.has(name);
+  const call: Native = function (...given) {
+    check(this);
+    if (picture) {
+      const text = given[1];
+      if (typeof text === "string" && text.length > limits.maxPictureLength) {
+        throw overLimit("maxPictureLength", limits);
+      }
+    }
+    return implementation.apply(this, given);
+  };
+  // JSONata gives a function as many arguments as it has parameters, `$map(list, $string)` the item
+  // alone, and reads their names in its text: the number is that of its own function.
+  return Object.defineProperties(call, {
+    length: { value: parameters },
+    toString: { value: () => implementation.toString() },
+  });
+}
+
 /** An error as JSONata throws it, which writes its message from the code. */
 const jsonataError = (code: string, value: unknown) => ({ code, value, stack: new Error().stack });
 
@@ -275,5 +318,24 @@ export function linearSpread(limits: Limits, scaleOf: (focus: Focus) => Scale) {
     const sequence = this.createSequence();
     for (const pair of pairs) sequence.push(pair);
     return sequence;
+  };
+}
+
+/** JSONata's own `$sort`, with a function that compares, or for its error on a mixed list. */
+const builtinSort = jsonata("$sort($values, $comparator)");
+
+/**
+ * `$sort()` of numbers or of texts as JSONata gives it, by the sort of JavaScript: the built-in one
+ * waits for a promise at each comparison, in one step of two seconds for a million numbers.
+ */
+export function nativeSort() {
+  return (values: unknown, comparator: unknown): unknown => {
+    if (values === undefined || (Array.isArray(values) && values.length <= 1)) return values;
+    const all = (type: string) =>
+      Array.isArray(values) && values.every((value) => typeof value === type);
+    if (comparator !== undefined || !(all("number") || all("string"))) {
+      return builtinSort.evaluate({}, { values, comparator });
+    }
+    return [...(values as (number | string)[])].sort((a, b) => (a > b ? 1 : a < b ? -1 : 0));
   };
 }

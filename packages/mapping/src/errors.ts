@@ -73,6 +73,10 @@ const SAYS: Readonly<Record<keyof Limits, readonly [MappingErrorCode, (most: num
     ],
     maxSequence: ["TOO_LONG", (most) => `A list may have at most ${most} items`],
     maxPadLength: ["TOO_LONG", (most) => `$pad() may add at most ${most} characters`],
+    maxPictureLength: [
+      "TOO_LONG",
+      (most) => `The picture of a date or of a number may have at most ${most} characters`,
+    ],
     maxStringLength: ["TOO_LONG", (most) => `A string may have at most ${most} characters`],
     maxValueSize: [
       "TOO_LONG",
@@ -149,7 +153,9 @@ export function toMappingError(
   const position = typeof error.position === "number" ? error.position : null;
   const limit = JSONATA_LIMITS[code];
   if (limit !== undefined) {
-    return new MappingError({ ...overLimit(limit, limits, field).toData(), position });
+    // A range has a limit of JSONata's own, whatever the setting.
+    const reached = code === "D2014" ? { ...limits, maxSequence: 10_000_000 } : limits;
+    return new MappingError({ ...overLimit(limit, reached, field).toData(), position });
   }
   const message =
     typeof error.message === "string" && error.message !== "" ? error.message : String(thrown);

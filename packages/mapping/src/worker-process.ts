@@ -1,6 +1,7 @@
 // A worker process of the pool (isolation "process"): the same work as a thread, in a process of
 // its own, so that running out of memory ends this process and never the one that runs the pool.
 import { getHeapStatistics } from "node:v8";
+import { confine } from "./confine.ts";
 import type { Limits } from "./limits.ts";
 import {
   createHandler,
@@ -10,6 +11,8 @@ import {
   type Job,
   type StatsRequest,
 } from "./serve.ts";
+
+confine(process);
 
 const handler = createHandler(JSON.parse(process.env["LIBREDI_MAPPING_LIMITS"] ?? "") as Limits);
 

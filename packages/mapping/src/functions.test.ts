@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import fc from "fast-check";
 import jsonata from "jsonata";
 import { describe, expect, it } from "vitest";
 import type { MappingError } from "./errors.ts";
 import { compileMapping } from "./evaluate.ts";
+import { FUNCTIONS, UNAVAILABLE_FUNCTIONS } from "./expression.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
 
 /*
@@ -77,6 +80,19 @@ describe("the functions the runner replaces give what JSONata's own give", () =>
     await same("$count($distinct([$uppercase, $uppercase, $lowercase]))", {});
   });
 
+  it("$sort, of numbers, of texts, and of anything else, which fails", async () => {
+    const texts = fc.array(fc.string({ maxLength: 3 }), { maxLength: 8 });
+    const numbers = fc.array(fc.double({ noNaN: true, noDefaultInfinity: true }), { maxLength: 8 });
+    await check("$sort(x)", fc.record({ x: fc.oneof(texts, numbers, list) }));
+    await check(
+      "$sort(x, function($a, $b){ $a < $b })",
+      fc.record({ x: fc.oneof(texts, numbers) }),
+    );
+    await same("$sort([3, 1, 2], $append)", {});
+    await same("$sort(missing)", {});
+    await same("$sort(x)", { x: "one" });
+  });
+
   it("$spread", async () => {
     await check("$spread(x)", fc.record({ x: data }));
     await check("$spread(x).a", fc.record({ x: list }));
@@ -138,6 +154,42 @@ describe("the functions the runner replaces give what JSONata's own give", () =>
     expect(await ours('($f := $string(?, false); $f({"a": 1}))', {})).toBe('{"a":1}');
   });
 
+  it("every function of JSONata, given to another one, which reads how many parameters it has", async () => {
+    for (const expression of [
+      '$map(["a", "b"], $uppercase)',
+      '$map(["a", "b"], $length) ~> $sum()',
+      "$map([[1, 2], [3]], $count)",
+      "$reduce([[1], [2], [3]], $append)",
+      '$reduce(["a", "b"], $substringBefore)',
+      '$filter([1, "", 0, "x"], $boolean)',
+      '$each({"a": 1, "b": 2}, $string)',
+      "$map([1, 2], $string)",
+      '$map([["a", "b"], "c"], $join)',
+      "$map([[1, 1], [2]], $distinct)",
+      '$map([{"a": 1}, {"b": 2}], $spread)',
+      "$map([[2, 1], [3]], $sort)",
+      '$map(["a", "b"], $pad)',
+      '$map([{"a": 1}], $clone)',
+      '$sift({"a": 1, "b": null}, $boolean)',
+      "$single([0, 1], $boolean)",
+      '$map(["1", "2"], $number)',
+      "$map([1.5, 2.5], $round)",
+      '($f := $substring(?, 1); $map(["abc", "de"], $f))',
+      '($f := $formatNumber(?, "0.00"); $map([1, 2.345], $f))',
+    ]) {
+      await same(expression, {});
+    }
+  });
+
+  it("knows every function the engine has: an upgrade that adds one fails here", () => {
+    const engine = readFileSync(createRequire(import.meta.url).resolve("jsonata"), "utf8");
+    const bound = [...engine.matchAll(/staticFrame\.bind\('(\w+)'/g)].map((match) => match[1]);
+    expect(bound.length).toBeGreaterThan(50);
+    expect([...FUNCTIONS, ...UNAVAILABLE_FUNCTIONS].sort()).toEqual(
+      [...new Set([...bound, "now", "millis"])].sort(),
+    );
+  });
+
   it("refuses a function where $replace would write its code into the text", async () => {
     expect(await ours('$replace("abc", "b", function($m){ "z" })', {})).toEqual({
       error: "EXPRESSION_FAILED",
@@ -166,6 +218,33 @@ describe("the functions the runner replaces stop at the limits", () => {
       list: Array.from({ length: 30 }, () => "abc".repeat(30)),
     });
     await expect(run).rejects.toMatchObject({ field: "v", limit });
+  });
+
+  it("a function called without a step between two calls, when the time is over", async () => {
+    // One step for JSONata, of 25 minutes.
+    for (const expression of [
+      "$count($reduce([1..1000000], $append))",
+      "$count($sort([1..1000000], $append))",
+    ]) {
+      const started = Date.now();
+      const run = compileMapping(
+        { fields: { v: { expression } } },
+        { ...DEFAULT_LIMITS, timeoutMs: 300 },
+      ).run({});
+      await expect(run).rejects.toMatchObject({ code: "TIMEOUT", limit: "timeoutMs" });
+      expect(Date.now() - started).toBeLessThan(10_000);
+    }
+  }, 30_000);
+
+  it.each([
+    '$formatInteger(1, $pad("", 2000, "0,"))',
+    '$parseInteger("1", $pad("", 2000, "0,"))',
+    '$formatNumber(1, $pad("", 2000, "0"))',
+    '$fromMillis(0, $pad("", 2000, "[Y]"))',
+    '$toMillis("2030", $pad("", 2000, "[Y]"))',
+  ])("a picture longer than any real one: %s", async (expression) => {
+    const run = compileMapping({ fields: { v: { expression } } }).run({});
+    await expect(run).rejects.toMatchObject({ code: "TOO_LONG", limit: "maxPictureLength" });
   });
 
   it("but not before: a result of exactly the limit passes", async () => {

@@ -8,8 +8,10 @@ import {
   boundedReplace,
   boundedString,
   type Focus,
+  guarded,
   linearDistinct,
   linearSpread,
+  nativeSort,
 } from "./functions.ts";
 import type { Limits } from "./limits.ts";
 import type { Scale } from "./weigh.ts";
@@ -30,6 +32,12 @@ export const UNAVAILABLE_FUNCTIONS: readonly string[] = [
   "random",
   "shuffle",
 ];
+
+/** The other functions of JSONata: each asks, when it is called, whether the document may go on. */
+export const FUNCTIONS: readonly string[] =
+  "abs append assert average base64decode base64encode boolean ceil clone contains count decodeUrl decodeUrlComponent distinct each encodeUrl encodeUrlComponent error exists filter floor formatBase formatInteger formatNumber fromMillis join keys length lookup lowercase map match max merge min not number pad parseInteger power reduce replace reverse round sift single sort split spread sqrt string substring substringAfter substringBefore sum toMillis trim type uppercase zip".split(
+    " ",
+  );
 
 export type Expression = ReturnType<typeof jsonata>;
 
@@ -52,6 +60,12 @@ const runOf = ({ base }: Focus["environment"]): Run => {
   return evaluation.run;
 };
 const scaleOf = (focus: Focus): Scale => runOf(focus.environment).scale;
+
+/** Stops a document whose time is over, or that has failed elsewhere. */
+function checkTime(run: Run, limits: Limits): void {
+  if (run.over) throw new Error("The document has already failed.");
+  if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
+}
 
 /** What the compiler reads in the syntax tree of an expression. */
 interface Analysis {
@@ -189,26 +203,48 @@ const EXIT = Symbol.for("jsonata.__evaluate_exit");
 const assign = (expression: Expression, name: string | symbol, value: unknown): void =>
   expression.assign(name as string, value);
 
+/** A function as JSONata holds it, with its signature parsed. */
+interface Definition {
+  readonly implementation: Parameters<typeof guarded>[1];
+}
+
 /** The functions of the runner, by name, as JSONata holds them. */
 export type Definitions = readonly (readonly [string, unknown])[];
+
+/**
+ * How to look up the functions of an expression. JSONata gives a definition only to an evaluation,
+ * whose first step runs before `evaluate` returns.
+ */
+function lookupIn(expression: Expression): (name: string) => Definition {
+  let base: Focus["environment"]["base"] | undefined;
+  assign(
+    expression,
+    ENTRY,
+    (_node: unknown, _input: unknown, environment: Focus["environment"]) => {
+      base = environment.base;
+    },
+  );
+  void expression.evaluate(undefined);
+  return (name) => {
+    const definition = base?.lookup(name);
+    if (definition === undefined) throw new Error(`JSONata has no function $${name}.`);
+    return definition as Definition;
+  };
+}
 
 const defined = new WeakMap<Limits, Definitions>();
 
 /**
  * The functions that every expression has in the place of JSONata's own, defined once for the same
  * limits: `registerFunction` on each expression would parse their signatures again, and keep 13 KB
- * more for each. JSONata gives a definition only to an evaluation, whose first step runs before
- * `evaluate` returns.
+ * more for each.
  */
 export function functionsFor(limits: Limits): Definitions {
   const known = defined.get(limits);
   if (known !== undefined) return known;
   const source = jsonata("1");
-  const names: string[] = [];
-  const define = (name: string, implementation: unknown, signature?: string): void => {
-    names.push(name);
+  const define = (name: string, implementation: unknown, signature?: string): void =>
     source.registerFunction(name, implementation as () => unknown, signature);
-  };
   // Shadows each of them in case a name reaches it another way than the compiler looks for.
   for (const name of UNAVAILABLE_FUNCTIONS) {
     define(name, () => {
@@ -223,12 +259,19 @@ export function functionsFor(limits: Limits): Definitions {
   define("clone", boundedClone(scaleOf), "<(oa)-:o>");
   define("distinct", linearDistinct(scaleOf), "<x:x>");
   define("spread", linearSpread(limits, scaleOf), "<x-:a<o>>");
-  let definitions: Definitions | undefined;
-  assign(source, ENTRY, (_node: unknown, _input: unknown, { base }: Focus["environment"]) => {
-    definitions = names.map((name) => [name, base.lookup(name)]);
-  });
-  void source.evaluate(undefined);
-  if (definitions === undefined) throw new Error("JSONata did not define the functions.");
+  define("sort", nativeSort(), "<af?:a>");
+  const check = (focus: Focus): void => checkTime(runOf(focus.environment), limits);
+  const ours = lookupIn(source);
+  const builtin = lookupIn(jsonata("1"));
+  const definitions: Definitions = [
+    ...UNAVAILABLE_FUNCTIONS.map((name) => [name, ours(name)] as const),
+    ...FUNCTIONS.map((name) => {
+      const known = ours(name);
+      const { length } = builtin(name).implementation;
+      const implementation = guarded(name, known.implementation, length, limits, check);
+      return [name, { ...known, implementation }] as const;
+    }),
+  ];
   defined.set(limits, definitions);
   return definitions;
 }
@@ -267,8 +310,7 @@ export function compileExpression(
     result: unknown,
   ): void => {
     const run = runOf(environment);
-    if (run.over) throw new Error("The document has already failed.");
-    if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
+    checkTime(run, limits);
     if (typeof result === "string") {
       if (result.length > limits.maxStringLength) throw overLimit("maxStringLength", limits);
     } else if (typeof result === "object" && result !== null && weighed.has(node)) {

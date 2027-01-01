@@ -42,12 +42,13 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 
 | Limit | Default | What it bounds | Code |
 | --- | --- | --- | --- |
-| `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation | `TIMEOUT` |
+| `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation, and at every call of a function | `TIMEOUT` |
 | `maxDepth` | 500 | Nested evaluations: about 100 levels of a recursive function | `TOO_DEEP` |
 | `maxSequence` | 1,000,000 | The items of a list, ranges `[1..n]` included | `TOO_LONG` |
 | `maxPadLength` | 100,000 | The characters that `$pad` adds | `TOO_LONG` |
+| `maxPictureLength` | 1,000 | The picture of a date or of a number, which JSONata reads in quadratic time | `TOO_LONG` |
 | `maxStringLength` | 1,000,000 | A string, checked before `$join`, `$replace` and `$string` build it, and after every step | `TOO_LONG` |
-| `maxValueSize` | 10,000,000 | A list or an object that an expression builds, in characters of JSON | `TOO_LONG` |
+| `maxValueSize` | 20,000,000 | A list or an object that an expression builds, in characters of JSON | `TOO_LONG` |
 | `maxNesting` | 100 | Lists and objects one inside the other, in such a value, in the output and in `fields` | `TOO_DEEP` |
 | `maxOutputSize` | 10,000,000 | The output, in characters of JSON, counted field by field before it is serialized | `TOO_LONG` |
 | `maxFields` | 2,000 | The fields of a mapping, at every depth | `TOO_LONG` |
@@ -58,13 +59,17 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 The last three of `limits` are checked before anything is parsed: the api compiles a mapping it is
 given in its own thread.
 
+What an expression reads counts as what it builds: a text of more than `maxStringLength` in the
+input fails the field that reads it, even to copy it. `maxValueSize` is twice the largest input the
+translator takes, so that the lines of any document can be sorted, filtered or added to others.
+
 `maxValueSize` and `maxOutputSize` count a part shared in memory each time it appears. An expression
 builds in a few steps a value that is small in memory and endless to read, `{"l": $a, "r": $a}`
 forty times over, and JSONata reads a value whole, in one step that no clock interrupts, whenever it
 compares it, writes it as text or looks for a name in it. Refusing to build it bounds all those
-steps at once. For the same reason, `$distinct` and `$spread` are the runner's own, with the same
-results in one pass over the list: those of JSONata compare or copy everything kept so far for each
-item.
+steps at once. For the same reason, `$distinct`, `$spread` and `$sort` without a comparison are the
+runner's own, with the same results in one pass over the list: those of JSONata compare or copy
+everything kept so far for each item, or wait for a promise at each comparison.
 
 **A document that fails leaves nothing running.** JSONata evaluates the members of an object side by
 side; when one fails, the others stop at their next step, and a worker says it is free only once
@@ -76,7 +81,7 @@ whole time.
 | | In the browser or in `compileMapping` | In a pool of threads | In a pool of processes |
 | --- | --- | --- | --- |
 | Time | Every step but one: a regular expression that backtracks (`/(a+)+$/`) never comes back | All: a worker that has not answered 100 ms (`graceMs`) after the limit is ended | The same |
-| Memory | Only through the sizes above | The heap of the thread; but running out of it can end the whole process, pool included | The heap of the process: ends that process alone |
+| Memory | Each value, through the sizes above, but not their sum: a list of 100,000 lists of 10,000 items fills the memory before its time is over | The heap of the thread; but running out of it can end the whole process, pool included | The heap of the process: ends that process alone |
 | What an expression can reach | Its input and its lookup tables, by the rules of JSONata and of the compiler | The same, and no environment variable | The same, and what Node.js refuses the process: see below |
 
 - **The caller must use a pool for anything that is not a preview**, and processes for a mapping it
@@ -104,7 +109,9 @@ translator](../../docs/translator.md#workers-in-processes)).
   its limits, and runs under the [permission model](https://nodejs.org/api/permissions.html) of
   Node.js: it reads no file but its own code, writes none, and starts no process, thread or native
   addon; it opens no connection (from Node.js 25: the repository runs 26); and it runs no text as
-  code (`--disallow-code-generation-from-strings`).
+  code (`--disallow-code-generation-from-strings`). What would signal another process of the same
+  user is taken from it before its first document. What is left is what Node.js says of the machine,
+  such as its name.
 
 ### The life of a worker
 

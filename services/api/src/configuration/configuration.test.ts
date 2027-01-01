@@ -767,9 +767,9 @@ describe("configuration over HTTP", () => {
     const started = Date.now();
     for (const [document, reason] of [
       // Each of these held the thread of the api for 2 to 12 seconds.
-      [{ ...mappingDocument(), fields: many(40_000, { expression: "1" }) }, /2000 fields/],
+      [{ ...mappingDocument(), fields: many(30_000, { expression: "1" }) }, /2000 fields/],
       [
-        { ...mappingDocument(), fields: many(40_000, { wrong: 1 }) },
+        { ...mappingDocument(), fields: many(30_000, { wrong: 1 }) },
         /contracts\/mapping: \/fields/,
       ],
       [
@@ -791,14 +791,19 @@ describe("configuration over HTTP", () => {
     const refused = await send("application/json", deep);
     expect(refused.statusCode).toBe(400);
     expect(refused.json().detail).toMatch(/nests more than 200/);
-    // A lookup table of 120,000 keys: comparing each with the others took a minute.
-    const table = Array.from({ length: 120_000 }, (_, i) => `    k${i}: v`).join("\n");
+    // A lookup table of 60,000 keys: comparing each with the others took a quarter of a minute.
+    const table = Array.from({ length: 60_000 }, (_, i) => `    k${i}: v`).join("\n");
     const large = await send(
       "application/yaml",
       `${stringify(mappingDocument())}lookups:\n  codes:\n${table}\n`,
     );
     expect(large.statusCode).toBe(201);
     expect(Date.now() - started).toBeLessThan(40_000);
+    // A file in YAML takes hundreds of times its size in memory: a megabyte at most.
+    const file = `${stringify(mappingDocument())}# ${"x".repeat(1024 * 1024)}\n`;
+    const tooLarge = await send("application/yaml", file);
+    expect(tooLarge.statusCode).toBe(413);
+    expect(tooLarge.json().detail).toMatch(/at most 1 MiB/);
   }, 90_000);
 
   it("answers 404 for an unknown environment or partner, and 409 for flows in production", async () => {

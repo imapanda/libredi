@@ -71,18 +71,24 @@ function nestsTooDeep(value: unknown): boolean {
   return false;
 }
 
-/**
- * Checks a mapping document before it is stored: it follows contracts/mapping/mapping.schema.json
- * and every expression compiles, with no unavailable function such as $eval. This runs in the api's
- * own thread, so what it costs is bounded: the number and the size of the expressions are checked
- * before any is parsed (the limits of @libredi/mapping).
- */
-export function checkMappingDocument(document: Readonly<Record<string, unknown>>): void {
+/** Refuses a document so deep that reading it, or sending it to another process, would fail. */
+export function checkNesting(document: unknown): void {
   if (nestsTooDeep(document)) {
     throw new InvalidMappingDocument(
       `The mapping nests more than ${MOST_LEVELS} lists and objects, one inside the other.`,
     );
   }
+}
+
+/**
+ * Checks a mapping document before it is stored: it follows contracts/mapping/mapping.schema.json
+ * and every expression compiles, with no unavailable function such as $eval. What it costs is
+ * bounded: the number and the size of the expressions are checked before any is parsed (the limits
+ * of @libredi/mapping). It still takes up to a second, so the api runs it in another process
+ * (`MappingChecker`).
+ */
+export function checkMappingDocument(document: Readonly<Record<string, unknown>>): void {
+  checkNesting(document);
   if (!validateSchema(document)) {
     const first = validateSchema.errors?.[0];
     const where = first?.instancePath === "" ? "the document" : first?.instancePath;
@@ -272,8 +278,10 @@ export class PooledFixtureRunner implements FixtureRunner {
     this.#pending += 1;
     try {
       const pool = this.#started();
-      const mapping = document as unknown as Mapping;
-      const fixtures = (document["fixtures"] ?? []) as readonly Fixture[];
+      // Without its fixtures, which a worker does not read, and would be sent with each of them.
+      const { fixtures: given, ...rest } = document;
+      const mapping = rest as unknown as Mapping;
+      const fixtures = (given ?? []) as readonly Fixture[];
       const runOne = async (fixture: Fixture): Promise<FixtureResult> => {
         try {
           const output = await pool.run(mapping, fixture.input);

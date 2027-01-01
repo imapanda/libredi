@@ -876,6 +876,31 @@ describe("compileMapping", () => {
       });
     });
 
+    it("reads a list as large as the largest input, sorted, filtered or added to itself", async () => {
+      // 8 MiB, the most the translator reads (TRANSLATOR_MAX_INPUT_BYTES).
+      const lines = Array.from({ length: 1_700 }, (_, i) => ({
+        n: 1_700 - i,
+        text: "x".repeat(5_200),
+      }));
+      expect(JSON.stringify(lines).length).toBeGreaterThan(8 * 1024 * 1024);
+      const count = {
+        expression: "$count($append(lines, lines)) + $count(lines^(n)) + $count([lines, 1])",
+      };
+      const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
+      expect(await compileMapping({ fields: { count } }, limits).run({ lines })).toEqual({
+        count: 3_400 + 1_700 + 1_701,
+      });
+    });
+
+    it("says the limit of JSONata's own on a range, when the setting is above it", async () => {
+      await expect(
+        compileMapping(
+          { fields: { a: { expression: "$count([1..20000000])" } } },
+          { ...DEFAULT_LIMITS, maxSequence: 50_000_000 },
+        ).run({}),
+      ).rejects.toThrow("A list may have at most 10000000 items");
+    });
+
     it("names the limit in the message, for whoever only sees the text", async () => {
       await expect(compileMapping(recursion(100_000)).run({})).rejects.toThrow(
         "The expression nests more than 500 evaluations: a function calls itself too many times (limit maxDepth)",
