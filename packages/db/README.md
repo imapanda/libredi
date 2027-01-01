@@ -51,12 +51,21 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | --- | --- | --- |
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
-| `libredi_worker` | `worker` | Its own tables; in `api`, only `record_transition` and `allocate_reference` |
+| `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
 | `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
 
-Queues are created by migrations, as the owner, and each is granted (`api.grant_queue`) only to
-the services that send to it or read it: pgmq functions run with the rights of their caller, so a
-service cannot read or delete the jobs of a queue it was not given.
+Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
+so a service has only the queues it was given: the service that consumes a queue gets its tables
+and its dead-letter queue (`api.grant_queue`), and a service that only sends to it can insert a job
+(its message, when it is visible, its headers) and get its id, nothing more (`api.grant_send`,
+[`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
+`worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
+msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
+sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer
+updates `last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that
+column only: no service sets the throttle interval. The column is granted on every row, so a service
+can still move when another's queue was last notified, which delays its wake-ups (its consumer also
+polls), never its jobs.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -81,8 +90,10 @@ service cannot read or delete the jobs of a queue it was not given.
   [`0028`](migrations/0028_environments_read_only_for_the_api.sql) (#441).
 
 - **The worker never reads the tables of the api.** It changes a message through
-  `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
-  DEFINER` functions owned by `libredi_owner` (not a superuser), with a fixed `search_path`. They
+  `api.try_transition` (over `api.record_transition`) and numbers through
+  `api.allocate_flow_reference` (over `api.allocate_reference`); since 0032 the inner functions
+  are no service's (#558). These are `SECURITY DEFINER` functions owned by `libredi_owner` (not a
+  superuser), with a fixed `search_path`. They
   are the narrow, versioned interface between the two services, in SQL so that the state change
   and the job it triggers (`pgmq.send`) commit in one transaction (ADR 10, section 3). One call
   per state change also saves round trips (load-test question 3). The reads the worker needs (a
@@ -218,7 +229,8 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
 
 - `api.outputs`: each run of the mappings of a message gives an output, version 1, then a new
   version linked to the one before (`replay_of`), with the mapping versions it used and its files
-  (`api.output_files`). The worker records it with `api.record_output`.
+  (`api.output_files`). The worker records it with `api.worker_record_output`, which calls
+  `api.record_output` as its owner: no service calls that one itself (#558).
 - Each output has an **idempotency key**. `api.record_delivery(output, endpoint, delivered)` records
   an attempt and gives the key to send with it: the same at every attempt, so that a delivery
   retried after a timeout cannot be imported twice by an ERP or partner that checks it, and says
@@ -434,7 +446,7 @@ works in a database of its own, copied from a template.
   that claims another environment; a partner, its name and identifiers per environment, and an
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
   a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
-  lifecycle through `record_transition` as the worker, a move the lifecycle does not have, a message
+  lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
   no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
   read the tables of the api, the api cannot change a state directly, write a transition, move a
   counter back or change an audit entry, no service writes in `public` or another service's schema;

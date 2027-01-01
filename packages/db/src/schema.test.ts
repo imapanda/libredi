@@ -196,11 +196,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
   });
 
   describe("the lifecycle", () => {
-    it("moves a message through api.record_transition, as the worker, and records each move", async () => {
+    it("moves a message through api.record_transition, and records each move", async () => {
       const id = await message("lifecycle");
       const steps = ["received", "parsed", "validated", "mapped", "delivered", "acknowledged"];
       await client.query("BEGIN");
-      await client.query("SET LOCAL ROLE libredi_worker");
+      // As its owner: no service calls it, the worker goes through api.try_transition (#558).
+      await client.query("SET LOCAL ROLE libredi_owner");
       for (let i = 1; i < steps.length; i++) {
         await client.query("SELECT api.record_transition($1, $2, $3, 'worker')", [
           id,
@@ -245,7 +246,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       );
       expect(
         await as(
-          "libredi_worker",
+          "libredi_owner",
           "SELECT api.record_transition($1, 'received', 'parsed', 'worker', NULL, $2)",
           [id, flow],
         ),
@@ -275,14 +276,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       const id = await message("refused moves");
       expect(
         await as(
-          "libredi_worker",
+          "libredi_owner",
           "SELECT api.record_transition($1, 'received', 'delivered', 'worker')",
           [id],
         ),
       ).toBe("23503");
       expect(
         await as(
-          "libredi_worker",
+          "libredi_owner",
           "SELECT api.record_transition($1, 'parsed', 'validated', 'worker')",
           [id],
         ),
@@ -311,13 +312,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
     it("lets the worker call the functions of api, and not read or write its tables", async () => {
       expect(await as("libredi_worker", "SELECT * FROM api.messages")).toBe("42501");
       expect(await as("libredi_worker", "UPDATE api.messages SET state = 'failed'")).toBe("42501");
+      // It numbers through api.allocate_flow_reference, which runs as its owner (#558).
       expect(
         await as(
           "libredi_worker",
           "SELECT api.allocate_reference($1::smallint, $2, 'interchange')",
           [environment, partner],
         ),
-      ).toBeNull();
+      ).toBe("42501");
       expect(await as("libredi_worker", "CREATE TABLE worker.jobs_seen (id bigint)")).toBe("42501");
     });
 
@@ -536,6 +538,113 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         client.query("UPDATE api.mapping_versions SET status = 'retired' WHERE id = $1", [version]),
       ),
     ).toBeNull();
+  });
+
+  describe("each role does what its service does, and nothing more (#558)", () => {
+    const SENDERS = [
+      ["libredi_api", "messages"],
+      ["libredi_connectors", "worker_events"],
+      ["libredi_worker", "connectors_deliver"],
+    ] as const;
+
+    it.each(SENDERS)("lets %s send to %s, and nothing else there", async (role, queue) => {
+      expect(await as(role, "SELECT pgmq.send($1, '{}'::jsonb)", [queue])).toBeNull();
+      expect(await as(role, "SELECT * FROM pgmq.read($1, 1, 1)", [queue])).toBe("42501");
+      // The ids only, which send returns: never the jobs.
+      expect(await as(role, `SELECT message FROM pgmq.q_${queue}`)).toBe("42501");
+      expect(await as(role, `UPDATE pgmq.q_${queue} SET vt = now()`)).toBe("42501");
+      expect(await as(role, `DELETE FROM pgmq.q_${queue}`)).toBe("42501");
+      expect(await as(role, `SELECT count(*) FROM pgmq.a_${queue}`)).toBe("42501");
+      expect(await as(role, `SELECT count(*) FROM pgmq.q_${queue}_dlq`)).toBe("42501");
+      expect(await as(role, "SELECT pgmq.send($1, '{}'::jsonb)", [`${queue}_dlq`])).toBe("42501");
+      // A job as pgmq.send makes it, with a delay too: not one whose id, reads or dates it chose.
+      expect(
+        await as(role, "SELECT pgmq.send($1, '{}'::jsonb, 30)", [queue]),
+        "a delayed send",
+      ).toBeNull();
+      expect(
+        await as(role, `INSERT INTO pgmq.q_${queue} (vt, message) VALUES (now(), '{}')`),
+      ).toBeNull();
+      for (const column of ["msg_id", "read_ct", "enqueued_at", "last_read_at"]) {
+        const value = column === "msg_id" || column === "read_ct" ? "1" : "now()";
+        expect(
+          await as(
+            role,
+            `INSERT INTO pgmq.q_${queue} (${column}, vt, message) OVERRIDING SYSTEM VALUE VALUES (${value}, now(), '{}')`,
+          ),
+          column,
+        ).toBe("42501");
+      }
+      // The ids, which send returns, say how many jobs wait: never what they are.
+      expect(await as(role, `SELECT count(msg_id), max(msg_id) FROM pgmq.q_${queue}`)).toBeNull();
+      // The ids come from the identity column: the sequence is not the sender's.
+      expect(await as(role, `SELECT nextval('pgmq.q_${queue}_msg_id_seq')`)).toBe("42501");
+    });
+
+    it.each([
+      ["libredi_worker", "messages"],
+      ["libredi_worker", "worker_events"],
+      ["libredi_connectors", "connectors_deliver"],
+    ] as const)("still lets %s take the jobs of %s, and dead-letter them", async (role, queue) => {
+      expect(await as(role, "SELECT * FROM pgmq.read($1, 1, 1)", [queue])).toBeNull();
+      expect(await as(role, `DELETE FROM pgmq.q_${queue}`)).toBeNull();
+      expect(await as(role, "SELECT pgmq.send($1, '{}'::jsonb)", [`${queue}_dlq`])).toBeNull();
+    });
+
+    it("keeps api.grant_send to the migrations", async () => {
+      for (const role of ["libredi_api", "libredi_worker", "libredi_connectors"]) {
+        expect(await as(role, "SELECT api.grant_send('messages', 'libredi_api')"), role).toBe(
+          "42501",
+        );
+        // Not only for want of the schema: the function itself is not the services'.
+        const { rows } = await client.query<{ may: boolean }>(
+          "SELECT has_function_privilege($1, 'api.grant_send(text, text)', 'EXECUTE') AS may",
+          [role],
+        );
+        expect(rows[0]?.may, role).toBe(false);
+      }
+    });
+
+    it("lets a sender update when its queue was last notified, and not the throttle", async () => {
+      for (const [role, queue] of SENDERS) {
+        expect(
+          await as(
+            role,
+            "UPDATE pgmq.notify_insert_throttle SET last_notified_at = now() WHERE queue_name = $1",
+            [queue],
+          ),
+        ).toBeNull();
+        expect(
+          await as(role, "UPDATE pgmq.notify_insert_throttle SET throttle_interval_ms = 600000"),
+        ).toBe("42501");
+      }
+    });
+
+    it("leaves moves, numbers and outputs to the functions the worker calls", async () => {
+      const may = async (role: string, names: readonly string[]) =>
+        (
+          await client.query<{ may: boolean }>(
+            `SELECT bool_or(has_function_privilege($1, p.oid, 'EXECUTE')) AS may
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'api' AND p.proname = ANY($2)`,
+            [role, names],
+          )
+        ).rows[0]?.may;
+      const inner = [
+        "record_transition",
+        "allocate_reference",
+        "record_output",
+        "record_delivery",
+        "move_and_enqueue",
+      ];
+      for (const role of ["libredi_api", "libredi_worker", "libredi_connectors"]) {
+        expect(await may(role, inner), role).toBe(false);
+      }
+      for (const name of ["try_transition", "allocate_flow_reference", "worker_record_output"]) {
+        expect(await may("libredi_worker", [name]), name).toBe(true);
+        expect(await may("libredi_api", [name]), name).toBe(false);
+      }
+    });
   });
 
   it("lets the api read the environments, never create or change one (#441)", async () => {
