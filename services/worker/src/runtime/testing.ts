@@ -227,8 +227,8 @@ export class PostgresPipeline {
     return String(rows[0]?.id);
   }
 
-  /** Runs the jobs of the pipeline until none is ready, on one connection. */
-  async run(options: ProcessOptions = {}): Promise<Outcome[]> {
+  /** The next jobs of the pipeline, on a connection: a worker that has just started. */
+  #pipeline(options: ProcessOptions = {}): (client: SqlClient) => Promise<Outcome[]> {
     const handler = createPipeline({
       store: this.store,
       archive: this.archive,
@@ -236,12 +236,109 @@ export class PostgresPipeline {
       flows: new StoredFlows(corpusRegistries, { maxAgeMs: 0 }),
       references: new PgReferences(),
     });
-    return this.#drain((client) =>
+    return (client) =>
       processJobs(client, pipelineJobs, MESSAGES_QUEUE, handler, {
         onDeadLetter: createDeadLetterHandler({ store: this.store, log: () => undefined }),
         ...options,
+      });
+  }
+
+  #results(): (client: SqlClient) => Promise<Outcome[]> {
+    const handler = createEventHandler({ store: this.store });
+    return (client) => processJobs(client, eventJobs, EVENTS_QUEUE, handler);
+  }
+
+  /** Runs the jobs of the pipeline until none is ready, on one connection. */
+  async run(options: ProcessOptions = {}): Promise<Outcome[]> {
+    return this.#drain(this.#pipeline(options));
+  }
+
+  /**
+   * A worker whose process ends once it has run `statements` statements of the jobs of a queue: its
+   * connection is cut there, and nothing it would do after is done, not even a rollback. Gives how
+   * many it ran, fewer when the jobs ended before. Then the lease of the job it held has ended.
+   */
+  async crash(queue: "messages" | "events", statements: number): Promise<number> {
+    const client = await this.worker.connect();
+    client.on("error", () => undefined);
+    const { rows } = await client.query("SELECT pg_backend_pid() AS pid");
+    let ran = 0;
+    const dying: SqlClient = {
+      query: async (text: string, values?: unknown[]) => {
+        if (ran >= statements) throw new Error("the process has ended");
+        ran++;
+        return client.query(text, values) as never;
+      },
+    };
+    const step = queue === "messages" ? this.#pipeline() : this.#results();
+    try {
+      while ((await step(dying)).length > 0);
+    } catch (error) {
+      if ((error as Error).message !== "the process has ended") throw error;
+    }
+    // Cut, not ended: PostgreSQL undoes what was not committed.
+    client.release(true);
+    await this.#gone(rows[0]?.pid);
+    await this.leasesEnd();
+    return ran;
+  }
+
+  async #gone(pid: number): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      const { rowCount } = await this.owner.query("SELECT FROM pg_stat_activity WHERE pid = $1", [
+        pid,
+      ]);
+      if (rowCount === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error(`the session ${pid} is still there`);
+  }
+
+  /**
+   * The leases of the jobs read end now: another worker may read them. Not that of a job a worker
+   * is removing at this moment: waiting for it would wait for a worker the test holds up.
+   */
+  async leasesEnd(): Promise<void> {
+    for (const queue of ["q_messages", "q_worker_events"]) {
+      await this.owner.query(
+        `UPDATE pgmq.${queue} SET vt = now()
+          WHERE msg_id IN (SELECT msg_id FROM pgmq.${queue} FOR UPDATE SKIP LOCKED)`,
+      );
+    }
+  }
+
+  /**
+   * A worker held up before its statement number `statements` until `release`: a long pause of its
+   * process, in which the lease of its job ends. `paused` resolves once it waits there, or once it
+   * has ended without getting there; `done` gives what became of its jobs.
+   */
+  stall(
+    queue: "messages" | "events",
+    statements: number,
+  ): { paused: Promise<void>; release: () => void; done: Promise<Outcome[]> } {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached = () => {};
+    const paused = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const step = queue === "messages" ? this.#pipeline() : this.#results();
+    let ran = 0;
+    const done = this.#drain((client) =>
+      step({
+        query: async (text: string, values?: unknown[]) => {
+          if (ran++ === statements) {
+            reached();
+            await held;
+          }
+          return client.query(text, values) as never;
+        },
       }),
     );
+    done.then(reached, reached);
+    return { paused, release, done };
   }
 
   /** What the connectors say of the delivery of each file of a message, applied by the worker. */
@@ -267,8 +364,7 @@ export class PostgresPipeline {
 
   /** Applies the results the connectors sent. */
   events(): Promise<Outcome[]> {
-    const handler = createEventHandler({ store: this.store });
-    return this.#drain((client) => processJobs(client, eventJobs, EVENTS_QUEUE, handler));
+    return this.#drain(this.#results());
   }
 
   async #drain(step: (client: SqlClient) => Promise<Outcome[]>): Promise<Outcome[]> {
