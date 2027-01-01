@@ -2206,7 +2206,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "audit"
         ],
         "summary": "List the audit log",
-        "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). Entries never hold a secret or the content of a file.\nNothing writes to the log but the api itself.\n",
+        "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). A call is recorded under the environment it named\nwhen the token has it, otherwise under the token's own (none when it has several); an\nentry of none is read by an admin of every environment. Entries never hold a secret or\nthe content of a file. Nothing writes to the log but the api itself.\n",
         "x-libredi-role": "admin",
         "x-libredi-environment-filter": true,
         "parameters": [
