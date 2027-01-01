@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
-	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // Shadow mode (#159, docs/pilot.md): the installation processes copies of real traffic next to the
@@ -26,8 +25,9 @@ import (
 //   - the destination guard refuses every connection (egress.Policy.RefuseAll), should anything above have
 //     a hole; compose.shadow.yaml takes the network that reaches the Internet away besides.
 //
-// It is a setting of the process, read once from ShadowVariable: no flow, no endpoint, no job and
-// no call of the api can name it, so none can turn it off.
+// It is a setting of the process, read once from ShadowVariable, which the configuration file must
+// confirm (CheckShadow): no flow, no endpoint, no job and no call of the api can name either, so
+// none can turn it off, and the loss of one of them stops the service.
 
 // ShadowVariable names the folder of the shadow mode. Set, the connectors are in shadow mode.
 const ShadowVariable = "LIBREDI_SHADOW_DIR"
@@ -56,6 +56,29 @@ func ShadowDir(getenv func(string) string) (string, error) {
 		return "", fmt.Errorf("%s: the folder cannot be written to: %w", ShadowVariable, err)
 	}
 	return dir, errors.Join(probe.Close(), os.Remove(probe.Name()))
+}
+
+// CheckShadow refuses a start where ShadowVariable (dir) and the configuration do not say the same,
+// and a folder that is polled inside the shadow folder, whose deliveries would come back in.
+func (c *Config) CheckShadow(dir string) error {
+	switch {
+	case c.Shadow && dir == "":
+		return fmt.Errorf("the configuration says \"shadow\": true, and %s is not set: nothing starts, rather than deliver to the endpoints. Put compose.shadow.yaml back in COMPOSE_FILE, or, to leave shadow mode, take \"shadow\" out of the configuration", ShadowVariable)
+	case !c.Shadow && dir != "":
+		return fmt.Errorf("%s is set, and the configuration does not say \"shadow\": true: add it, so that the loss of either stops the connectors instead of sending", ShadowVariable)
+	case dir == "":
+		return nil
+	}
+	var errs []error
+	for _, e := range c.Endpoints {
+		if e.Folder == nil || e.Poll == nil {
+			continue
+		}
+		if inside, err := filepath.Rel(dir, e.Folder.Dir); err == nil && filepath.IsLocal(inside) {
+			errs = append(errs, fmt.Errorf("endpoint %q polls %s, inside the shadow folder: it would take in what Libredi delivers", e.Name, e.Folder.Dir))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // sends reports whether e is a destination: a job may name it. A kind this does not know is none,
@@ -90,27 +113,37 @@ func (s *Service) addShadowEndpoint(e Endpoint, env string) (done bool) {
 }
 
 // writeShadow writes what a delivery would have sent into the folder of its endpoint, as the name
-// it would have had there. Nobody takes the files away from it, as an ERP or a partner does: a name
-// used again for another content (a flow whose file names are as configured) gets the start of the
-// delivery's key before it, the same at each retry, and the end of the name stays, by which
+// it would have had there. Nobody takes the files away from it, as an ERP or a partner does, so a
+// name belongs to the first delivery that has it: another one (a flow whose file names are as
+// configured) gets the start of its key before the name, even for the same content, since a file
+// sent twice is a difference the pilot must see. The end of the name stays, by which
 // `libredi compare` tells the files of a format apart.
 func (s *Service) writeShadow(ctx context.Context, env string, d Delivery) error {
 	dir := filepath.Join(s.shadow, env, d.Endpoint)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	// Who has each name, by the key of the delivery: a retry finds its own. Apart from the files.
+	names := filepath.Join(s.shadow, ".names", env, d.Endpoint)
+	for _, d := range []string{dir, names} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			return err
+		}
+	}
+	key := deliveryKey(d)
+	err := dropfolder.Write(ctx, dropfolder.Config{Dir: names}, d.FileName, strings.NewReader(key))
+	if errors.Is(err, dropfolder.ErrExists) {
+		var owner []byte
+		owner, err = os.ReadFile(filepath.Join(names, d.FileName))
+		if string(owner) != key {
+			d.FileName = shadowName(key, d.FileName)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	folder := dropfolder.Config{Dir: dir}
 	if err := folder.Validate(); err != nil {
 		return err
 	}
-	err := s.writeFolder(ctx, folder, d)
-	// Another file under that name, not one that could not be read this time.
-	if !errors.Is(err, dropfolder.ErrExists) || !retry.IsPermanent(err) {
-		return err
-	}
-	again := d
-	again.FileName = shadowName(deliveryKey(d), d.FileName)
-	return s.writeFolder(ctx, folder, again)
+	return s.writeFolder(ctx, folder, d)
 }
 
 // shadowName puts the start of a delivery's key before a file name, and cuts the start of a name

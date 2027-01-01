@@ -176,6 +176,11 @@ func filesUnder(t *testing.T, dir string) []string {
 	return out
 }
 
+// deliveredUnder is filesUnder without the record of who has each name.
+func deliveredUnder(t *testing.T, shadow string) []string {
+	return slices.DeleteFunc(filesUnder(t, shadow), func(name string) bool { return strings.HasPrefix(name, ".names/") })
+}
+
 // Without the shadow mode, every endpoint of everyOutboundPath is reached: what the next test sees
 // not reached is not out of reach by mistake.
 func TestEveryOutboundPathIsReachedWithoutShadowMode(t *testing.T) {
@@ -200,13 +205,14 @@ func TestShadowModeReachesNoEndpoint(t *testing.T) {
 	}
 	svc, queue := o.run(t, map[string]string{"INTAKE_TOKEN": "intake-token"}, Options{Shadow: shadow, Metrics: registry})
 	drained(t, queue)
+	time.Sleep(1200 * time.Millisecond) // longer than the interval of every poll
 	eventually(t, "the copy taken in", func() bool { o.intake.mu.Lock(); defer o.intake.mu.Unlock(); return len(o.intake.received) == 1 })
 	if dead := queue.Dead(DefaultQueue); len(dead) != 0 {
 		t.Errorf("deliveries failed: %+v", dead)
 	}
 	want := []string{"production/erp-hook/orders.edi", "production/erp-orders/orders.edi", "production/partner-ftp/orders.edi",
 		"production/partner-mail/orders.edi", "production/partner-sftp/orders.edi", "test/ops-alerts/orders.edi"}
-	if got := filesUnder(t, shadow); !slices.Equal(got, want) {
+	if got := deliveredUnder(t, shadow); !slices.Equal(got, want) {
 		t.Errorf("the shadow folder holds %v, want %v", got, want)
 	}
 	for _, name := range want {
@@ -239,7 +245,7 @@ func TestShadowModeStillRefusesAnUnknownEndpoint(t *testing.T) {
 	shadow := t.TempDir()
 	_, queue := o.run(t, map[string]string{"INTAKE_TOKEN": "intake-token"}, Options{Shadow: shadow})
 	drained(t, queue)
-	before := filesUnder(t, shadow)
+	before := deliveredUnder(t, shadow)
 	ref := strings.Repeat("a", 64)
 	o.send(t, queue, "production", "nowhere", "orders.edi", ref)
 	o.send(t, queue, "test", "partner-sftp", "orders.edi", ref)          // production's only
@@ -248,13 +254,14 @@ func TestShadowModeStillRefusesAnUnknownEndpoint(t *testing.T) {
 	if dead := queue.Dead(DefaultQueue); len(dead) != 3 {
 		t.Errorf("%d jobs refused, want 3: %+v", len(dead), dead)
 	}
-	if got := filesUnder(t, shadow); !slices.Equal(got, before) {
+	if got := deliveredUnder(t, shadow); !slices.Equal(got, before) {
 		t.Errorf("the shadow folder holds %v, want %v", got, before)
 	}
 }
 
 // Nobody takes the files of the shadow folder away: a file name used again, as a flow whose names
-// are as configured does, keeps both files, and a retry of a delivery writes its file once.
+// are as configured does, keeps every file, those of the same content too (the same order sent
+// twice to the ERP is what a pilot must see), and a retry of a delivery writes its file once.
 func TestShadowModeKeepsEveryFileOfAName(t *testing.T) {
 	a := &archive.Memory{}
 	s := &Service{archive: a, shadow: t.TempDir()}
@@ -269,15 +276,16 @@ func TestShadowModeKeepsEveryFileOfAName(t *testing.T) {
 	for _, name := range []string{"orders.csv", long} {
 		first := Delivery{MessageID: "m-1", Endpoint: "erp", FileName: name, Ref: put("ORDER;1\n")}
 		second := Delivery{MessageID: "m-2", Endpoint: "erp", FileName: name, Ref: put("ORDER;2\n")}
-		for _, d := range []Delivery{first, second, first, second} { // each delivered, then retried
+		again := Delivery{MessageID: "m-3", Endpoint: "erp", FileName: name, Ref: first.Ref}
+		for _, d := range []Delivery{first, second, again, first, second, again} { // each delivered, then retried
 			if err := s.writeShadow(t.Context(), "production", d); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	files := filesUnder(t, s.shadow)
-	if len(files) != 4 {
-		t.Fatalf("the shadow folder holds %v, want two files of each name", files)
+	files := deliveredUnder(t, s.shadow)
+	if len(files) != 6 {
+		t.Fatalf("the shadow folder holds %v, want three files of each name", files)
 	}
 	contents := map[string]int{}
 	for _, file := range files {
@@ -290,8 +298,39 @@ func TestShadowModeKeepsEveryFileOfAName(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(s.shadow, file))
 		contents[string(b)]++
 	}
-	if contents["ORDER;1\n"] != 2 || contents["ORDER;2\n"] != 2 {
+	if contents["ORDER;1\n"] != 4 || contents["ORDER;2\n"] != 2 {
 		t.Errorf("contents %v", contents)
+	}
+}
+
+// A delivery stopped after it took its name and before its file was written writes it at the retry.
+func TestShadowModeRetryAfterAStopWritesTheFile(t *testing.T) {
+	a := &archive.Memory{}
+	s := &Service{archive: a, shadow: t.TempDir()}
+	ref, _, _ := a.Put(t.Context(), strings.NewReader("ORDER;1\n"))
+	d := Delivery{MessageID: "m-1", Endpoint: "erp", FileName: "orders.csv", Ref: string(ref)}
+	names := filepath.Join(s.shadow, ".names", "production", "erp")
+	if err := os.MkdirAll(names, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(names, "orders.csv"), []byte(deliveryKey(d)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeShadow(t.Context(), "production", d); err != nil {
+		t.Fatal(err)
+	}
+	if got := deliveredUnder(t, s.shadow); !slices.Equal(got, []string{"production/erp/orders.csv"}) {
+		t.Errorf("the shadow folder holds %v", got)
+	}
+}
+
+// A folder polled inside the shadow folder would take in what Libredi delivers, for ever.
+func TestShadowFolderIsNotPolled(t *testing.T) {
+	for dir, ok := range map[string]bool{"/shadow": false, "/shadow/production/erp": false, "/shadow-copies": true, "/copies": true, "/": true} {
+		c := &Config{Shadow: true, Endpoints: []Endpoint{{Name: "copies", Folder: &dropfolder.Config{Dir: dir}, Poll: &PollConfig{}}}}
+		if err := c.CheckShadow("/shadow"); (err == nil) != ok {
+			t.Errorf("%s: %v", dir, err)
+		}
 	}
 }
 

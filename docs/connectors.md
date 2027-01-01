@@ -27,6 +27,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
+| `shadow` | `true` when this configuration runs in [shadow mode](#shadow-mode) only: the service then starts only with `LIBREDI_SHADOW_DIR`, and never with it otherwise |
 | `endpoints` | The endpoints, below |
 
 ## In Compose
@@ -450,15 +451,16 @@ information, where a receiver's secret often is: the endpoint's name says which 
 
 ## Shadow mode
 
-With `LIBREDI_SHADOW_DIR`, the absolute path of a folder, the connectors send nothing to anyone:
-the installation processes copies of real traffic next to the provider it would replace
-([shadow pilot](pilot.md#shadow-mode)). `compose.shadow.yaml` sets it, and takes their network to
-the Internet away.
+With `LIBREDI_SHADOW_DIR`, the absolute path of a folder, and `"shadow": true` in the
+configuration, the connectors send nothing to anyone: the installation processes copies of real
+traffic next to the provider it would replace ([shadow pilot](pilot.md#shadow-mode)).
+`compose.shadow.yaml` sets the variable, and takes their network to the Internet away.
 
 - A delivery to an endpoint of any kind is written into `<folder>/<environment>/<endpoint>/`
   under the name it would have had, without a marker file. Its `transport.result` is the usual
-  one. A name already there with another content gets the start of the delivery's key before it. A
-  job that names no destination, or one of the other environment, fails as it always does.
+  one. A name belongs to the first delivery that has it (`<folder>/.names/` says which): another
+  one, of the same content or not, gets the start of its key before the name. A job that names no
+  destination, or one of the other environment, fails as it always does.
 - The secrets of the endpoints are not read, so they need not be there; the rest of the
   configuration is checked as usual.
 - Only folders are polled, and the hook and the sweeper of the SFTP gateway run: an `sftp`, `ftp`
@@ -467,9 +469,12 @@ the Internet away.
   of a folder still counts its files, and writes none.
 - The destination guard refuses every connection, whatever `egress.allow` says.
 
-It is read once, at the start, from the environment of the process: no flow, endpoint, job or call
-of the api can change it. A folder that is not there, or that cannot be written to, stops the
-start-up (exit code 2). The log says `shadow mode` at each start, and the gauge
+Both are read once, at the start: no flow, endpoint, job or call of the api can change them. The
+service stops at the start-up (exit code 2) when one is set without the other, so that losing one
+never sends anything, when the folder is not there or cannot be written to, and when a polled
+folder is inside it. The folder is on a file system of this machine: on one without hard links,
+two replicas could replace each other's files. `scripts/check-shadow.sh` checks the mode of an
+installation. The log says `shadow mode` at each start, and the gauge
 `libredi_connector_shadow_mode` is 1.
 
 ## Results

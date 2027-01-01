@@ -40,7 +40,7 @@ The pilot ends when the [exit criteria](pilot-exit-criteria.md) hold.
 
 Only the connectors send anything out of Libredi, so shadow mode is a setting of the connectors,
 and of their process: nothing a flow, an endpoint, a partner or the console says can turn it off.
-`compose.shadow.yaml` turns it on, and then:
+`compose.shadow.yaml` turns it on, `"shadow": true` in `connectors.json` confirms it, and then:
 
 - **every delivery is written into a folder of the machine**,
   `shadow/<environment>/<endpoint>/<file name>`, whatever the kind of the endpoint: the files for
@@ -48,22 +48,35 @@ and of their process: nothing a flow, an endpoint, a partner or the console says
   alerts. The endpoint's server, mailbox, URL or own folder is not used, nor its secrets read.
   Nobody takes the files away: a name used again for another content gets a prefix, and both stay;
 - **no partner's server and no mailbox is polled**: taking a file there would take it from the
-  provider. Files come in as copies, by a folder (or by the SFTP gateway of this machine);
+  provider. Files come in as copies, by a folder of this machine, and a folder that is polled is
+  emptied: never the provider's, the partner's or the ERP's own folder, nor a network mount of it;
 - **nothing else goes out**: no check of a partner's certificate or host key, and the test of an
   endpoint answers `SHADOW_MODE`. Should a path have been missed, the connectors refuse every
   connection to an endpoint (`DESTINATION_FORBIDDEN`), and their network leads nowhere.
 
+The connectors start only when `compose.shadow.yaml` and `connectors.json` say the same, so losing
+one of them (an upgrade, `.env` restored from a copy, a file written again) stops them, and
+nothing is sent. `scripts/check-shadow.sh` says whether the mode holds, in what would start and in
+what runs: exit status 0, or 1 with what is wrong. What remains yours is `compose.override.yaml`,
+which is read last and can undo anything, and this installation's database, which no other
+connectors may share: they would send its deliveries.
+
 In the console, a message is `delivered` once its files are in the shadow folder. So the partners,
 the endpoints and the flows can be those production will have, without their secrets: at the
-switch, they are what the pilot proved. A shadow folder that is missing, or that cannot be written
-to, stops the connectors at their start: they never run without the mode that was asked for.
+switch, they are what the pilot proved. The alerts of Libredi are held back too: nobody is told of
+a failed message, so the glance at the console [each day](#every-day) is what finds it. A shadow
+folder that is missing, or that cannot be written to, stops the connectors at their start. The
+folder holds real data and is never emptied for you: watch the disk, and delete it with the rest at
+the end ([Stopping](#stopping)).
 
 What shadow mode does not hold back is Alertmanager, when you add `compose.monitoring.yaml`
-([monitoring](monitoring.md)): it tells you, the operator, that the pilot's machine is unwell, with
-names of services and counts, by the receivers you set. Give it none of a partner.
+([monitoring](monitoring.md)): it tells you, the operator, that the pilot's machine is unwell, by
+the receivers you set. Its alerts can name an endpoint: then give the endpoints names that say
+nothing of the partner, or leave the monitoring out of the pilot.
 
-Shadow mode ends by taking `compose.shadow.yaml` out of `COMPOSE_FILE`, which is a step of the
-switch, not of the pilot; `scripts/check-go-live.sh` refuses a go-live while it is on.
+Shadow mode ends by taking both out, `compose.shadow.yaml` of `COMPOSE_FILE` and `"shadow": true` of
+`connectors.json`, which is a step of the switch, not of the pilot; `scripts/check-go-live.sh`
+refuses a go-live while it is on.
 
 ## The machine
 
@@ -129,20 +142,24 @@ services:
       - /srv/pilot/inbound:/srv/pilot/inbound
 ```
 
-**Shadow mode**, before any partner, endpoint or flow: in `libredi/.env`, the folder, and
-`compose.shadow.yaml` in `COMPOSE_FILE`, before `compose.override.yaml`:
+**Shadow mode**, before any partner, endpoint or flow: `compose.shadow.yaml` in `COMPOSE_FILE`,
+before `compose.override.yaml`, and its folder, in `libredi/.env`; then `"shadow": true` in the
+connectors' configuration:
 
 ```bash
 cd /srv/pilot/libredi
+docker compose down
 sed -i 's/^\(COMPOSE_FILE=.*\):compose.override.yaml$/\1:compose.shadow.yaml:compose.override.yaml/' .env
-echo 'LIBREDI_SHADOW_PATH=/srv/pilot/shadow' >>.env
-docker compose up --detach --wait
-docker compose logs connectors | grep 'shadow mode'   # the line says it is on
-docker network inspect libredi_egress --format '{{.Internal}}'     # true
+sed -i 's|^LIBREDI_SHADOW_PATH=.*|LIBREDI_SHADOW_PATH=/srv/pilot/shadow|' .env
+config=config/connectors/connectors.json
+jq '. + {shadow: true}' "$config" >"$config.new" && mv "$config.new" "$config"
+scripts/check-shadow.sh --before-start && docker compose up --detach --wait && scripts/check-shadow.sh
 ```
 
-Both checks are for each start of the day 0 and after each upgrade: without the line, stop
-(`docker compose stop connectors`) before any file comes in.
+It must end with `OK: in shadow mode, nothing reaches anyone`. Run `scripts/check-shadow.sh` again
+after each change of `.env`, `compose.override.yaml` or `connectors.json` and after each upgrade;
+when it finds a problem, stop (`docker compose stop connectors`) until it is understood. An upgrade
+with `install.sh --upgrade` keeps `compose.shadow.yaml` in `COMPOSE_FILE`.
 
 ## Configuration
 
@@ -348,8 +365,8 @@ before any real file: a fictitious distributor's order, as the partner would sen
 the provider would have delivered for it. It runs in the **test** environment, so nothing needs a
 promotion: the partner, its endpoints, the intake of the connectors and the flow are all in test.
 In `/srv/pilot`, after [The machine](#the-machine) (with the folder `inbound/retail`, and shadow
-mode on), with the registries of D.96A in `registries/` and
-`libredi/config/registries/`, and the `post` of [Configuration](#configuration):
+mode on) and the first two blocks of [Configuration](#configuration), which give `post` and the
+registries of D.96A in `registries/` and `libredi/config/registries/`:
 
 1. **The partner and its endpoints**, in test, with the GLN of the sample's sender:
 
@@ -387,11 +404,11 @@ mode on), with the registries of D.96A in `registries/` and
    cp cli/examples/flows/orders-to-csv/fixtures/po-0100.orders.csv theirs/orders/$day/
    ```
 
-   In about two minutes the order moves to `inbound/retail/done/`, its message is `delivered`
-   in the console, and Libredi's CSV is in `shadow/test/erp-orders/`, with its CONTRL in
-   `shadow/test/retail-contrl/`.
-5. **The comparison**, with this `pilot.yaml`; Libredi's file is dated yesterday, as if it had
-   come then:
+   Wait until Libredi has delivered it, about two minutes: the order moves to
+   `inbound/retail/done/`, its message is `delivered` in the console, and Libredi's CSV is in
+   `shadow/test/erp-orders/`, with its CONTRL in `shadow/test/retail-contrl/`.
+5. **The comparison**, once `ls shadow/test/erp-orders/` shows the CSV, with this `pilot.yaml`;
+   Libredi's file is dated yesterday, as if it had come then:
 
    ```bash
    cat >pilot.yaml <<'EOF'

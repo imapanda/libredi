@@ -149,6 +149,11 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			logger.Error("invalid configuration", "error", err)
 			return 2
 		}
+		if err := cfg.CheckShadow(shadow); err != nil {
+			_ = listener.Close()
+			logger.Error("invalid configuration", "error", err)
+			return 2
+		}
 		// The endpoints' variables and files, each for a test of its own endpoints only, and
 		// the prefixes and folders of connectionTest.
 		tester.Configure(cfg)

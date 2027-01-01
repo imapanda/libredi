@@ -10,8 +10,11 @@
 # ${LIBREDI_SHADOW_PATH}/<environment>/<endpoint>/, poll no partner's server and no mailbox, and
 # refuse every outbound connection (services/connectors/internal/service/shadow.go). Their network
 # towards the Internet becomes an internal one besides: what the service refuses, the network
-# cannot carry. No flow, endpoint or setting of the console can turn it off: it ends by taking this
-# file out of COMPOSE_FILE, and scripts/check-go-live.sh refuses a go-live while it is there.
+# cannot carry. No flow, endpoint or setting of the console can turn it off.
+#
+# connectors.json must say "shadow": true as well: the connectors start only when both say the same,
+# so that losing this file (an upgrade, another .env) stops them instead of sending. Check both with
+# scripts/check-shadow.sh. Only compose.override.yaml, which is yours and read last, could undo it.
 #
 # packages/contracts/src/compose-shadow.test.ts checks this file.
 

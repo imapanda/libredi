@@ -205,9 +205,12 @@ func TestShadowModeOfTheProcess(t *testing.T) {
 	t.Cleanup(egress.Reset)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "connectors.json")
-	if err := os.WriteFile(path, []byte(`{"archiveDir":"`+dir+`","egress":{"allow":["127.0.0.0/8","localhost"]},"endpoints":[]}`), 0o600); err != nil {
-		t.Fatal(err)
+	configure := func(shadow string) {
+		if err := os.WriteFile(path, []byte(`{"archiveDir":"`+dir+`","egress":{"allow":["127.0.0.0/8","localhost"]},"endpoints":[]`+shadow+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	configure(`,"shadow":true`)
 	outside, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -251,8 +254,18 @@ func TestShadowModeOfTheProcess(t *testing.T) {
 		t.Errorf("exit code %d, want 0", code)
 	}
 
-	env[service.ShadowVariable] = filepath.Join(dir, "missing")
-	if code := run(nil, getenv, io.Discard); code != 2 {
-		t.Errorf("a shadow folder that is not there: exit code %d, want 2", code)
+	// The mode lost on one side (an upgrade that drops compose.shadow.yaml, a configuration file
+	// written again), or its folder gone: nothing starts.
+	for name, c := range map[string]struct{ dir, config, want string }{
+		"the variable lost":      {"", `,"shadow":true`, "LIBREDI_SHADOW_DIR is not set"},
+		"the configuration lost": {dir, ``, "does not say"},
+		"the folder gone":        {filepath.Join(dir, "missing"), `,"shadow":true`, "no such file"},
+	} {
+		env[service.ShadowVariable] = c.dir
+		configure(c.config)
+		var out strings.Builder
+		if code := run(nil, getenv, &out); code != 2 || !strings.Contains(out.String(), c.want) {
+			t.Errorf("%s: exit code %d, want 2; log %s", name, code, out.String())
+		}
 	}
 }

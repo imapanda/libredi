@@ -19,7 +19,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,8 +153,8 @@ func (t *Tester) Run(ctx context.Context, req Request) (Result, error) {
 	defer cancel()
 	r := &run{ctx: ctx, start: time.Now()}
 	var err error
-	if t.Shadow && slices.Contains([]string{"sftp-remote", "ftp-remote", "http-webhook", "mailbox"}, req.Kind) {
-		// Before a name is resolved or a secret read.
+	if t.Shadow && req.Kind != "local-folder" {
+		// Every kind but the one that reaches no server, before a name is resolved or a secret read.
 		r.step("dns", func(*Step) string { return "SHADOW_MODE" })
 		return r.result(), nil
 	}
