@@ -214,6 +214,23 @@ tests:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredialertsweepstopped"
               summary: "The worker has not looked for messages that need a person for more than 10 minutes"
               description: "Nobody is told in the app of failed, stuck or unacknowledged messages meanwhile; these alerts still are. Read the worker's logs (the scheduler, the queue worker_schedules)."
+
+  - name: an endpoint the connectors left off at start is critical, the others say nothing
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_endpoint_disabled{service="connectors",endpoint="old-mailbox",environment="production"}'
+        values: '1x5'
+      - series: 'libredi_connector_endpoint_disabled{service="connectors",endpoint="erp-out",environment="production"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LibrediEndpointDisabled
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: old-mailbox, environment: production }
+            exp_annotations:
+              summary: "The endpoint old-mailbox of production is disabled"
+              description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+
   - name: failed messages and late acknowledgements alert once, whatever the number of api replicas
     interval: 1m
     input_series:

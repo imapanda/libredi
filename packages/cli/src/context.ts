@@ -17,6 +17,8 @@ export interface CliContext {
   readonly stdin?: () => Promise<Uint8Array>;
   /** The folder relative paths are relative to. Default: the working directory. */
   readonly cwd?: string;
+  /** How `recheck` calls the API; the global fetch by default. Tests pass their own. */
+  readonly fetch?: typeof fetch;
 }
 
 /** The exit status of the program; the README of the package documents them. */

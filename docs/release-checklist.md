@@ -18,6 +18,11 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
       (`docs/upgrades.md`, #272).
 - [ ] **Migrations** follow the rules of that page: none changed once merged, expand before
       contract, no long lock.
+- [ ] **The mapping engine**: when the release changes `jsonata` in the catalog of
+      `pnpm-workspace.yaml`, a promoted mapping version (frozen) may give another output on the
+      new engine. Run `libredi recheck --api <url>` from the release candidate against an instance
+      with real promoted mappings (the pilot's): every version must pass. The release notes tell
+      operators to run it before upgrading ([upgrades](upgrades.md#running-an-upgrade)).
 - [ ] **Upgrade from the previous release** to the images of the candidate: run
       [`install.yml`](../.github/workflows/install.yml) by hand with `upgrade_from` the previous
       release (`vX.Y.Z`, downloaded as a user would) and `images` the last `sha-<commit>` of
