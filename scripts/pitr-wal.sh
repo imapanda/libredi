@@ -227,7 +227,7 @@ chain() {
   for i in "${!line_from[@]}"; do begins+=("$(file_of "${line_from[i]}")"); done
   # Each with its hash, without which it is not taken back.
   while read -r name; do there[$name]=1; done < <(find "$repository/$system/wal" -maxdepth 1 -type f |
-    sed -n 's|.*/\([0-9A-F]\{24\}\)\.\(zst\.age\|sha256\)$|\1|p' | sort | uniq -d)
+    sed -nE 's,.*/([0-9A-F]{24})\.(zst\.age|sha256)$,\1,p' | sort | uniq -d)
   number=$((16#${3:8:8} * 256 + 16#${3:16:8}))
   # The last file of the timeline itself; none yet: the one it begins in.
   printf -v parent '%08X' "$timeline"
@@ -235,6 +235,8 @@ chain() {
     [[ ${name:0:8} != "$parent" || ! ${name:8} > $last ]] || last=${name:8}
   done
   if [[ -n $last ]]; then last=$((16#${last:0:8} * 256 + 16#${last:8:8})); else last=${begins[-1]}; fi
+  # Nothing from that file on: it is what is missing. An empty answer is never a whole one.
+  ((last >= number)) || last=$number
   i=0
   for ((n = number; n <= last; n++)); do
     while ((i + 1 < ${#line_ids[@]} && begins[i + 1] <= n)); do i=$((i + 1)); done
