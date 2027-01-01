@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { incidentId } from "@libredi/alerts";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -156,10 +158,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     await owner.query("INSERT INTO api.environments (key, name) VALUES ('staging', 'Staging')");
     const ago = (id: string, received: string, moved: string) =>
       Promise.all([
-        owner.query(`UPDATE api.messages SET received_at = now() - $2::interval WHERE id = $1`, [
-          id,
-          received,
-        ]),
+        owner.query(
+          `UPDATE api.messages
+            SET received_at = now() - $2::interval, updated_at = now() - $3::interval
+            WHERE id = $1`,
+          [id, received, moved],
+        ),
         owner.query(`UPDATE api.transitions SET at = now() - $2::interval WHERE message_id = $1`, [
           id,
           moved,
@@ -205,6 +209,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(
       figures.states.find((f) => f.environment === "staging" && f.state === "delivered")?.count,
     ).toBe(3);
+    // Past the days the in-app alerts look back, a CONTRL that never came is no longer awaited.
+    await ago(sent, "10 days", "9 days 23 hours");
+    const later = await new PgMessageFigures(api).read();
+    expect(later.acknowledgements.find((f) => f.environment === "staging")).toEqual({
+      environment: "staging",
+      awaited: 0,
+      oldestSeconds: 0,
+    });
   });
 
   it("no longer counts a failed message once its alert is acknowledged, or after nine days (#668)", async () => {
@@ -238,6 +250,32 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     await acknowledge("ops");
     expect(await waiting()).toBe(1);
 
+    // scripts/check-stack.sh counts the same, from its own query.
+    const script = readFileSync(
+      fileURLToPath(new URL("../../../../scripts/check-stack.sh", import.meta.url)),
+      "utf8",
+    );
+    const query = /figures=\$\(psql "(SELECT e\.key,[\s\S]*?ORDER BY e\.key)"\)/.exec(script)?.[1];
+    if (query === undefined) throw new Error("the query of the messages is not in the script");
+    const counted = async () =>
+      (
+        await owner.query<{ key: string; count: string }>({
+          // As the shell passes it: \" is a quote inside its double quotes.
+          text: query.replaceAll('\\"', '"'),
+        })
+      ).rows.find((row) => row.key === "ops");
+    expect(Object.values((await counted()) ?? {}).slice(0, 2)).toEqual(["ops", "1"]);
+
+    // With the alerts on failed messages off in the environment, nothing can be acknowledged there,
+    // and nothing waits.
+    await owner.query(
+      `INSERT INTO api.alert_settings (environment_id, settings)
+        SELECT id, '{"failed": false, "channels": []}' FROM api.environments WHERE key = 'ops'`,
+    );
+    expect(await waiting()).toBe(0);
+    expect(Object.values((await counted()) ?? {}).slice(0, 2)).toEqual(["ops", "0"]);
+    await owner.query("DELETE FROM api.alert_settings");
+
     // Past the days the in-app alerts look back, nobody can acknowledge it: it stops counting.
     await owner.query(
       "UPDATE api.messages SET received_at = now() - interval '9 days 1 minute' WHERE id <> $1 AND environment_id = (SELECT id FROM api.environments WHERE key = 'ops')",
@@ -255,13 +293,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
           VALUES ($1, $1, 'operator', $2, now() + $3::interval, now() + $4::interval, $5)`,
         [id, "0".repeat(64), created, expires, bootstrap],
       );
-    await token("expired", "-91 days", "-1 day");
+    await token("long-gone", "-98 days", "-8 days");
     await token("for-a-week", "-1 day", "6 days");
     await token("bootstrap", "-40 days", "1 day", true);
     expect(await next()).toBeUndefined();
+    await token("expired", "-91 days", "-1 day");
+    const days = (date: Date | undefined) => ((date?.getTime() ?? 0) - Date.now()) / 86_400_000;
+    // What used it stopped yesterday: told until someone revokes it, for a week.
+    expect(days(await next())).toBeCloseTo(-1, 1);
+    await owner.query("UPDATE api.tokens SET revoked_at = now() WHERE id = 'expired'");
     await token("connectors", "-355 days", "10 days");
     await token("probe", "-1 day", "89 days");
-    const days = (date: Date | undefined) => ((date?.getTime() ?? 0) - Date.now()) / 86_400_000;
     expect(days(await next())).toBeCloseTo(10, 1);
     // Rotated: revoked from a moment to come, it still works, and needs nobody any more.
     await owner.query(

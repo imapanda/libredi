@@ -17,9 +17,9 @@ const script = readFileSync(
 );
 /** The SQL the script writes into `$work.<name>`. */
 function queries(name: string): string {
-  const sql = new RegExp(`psql_into "\\$work\\.${name}" <<'SQL'; then\\n([\\s\\S]*?)\\nSQL\\n`).exec(
-    script,
-  )?.[1];
+  const sql = new RegExp(
+    `psql_into "\\$work\\.${name}" <<'SQL'; then\\n([\\s\\S]*?)\\nSQL\\n`,
+  ).exec(script)?.[1];
   if (sql === undefined) throw new Error(`check-postgres.sh has no queries for ${name}`);
   return sql;
 }
@@ -42,9 +42,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the figures of scripts/check-postgres
   async function figures(name: string): Promise<Map<string, number>> {
     // Several statements in one call: one result each.
     const results = (await pool.query(queries(name))) as unknown as pg.QueryResult[];
-    const lines = [results].flat().flatMap((result) =>
-      result.rows.map((row) => String(Object.values(row as object)[0])),
-    );
+    const lines = [results]
+      .flat()
+      .flatMap((result) => result.rows.map((row) => String(Object.values(row as object)[0])));
     // The script keeps only lines of this shape.
     for (const line of lines) {
       expect(line).toMatch(/^[a-z_]+(\{[a-z_]+="[^"\\]*"\})? -?[0-9]+(\.[0-9]+)?$/);
@@ -70,14 +70,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the figures of scripts/check-postgres
         SET enqueued_at = now() - interval '1 hour', vt = now() + interval '4 minutes', read_ct = 6`,
     );
     expect(await age("connectors_deliver")).toBe(0);
-    expect(
-      (await figures("queues")).get('queue_length{queue="connectors_deliver"}'),
-    ).toBe(1);
+    expect((await figures("queues")).get('queue_length{queue="connectors_deliver"}')).toBe(1);
 
     // Ready for twenty minutes: nobody takes it.
-    await pool.query(
-      "UPDATE pgmq.q_connectors_deliver SET vt = now() - interval '20 minutes'",
-    );
+    await pool.query("UPDATE pgmq.q_connectors_deliver SET vt = now() - interval '20 minutes'");
     expect(await age("connectors_deliver")).toBeGreaterThanOrEqual(1200);
     expect(await age("connectors_deliver")).toBeLessThan(1260);
     expect(await age("messages")).toBe(0);

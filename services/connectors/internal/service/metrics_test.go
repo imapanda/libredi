@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
+	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
 
@@ -219,4 +221,83 @@ func TestTheMetricsHoldEveryEndpointOfFiveHundredPartners(t *testing.T) {
 		t.Errorf("%d series of files set aside, want %d", n, 2*partners*len(quarantineCodes))
 	}
 	t.Logf("%d series, %d KB for %d partners", strings.Count(out, "\n")-strings.Count(out, "\n#"), len(out)/1024, partners)
+}
+
+// The two times of an endpoint, and whether it is off, as its polls go (#650).
+func TestThePollsOfAnEndpointMoveItsTimes(t *testing.T) {
+	registry := obs.NewRegistry()
+	now := time.Unix(1_900_000_000, 0)
+	s := &Service{metrics: newServiceMetrics(registry, 1), now: func() time.Time { return now }}
+	e := s.endpoint("production", "partner")
+	labels := `{endpoint="partner",environment="production"}`
+	check := func(when string, last, clean time.Time, disabled float64) {
+		t.Helper()
+		for series, want := range map[string]float64{
+			"libredi_connector_last_poll_timestamp_seconds":       float64(last.Unix()),
+			"libredi_connector_last_clean_poll_timestamp_seconds": float64(clean.Unix()),
+			"libredi_connector_endpoint_disabled":                 disabled,
+		} {
+			if v, _ := value(t, registry, series+labels); v != want {
+				t.Errorf("%s: %s is %v, want %v", when, series, v, want)
+			}
+		}
+	}
+	start := now
+	e.source(time.Minute)
+	check("at the start", start, start, 0)
+	now = now.Add(time.Minute)
+	e.polled(false)
+	check("a poll with a file that fails", now, start, 0)
+	failing := now
+	now = now.Add(time.Minute)
+	e.failed()
+	e.off()
+	check("the polling stops", failing, start, 1)
+	now = now.Add(time.Hour)
+	e.polled(true)
+	check("the endpoint works again", now, now, 0)
+}
+
+// The sweeps of the SFTP gateway: one that reads no folder leaves its time where it was, so that
+// LibrediSftpGatewayFailing fires; one that fails for a file moves it, but is not clean.
+func TestTheSweepsOfTheGatewayMoveItsTimes(t *testing.T) {
+	registry := obs.NewRegistry()
+	m := newServiceMetrics(registry, 0)
+	start := time.Unix(1_900_000_000, 0)
+	check := func(when string, sweep, clean time.Time, left float64) {
+		t.Helper()
+		for series, want := range map[string]float64{
+			"libredi_sftp_gateway_last_sweep_timestamp_seconds":       float64(sweep.Unix()),
+			"libredi_sftp_gateway_last_clean_sweep_timestamp_seconds": float64(clean.Unix()),
+			"libredi_sftp_gateway_files_left":                         left,
+		} {
+			if v, ok := value(t, registry, series); !ok || v != want {
+				t.Errorf("%s: %s is %v, want %v", when, series, v, want)
+			}
+		}
+	}
+	m.gateway(5*time.Minute, start)
+	check("at the start", start, start, 0)
+	for _, outcome := range []string{"recorded", "rejected", "failed"} {
+		if v, ok := value(t, registry, `libredi_sftp_gateway_swept_total{outcome="`+outcome+`"}`); !ok || v != 0 {
+			t.Errorf("no series at zero for %s", outcome)
+		}
+	}
+	failed := errors.New("a user's folder")
+	second := start.Add(5 * time.Minute)
+	m.sweep(sftpgateway.SweepReport{Listed: 2, Failed: 1, Left: 3}, failed, 3, second)
+	check("a file fails", second, start, 3)
+	m.sweep(sftpgateway.SweepReport{}, failed, 3, second.Add(5*time.Minute))
+	check("the gateway is down", second, start, 3)
+	third := second.Add(10 * time.Minute)
+	m.sweep(sftpgateway.SweepReport{Listed: 3, Rejected: 1}, nil, 3, third)
+	check("it is back", third, third, 0)
+	if v, _ := value(t, registry, `libredi_sftp_gateway_swept_total{outcome="rejected"}`); v != 1 {
+		t.Errorf("%v rejected, want 1", v)
+	}
+	// Without a registry, nothing is counted, and nothing breaks.
+	var none *serviceMetrics
+	none.gateway(time.Minute, start)
+	none.sweep(sftpgateway.SweepReport{Listed: 1}, nil, 1, start)
+	none.sweepFailed()
 }

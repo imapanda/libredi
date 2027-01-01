@@ -272,7 +272,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			},
 		}
 		if sw := g.Sweep; sw != nil {
-			if err := s.addSweeper(g, sw, cfg.Intake.Environment, gatewayIntake, getenv, leaser, owner); err != nil {
+			if err := s.addSweeper(g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
 				return nil, err
 			}
 		}
@@ -422,7 +422,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			"remoteName", remotePath)
 	}
 	onError := func(err error) {
-		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors })
+		counted.failed()
 		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
 		s.refused(env, e.Name, err)
 	}
@@ -443,7 +443,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
 				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
-				Leases: leaser, Owner: owner, Polled: counted.polledNow,
+				Leases: leaser, Owner: owner, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, r.RemotePath, r.Ref, r.Size)
 				}}
@@ -466,11 +466,11 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Name: e.Name, Quarantine: setAside,
+				Name: e.Name, Quarantine: setAside, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
 				}}
-			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), counted, w.Scan) })
+			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), e.Name, counted.failed, w.Scan) })
 		} else {
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
 		}
@@ -492,7 +492,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
 		}
-		p.TooLarge, p.Polled = tooLarge, counted.polledNow
+		p.TooLarge, p.Polled = tooLarge, counted.polled
+		p.SetAside = func() { counted.inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, mailSetAside) }
 		counted.mailbox()
 		// The reason is a code; who sent the mail and its id only go to the debug log.
 		p.Rejected = func(reason, from, id string) {
@@ -547,16 +548,14 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 	return nil
 }
 
-// every runs scan every interval until ctx is done; a lease held elsewhere is silent.
-func (s *Service) every(ctx context.Context, interval time.Duration, counted endpointMetrics, scan func(context.Context) ([]dropfolder.Received, error)) {
+// every runs scan every interval until ctx is done; a lease held elsewhere is silent, any other error
+// is logged under name and counted by failed.
+func (s *Service) every(ctx context.Context, interval time.Duration, name string, failed func(), scan func(context.Context) ([]dropfolder.Received, error)) {
 	for {
 		_, err := scan(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			counted.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors })
-			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", counted.name)
-		}
-		if err == nil {
-			counted.polledNow()
+			failed()
+			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
 		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
 		timer := time.NewTimer(retry.Wait(err, interval))
@@ -980,7 +979,7 @@ func (s *Service) Close() {
 const sweepLease = "sftp-gateway-sweep"
 
 // addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
-func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, environment string, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
+func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
 	key, err := sw.APIKey.Resolve(getenv)
 	if err != nil {
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
@@ -1005,24 +1004,17 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, environment 
 		interval = 5 * time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
-	count := func(report sftpgateway.SweepReport) {
-		if s.metrics != nil {
-			s.metrics.swept.Add(float64(report.Recorded), "recorded")
-			s.metrics.swept.Add(float64(report.Rejected), "rejected")
-			s.metrics.swept.Add(float64(report.Failed), "failed")
-		}
-	}
-	count(sftpgateway.SweepReport{}) // the three outcomes, at zero
+	s.metrics.gateway(interval, s.clock())
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		return nil, lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
 			report, err := sweeper.Sweep(ctx)
-			count(report)
+			s.metrics.sweep(report, err, len(sweeper.Users), s.clock())
 			return err
 		})
 	}
-	counted := s.endpoint(environment, gatewayEndpoint)
-	counted.source(interval)
-	s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, interval, counted, sweep) })
+	s.pollers = append(s.pollers, func(ctx context.Context) {
+		s.every(ctx, interval, "sftp-gateway", s.metrics.sweepFailed, sweep)
+	})
 	return nil
 }
 

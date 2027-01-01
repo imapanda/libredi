@@ -1,0 +1,41 @@
+# Unit tests of the alerts on backups (promtool test rules, run by scripts/check-observability.sh),
+# apart from alerts.test.yml: nine days, evaluated every 30 minutes rather than every minute.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 30m
+
+tests:
+  - name: backups that stop, and backups that are never checked
+    interval: 1m
+    input_series:
+      # The last backup and the last check, both at time 0; node_exporter is up.
+      - series: 'libredi_backup_last_success_timestamp_seconds'
+        values: '0x1800'
+      - series: 'libredi_backup_last_verified_timestamp_seconds'
+        values: '0x13000'
+      - series: 'up{job="libredi-host", instance="host:9100"}'
+        values: '1x13000'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: LibrediBackupMissing
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: LibrediBackupMissing
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredibackupmissing"
+              summary: "No backup has succeeded for more than a day"
+              description: "Read the output of the cron job of scripts/backup.sh (cron mails it), and run it by hand. See docs/backup.md."
+      - eval_time: 7d
+        alertname: LibrediBackupNotVerified
+        exp_alerts: []
+      - eval_time: 9d
+        alertname: LibrediBackupNotVerified
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredibackupnotverified"
+              summary: "No backup has been restored and checked for more than a week"
+              description: "Run scripts/verify-backup.sh on the latest backup. A backup that was never restored is a hope. See docs/backup.md#verify."

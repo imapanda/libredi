@@ -588,21 +588,25 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_received_total` | counter | `endpoint`, `environment` |
 | `libredi_connector_files_delivered_total` | counter | `endpoint`, `environment` |
 | `libredi_connector_delivery_errors_total` | counter | `endpoint`, `environment`: each attempt that failed (alert `LibrediDeliveriesFailing`) |
-| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll without an error, or the start (alert `LibrediEndpointNotPolled`) |
+| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll that went through its whole listing, or the start (alert `LibrediEndpointNotPolled`) |
+| `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last one in which no file failed (alert `LibrediEndpointFilesFailing`) |
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
-| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`; alert `LibrediFilesSetAside`) |
+| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`; alert `LibrediMailsRefused` on the second) |
 | `libredi_connector_intake_token_refused` | gauge | `environment`: 1 while the api answers 401 or 403 (alert `LibrediIntakeTokenRefused`) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose polling stopped (alert `LibrediEndpointDisabled`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
+| `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
+| `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |
+| `libredi_sftp_gateway_sweep_errors_total` | counter | none |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
 `endpoint` is the name from the configuration, never a value a partner sends, and always goes with
-its environment, as a name may be used in both; `sftp-gateway` is the sweep of our SFTP gateway. Their
+its environment, as a name may be used in both. Their
 series exist from the start, at zero, so that an alert sees the first error. A job type that does not
 match the envelope's pattern is counted as `unknown`. A metric by endpoint keeps every endpoint of the
 configuration (500 partners, in and out, are 15,000 series and 1.5 MB a reading); any other keeps at

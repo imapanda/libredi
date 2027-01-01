@@ -47,7 +47,7 @@ export interface MessageFigures {
   readonly failedUnhandled: readonly FailedUnhandled[];
   readonly inProgress: readonly InProgress[];
   readonly acknowledgements: readonly AwaitedAcknowledgements[];
-  /** When the next API token expires, among those in force; undefined when none does. */
+  /** When the next API token expires, or expired in the last days; undefined when none does. */
   readonly nextTokenExpiry: Date | undefined;
 }
 
@@ -102,7 +102,7 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
   );
   const expiry = registry.gauge(
     "libredi_api_token_next_expiry_timestamp_seconds",
-    "When the next API token expires, among those in force that were made for more than 30 days; 0 when none does.",
+    "When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does.",
   );
   const updated = registry.gauge(
     "libredi_message_figures_timestamp_seconds",

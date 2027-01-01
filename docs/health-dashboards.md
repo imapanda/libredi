@@ -65,12 +65,12 @@ by environment, never their `sum`.
 | Metric | Labels | Panels |
 | --- | --- | --- |
 | `libredi_messages_in_state` | `environment`, `state` | In progress, and every state |
-| `libredi_messages_failed_unhandled` | `environment` | Failed in the last 9 days, not replayed, and whose alert nobody acknowledged: waiting for a person; alert on them |
+| `libredi_messages_failed_unhandled` | `environment` | Failed in the last 9 days, not replayed, and whose alert nobody acknowledged: waiting for a person; alert on them. 0 where the saved alert settings turn the alerts on failed messages off |
 | `libredi_message_oldest_in_progress_seconds` | `environment`, `state` | Alert when a message stays in a step (received, parsed, validated or mapped) for an hour |
-| `libredi_acknowledgements_awaited` | `environment` | Delivered outbound messages that wait for a CONTRL |
+| `libredi_acknowledgements_awaited` | `environment` | Outbound messages of the last 9 days, delivered, that wait for a CONTRL |
 | `libredi_acknowledgement_oldest_wait_seconds` | `environment` | Oldest acknowledgement awaited; alert past a day |
 | `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting, or never counted since its start |
-| `libredi_api_token_next_expiry_timestamp_seconds` | | When the next API token in force expires, among those made for more than 30 days; 0 when none does. Alert 14 days before |
+| `libredi_api_token_next_expiry_timestamp_seconds` | | When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does. Alert 14 days before |
 
 These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
@@ -83,7 +83,8 @@ in [connectors](connectors.md#observability):
 
 | Metric | Labels | Alerts |
 | --- | --- | --- |
-| `libredi_connector_last_poll_timestamp_seconds`, `libredi_connector_poll_interval_seconds` | `endpoint`, `environment` | An endpoint, or the SFTP gateway, without a poll that works |
+| `libredi_connector_last_poll_timestamp_seconds`, `libredi_connector_last_clean_poll_timestamp_seconds`, `libredi_connector_poll_interval_seconds` | `endpoint`, `environment` | An endpoint that no poll reads, or whose files fail at every poll |
+| `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds`, `libredi_sftp_gateway_files_left` | | The SFTP gateway down, or files left in it |
 | `libredi_connector_delivery_errors_total`, `libredi_connector_files_delivered_total` | `endpoint`, `environment` | A destination that takes nothing |
 | `libredi_connector_files_quarantined_total`, `libredi_connector_files_too_large_total`, `libredi_sftp_gateway_swept_total` | `endpoint`, `environment`, `code`; `outcome` | Files set aside |
 | `libredi_connector_mails_refused_total` | `endpoint`, `environment`, `code` | Mails in the name of a partner that are not authenticated |
@@ -124,13 +125,14 @@ The same rules as for the metrics of `service-kit`: no partner, message, file or
 ## Checks
 
 `scripts/check-observability.sh` runs `promtool check rules` on `alerts.yml`, `promtool test rules`
-on `alerts.test.yml` (each alert fires on what it is for) and on `normal-days.test.yml` (none fires
-on three normal days), `promtool check config` on `prometheus.yml`, and `promtool check rules` on
-the queries of the Grafana dashboards, which it writes as recording rules of a file of its own:
-the syntax, the PromQL of every alert and every panel, the templates of the annotations, and
-when the alerts fire. With `amtool`, it checks the example configuration of Alertmanager and its
-routes. It downloads promtool from the release of Prometheus, at a pinned version and checksum,
-and needs no Docker. CI runs it when `infra/observability` or the script changes.
+on `alerts.test.yml` and `backups.test.yml` (each alert fires on what it is for) and on
+`normal-days.test.yml` (none fires on three normal days), `promtool check config` on
+`prometheus.yml`, and `promtool check rules` on the queries of the Grafana dashboards, which it
+writes as recording rules of a file of its own: the syntax, the PromQL of every alert and every
+panel, the templates of the annotations, and when the alerts fire. With `amtool`, it checks the
+example configuration of Alertmanager and its routes. It downloads promtool from the release of
+Prometheus, at a pinned version and checksum, and needs no Docker. CI runs it when
+`infra/observability` or the script changes.
 
 `packages/contracts/src/observability-metrics.test.ts`, in `pnpm verify`, checks that every metric
 an alert reads is exported: registered by a service, by a file of a package that a service uses,

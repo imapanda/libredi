@@ -122,9 +122,10 @@ Set it up once:
 
 Each run makes its file unique (its interchange reference and order number), so that the intake
 records a new message rather than a duplicate; `--sink` removes what the probe delivered more than
-an hour ago. The probe's messages stay in the test environment, under the retention of its
-settings: about a hundred a day. The E2E test of the stack runs the probe once
-(`scripts/e2e-compose.sh`).
+an hour ago. It also acknowledges the alerts of the probes that failed before, so that
+`LibrediMessagesFailed` does not stay on in the test environment once the chain works again. The
+probe's messages stay in the test environment, under the retention of its settings: about a hundred
+a day. The E2E test of the stack runs the probe once (`scripts/e2e-compose.sh`).
 
 ## What tells you what
 
@@ -133,24 +134,27 @@ at night; the others the same day. The delay is the time from the failure to the
 
 | Problem | Told by | Within |
 | --- | --- | --- |
-| The machine, Docker, Prometheus or Alertmanager down | The heartbeat stops: your outside service | What you set there |
+| The machine, Docker, Prometheus or Alertmanager down | The heartbeat (`LibrediWatchdog`) stops: your outside service | What you set there |
 | A service stopped or not answering (api, worker, translator, mcp, connectors) | `LibrediServiceDown` (critical) | 3 minutes |
 | A replica that hangs, or a service that crashes again and again | `LibrediReplicaNotAnswering`, `LibrediServiceRestarting` | 10 minutes, 1 hour |
 | A service that answers with errors | `LibrediServerErrors` | 15 minutes; an hour when a request comes every few minutes |
+| The api up, and PostgreSQL out of its reach | `LibrediMessageFiguresStale` | 15 minutes |
 | Messages received but not processed or delivered, every service up | `LibrediProbeFailing` (critical), with the [synthetic probe](#the-synthetic-probe) | 35 minutes |
 | A message stuck in a step, which the alert names | `LibrediMessagesStuck` | 1 hour |
 | A message that failed, a job given up on | `LibrediMessagesFailed`, `LibrediJobsDeadLettered`, `LibrediDeadLetters`, and the in-app alert of the message | 5 minutes |
 | A queue that nobody drains, jobs that fail | `LibrediQueueStuck` (critical), `LibrediJobsFailing` | 15 minutes |
 | A partner unreachable: its files do not come in, or ours do not leave | `LibrediEndpointNotPolled`, `LibrediDeliveriesFailing` | 1 hour |
+| A partner at its quota | `LibrediEndpointNotPolled`: its files wait at their source | 1 hour |
 | A login, a host key or a certificate refused | `LibrediEndpointDisabled` (critical), `LibrediEndpointUntrusted` (critical) | 1 minute |
 | A certificate about to expire | `LibrediCertificateExpiring` | 10 days before |
 | Our SFTP gateway down | `LibrediSftpGatewayFailing` (critical) | 35 minutes |
-| A file that came in and did not become a message | `LibrediFilesSetAside`, `LibrediMailsRefused` | 1 minute |
+| A file that came in and did not become a message | `LibrediFilesSetAside`, `LibrediMailsRefused`; `LibrediEndpointFilesFailing`, `LibrediSftpGatewayFilesLeft` when it stays at its source | 1 minute; 3 hours, 1 day |
 | The api refuses the connectors' token, or a token is about to expire | `LibrediIntakeTokenRefused` (critical), `LibrediApiTokenExpiring` | 5 minutes, 14 days before |
 | An interchange received twice, or a control reference used again | `LibrediInterchangesReceivedAgain` | 1 minute |
 | A CONTRL that does not come | `LibrediAcknowledgementsOverdue`, and the in-app alert of the message | 1 day |
-| PostgreSQL down, near its connection limit, or held by a transaction | `LibrediPostgresDown` (critical), `LibrediPostgresConnectionsHigh` and `NearLimit` (critical), `LibrediPostgresLongTransaction` | 3 to 20 minutes |
-| A disk or a volume that fills up | `LibrediStorageFillsWithinThreeDays`, `LibrediStorageFilling`, `LibrediStorageAlmostFull` (critical) | Before it is full |
+| PostgreSQL down, near its connection limit, or held by a transaction | `LibrediPostgresDown` (critical), `LibrediPostgresConnectionsHigh`, `LibrediPostgresConnectionsNearLimit` (critical), `LibrediPostgresLongTransaction`, `LibrediPostgresIdleInTransaction`, `LibrediPostgresDeadlocks` | 3 to 20 minutes |
+| PostgreSQL about to stop writing | `LibrediPostgresWraparound` (critical), `LibrediPostgresReplicationSlotInactive` | Weeks, days before |
+| A disk or a volume that fills up, or runs out of files | `LibrediStorageFillsWithinThreeDays`, `LibrediStorageFilling`, `LibrediStorageAlmostFull` (critical), `LibrediStorageOutOfFiles`, `LibrediHostDiskFilling` | Before it is full |
 | A backup that did not run, or was never checked | `LibrediBackupMissing` (critical), `LibrediBackupNotVerified` | 27 hours after the last one, 8 days |
 | The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` | 20 minutes, 1 minute |
 | A check of the machine that no longer runs, rules that cannot be evaluated | `LibrediPostgresNotChecked`, `LibrediStorageNotChecked`, `LibrediHostMetricsDown`, `LibrediProbeNotRunning`, `LibrediRulesFailing` | 10 to 35 minutes |
@@ -160,8 +164,16 @@ Each alert is tested to fire on its failure
 ([`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml)), and none fires on three
 normal days: quiet nights, a Saturday without traffic, an upgrade, a partner's server down for 40
 minutes, a burst on Monday morning
-([`normal-days.test.yml`](../infra/observability/prometheus/normal-days.test.yml)). Nothing tells
-yet that a partner who should have sent something did not: a silent partner looks like a quiet day.
+([`normal-days.test.yml`](../infra/observability/prometheus/normal-days.test.yml)).
+
+**What nothing tells yet:**
+
+- A partner who should have sent something and did not: a silent partner looks like a quiet day.
+- A file whose name does not match the `pattern` of its endpoint, or a mail of a sender who is not
+  allowed: left out as configured, and counted for the mails only
+  (`libredi_connector_mails_refused_total`, code `SENDER_NOT_ALLOWED`).
+- A file that a server lists with another time or size at every poll: it looks as if it were still
+  being written.
 
 The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they
 name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The

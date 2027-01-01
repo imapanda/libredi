@@ -273,6 +273,10 @@ type Watcher struct {
 	// Quarantine, when set, counts the failures of each file and moves one that keeps failing,
 	// or that the intake refuses for good (#275), to the error folder, where a person sees it.
 	Quarantine *quarantine.Policy
+	// Polled, when set, is told of each scan that went through the whole folder, clean when every
+	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
+	// intake or the archive no longer answered.
+	Polled func(clean bool)
 
 	mu   sync.Mutex
 	seen map[string]observation
@@ -332,6 +336,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	var errs []error
 	endpoint := cmp.Or(w.Name, c.Dir)
 	setAside := w.Quarantine.Skipper(ctx, endpoint) // one read of the store per scan
+	stopped := false
 	for i, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || CheckName(name) != nil {
@@ -361,6 +366,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			w.observe(seen, entries[i+1:])
+			stopped = true
 			break
 		}
 		key := quarantine.Key{Endpoint: endpoint, Name: name, Size: info.Size(), ModTime: info.ModTime()}
@@ -381,6 +387,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// not the file's failure, and the next file would get the same. The scan stops here.
 			errs = append(errs, err)
 			w.observe(seen, entries[i+1:])
+			stopped = true
 			break
 		}
 		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
@@ -396,6 +403,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
+	if w.Polled != nil && !stopped {
+		w.Polled(len(errs) == 0)
+	}
 	return got, errors.Join(errs...)
 }
 

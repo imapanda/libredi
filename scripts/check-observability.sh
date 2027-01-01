@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks the Prometheus files of infra/observability with promtool: the alert rules (syntax, PromQL,
-# templates of the annotations), their unit tests (alerts.test.yml: each alert fires on what it is
-# for; normal-days.test.yml: none fires on three normal days), and the scrape configuration, with
-# the rule files it loads; and the example configuration of Alertmanager and its routes with
-# amtool. Nothing is started and nothing is reached: the DNS names of the scrape configuration are not resolved.
+# templates of the annotations), their unit tests (alerts.test.yml and backups.test.yml: each alert
+# fires on what it is for; normal-days.test.yml: none fires on three normal days), and the scrape
+# configuration, with the rule files it loads; and the example configuration of Alertmanager and its
+# routes with amtool. Nothing is started and nothing is reached: the DNS names of the scrape
+# configuration are not resolved.
 # Used by CI when infra/observability changes (.github/workflows/ci.yml), and by developers:
 #
 #   scripts/check-observability.sh
@@ -30,6 +31,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 config=$root/infra/observability/prometheus/prometheus.yml
 rules=$root/infra/observability/prometheus/alerts.yml
 tests=$root/infra/observability/prometheus/alerts.test.yml
+backups=$root/infra/observability/prometheus/backups.test.yml
 normal_days=$root/infra/observability/prometheus/normal-days.test.yml
 alertmanager=$root/infra/observability/alertmanager/alertmanager.example.yml
 
@@ -124,7 +126,7 @@ trap 'rm -f "$dashboards"' EXIT
 grep -q 'libredi_dashboard_query_1$' "$dashboards" || { echo "check-observability: no query found in the dashboards" >&2; exit 1; }
 echo "The queries of the dashboards:"
 "$promtool" check rules "$dashboards"
-"$promtool" test rules "$tests" "$normal_days"
+"$promtool" test rules "$tests" "$backups" "$normal_days"
 # Also loads and checks the rule files that the configuration names.
 "$promtool" check config "$config"
 "$amtool" check-config "$alertmanager"

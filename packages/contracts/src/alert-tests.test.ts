@@ -31,7 +31,9 @@ type Tests = {
 const rules = (read("alerts.yml") as Rules).groups
   .flatMap((group) => group.rules)
   .filter((rule): rule is { alert: string; expr: string } => rule.alert !== undefined);
-const cases = (read("alerts.test.yml") as Tests).tests;
+const cases = ["alerts.test.yml", "backups.test.yml"].flatMap(
+  (name) => (read(name) as Tests).tests,
+);
 const normal = (read("normal-days.test.yml") as Tests).tests;
 
 /** The names that PromQL gives a meaning of its own, in the expressions of the rules. */
@@ -53,10 +55,23 @@ function metricsOf(expression: string): string[] {
     .filter((name) => !WORDS.has(name));
 }
 
+describe("docs/monitoring.md", () => {
+  it.each(rules.map((rule) => rule.alert))("says which problem %s tells of", (alert) => {
+    const doc = readFileSync(
+      fileURLToPath(new URL("../../../docs/monitoring.md", import.meta.url)),
+      "utf8",
+    );
+    const table = doc.split("## What tells you what")[1]?.split("\n## ")[0] ?? "";
+    expect(table.match(/^\|.*$/gm)?.join("\n")).toContain(`\`${alert}\``);
+  });
+});
+
 describe("the tests of the alerts", () => {
   it("read the metrics of an expression", () => {
     expect(
-      metricsOf('max by (queue) (a_total{queue!~".+_dlq"} or b_seconds offset 15m) > 600 and on () up'),
+      metricsOf(
+        'max by (queue) (a_total{queue!~".+_dlq"} or b_seconds offset 15m) > 600 and on () up',
+      ),
     ).toEqual(["a_total", "b_seconds", "up"]);
     expect(metricsOf("vector(1)")).toEqual([]);
     // No rule reads nothing but the watchdog: a word of PromQL missing above would be a metric.
@@ -84,9 +99,7 @@ describe("the tests of the alerts", () => {
 
   it("have, on the normal days, a series of every metric that an alert reads", () => {
     const given = new Set(
-      normal.flatMap((test) =>
-        test.input_series.map(({ series }) => series.replace(/\{.*$/, "")),
-      ),
+      normal.flatMap((test) => test.input_series.map(({ series }) => series.replace(/\{.*$/, ""))),
     );
     const missing = rules.flatMap((rule) =>
       metricsOf(rule.expr)
@@ -100,7 +113,9 @@ describe("the tests of the alerts", () => {
     expect(normal).toHaveLength(1);
     for (const test of normal) {
       const [silent] = test.promql_expr_test ?? [];
-      expect(silent?.expr).toContain('ALERTS{alertstate="firing", alertname!="LibrediWatchdog"}[3d]');
+      expect(silent?.expr).toContain(
+        'ALERTS{alertstate="firing", alertname!="LibrediWatchdog"}[3d]',
+      );
       expect(silent?.exp_samples).toEqual([]);
     }
   });

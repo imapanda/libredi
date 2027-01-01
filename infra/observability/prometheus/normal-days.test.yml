@@ -5,10 +5,11 @@
 #
 # - quiet hours: nothing but health checks at night and on the Saturday; one file at 03:10 on Friday,
 #   tried three times in four minutes while the translator restarts; a request that fails, alone;
+#   one file that fails once on Saturday and passes at the next poll;
 # - a restart: an upgrade on Friday at 12:00. Every service is away for a minute, the counters start
 #   again at 0, four requests get a 503, a probe fails, the sweeper records the files the hook missed;
-# - a partner's server down for 40 minutes on Saturday from 01:00: its polls and one delivery fail, and
-#   are tried again until they pass;
+# - a partner's server down for 40 minutes on Saturday from 01:00: its polls fail, and one delivery is
+#   tried again until it passes;
 # - a mail relay that refuses one alert of Alertmanager, once; mails of strangers, every hour;
 # - a burst: Monday at 08:00, a weekend of orders in one hour. The queue is 8 minutes late at its
 #   worst, 2 deadlocks are broken, 78 % of the connections are used and 3 GB are written;
@@ -143,10 +144,19 @@ tests:
         values: '-3600+60x719 _ 43260x60 43260+60x3537'
       - series: 'libredi_connector_poll_interval_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production"}'
         values: '3600x4319'
-      - series: 'libredi_connector_last_poll_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="sftp-gateway", environment="production"}'
+      # The clean polls: as the others, but for the file that fails once, on Saturday at 10:00.
+      - series: 'libredi_connector_last_clean_poll_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '-240+60x719 _ 43260+60x778 89940x40 92460+60x498 122340x4 122640+60x2274'
+      - series: 'libredi_connector_last_clean_poll_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production"}'
+        values: '-3600+60x719 _ 43260x60 43260+60x3537'
+      - series: 'libredi_sftp_gateway_last_sweep_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
         values: '-240+60x719 _ 43260+60x3598'
-      - series: 'libredi_connector_poll_interval_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="sftp-gateway", environment="production"}'
+      - series: 'libredi_sftp_gateway_last_clean_sweep_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '-240+60x719 _ 43260+60x3598'
+      - series: 'libredi_sftp_gateway_sweep_interval_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
         values: '300x4319'
+      - series: 'libredi_sftp_gateway_files_left{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '0x4319'
       - series: 'libredi_connector_endpoint_disabled{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
         values: '0x4319'
       - series: 'libredi_connector_endpoint_untrusted{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'

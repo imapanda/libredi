@@ -56,7 +56,7 @@ if [ -n "$data" ]; then
   exit 0
 fi
 case "$last" in
-  */alerts\\?limit=500) printf '%s' "\${STUB_ALERTS:-}" >"$out"; exit 0 ;;
+  */alerts\\?limit=500) printf '%s' "\${STUB_ALERTS:-}" >"$out"; exit "\${STUB_LIST:-0}" ;;
   */acknowledge) exit "\${STUB_ACKNOWLEDGE:-0}" ;;
 esac
 n=$(wc -l <"$CALLS")
@@ -123,7 +123,9 @@ describe("scripts/probe.sh", () => {
       /http:\/\/api\.invalid\/messages\?environment=test&partnerId=7&fileName=probe-\d{10}\.edi$/,
     );
     expect(run.calls[0]).toContain("Idempotency-Key: probe-");
-    expect(run.calls.slice(1).every((call) => call.endsWith(`/messages/${ID}`))).toBe(true);
+    expect(run.calls.slice(1, -1).every((call) => call.endsWith(`/messages/${ID}`))).toBe(true);
+    // Then the alerts of earlier probes that failed, if any.
+    expect(run.calls.at(-1)).toMatch(/\/environments\/test\/alerts\?limit=500$/);
     // The token is in a file of options, for every call, never on the command line.
     expect(run.calls.join("\n")).not.toContain(TOKEN);
     expect(run.configs.split("\n").filter(Boolean)).toEqual(
@@ -155,31 +157,49 @@ describe("scripts/probe.sh", () => {
     expect(figures()).not.toContain("libredi_probe_duration_seconds");
   });
 
-  it("acknowledges the alert of its message that failed, and of that message only (#668)", () => {
+  it("acknowledges the alerts of the probes that failed, and of nothing else (#668)", () => {
     const incident = (char: string) => char.repeat(64);
+    const item = (char: string, fileName: string, more: object = {}) => ({
+      incident: incident(char),
+      kind: "failed",
+      messageId: ID,
+      fileName,
+      partner: "Probe",
+      state: "failed",
+      since: "2030-10-15T08:00:00.000Z",
+      error: { code: "X", message: 'a "quoted" {text}' },
+      acknowledged: null,
+      ...more,
+    });
     const alerts = JSON.stringify({
       items: [
-        { incident: incident("a"), kind: "failed", messageId: ID.replace(/1$/, "2"), state: "failed" },
-        { incident: incident("b"), kind: "failed", messageId: ID, state: "failed" },
+        item("a", "probe-1234567890.edi"),
+        item("b", "orders-2030.edi"),
+        item("c", "probe-1234567891.edi", { acknowledged: { at: "x", tokenId: "t", note: null } }),
+        item("d", "probe-1234567892.edi", { kind: "stuck", state: "mapped" }),
+        // One that failed after its probe had given up on it.
+        item("e", "probe-1234567893.edi"),
       ],
+      truncated: false,
     });
-    const env = { STUB_STATES: "parsed failed", STUB_ALERTS: alerts };
-    const run = probe(["--partner", "7"], env);
-    expect(run.status).toBe(1);
-    const acknowledged = run.calls.filter((call) => call.endsWith("/acknowledge"));
-    expect(acknowledged).toHaveLength(1);
-    expect(acknowledged[0]).toContain(`/environments/test/alerts/${incident("b")}/acknowledge`);
-    expect(run.err).not.toContain("acknowledged");
-    // Refused: said, and the failure of the probe still is what it exits with.
-    const refused = probe(["--partner", "7"], { ...env, STUB_ACKNOWLEDGE: "22" });
-    expect(refused.status).toBe(1);
+    for (const states of ["parsed failed", "delivered"]) {
+      const run = probe(["--partner", "7"], { STUB_STATES: states, STUB_ALERTS: alerts });
+      expect(run.status).toBe(states === "delivered" ? 0 : 1);
+      const acknowledged = run.calls.filter((call) => call.endsWith("/acknowledge"));
+      expect(acknowledged.map((call) => /alerts\/([0-9a-f]{64})\//.exec(call)?.[1])).toEqual([
+        incident("a"),
+        incident("e"),
+      ]);
+      expect(acknowledged.every((call) => call.includes("/environments/test/alerts/"))).toBe(true);
+      expect(run.err).not.toContain("acknowledged");
+    }
+    // Refused, or the alerts cannot be read: said, and the result of the probe stands.
+    const refused = probe(["--partner", "7"], { STUB_ALERTS: alerts, STUB_ACKNOWLEDGE: "22" });
+    expect(refused.status).toBe(0);
     expect(refused.err).toContain("could not be acknowledged");
-    expect(refused.err).toContain(`message ${ID} is failed`);
-    // No alert of it (the alerts on failed messages are off there): nothing to acknowledge.
-    const off = probe(["--partner", "7"], { ...env, STUB_ALERTS: '{"items":[]}' });
-    expect(off.status).toBe(1);
-    expect(off.calls.some((call) => call.endsWith("/acknowledge"))).toBe(false);
-    expect(off.err).not.toContain("acknowledged");
+    const unread = probe(["--partner", "7"], { STUB_LIST: "22" });
+    expect(unread.status).toBe(0);
+    expect(unread.err).toContain("cannot read the alerts of test");
   });
 
   it("gives up when the message is still in a step after the time allowed", () => {

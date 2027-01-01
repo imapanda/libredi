@@ -7,25 +7,30 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 )
 
-// gatewayEndpoint names the sweeps of the SFTP gateway in the metrics and the logs: no endpoint of
-// the configuration, but watched as one. A gateway that is down, or whose api refuses the
-// connectors, fails them.
-const gatewayEndpoint = "sftp-gateway"
+// mailSetAside is the code of a mail in the error mailbox: it holds no file that can be taken.
+const mailSetAside = "MAIL"
 
-// quarantineCodes are the codes a file is set aside under (remote.Poller, dropfolder.Watcher).
-var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE"}
+// quarantineCodes are the codes a file is set aside under (remote.Poller, dropfolder.Watcher), and
+// that of a mail.
+var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE", mailSetAside}
 
 // serviceMetrics are the metrics of the service (docs/observability.md, docs/health-dashboards.md).
 // The labels endpoint and environment are the names of the configuration, a set that is known at
 // start; a name may be used in both environments, so an endpoint is always told with its own.
 type serviceMetrics struct {
-	depth, oldest, swept, tokenRefused *obs.Metric
+	depth, oldest, tokenRefused *obs.Metric
 
-	received, delivered, deliveryErrors                                   *obs.Metric
-	pollErrors, polled, interval, tooLarge, quarantined, refused, stopped *obs.Metric
-	certDays, untrusted                                                   *obs.Metric
+	// By endpoint and environment.
+	received, delivered, deliveryErrors           *obs.Metric
+	pollErrors, lastPoll, lastCleanPoll, interval *obs.Metric
+	tooLarge, quarantined, refused, disabled      *obs.Metric
+	certDays, untrusted                           *obs.Metric
+
+	// Of the sweeper of the SFTP gateway.
+	swept, sweepErrors, lastSweep, lastCleanSweep, sweepInterval, filesLeft *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
@@ -39,21 +44,28 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 	return &serviceMetrics{
 		depth:        r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now", "queue"),
 		oldest:       r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready", "queue"),
-		swept:        r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again)", "outcome"),
 		tokenRefused: r.Gauge("libredi_connector_intake_token_refused", "1 while the api refuses the token of the connectors for an environment: no file of it is recorded", "environment"),
 
 		received:       byEndpoint(r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint", "environment")),
 		delivered:      byEndpoint(r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint", "environment")),
 		deliveryErrors: byEndpoint(r.Counter("libredi_connector_delivery_errors_total", "Attempts to deliver a file to an endpoint that failed", "endpoint", "environment")),
 		pollErrors:     byEndpoint(r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint", "environment")),
-		polled:         byEndpoint(r.Gauge("libredi_connector_last_poll_timestamp_seconds", "When an endpoint was last polled without an error; when the connectors started, until its first such poll", "endpoint", "environment")),
+		lastPoll:       byEndpoint(r.Gauge("libredi_connector_last_poll_timestamp_seconds", "When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one", "endpoint", "environment")),
+		lastCleanPoll:  byEndpoint(r.Gauge("libredi_connector_last_clean_poll_timestamp_seconds", "When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one", "endpoint", "environment")),
 		interval:       byEndpoint(r.Gauge("libredi_connector_poll_interval_seconds", "How often an endpoint is polled, as configured", "endpoint", "environment")),
 		tooLarge:       byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint", "environment")),
-		quarantined:    byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), or failed too many polls in a row (FAILED)", "endpoint", "environment", "code")),
+		quarantined:    byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL)", "endpoint", "environment", "code")),
 		refused:        byEndpoint(r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by the code of the refusal", "endpoint", "environment", "code")),
-		stopped:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix", "endpoint", "environment")),
+		disabled:       byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix", "endpoint", "environment")),
 		certDays:       byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment")),
 		untrusted:      byEndpoint(r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment")),
+
+		swept:          r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again)", "outcome"),
+		sweepErrors:    r.Counter("libredi_sftp_gateway_sweep_errors_total", "Sweeps of the SFTP gateway in which a file or the folder of a user failed"),
+		lastSweep:      r.Gauge("libredi_sftp_gateway_last_sweep_timestamp_seconds", "When a sweep last read the in folder of at least one user; when the connectors started, until the first one"),
+		lastCleanSweep: r.Gauge("libredi_sftp_gateway_last_clean_sweep_timestamp_seconds", "When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one"),
+		sweepInterval:  r.Gauge("libredi_sftp_gateway_sweep_interval_seconds", "How often the SFTP gateway is swept, as configured"),
+		filesLeft:      r.Gauge("libredi_sftp_gateway_files_left", "Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there"),
 	}
 }
 
@@ -87,7 +99,7 @@ func (e endpointMetrics) source(interval time.Duration) {
 		m.quarantined.Add(0, e.name, e.environment, code)
 	}
 	m.interval.Set(interval.Seconds(), e.name, e.environment)
-	e.polledNow()
+	e.polled(true)
 }
 
 // mailbox starts the series of an endpoint that is a mailbox, beside those of source.
@@ -107,18 +119,69 @@ func (e endpointMetrics) destination() {
 	}
 }
 
-// polledNow says that a poll ended without an error: the endpoint is reached, and read.
-func (e endpointMetrics) polledNow() {
-	if m := e.s.metrics; m != nil {
-		m.polled.Set(float64(e.s.clock().Unix()), e.name, e.environment)
-		m.stopped.Set(0, e.name, e.environment)
+// polled says that a poll went through its listing (Poller.Polled): the endpoint answers, and is read.
+func (e endpointMetrics) polled(clean bool) {
+	m := e.s.metrics
+	if m == nil {
+		return
 	}
+	now := float64(e.s.clock().Unix())
+	m.lastPoll.Set(now, e.name, e.environment)
+	m.disabled.Set(0, e.name, e.environment)
+	if clean {
+		m.lastCleanPoll.Set(now, e.name, e.environment)
+	}
+}
+
+// failed counts a poll that ended with an error.
+func (e endpointMetrics) failed() {
+	e.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors })
 }
 
 // off says that the endpoint is not served until a person fixes it.
 func (e endpointMetrics) off() {
 	if m := e.s.metrics; m != nil {
-		m.stopped.Set(1, e.name, e.environment)
+		m.disabled.Set(1, e.name, e.environment)
+	}
+}
+
+// gateway starts the series of the sweeper of the SFTP gateway.
+func (m *serviceMetrics) gateway(interval time.Duration, now time.Time) {
+	if m == nil {
+		return
+	}
+	for _, outcome := range []string{"recorded", "rejected", "failed"} {
+		m.swept.Add(0, outcome)
+	}
+	m.sweepErrors.Add(0)
+	m.sweepInterval.Set(interval.Seconds())
+	m.lastSweep.Set(float64(now.Unix()))
+	m.lastCleanSweep.Set(float64(now.Unix()))
+	m.filesLeft.Set(0)
+}
+
+// sweep tells what a sweep of the SFTP gateway did. The gateway answers when it gave the in folder of
+// one user at least: when it gives none, it is down, or refuses the connectors' key.
+func (m *serviceMetrics) sweep(report sftpgateway.SweepReport, err error, users int, now time.Time) {
+	if m == nil {
+		return
+	}
+	m.swept.Add(float64(report.Recorded), "recorded")
+	m.swept.Add(float64(report.Rejected), "rejected")
+	m.swept.Add(float64(report.Failed), "failed")
+	if report.Listed == 0 && users > 0 {
+		return
+	}
+	m.lastSweep.Set(float64(now.Unix()))
+	m.filesLeft.Set(float64(report.Left))
+	if err == nil {
+		m.lastCleanSweep.Set(float64(now.Unix()))
+	}
+}
+
+func (m *serviceMetrics) sweepFailed() {
+	if m != nil {
+		m.sweepErrors.Inc()
 	}
 }
 

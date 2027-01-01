@@ -73,6 +73,12 @@ type SweepReport struct {
 	Recorded int // files sent again and recorded, moved to /in/.processed
 	Rejected int // files refused for good, moved to /in/.rejected
 	Failed   int // files left in /in for the next sweep
+	// Listed counts the users whose in folder was read: none, when SFTPGo does not answer.
+	Listed int
+	// Left counts the files that have stayed in an in folder for more than a day (StaleTemporary),
+	// whatever keeps them there: a temporary name, a name that is refused, the partner's quota, a
+	// move that fails. A person must look at them.
+	Left int
 }
 
 // Sweep looks at the in folder of every user once. The error joins what failed; the files
@@ -106,11 +112,13 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	entries, err := s.API.List(ctx, user, InDir)
 	var status *StatusError
 	if errors.As(err, &status) && status.Status == 404 {
+		report.Listed++
 		return nil // no in folder yet: nothing was uploaded
 	}
 	if err != nil {
 		return err
 	}
+	report.Listed++
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
 	dirs := map[string]bool{}
 	for _, e := range entries {
@@ -132,6 +140,9 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	// of the listing are forgotten.
 	stale := map[string]bool{}
 	for _, e := range entries {
+		if e.Regular() && !strings.HasPrefix(e.Name, ".") && now().Sub(e.LastModified) >= StaleTemporary {
+			report.Left++
+		}
 		if !e.Regular() || !Temporary(e.Name) || CheckName(e.Name) != nil ||
 			now().Sub(e.LastModified) < StaleTemporary {
 			continue

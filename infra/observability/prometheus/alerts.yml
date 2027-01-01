@@ -174,8 +174,8 @@ groups:
           summary: "{{ $labels.service }} answers more than 5 % of requests with an error"
           description: "Read the logs of the service: every request carries its request id."
 
-      # The next token to expire, among those in force made for more than 30 days: the one of the
-      # connectors stops every file the day it does (#648).
+      # The next token to expire, or that has just expired, among those made for more than 30 days: the one
+      # of the connectors stops every file the day it does (#648).
       - alert: LibrediApiTokenExpiring
         expr: (max(libredi_api_token_next_expiry_timestamp_seconds) > 0) - time() < 14 * 24 * 3600
         for: 1h
@@ -183,8 +183,8 @@ groups:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediapitokenexpiring"
-          summary: "An API token expires in {{ $value | humanizeDuration }}"
-          description: "Whatever uses it stops that day: the connectors' intake, the ERP, the probe. The console lists the tokens with their dates: rotate it, or revoke it if nothing uses it."
+          summary: "An API token {{ if gt $value 0.0 }}expires in {{ $value | humanizeDuration }}{{ else }}expired in the last days{{ end }}"
+          description: "Whatever uses it stops when it expires: the connectors' intake, the ERP, the probe. The console lists the tokens with their dates: rotate it, or revoke it if nothing uses it."
 
   # The endpoints, from the connectors: a partner's server, a mailbox, a folder of the ERP. A name may
   # be used in both environments, so both labels always go together.
@@ -214,12 +214,12 @@ groups:
           description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
-      # No poll without an error for an hour, or three intervals of an endpoint polled less often: a
-      # partner's server that restarts, or is serviced at night, is not an incident. The time starts at the
-      # start of the connectors, so an endpoint that never worked is told too.
+      # No poll has gone through its listing for an hour, or for three intervals of an endpoint polled
+      # less often: a partner's server that restarts, or is serviced at night, is not an incident. The
+      # time starts at the start of the connectors, so an endpoint that never worked is told too.
       - alert: LibrediEndpointNotPolled
         expr: >-
-          time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint!="sftp-gateway"})
+          time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds)
           > clamp_min(3 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds), 3600)
           unless on (endpoint, environment) max by (endpoint, environment) (libredi_connector_endpoint_disabled) > 0
         for: 5m
@@ -227,57 +227,94 @@ groups:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointnotpolled"
-          summary: "Every poll of endpoint {{ $labels.endpoint }} ({{ $labels.environment }}) has failed for {{ $value | humanizeDuration }}"
-          description: "What its partner sends does not come in. The connectors' log gives the error of each poll (poll failed): a server down, a refused login, a folder that is gone, or files that fail one after the other."
+          summary: "No poll of endpoint {{ $labels.endpoint }} ({{ $labels.environment }}) has gone through for {{ $value | humanizeDuration }}"
+          description: "What its partner sends does not come in. The connectors' log gives the error of each poll (poll failed): a server down, a refused login, a folder that is gone, or the intake that asks to wait (the partner's quota)."
+
+      # The endpoint answers, and files of it fail at every poll. A file that fails five polls in a row is
+      # set aside (LibrediFilesSetAside), so eight polls without a clean one are something else.
+      - alert: LibrediEndpointFilesFailing
+        expr: >-
+          time() - max by (endpoint, environment) (libredi_connector_last_clean_poll_timestamp_seconds)
+          > clamp_min(8 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds), 3 * 3600)
+          unless on (endpoint, environment) (
+            time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds)
+            > clamp_min(3 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds), 3600))
+          unless on (endpoint, environment) max by (endpoint, environment) (libredi_connector_endpoint_disabled) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointfilesfailing"
+          summary: "Files of endpoint {{ $labels.endpoint }} ({{ $labels.environment }}) have failed at every poll for {{ $value | humanizeDuration }}"
+          description: "The endpoint answers, but at least one file fails each time and stays at its source. The connectors' log gives the reason (poll failed)."
 
       # The sweeps of the SFTP gateway (#421), which fail when the gateway is down or refuses them.
       - alert: LibrediSftpGatewayFailing
         expr: >-
-          time() - max(libredi_connector_last_poll_timestamp_seconds{endpoint="sftp-gateway"})
-          > clamp_min(3 * max(libredi_connector_poll_interval_seconds{endpoint="sftp-gateway"}), 1800)
+          time() - max(libredi_sftp_gateway_last_sweep_timestamp_seconds)
+          > clamp_min(3 * max(libredi_sftp_gateway_sweep_interval_seconds), 1800)
         for: 5m
         labels:
           severity: critical
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayfailing"
-          summary: "The SFTP gateway has not been swept without an error for {{ $value | humanizeDuration }}"
-          description: "It is down, so partners cannot send, or it refuses the connectors, or the api does not record what it holds. docker compose ps sftp-gateway, then the connectors' log (scan failed)."
+          summary: "The SFTP gateway has not answered the connectors for {{ $value | humanizeDuration }}"
+          description: "It is down, so partners cannot send, or it refuses the connectors' key. docker compose ps sftp-gateway, then the connectors' log (scan failed)."
 
-      # Each attempt counts. Half an hour of failures, for 45 minutes more, and no file delivered: what
-      # a message that fails tells of itself (LibrediMessagesFailed), this tells of the partner's server.
+      # A file the hook missed is recorded by a sweep within minutes. One that is still in its in folder
+      # a day later, or sweeps that have failed for a user or a file for three hours, need a person.
+      - alert: LibrediSftpGatewayFilesLeft
+        expr: >-
+          (max(libredi_sftp_gateway_files_left) > 0
+          or time() - max(libredi_sftp_gateway_last_clean_sweep_timestamp_seconds)
+            > clamp_min(8 * max(libredi_sftp_gateway_sweep_interval_seconds), 3 * 3600))
+          unless on () time() - max(libredi_sftp_gateway_last_sweep_timestamp_seconds)
+            > clamp_min(3 * max(libredi_sftp_gateway_sweep_interval_seconds), 1800)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayfilesleft"
+          summary: "Files wait in the in folders of the SFTP gateway and do not become messages"
+          description: "They have been there for more than a day (a temporary name, a name that is refused, a quota), or every sweep fails for a user or a file. The connectors' log names the user (component sftp-gateway-sweep)."
+
+      # Each attempt counts. Three hours back, so that a partner who gets one file now and then is told
+      # of too, and no file delivered since. What a message that fails tells of itself
+      # (LibrediMessagesFailed), this tells of the server it goes to.
       - alert: LibrediDeliveriesFailing
         expr: >-
-          sum by (endpoint, environment) (increase(libredi_connector_delivery_errors_total[30m])) > 2
+          sum by (endpoint, environment) (increase(libredi_connector_delivery_errors_total[3h])) > 2
           unless on (endpoint, environment)
-          sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total[30m])) > 0
+          sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total[3h])) > 0
         for: 45m
         labels:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredideliveriesfailing"
-          summary: "Nothing can be delivered to endpoint {{ $labels.endpoint }} ({{ $labels.environment }})"
-          description: "Every delivery has failed for about an hour: its server is down, refuses the login or the file. The deliveries are tried again, then their messages fail."
+          summary: "Nothing could be delivered to endpoint {{ $labels.endpoint }} ({{ $labels.environment }}) in the last three hours"
+          description: "{{ $value | printf \"%.0f\" }} attempts failed and none passed: its server is down, or refuses the login or the files. Their messages fail once every try has failed."
 
-      # Set aside for good: nothing takes these files again unless a person does.
+      # Set aside for good: nothing takes these files again unless a person does. Told for a day, since
+      # the connectors do not know when a person has dealt with them.
       - alert: LibrediFilesSetAside
         expr: >-
-          sum by (endpoint, environment) (increase(libredi_connector_files_quarantined_total[1h])) > 0
-          or sum by (endpoint, environment) (increase(libredi_connector_files_too_large_total[1h])) > 0
-          or label_replace(sum(increase(libredi_sftp_gateway_swept_total{outcome="rejected"}[1h])) > 0,
+          sum by (endpoint, environment) (increase(libredi_connector_files_quarantined_total[1d])) > 0
+          or sum by (endpoint, environment) (increase(libredi_connector_files_too_large_total[1d])) > 0
+          or label_replace(sum(increase(libredi_sftp_gateway_swept_total{outcome="rejected"}[1d])) > 0,
             "endpoint", "sftp-gateway", "", "")
         labels:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredifilessetaside"
-          summary: "Files of endpoint {{ $labels.endpoint }} were set aside in the last hour"
-          description: "They are not messages and the console does not show them: too large, refused by the intake, or failed several polls in a row. The connectors' log names the reason (set aside)."
+          summary: "Files of endpoint {{ $labels.endpoint }} were set aside in the last day"
+          description: "They are not messages and the console does not show them: too large, refused by the intake, failed several polls in a row, or a mail without a file. The connectors' log names the reason (set aside), and the error mailbox holds the mails."
 
       # Of a sender that is allowed, and that the receiving server did not authenticate: a partner whose
       # signatures broke, or someone else who writes in their name. Mails of strangers are not counted.
       - alert: LibrediMailsRefused
         expr: >-
           sum by (endpoint, environment) (
-            increase(libredi_connector_mails_refused_total{code="SENDER_NOT_AUTHENTICATED"}[1h])) > 0
+            increase(libredi_connector_mails_refused_total{code="SENDER_NOT_AUTHENTICATED"}[1d])) > 0
         labels:
           severity: warning
         annotations:

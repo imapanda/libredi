@@ -198,7 +198,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report != (SweepReport{Recorded: 1, Rejected: 1}) {
+	if report != (SweepReport{Recorded: 1, Rejected: 1, Listed: 2}) {
 		t.Fatalf("report %+v", report)
 	}
 	if len(in.received) != 1 {
@@ -233,7 +233,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 		}
 	}
 	// The next sweep finds nothing more to do.
-	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) {
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Listed: 2}) {
 		t.Fatalf("second sweep: %+v, %v", report, err)
 	}
 }
@@ -320,7 +320,7 @@ func TestSweepGivesUpOnAFileThatCannotBeMoved(t *testing.T) {
 			t.Fatalf("sweep %d: %+v, %v; want a failure", sweep, report, err)
 		}
 	}
-	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) {
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Listed: 2}) {
 		t.Fatalf("fourth sweep: %+v, %v; want the file left alone", report, err)
 	}
 	if len(in.received) != 3 || in.received[0].IdempotencyKey != in.received[2].IdempotencyKey {
@@ -340,7 +340,7 @@ func TestSweepCountsAFileTheRuleMovedAsRecorded(t *testing.T) {
 	fake, _, s, _ := sweepSetup(t)
 	delete(fake.files["retail"], "/in/refused.edi")
 	fake.moveStatus = http.StatusNotFound
-	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) {
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1, Listed: 2}) {
 		t.Fatalf("report %+v, %v", report, err)
 	}
 }
@@ -354,7 +354,7 @@ func TestSweepSkipsAFileStillBeingWritten(t *testing.T) {
 	fake.files["retail"]["/in/po-0100.edi"] = f
 	root := t.TempDir()
 	s.Archive = &archive.Filesystem{Root: root}
-	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) || len(in.received) != 0 {
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Listed: 2}) || len(in.received) != 0 {
 		t.Fatalf("report %+v, %v, received %v", report, err, in.received)
 	}
 	// Shorter than listed: the archive links no object for it.
@@ -446,7 +446,7 @@ func TestSweepWaitsAsTheIntakeAsks(t *testing.T) {
 		return n
 	}
 	before := downloads()
-	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) || downloads() != before {
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Listed: 2}) || downloads() != before {
 		t.Fatalf("a sweep within the hour: %+v, %v, %d downloads", report, err, downloads()-before)
 	}
 	in.wait = 0
@@ -499,5 +499,23 @@ func TestSweepKeepsWhatItGaveUpWhenItStops(t *testing.T) {
 	}
 	if stuck != 3 || strings.Count(logs.String(), "left alone until a restart") != 1 {
 		t.Fatalf("the file given up was sent %d times, want 3:\n%s", stuck, logs)
+	}
+}
+
+// What a sweep could not see is told (#650): the gateway that gives no folder at all, and the files
+// that stay in an in folder for more than a day, whatever keeps them there.
+func TestSweepSaysWhatItReadAndWhatStays(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	day := now.Add(-25 * time.Hour)
+	fake.files["retail"]["/in/order.part"] = fakeFile{body: "a temporary name", modified: day}
+	fake.files["retail"]["/in/a\x01b.edi"] = fakeFile{body: "a name that is refused", modified: day}
+	fake.files["retail"]["/in/.hidden"] = fakeFile{body: "SFTPGo's own", modified: day}
+	report, err := s.Sweep(t.Context())
+	if err != nil || report.Listed != 2 || report.Left != 2 {
+		t.Fatalf("%+v, %v; want two users read and two files left", report, err)
+	}
+	s.API.Key = []byte("another.key")
+	if report, err = s.Sweep(t.Context()); err == nil || report.Listed != 0 {
+		t.Fatalf("a key that is refused: %+v, %v", report, err)
 	}
 }
