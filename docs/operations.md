@@ -854,7 +854,9 @@ What a sweep that applies does:
   hour, the sweep looks at one of 720 parts of the archive, so that a month goes through all of it,
   and plans their removal (`files that nothing refers to: their removal is planned`); they go an
   hour later, unless a message refers to them by then. A dry run only counts them
-  ([the check of the archive](#the-check-of-the-archive) lists them).
+  ([the check of the archive](#the-check-of-the-archive) lists them). After a restore, the files
+  received since the backup are of no message either: the database sees that it missed sweeps, and
+  never removes what was stored then, nor what was there before its first sweep.
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold

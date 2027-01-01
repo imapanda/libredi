@@ -14,7 +14,7 @@ import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job, SqlClient } from "@libredi/queue";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { findOrphans } from "./orphans.ts";
 import {
   createRetentionSweep,
@@ -637,6 +637,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     const stored = async (text: string) =>
       (await archive.put(new TextEncoder().encode(text))).sha256;
 
+    /** As if the sweeps had been on time for a year: the database answers for all of it. */
+    const watched = () =>
+      owner.query(`DELETE FROM worker.archive_blind_times`).then(() =>
+        owner.query(`INSERT INTO worker.archive_watch (last_sweep) VALUES (now())
+          ON CONFLICT (only_row) DO UPDATE SET last_sweep = now()`),
+      );
+    beforeEach(watched);
+
     it("are reported by a dry run, then go like the others, an hour later", async () => {
       const refused = await stored("a file that the intake refused");
       const young = await stored("a file whose row is on its way");
@@ -691,6 +699,54 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(await planned(early)).toBe(false);
     });
 
+    it("stay when the database may have forgotten them: a new one, or one that was restored", async () => {
+      const received = await stored("an order received after the backup");
+      const before = await stored("a file refused before the backup");
+      // The backup is of 50 days ago, the restore of 40; the order came between the two.
+      const from = Object.assign(Object.create(archive) as MemoryArchive, {
+        async *list(given?: ListOptions) {
+          for await (const object of archive.list(given)) {
+            if (object.sha256 === received) yield { ...object, storedAt: daysAgo(45) };
+            if (object.sha256 === before) yield { ...object, storedAt: daysAgo(55) };
+          }
+        },
+      });
+      await owner.query("UPDATE worker.archive_watch SET last_sweep = now() - interval '50 days'");
+      await run(from, true); // the first sweep since: it notes a time it cannot answer for
+      await owner.query(
+        "UPDATE worker.archive_blind_times SET to_time = now() - interval '40 days'",
+      );
+      await run(from, true);
+      expect(await planned(received)).toBe(false);
+      expect(await planned(before)).toBe(true);
+
+      // And a database that never swept answers for nothing that was there before it.
+      await owner.query("DELETE FROM worker.archive_watch");
+      const older = await stored("a file of before the upgrade");
+      await run(aged(40), true);
+      expect(await planned(older)).toBe(false);
+      const { rows } = await owner.query(
+        "SELECT from_time::text AS from_time FROM worker.archive_blind_times ORDER BY from_time LIMIT 1",
+      );
+      expect(rows[0].from_time).toBe("-infinity");
+    });
+
+    it("are left to the sweep that is at it, when two start together", async () => {
+      const refused = await stored("a file two sweeps find");
+      const other = await worker.connect();
+      try {
+        await other.query("BEGIN");
+        await other.query("SELECT api.worker_archive_watch()");
+        await run(aged(40), true);
+        expect(await planned(refused)).toBe(false);
+        await other.query("COMMIT");
+      } finally {
+        other.release();
+      }
+      await run(aged(40), true);
+      expect(await planned(refused)).toBe(true);
+    });
+
     it("are found in every part of the archive, each at its hour", async () => {
       const files = [];
       for (let i = 0; i < 40; i++) files.push(await stored(`a file of some part ${i}`));
@@ -702,8 +758,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
           const asked: string[] = [];
           const clock = {
             async query(text: string, values?: unknown[]) {
-              if (text.includes("extract(epoch")) {
-                return { rows: [{ hour: String(1000 + hour), before: daysAgo(30) }] };
+              if (text.includes("worker_archive_watch")) {
+                return { rows: [{ now: new Date(T0.getTime() + hour * 3_600_000) }] };
               }
               asked.push(...((values?.[1] as string[] | undefined) ?? []));
               return client.query(text, values);
