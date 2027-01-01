@@ -270,7 +270,7 @@ drill_checks() {
   drill_left=$(query "SELECT m.state || coalesce(' ' || (m.error ->> 'code'), '') || ': ' || count(*) FROM api.messages m
     WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL
       AND NOT EXISTS (SELECT 1 FROM api.messages r WHERE r.replay_of = m.id)
-      AND m.state <> CASE WHEN m.file_name ~ 'despatch-d' THEN 'acknowledged' ELSE 'delivered' END GROUP BY 1")
+      AND m.state <> CASE WHEN m.file_name ~ 'despatch-d' THEN 'acknowledged' ELSE 'delivered' END GROUP BY m.state, m.error ->> 'code'")
   [ -z "$drill_left" ] || drill_bad "messages not in their final state: $drill_left"
   drill_twice=$(query "SELECT count(*) FROM (SELECT t.message_id FROM api.transitions t JOIN api.messages m ON m.id = t.message_id
     WHERE m.file_name ~ '(order|despatch)-d$drill_t-' GROUP BY t.message_id, t.to_state HAVING count(*) > 1) d")
