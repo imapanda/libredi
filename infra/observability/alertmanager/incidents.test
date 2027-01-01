@@ -1,0 +1,82 @@
+# Incidents, and what an operator is told of each (scripts/check-observability.sh runs Alertmanager on
+# them with the routes and the inhibitions of alertmanager.example.yml). For each incident, the alerts
+# that fire while it lasts, one by line with their labels (the severity is that of alerts.yml), then the
+# names of those that must be told: every other one waits for its cause.
+
+incident The database is down for an hour
+  fires LibrediPostgresDown
+  fires LibrediServiceDown service=worker
+  fires LibrediServerErrors service=api
+  fires LibrediMessageFiguresStale
+  fires LibrediAlertSweepStopped environment=production
+  fires LibrediQueueStuck queue=messages
+  fires LibrediMessagesStuck environment=production state=parsed
+  fires LibrediProbeFailing
+  fires LibrediEndpointNotPolled endpoint=partner-a environment=production
+  tells LibrediPostgresDown
+
+incident The volume of the database is full, and PostgreSQL stops
+  fires LibrediStorageAlmostFull volume=database
+  fires LibrediStorageFilling volume=database
+  fires LibrediStorageFillsWithinThreeDays volume=database
+  fires LibrediPostgresDown
+  fires LibrediServerErrors service=api
+  tells LibrediStorageAlmostFull
+
+incident Every worker is gone
+  fires LibrediServiceDown service=worker
+  fires LibrediQueueStuck queue=messages
+  fires LibrediQueueStuck queue=worker_events
+  fires LibrediMessagesStuck environment=production state=received
+  fires LibrediAlertSweepStopped environment=production
+  fires LibrediProbeFailing
+  tells LibrediServiceDown
+
+incident The worker is gone, and the deliveries have a problem of their own
+  fires LibrediServiceDown service=worker
+  fires LibrediQueueStuck queue=connectors_deliver
+  tells LibrediServiceDown LibrediQueueStuck
+
+incident The translator is gone
+  fires LibrediServiceDown service=translator
+  fires LibrediJobsFailing queue=messages
+  fires LibrediMessagesStuck environment=production state=parsed
+  fires LibrediProbeFailing
+  tells LibrediServiceDown
+
+incident A partner's host key changed
+  fires LibrediEndpointUntrusted endpoint=partner-a environment=production
+  fires LibrediEndpointDisabled endpoint=partner-a environment=production
+  fires LibrediEndpointNotPolled endpoint=partner-a environment=production
+  tells LibrediEndpointUntrusted
+
+incident A partner's host key changed, and another partner is out of reach
+  fires LibrediEndpointUntrusted endpoint=partner-a environment=production
+  fires LibrediEndpointDisabled endpoint=partner-a environment=production
+  fires LibrediEndpointNotPolled endpoint=partner-b environment=production
+  tells LibrediEndpointUntrusted LibrediEndpointNotPolled
+
+incident A partner's server is down for hours, both ways
+  fires LibrediEndpointNotPolled endpoint=partner-a environment=production
+  fires LibrediDeliveriesFailing endpoint=partner-a environment=production
+  fires LibrediJobsFailing queue=connectors_deliver
+  fires LibrediMessagesStuck environment=production state=mapped
+  tells LibrediEndpointNotPolled
+
+incident The connectors' token expired
+  fires LibrediIntakeTokenRefused environment=production
+  fires LibrediEndpointNotPolled endpoint=partner-a environment=production
+  fires LibrediFilesSetAside endpoint=partner-b environment=production
+  fires LibrediApiTokenExpiring
+  tells LibrediIntakeTokenRefused
+
+incident A delivery is given up on
+  fires LibrediJobsDeadLettered queue=connectors_deliver type=transport.deliver
+  fires LibrediDeadLetters queue=connectors_deliver_dlq
+  fires LibrediMessagesFailed environment=production
+  tells LibrediDeadLetters LibrediMessagesFailed
+
+incident Two causes at once are two messages
+  fires LibrediServiceDown service=mcp
+  fires LibrediBackupMissing
+  tells LibrediServiceDown LibrediBackupMissing

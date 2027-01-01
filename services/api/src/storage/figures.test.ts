@@ -257,14 +257,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     );
     const query = /figures=\$\(psql "(SELECT e\.key,[\s\S]*?ORDER BY e\.key)"\)/.exec(script)?.[1];
     if (query === undefined) throw new Error("the query of the messages is not in the script");
-    const counted = async () =>
-      (
-        await owner.query<{ key: string; count: string }>({
-          // As the shell passes it: \" is a quote inside its double quotes.
-          text: query.replaceAll('\\"', '"'),
-        })
-      ).rows.find((row) => row.key === "ops");
-    expect(Object.values((await counted()) ?? {}).slice(0, 2)).toEqual(["ops", "1"]);
+    const counted = async () => {
+      // As the shell passes it: \" is a quote inside its double quotes. Two columns are named count.
+      const result = await owner.query<unknown[]>({
+        text: query.replaceAll('\\"', '"'),
+        rowMode: "array",
+      });
+      return result.rows.find(([key]) => key === "ops")?.[1];
+    };
+    expect(await counted()).toBe("1");
 
     // With the alerts on failed messages off in the environment, nothing can be acknowledged there,
     // and nothing waits.
@@ -273,7 +274,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
         SELECT id, '{"failed": false, "channels": []}' FROM api.environments WHERE key = 'ops'`,
     );
     expect(await waiting()).toBe(0);
-    expect(Object.values((await counted()) ?? {}).slice(0, 2)).toEqual(["ops", "0"]);
+    expect(await counted()).toBe("0");
     await owner.query("DELETE FROM api.alert_settings");
 
     // Past the days the in-app alerts look back, nobody can acknowledge it: it stops counting.

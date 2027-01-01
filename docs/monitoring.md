@@ -8,7 +8,7 @@ the stack:
 | Container | Does |
 | --- | --- |
 | `prometheus` | Scrapes the services and node_exporter every 30 s, evaluates the rules of [`alerts.yml`](../infra/observability/prometheus/alerts.yml), keeps 15 days of figures (2 GB at most) |
-| `alertmanager` | Sends what fires to you, by email and/or webhook, once per problem, again every 4 hours while it lasts, and when it is over; and the heartbeat, every minute, to a URL outside the machine |
+| `alertmanager` | Sends what fires to you, by email and/or webhook, once per problem, again while it lasts (every 2 hours for a critical alert, every day for a warning), and when it is over; and the heartbeat, every minute, to a URL outside the machine |
 | `node-exporter` | Only its textfile collector: the figures that `check-storage.sh`, `check-postgres.sh`, `backup.sh` and `verify-backup.sh` write with `--metrics` |
 
 Nothing is published on the host, no account is needed anywhere, and the stack runs as before
@@ -56,9 +56,24 @@ connectors: the api then counts the messages every minute for its gauges
 
 ## Receivers
 
-`config/alertmanager/alertmanager.yml` is yours: an upgrade never replaces it. The `operator`
-receiver gets every alert of the rules; the `heartbeat` receiver gets the watchdog only
-(`scripts/check-observability.sh` tests those routes on the example with `amtool`).
+`config/alertmanager/alertmanager.yml` is yours: an upgrade never replaces it. Compare it then with
+[`alertmanager.example.yml`](../infra/observability/alertmanager/alertmanager.example.yml), whose
+routes and inhibitions follow the rules.
+
+| Receiver | Gets | Said again |
+| --- | --- | --- |
+| `urgent` | The critical alerts, but those of the test environment: what should wake someone. Give it a pager or a phone; until then it sends an email | Every 2 hours |
+| `operator` | The warnings, and every alert of the test environment: to be dealt with the same day | Every day |
+| `heartbeat` | The watchdog only ([below](#the-dead-mans-switch)) | Every minute |
+
+**One incident, one message.** When PostgreSQL stops, the services, the queues, the probe and the
+partners' polls all raise an alert of their own within the hour. The inhibitions of the example hold
+what a cause brings with it, so that you are told of the cause; an alert that outlasts its cause is
+told then. What is held shows with `docker compose exec alertmanager amtool alert query --inhibited
+--alertmanager.url=http://127.0.0.1:9093`. `scripts/check-observability.sh` tests the routes with
+`amtool`, and runs Alertmanager on the incidents of
+[`incidents.test`](../infra/observability/alertmanager/incidents.test): for each, the alerts that
+fire, and those you are told of.
 
 As shipped, the copy fails open: it sends to `example.com` and its heartbeat goes nowhere.
 `scripts/init-env.sh` says so at each run while `COMPOSE_FILE` names `compose.monitoring.yaml`, and
@@ -184,7 +199,8 @@ Alertmanager show with the other annotations; the emails of the in-app alerts li
 
 ## Testing the receivers
 
-Send a test alert through Alertmanager; it reaches the `operator` receiver within a minute:
+Send a test alert through Alertmanager; it reaches the `operator` receiver within a minute, and the
+`urgent` one with `severity=critical`:
 
 ```bash
 docker compose exec alertmanager amtool alert add LibrediTest severity=warning \

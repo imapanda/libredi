@@ -8,7 +8,8 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
 | --- | --- |
 | [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) | A scrape configuration for the Compose stack: every replica of each service, labelled `service`; and node_exporter on the machine (job `libredi-host`) |
 | [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | The services, the queues and jobs, the messages, the endpoints, the in-app alerts, Alertmanager and Prometheus themselves, storage, backups and PostgreSQL: [what tells you what](monitoring.md#what-tells-you-what) lists them by problem |
-| [`alertmanager.example.yml`](../infra/observability/alertmanager/alertmanager.example.yml) | The receivers of Alertmanager, copied to the configuration folder by `scripts/init-env.sh` ([monitoring](monitoring.md)) |
+| [`alertmanager.example.yml`](../infra/observability/alertmanager/alertmanager.example.yml) | The receivers, routes and inhibitions of Alertmanager, copied to the configuration folder by `scripts/init-env.sh` ([monitoring](monitoring.md#receivers)) |
+| [`incidents.test`](../infra/observability/alertmanager/incidents.test) | Incidents, and what an operator is told of each |
 | [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml), [`normal-days.test.yml`](../infra/observability/prometheus/normal-days.test.yml) | Unit tests of the alerts (`promtool test rules`): each fires on the failure it is for, and none on three normal days |
 | [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
 | [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Messages (failed, in progress, the oldest in a step, acknowledgements awaited and the oldest of them), queues (depth, oldest job, wait, outcome and duration of jobs), alerts (in-app alerts sent and failed, the last sweep, sends that did not leave, Alertmanager's included), the synthetic probe (since it last went through, and how long it took) and, once exposed, translation and transports |
@@ -130,8 +131,9 @@ on `alerts.test.yml` and `backups.test.yml` (each alert fires on what it is for)
 `prometheus.yml`, and `promtool check rules` on the queries of the Grafana dashboards, which it
 writes as recording rules of a file of its own: the syntax, the PromQL of every alert and every
 panel, the templates of the annotations, and when the alerts fire. With `amtool`, it checks the
-example configuration of Alertmanager and its routes. It downloads promtool from the release of
-Prometheus, at a pinned version and checksum, and needs no Docker. CI runs it when
+example configuration of Alertmanager and its routes, and it runs Alertmanager on the incidents of
+`incidents.test`, to check that each tells an operator of its cause only. It downloads promtool from
+the release of Prometheus, at a pinned version and checksum, and needs no Docker. CI runs it when
 `infra/observability` or the script changes.
 
 `packages/contracts/src/observability-metrics.test.ts`, in `pnpm verify`, checks that every metric

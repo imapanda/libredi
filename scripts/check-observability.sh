@@ -2,9 +2,10 @@
 # Checks the Prometheus files of infra/observability with promtool: the alert rules (syntax, PromQL,
 # templates of the annotations), their unit tests (alerts.test.yml and backups.test.yml: each alert
 # fires on what it is for; normal-days.test.yml: none fires on three normal days), and the scrape
-# configuration, with the rule files it loads; and the example configuration of Alertmanager and its
-# routes with amtool. Nothing is started and nothing is reached: the DNS names of the scrape
-# configuration are not resolved.
+# configuration, with the rule files it loads; and the example configuration of Alertmanager, its
+# routes with amtool, and what an operator is told of each incident of incidents.test, by running
+# Alertmanager on the loopback of this machine, with nothing to send to. Nothing outside is reached:
+# the DNS names of the configurations are not resolved.
 # Used by CI when infra/observability changes (.github/workflows/ci.yml), and by developers:
 #
 #   scripts/check-observability.sh
@@ -12,8 +13,9 @@
 # promtool and amtool come in the releases of Prometheus and Alertmanager, downloaded here at the
 # versions and with the checksums that are pinned below (those of compose.monitoring.yaml); it needs
 # `curl` and `tar`. To update one, change its version and its four checksums, taken from the
-# sha256sums.txt of the release. PROMTOOL_BIN and AMTOOL_BIN name tools to use instead, with no
-# download and no check of their checksums.
+# sha256sums.txt of the release. PROMTOOL_BIN, AMTOOL_BIN and ALERTMANAGER_BIN name tools to use
+# instead, with no download and no check of their checksums. LIBREDI_ALERTMANAGER_TEST_PORT is the
+# port Alertmanager listens on here (19093).
 set -eu
 
 PROMETHEUS_VERSION=3.17.0
@@ -34,6 +36,7 @@ tests=$root/infra/observability/prometheus/alerts.test.yml
 backups=$root/infra/observability/prometheus/backups.test.yml
 normal_days=$root/infra/observability/prometheus/normal-days.test.yml
 alertmanager=$root/infra/observability/alertmanager/alertmanager.example.yml
+incidents=$root/infra/observability/alertmanager/incidents.test
 
 platform="" prometheus_sha256="" alertmanager_sha256=""
 case "$(uname -s)-$(uname -m)" in
@@ -59,7 +62,8 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
-# tool <project> <name> <version> <checksum>: the path of a tool of a release, downloaded once.
+# tool <project> <name> <version> <checksum>: the path of a tool of a release, downloaded once, with
+# the program that the project is named after.
 tool() {
   if [ -z "$platform" ] || [ -z "$4" ]; then
     echo "check-observability: no $1 $3 is pinned for $(uname -s) $(uname -m); set PROMTOOL_BIN and AMTOOL_BIN" >&2
@@ -84,7 +88,8 @@ tool() {
       rm -f "$work/$name.tar.gz"
       exit 1
     fi
-    tar -xzf "$work/$name.tar.gz" -C "$work" "$name/$2"
+    # shellcheck disable=SC2046 # two names without spaces, or one when the tool is that program
+    tar -xzf "$work/$name.tar.gz" -C "$work" $(printf '%s\n' "$name/$1" "$name/$2" | sort -u)
     rm -f "$work/$name.tar.gz"
   fi
   echo "$work/$name/$2"
@@ -99,6 +104,11 @@ if [ -n "${AMTOOL_BIN:-}" ]; then
   amtool=$AMTOOL_BIN
 else
   amtool=$(tool alertmanager amtool "$ALERTMANAGER_VERSION" "$alertmanager_sha256")
+fi
+if [ -n "${ALERTMANAGER_BIN:-}" ]; then
+  alertmanager_bin=$ALERTMANAGER_BIN
+else
+  alertmanager_bin=$(tool alertmanager alertmanager "$ALERTMANAGER_VERSION" "$alertmanager_sha256")
 fi
 
 "$promtool" check rules "$rules"
@@ -130,16 +140,102 @@ echo "The queries of the dashboards:"
 # Also loads and checks the rule files that the configuration names.
 "$promtool" check config "$config"
 "$amtool" check-config "$alertmanager"
-# Its routes: the watchdog goes to the heartbeat only, and every other alert of alerts.yml to the
-# operator. A route that sends an alert nowhere, or the watchdog to a person, fails here.
-"$amtool" config routes test --config.file="$alertmanager" --verify.receivers=heartbeat \
-  alertname=LibrediWatchdog severity=none >/dev/null
+# Its routes: the watchdog goes to the heartbeat only, a critical alert to the receiver that wakes
+# someone, every other one to the operator, and nothing of the test environment wakes anybody. A route
+# that sends an alert nowhere, or the watchdog to a person, fails here.
+route() {
+  receiver=$1
+  shift
+  "$amtool" config routes test --config.file="$alertmanager" --verify.receivers="$receiver" "$@" >/dev/null ||
+    { echo "check-observability: $* does not go to the receiver $receiver" >&2; exit 1; }
+}
+severity_of() { sed -n "/- alert: $1\$/,/severity:/s/.*severity: *//p" "$rules"; }
 routed=$(sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" | grep -c .)
 [ "$routed" -gt 10 ] || { echo "check-observability: found $routed alerts in $rules" >&2; exit 1; }
-sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" | grep -v '^LibrediWatchdog$' |
+sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" |
   while read -r alert; do
-    "$amtool" config routes test --config.file="$alertmanager" --verify.receivers=operator \
-      alertname="$alert" severity=warning service=api >/dev/null ||
-      { echo "check-observability: $alert does not go to the operator" >&2; exit 1; }
+    severity=$(severity_of "$alert")
+    case "$alert/$severity" in
+      LibrediWatchdog/none) route heartbeat alertname="$alert" severity=none ;;
+      */critical)
+        route urgent alertname="$alert" severity=critical environment=production
+        route operator alertname="$alert" severity=critical environment=test
+        ;;
+      */warning) route operator alertname="$alert" severity=warning service=api ;;
+      *) echo "check-observability: $alert has the severity '$severity', which no route knows" >&2; exit 1 ;;
+    esac
   done
-echo "Routes of $alertmanager: the watchdog to the heartbeat, every other alert to the operator"
+echo "Routes of $alertmanager: the watchdog to the heartbeat, a critical alert to urgent, the others to the operator"
+
+# The inhibitions: Alertmanager itself, on this machine's loopback, with the routes and inhibitions of
+# the example and no way to send anything (its receivers are emptied), is given the alerts of each
+# incident of incidents.test, and must tell of those it names only. amtool cannot say which are held.
+port=${LIBREDI_ALERTMANAGER_TEST_PORT:-19093}
+url=http://127.0.0.1:$port
+sandbox=$(mktemp -d)
+server=""
+stop() {
+  [ -z "$server" ] || { kill "$server" 2>/dev/null; wait "$server" 2>/dev/null || true; }
+  server=""
+}
+trap 'stop; rm -rf "$sandbox" "$dashboards"' EXIT
+awk '/^receivers:/ { print; skip = 1; next }
+  /^[a-z]/ { skip = 0 }
+  skip { if ($0 ~ /^  - name:/) print; next }
+  { print }' "$alertmanager" >"$sandbox/alertmanager.yml"
+start() {
+  rm -rf "$sandbox/data"
+  "$alertmanager_bin" --config.file="$sandbox/alertmanager.yml" --storage.path="$sandbox/data" \
+    --web.listen-address="127.0.0.1:$port" --cluster.listen-address= >"$sandbox/log" 2>&1 &
+  server=$!
+  tries=0
+  until curl --silent --fail --max-time 2 "$url/-/ready" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 50 ] || ! kill -0 "$server" 2>/dev/null; then
+      echo "check-observability: Alertmanager did not start on $url" >&2
+      cat "$sandbox/log" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
+}
+query() { "$amtool" alert query --alertmanager.url="$url" --output=extended "$@" | sed 1d | grep -c . || true; }
+# Gives the alerts of the incident, then compares those that are told with what it says.
+check_incident() {
+  [ -n "$incident" ] || return 0
+  [ -n "$told" ] || { echo "check-observability: the incident '$incident' says nothing of what is told" >&2; exit 1; }
+  start
+  given=0
+  while read -r alert labels; do
+    severity=$(severity_of "$alert")
+    [ -n "$severity" ] || { echo "check-observability: $alert, of the incident '$incident', is not in $rules" >&2; exit 1; }
+    # shellcheck disable=SC2086 # the labels, one word each
+    "$amtool" alert add "$alert" severity="$severity" $labels --alertmanager.url="$url" </dev/null
+    given=$((given + 1))
+  done <"$sandbox/firing"
+  # Each is looked at before it says whether it is held.
+  tries=0
+  until [ "$(($(query --active) + $(query --inhibited)))" -ge "$given" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || { echo "check-observability: Alertmanager did not take the alerts of '$incident'" >&2; exit 1; }
+    sleep 0.2
+  done
+  got=$("$amtool" alert query --alertmanager.url="$url" --output=simple --active | sed 1d | cut -d ' ' -f 1 | sort -u | tr '\n' ' ')
+  # shellcheck disable=SC2086 # the names, one word each
+  want=$(printf '%s\n' $told | sort -u | tr '\n' ' ')
+  stop
+  [ "$got" = "$want" ] || { echo "check-observability: '$incident' tells of: $got; expected: $want" >&2; exit 1; }
+  echo "  $incident: $want"
+}
+echo "Incidents of $incidents:"
+incident="" told=""
+while read -r word rest <&3; do
+  case "$word" in
+    incident) check_incident; incident=$rest; told=""; : >"$sandbox/firing" ;;
+    fires) echo "$rest" >>"$sandbox/firing" ;;
+    tells) told=$rest ;;
+    '' | '#'*) ;;
+    *) echo "check-observability: $incidents: what is '$word'?" >&2; exit 1 ;;
+  esac
+done 3<"$incidents"
+check_incident

@@ -40,8 +40,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the figures of scripts/check-postgres
 
   /** Every line the queries print, by the figure and its labels. */
   async function figures(name: string): Promise<Map<string, number>> {
+    // The sessions of this test's database only: the other test files share the server.
+    const sql = queries(name).replaceAll(
+      "FROM pg_stat_activity",
+      "FROM (SELECT * FROM pg_stat_activity WHERE datname = current_database()) AS activity",
+    );
     // Several statements in one call: one result each.
-    const results = (await pool.query(queries(name))) as unknown as pg.QueryResult[];
+    const results = (await pool.query(sql)) as unknown as pg.QueryResult[];
     const lines = [results]
       .flat()
       .flatMap((result) => result.rows.map((row) => String(Object.values(row as object)[0])));
