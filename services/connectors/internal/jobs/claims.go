@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,12 +56,14 @@ func claimStatement(table string) string {
 				coalesce(job.headers->>'` + groupHeader + `', '')`
 }
 
-// beyondAll comes after every group: no name begins with the last character there is.
-const beyondAll = "\U0010FFFF"
+// beyondAll comes after every group: more of the last character there is than a name can hold.
+var beyondAll = strings.Repeat("\U0010FFFF", maxGroup/4+1)
 
 // stretches are the parts of the order of groups to go through, those after the last one served
 // first, without the groups left out: PostgreSQL goes from one to the next without reading what
-// is between, were it 100,000 deliveries to a server that has all it takes at once.
+// is between, were it 100,000 deliveries to a server that has all it takes at once. It takes them
+// in the order of the arrays, and stops at the first that has a job; to ask for that order would
+// make it look at all of them, and lock a job of each.
 func stretches(after string, leaveOut []string) (first, beyond []string) {
 	out := slices.Clone(leaveOut)
 	slices.Sort(out)

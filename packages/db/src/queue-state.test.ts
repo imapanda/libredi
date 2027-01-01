@@ -40,7 +40,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
     );
 
   /** What a service is told, with its own rights. */
-  const state = async (role: string, queue: string, cap = 10_000, group: string | null = null) => {
+  const state = async (
+    role: string,
+    queue: string,
+    cap: number | null = 10_000,
+    group: string | null = null,
+  ) => {
     // The connectors have a function of their own schema, without the group: none of api is theirs.
     const own = role === "libredi_connectors";
     const client = new pg.Client({
@@ -100,13 +105,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
   it.each([
     ["a queue that does not exist", "nothing", 1, "42P01"],
     ["a name that is not one", "messages'; SELECT 1", 1, "42P01"],
+    ["dead letters, which no consumer takes", "messages_dlq", 1, "42P01"],
+    ["no cap", "messages", null, "22023"],
     ["a cap of none", "messages", 0, "22023"],
     ["a cap that bounds nothing", "messages", 2_000_000, "22023"],
   ])("refuses %s", async (_what, queue, cap, code) => {
     await expect(state("libredi_api", queue, cap)).rejects.toMatchObject({ code });
   });
 
-  it("costs as much with 50,000 more jobs that wait, and statistics made before them", async () => {
+  it("costs as much with 100,000 more jobs that wait, and statistics made before them", async () => {
     const pages = async (): Promise<number> => {
       const { rows } = await owner.query(
         `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM api.queue_state('${QUEUE}', 100)`,
@@ -115,7 +122,21 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
     };
     await pages(); // the catalogue, read once per session
     const before = await pages();
-    await fill("test/c", 50_000, -60);
-    expect(await pages()).toBeLessThan(before + 200);
+    await fill("test/c", 100_000, -60);
+    // An index entry or two per group; the table and its index hold thousands of pages more.
+    expect(await pages()).toBeLessThan(before + 100);
+  }, 20_000);
+
+  it("sees a queue that filled since PostgreSQL last counted it", async () => {
+    await owner.query("SELECT pgmq.send('messages', '{}'::jsonb)");
+    await owner.query("ANALYZE pgmq.q_messages");
+    await owner.query("ALTER TABLE pgmq.q_messages SET (autovacuum_enabled = off)");
+    await owner.query(
+      "INSERT INTO pgmq.q_messages (vt, message) SELECT now(), '{}' FROM generate_series(1, 40000)",
+    );
+    const full = await state("libredi_api", "messages", 1000);
+    expect(full?.estimated).toBe(true);
+    // Forty times the cap: not only "1,000 or more".
+    expect(full?.ready).toBeGreaterThan(10_000);
   }, 20_000);
 });

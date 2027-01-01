@@ -9,13 +9,13 @@
 SET LOCAL ROLE libredi_owner;
 
 -- ready: the jobs that can be taken now. Exact below p_cap; from there on, `estimated` is true and
--- it is the larger of what was counted and of PostgreSQL's estimate of the table, or for one group
--- what was counted: at least that many.
+-- it is the larger of what was counted and of an estimate of the table, made as the planner does
+-- (its size now, and the rows of a page when it was last looked at), or for one group what was
+-- counted: at least that many.
 -- oldest_seconds: how long the job ready the longest has waited since it was; 0 when none is ready.
 CREATE FUNCTION api.queue_state(p_queue text, p_cap integer DEFAULT 10000, p_group text DEFAULT NULL)
 RETURNS TABLE (ready bigint, estimated boolean, oldest_seconds double precision)
 LANGUAGE plpgsql
-STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 -- The statistics of a queue are old as soon as they are made: it is never read whole, whatever
@@ -32,13 +32,14 @@ DECLARE
   head timestamptz;
   oldest timestamptz;
 BEGIN
-  IF p_cap NOT BETWEEN 1 AND 1000000 THEN
+  IF p_cap IS NULL OR p_cap NOT BETWEEN 1 AND 1000000 THEN
     RAISE EXCEPTION 'the cap of a count is from 1 to 1000000' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   SELECT format('pgmq.%I', 'q_' || m.queue_name)::regclass INTO q
     FROM pgmq.meta m WHERE m.queue_name = p_queue;
-  IF q IS NULL THEN
-    RAISE EXCEPTION 'there is no queue %', p_queue USING ERRCODE = 'undefined_table';
+  -- Nor a queue without the indexes this walks: a dead-letter queue would be read whole per group.
+  IF q IS NULL OR to_regclass(format('pgmq.%I', 'q_' || p_queue || '_fresh_idx')) IS NULL THEN
+    RAISE EXCEPTION 'there is no queue % with a consumer', p_queue USING ERRCODE = 'undefined_table';
   END IF;
   ready := 0;
   estimated := false;
@@ -64,7 +65,9 @@ BEGIN
     oldest := least(oldest, head);
   END LOOP;
   IF estimated AND p_group IS NULL THEN
-    ready := greatest(ready, (SELECT reltuples::bigint FROM pg_class WHERE oid = q));
+    ready := greatest(ready, (SELECT (pg_relation_size(q) / current_setting('block_size')::int
+        * CASE WHEN c.relpages > 0 AND c.reltuples > 0 THEN c.reltuples / c.relpages ELSE 10 END)::bigint
+      FROM pg_class c WHERE c.oid = q));
   END IF;
   oldest_seconds := greatest(0, coalesce(extract(epoch FROM clock_timestamp() - oldest), 0));
   RETURN NEXT;
@@ -78,7 +81,6 @@ GRANT EXECUTE ON FUNCTION api.queue_state TO libredi_api, libredi_worker;
 CREATE FUNCTION connectors.queue_state(p_queue text, p_cap integer DEFAULT 10000)
 RETURNS TABLE (ready bigint, estimated boolean, oldest_seconds double precision)
 LANGUAGE sql
-STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
