@@ -307,9 +307,7 @@ export function registerEndpointTools(tools: Toolbox): void {
         failed === undefined
           ? NOTHING
           : say`: the test stopped at ${failed.step}${failed.code === undefined ? NOTHING : say` (${failed.code})`}`;
-      const verdict = test.ok
-        ? say`Every step passed`
-        : say`The connection does not work${where}`;
+      const verdict = test.ok ? say`Every step passed` : say`The connection does not work${where}`;
       return result(say`${verdict}, in ${test.durationMs} ms.`, { items: test.steps });
     },
   });

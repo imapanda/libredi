@@ -37,7 +37,9 @@ export interface ToolResult {
 
 /** What comes from outside this server: a value, the items of a list, or a text as it is. */
 export type Data =
-  { readonly value: unknown; readonly max?: number } | { readonly items: readonly unknown[] } | { readonly text: string };
+  | { readonly value: unknown; readonly max?: number }
+  | { readonly items: readonly unknown[] }
+  | { readonly text: string };
 
 /** Characters of the data of an answer about something else: a change, a dry run. */
 export const SHOWN = 20_000;

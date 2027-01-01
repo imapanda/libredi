@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isPlain, type Said, say } from "@libredi/mcp-text";
+import { isPlain, type Said, say, visible } from "@libredi/mcp-text";
 
 /**
  * A problem to report to the assistant: a sentence of the server, which says what to do, and the
@@ -13,7 +13,8 @@ export class ToolProblem extends Error {
   readonly about: string | undefined;
   constructor(said: Said, about = "") {
     const plain = isPlain(about);
-    super(plain ? String(said) : `${said} (${about})`);
+    // A person reads this one, in a terminal: nothing of it writes over the line.
+    super(plain ? String(said) : `${said} (${visible(about)})`);
     this.said = said;
     this.about = plain ? undefined : about;
   }

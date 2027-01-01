@@ -444,6 +444,15 @@ describe("alerts, usage and the audit log", () => {
     const incident = instance.api.incident(messageId(1), { fileName: "order-1.edi" });
     const listed = await ok(operator, "list_incidents", { environment: "test" });
     expect(dataOf(listed)).toMatchObject([{ incident, kind: "failed", acknowledged: null }]);
+    instance.api.incident(messageId(2));
+    const first = await ok(operator, "list_incidents", { environment: "test", limit: 1 });
+    expect(first).toMatch(
+      /^1 incidents in test, oldest first\. There are more: call again with start 1;/,
+    );
+    const next = { environment: "test", limit: 1, start: 1 };
+    expect(await ok(operator, "list_incidents", next)).toMatch(
+      /^1 incidents in test, oldest first\.\n/,
+    );
     const note = "Checking the partner's guide.";
     expect(await ok(operator, "acknowledge_incident", { incident, note })).toMatch(
       /^Acknowledged at \S+ by token /,
@@ -588,6 +597,23 @@ describe("an api that does not answer as expected", () => {
       }
     } finally {
       await faulty.close();
+    }
+  });
+
+  it("gives a message whose history is late, and says why when it may not be read", async () => {
+    for (const [status, said] of [
+      [503, /^Its history could not be read now/],
+      [403, /^Error FORBIDDEN/],
+    ] as const) {
+      const { faulty, assistant } = await troubled(/\/history$/, status);
+      try {
+        await faulty.api.message({ id: messageId(1) });
+        const answer = await assistant.call("get_message", { id: messageId(1) });
+        expect(answer.text).toMatch(said);
+        expect(answer.isError).toBe(status === 403);
+      } finally {
+        await faulty.close();
+      }
     }
   });
 

@@ -145,10 +145,16 @@ const json = (value: unknown, most: number | undefined, indent?: number): string
     indent,
   ) ?? "null";
 
+/** JSON longer than this is written without indentation: an assistant pays for every character. */
+const INDENTED = 8_000;
+
 /** A value as JSON with nothing hidden in it: it reads back as the same value. */
-export const jsonText = (value: unknown, { most }: DataOptions = {}): string =>
+export function jsonText(value: unknown, { most }: DataOptions = {}): string {
+  const compact = json(value, most);
+  const text = compact.length > INDENTED ? compact : json(value, most, 2);
   // Outside a string, JSON has none of these: each is in one, where an escape is the same character.
-  json(value, most, 2).replace(HIDDEN, escaped);
+  return text.replace(HIDDEN, escaped);
+}
 
 /**
  * A value that comes from outside, as JSON between the same markers: it reads back as the same

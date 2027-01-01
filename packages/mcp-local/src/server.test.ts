@@ -73,7 +73,7 @@ describe("the local MCP server", () => {
     expect(byPath.text).toMatch(
       /^Result: valid \(1 interchange, 1 message, 0 errors, 0 warnings\)\./,
     );
-    expect(byPath.text).toContain('"type":"ORDERS"');
+    expect(byPath.text).toContain('"type": "ORDERS"');
     expect(byPath.text).not.toContain('"segments"');
 
     const content = await readFile(`${samples}invalid/unt-count-mismatch.edi`, "latin1");
@@ -81,7 +81,7 @@ describe("the local MCP server", () => {
     expect(byContent.text).toMatch(
       /^Result: not valid \(1 interchange, 2 messages, 1 error, 0 warnings\)\./,
     );
-    expect(byContent.text).toContain('"code":"UNT_COUNT_MISMATCH"');
+    expect(byContent.text).toMatch(/"code": ?"UNT_COUNT_MISMATCH"/);
     expect(byContent.text).toContain('"segments"');
   });
 

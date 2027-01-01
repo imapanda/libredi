@@ -12,6 +12,7 @@ import {
   type ValidationIssue,
 } from "@libredi/edifact";
 import {
+  asData,
   isPlain,
   join as joined,
   listed,
@@ -19,6 +20,7 @@ import {
   type Said,
   say,
   untrusted,
+  visible,
 } from "@libredi/mcp-text";
 import { McpServer } from "@modelcontextprotocol/server";
 import { stringify } from "yaml";
@@ -75,9 +77,13 @@ interface ToolResult {
 type ErrorCode = "NOT_POSSIBLE" | "NOT_VALID" | "UNREADABLE" | "FAILED" | "UNKNOWN_CODE";
 
 /** An answer: a sentence of this server, then what comes from files, as data. */
-const result = (said: Said, data?: string): ToolResult => ({
-  content: [{ type: "text", text: data === undefined ? `${said}` : `${said}\n${untrusted(data)}` }],
-});
+const result = (said: Said, data?: string | { readonly value: unknown }): ToolResult => {
+  const shown =
+    data === undefined
+      ? ""
+      : `\n${typeof data === "string" ? untrusted(data) : asData(data.value)}`;
+  return { content: [{ type: "text", text: `${said}${shown}` }] };
+};
 const refusal = (code: ErrorCode, said: Said, data?: string): ToolResult => ({
   ...result(say`Error ${code}: ${said}`, data),
   isError: true,
@@ -265,7 +271,8 @@ export function createServer(
       if (!input.segments) argv.push("--no-tree");
       const outcome = await libredi(argv, cwd, source.bytes);
       if (outcome.status > 1) return failure("inspect", outcome.status, outcome.stderr);
-      return result(verdict(report(outcome.stdout)), outcome.stdout);
+      const inspected = report(outcome.stdout);
+      return result(verdict(inspected), { value: inspected });
     }),
   );
 
@@ -509,14 +516,18 @@ function registerDraftTools(
       const from = input.fromPage ?? 1;
       if (from > total)
         throw new ToolProblem(say`The specification has ${count(total, say`page`)}.`);
+      if (input.toPage !== undefined && input.toPage < from)
+        throw new ToolProblem(say`toPage ${input.toPage} is before the first page, ${from}.`);
       const parts: string[] = [];
       let size = 0;
       let last = from - 1;
       for (let page = from; page <= Math.min(total, input.toPage ?? total); page++) {
         const text = `--- page ${page} of ${total} ---\n${specification.pages[page - 1] as string}`;
-        if (size + text.length > 60_000 && parts.length > 0) break;
+        // As it is shown: what nobody sees is written longer than it is.
+        const length = visible(text).length;
+        if (size + length > 60_000 && parts.length > 0) break;
         parts.push(text);
-        size += text.length;
+        size += length;
         last = page;
       }
       const more =
