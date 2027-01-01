@@ -578,10 +578,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
+    const answered = await answeredBefore(client, message, flow);
     // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
     // acknowledgement would answer for a sender the file did not come from.
     const checked = await checkEdifact(job, client, message, flow, bytes, start);
-    if (checked === "refused") return;
+    if (checked === "refused" || answered) return;
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed. A file is processed whole or not
     // at all, so a file that failed is rejected whole, its good messages too (#540): an accepted
@@ -647,14 +648,34 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /**
+   * Whether the partner had its CONTRL from another message of the same file, for a replay. It had
+   * none when each of them was refused unanswered. When there is none left to tell (the original was
+   * removed meanwhile), it is taken to have had it: nothing is sent twice.
+   *
+   * Asked before the message is moved: it locks the first message of the file, then the move locks
+   * this one, in the order in which retention removes an original and changes its replays.
+   */
+  async function answeredBefore(
+    client: SqlClient,
+    message: StoredMessage,
+    flow: InboundFlow,
+  ): Promise<boolean> {
+    if (message.replayOf === undefined || flow.acknowledgements === undefined) return false;
+    const earlier = await store.earlierReadings(client, message.id);
+    return !(
+      earlier.length > 0 &&
+      earlier.every(({ errorCode }) => errorCode !== undefined && UNANSWERED.has(errorCode))
+    );
+  }
+
+  /**
    * The CONTRL of each interchange of the file that asks for one (UNB 0031), written from the
    * validation with the registries of the flow, numbered, archived and sent to the flow's
    * acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed, and
    * every interchange of it is rejected, with the messages at fault.
    *
    * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
-   * partner, which sent it once, had its CONTRL. A replay answers only when no message of the file
-   * did, such as one refused for its sender before the partner had its identifier.
+   * partner, which sent it once, had its CONTRL ({@link answeredBefore}).
    */
   async function answer(
     job: Job,
@@ -685,12 +706,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
       refusedInterchange,
     }).interchanges.filter(answers);
     if (asked.length === 0) return;
-    if (message.replayOf !== undefined) {
-      const earlier = await store.earlierReadings(client, message.id);
-      if (earlier.some(({ errorCode }) => errorCode === undefined || !UNANSWERED.has(errorCode))) {
-        return;
-      }
-    }
     if (dependencies.references === undefined)
       throw new PermanentError("the worker has no numbering of interchanges");
     const references: string[] = [];

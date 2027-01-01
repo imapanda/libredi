@@ -249,18 +249,66 @@ describe.skipIf(TEST_DATABASE_URL === "")("the CONTRL of a replayed interchange 
   });
 
   it.each([
-    [
-      "FLOW_NOT_CONFIGURED",
-      "UPDATE api.flows SET enabled = false WHERE message_type = 'ORDERS'",
-      "UPDATE api.flows SET enabled = true WHERE message_type = 'ORDERS'",
-    ],
-  ])("is sent by the replay of a file that failed with %s", async (code, before, after) => {
-    await pipeline.owner.query(before);
-    const id = await pipeline.receive(pipeline.orders, await pipeline.order("IC000805"));
+    "FLOW_NOT_CONFIGURED",
+    "PROCESSING_STOPPED",
+    "SENDER_AMBIGUOUS",
+    "SENDER_NOT_PARTNER",
+    "TOO_MANY_MESSAGES",
+    "TOO_MANY_SENDERS",
+  ])("is sent by the replay of a file that failed unanswered, with %s", async (code) => {
+    const id = await pipeline.receive(pipeline.orders, await pipeline.order());
+    // As the worker fails it, before it runs the job.
+    await pipeline.owner.query(
+      "SELECT api.try_transition($1, 'received', 'failed', 'worker', $2::jsonb, NULL, NULL, $3::jsonb)",
+      [id, JSON.stringify({ error: { code } }), JSON.stringify({ code, message: "refused" })],
+    );
     await pipeline.run();
-    await pipeline.owner.query(after);
-    expect((await pipeline.message(id)).code).toBe(code);
     expect(await outcomes(id)).toEqual([]);
-    expect(await outcomes(await replayed(id))).toEqual(["IC000805 accepted"]);
+    expect(await outcomes(await replayed(id))).toHaveLength(1);
+    expect(await outcomes(await replayed(id))).toEqual([]);
+  });
+
+  it("is not sent again when the original goes away while its replay is read", async () => {
+    const id = await pipeline.receive(pipeline.orders, await pipeline.order("IC000807"));
+    await pipeline.run();
+    await pipeline.result(id, "delivered");
+    expect(await outcomes(id)).toEqual(["IC000807 accepted"]);
+    // Retention, which has chosen the original and is about to remove it. Its replay then forgets
+    // what it repeats, which changes the replay's row (ON DELETE SET NULL).
+    const retention = await pipeline.owner.connect();
+    try {
+      await retention.query("BEGIN");
+      await retention.query("SELECT FROM api.messages WHERE id = $1 FOR UPDATE", [id]);
+      const sha256 = (
+        await retention.query(
+          "SELECT encode(file_sha256, 'hex') AS sha256 FROM api.messages WHERE id = $1",
+          [id],
+        )
+      ).rows[0]?.sha256;
+      const replay = String(
+        (
+          await retention.query(
+            `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name, replay_of)
+              SELECT environment_id, direction, partner_id, flow_id, file_sha256, 'again', id FROM api.messages WHERE id = $1 RETURNING id`,
+            [id],
+          )
+        ).rows[0]?.id,
+      );
+      await retention.query("COMMIT");
+      await pipeline.send("messages", "message.parse", replay, { fileSha256: sha256 });
+      await retention.query("BEGIN");
+      await retention.query("SELECT FROM api.messages WHERE id = $1 FOR UPDATE", [id]);
+      const reading = pipeline.run();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // A deadlock here if the worker held the replay while it waits for the original.
+      await retention.query("DELETE FROM api.messages WHERE id = $1", [id]);
+      await retention.query("COMMIT");
+      expect((await reading).map((outcome) => outcome.result)).toEqual(["done"]);
+      expect((await pipeline.message(replay)).state).toBe("mapped");
+      expect(await outcomes(replay)).toEqual([]);
+    } finally {
+      await retention.query("ROLLBACK");
+      retention.release();
+    }
   });
 });
