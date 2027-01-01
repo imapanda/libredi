@@ -86,6 +86,11 @@ describe("compose.yaml gives every container a limit", () => {
     }
   });
 
+  // After a crash, a memory limit reached or a restart of the machine; not after `docker compose stop`.
+  it.each(services)("%s starts again by itself, unless it is a one-shot", (name, service) => {
+    expect(service.restart).toBe(name === "migrate" ? "no" : "unless-stopped");
+  });
+
   // Logs are customer data (ADR 14): each container's are rotated, a bounded size kept.
   it.each(services)("%s rotates its logs, keeping at most about 100 MB", (_name, service) => {
     expect(service.logging?.driver).toBe("json-file");

@@ -463,12 +463,9 @@ services:
     memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
-    # It logs every request it refuses: under a flood, the log must not fill the disk.
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "5"
+    # Its access log has a line per request, and one more for each it refuses: bounded, so that a
+    # flood does not fill the disk.
+    logging: *logging
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
@@ -529,12 +526,9 @@ services:
     memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
-    # It logs every request it refuses: under a flood, the log must not fill the disk.
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "5"
+    # Its access log has a line per request, and one more for each it refuses: bounded, so that a
+    # flood does not fill the disk.
+    logging: *logging
     ports:
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"

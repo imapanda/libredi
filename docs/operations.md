@@ -126,9 +126,13 @@ openssl s_client -connect edi.example.org:443 -servername edi.example.org </dev/
 openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # must fail
 ```
 
-- **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, modern cipher
-  suites, certificates renewed well before they expire. An external test of the server (SSL Labs'
-  for example) should show the same.
+- **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, cipher suites with
+  forward secrecy and authenticated encryption, certificates renewed well before they expire.
+  `scripts/check-proxy.sh` checks the versions, the suites and a certificate obtained over port 80
+  (from a test authority); an external test of the server (SSL Labs' for example) should show the
+  same.
+- **One name.** The `tls` profile answers `LIBREDI_DOMAIN` only: plain HTTP sends it to HTTPS, and a
+  request for any other host gets 421, on both ports.
 - **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`), never
   for `localhost`, and without `includeSubDomains` or `preload`: the other names of your domain are
   not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that name until
@@ -151,6 +155,22 @@ openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # mus
   `X-Frame-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`,
   `Permissions-Policy`, no `Server`; a `Content-Security-Policy` that lets nothing run on the JSON
   of the api and of the MCP server, while the console keeps its own.
+
+**The access log.** Both proxies write a JSON line for each request (`docker compose logs proxy-tls`,
+`"logger":"http.log.access"`): the address of the client (`client_ip`), the time, the method, the
+path, the status, the size and the duration. Never its headers, so no token, and never the query of
+its address, which can hold what someone searched for; the health checks are left out. It answers
+what the [audit log](security-operations.md#when-something-leaks) does not: who read, and who tried.
+For example, the addresses whose requests were refused (401, 403, 429), and how many:
+
+```bash
+docker compose logs --no-log-prefix proxy-tls | grep http.log.access |
+  jq -r 'select(.status == 401 or .status == 403 or .status == 429) | "\(.request.client_ip) \(.status)"' |
+  sort | uniq -c | sort -rn | head
+```
+
+An address of a client is personal data: the log is rotated at 5 files of 20 MB, like the other
+services', and a collector keeps it no longer than you need it to look into an incident.
 
 The limits, each set in `.env` (empty: the default). A refused request gets a problem document
 (`application/problem+json`), like the api's own errors.
@@ -175,8 +195,7 @@ A token is limited only once the api has checked it, never at the proxy: a limit
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
 counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RATE_EVENTS`): its
 256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
-(`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
-rotated at 5 files of 10 MB), and the api
+(`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.

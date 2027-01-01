@@ -208,6 +208,30 @@ describe("the Caddyfiles", () => {
     expect(text("infra/caddy/main.go")).toContain('_ "github.com/mholt/caddy-ratelimit"');
   });
 
+  it("log each request without its headers nor its query, the same way in both", () => {
+    const filter = /^\tlog \{\n([\s\S]*?)^\t\}/m;
+    const plainLog = filter.exec(globalOf(plainFile))?.[1] ?? "";
+    // The global logger: what the proxy writes of a request in its errors is filtered too.
+    expect(filter.exec(globalOf(tlsFile))?.[1]).toBe(plainLog);
+    for (const field of ["request>headers", "resp_headers", "request>tls"]) {
+      expect(plainLog).toMatch(new RegExp(`^\\t\\t\\t${field} delete$`, "m"));
+    }
+    expect(plainLog).toMatch(/^\t\t\trequest>uri regexp `\\\?\.\*\$` ""$/m);
+    expect(`${plainFile}${tlsFile}${routes}`).not.toContain("log_credentials");
+    // The access log of both sites, which the health checks do not fill.
+    expect(routes).toMatch(/^\(libredi\) \{\n(\t#.*\n)*\tlog$/m);
+    expect(routes).toMatch(/handle \/healthz \{\n\t\t\tlog_skip$/m);
+  });
+
+  it("send HTTP to HTTPS for the domain only, and answer no other name on either port", () => {
+    expect(tlsFile).toMatch(
+      /^http:\/\/\{\$LIBREDI_DOMAIN:localhost\} \{\n\timport security-headers\n\tredir https:\/\/\{\$LIBREDI_DOMAIN:localhost\}\{uri\} 308\n\}$/m,
+    );
+    expect(tlsFile).toMatch(
+      /^http:\/\/, https:\/\/ \{\n\timport security-headers\n\trespond "Unknown host" 421\n\}$/m,
+    );
+  });
+
   it("have no admin endpoint", () => {
     expect(plainFile).toMatch(/^\tadmin off$/m);
     expect(tlsFile).toMatch(/^\tadmin off$/m);

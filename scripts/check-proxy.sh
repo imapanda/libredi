@@ -6,9 +6,12 @@
 #   - the largest bodies of /api, /mcp and the console: 413;
 #   - the security headers, without overriding the console's own policy;
 #   - slow clients cut off: headers, body, idle keep-alive connections;
-#   - with the `tls` profile, HSTS for a real domain and never for localhost.
+#   - its access log: each request by client address, without its headers nor its query;
+#   - with the `tls` profile, HSTS for a real domain and never for localhost, TLS 1.2 and 1.3 only
+#     with modern ciphers, HTTP sent to HTTPS, no other name answered, and a certificate obtained
+#     from an ACME authority over port 80, as from Let's Encrypt (Pebble, its test server).
 # The limits are lowered with the variables of .env, so the checks take seconds. Needs docker,
-# curl, jq and bash.
+# curl, jq, openssl and bash.
 #
 #   scripts/check-proxy.sh                        builds infra/caddy as libredi/proxy:check
 #   PROXY_IMAGE=libredi/proxy:scan scripts/check-proxy.sh    with an image already built
@@ -17,6 +20,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 image="${PROXY_IMAGE:-libredi/proxy:check}"
+pebble_image=ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
 name="libredi-check-proxy-$$"
 work=$(mktemp -d)
 
@@ -24,8 +28,10 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     docker logs --tail 30 "$name-proxy" >&2 2>&1 || true
+    docker logs --tail 30 "$name-tls" >&2 2>&1 || true
   fi
-  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-mcp" "$name-web" >/dev/null 2>&1 || true
+  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-mcp" "$name-web" \
+    "$name-pebble" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$status"
@@ -37,7 +43,7 @@ fail() {
   exit 1
 }
 
-for tool in docker curl jq bash timeout; do
+for tool in docker curl jq openssl bash timeout; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"
 done
 
@@ -179,23 +185,38 @@ closes_within 6 'POST /api/messages HTTP/1.1\r\nHost: localhost\r\nContent-Lengt
 closes_within 5 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n' ||
   fail "an idle keep-alive connection stayed open (idle timeout of 2 s)"
 
+# The access log: each request with the address of the client, its path and its status, and neither
+# its headers (a token) nor its query; not the health checks.
+curl --silent --output /dev/null --max-time 5 --header 'X-Forwarded-For: 203.0.113.20' \
+  --header 'Authorization: Bearer check-proxy-token' --header 'Cookie: check-proxy-cookie=1' \
+  "$base/api/logged?q=check-proxy-query"
+docker logs "$name-proxy" >"$work/log" 2>&1
+jq -R -e -s 'split("\n") | map(fromjson? // empty) | map(select(.logger == "http.log.access"
+    and .request.client_ip == "203.0.113.20" and .request.uri == "/api/logged" and .status == 200))
+  | length == 1' "$work/log" >/dev/null || fail "the access log does not have the request of a client"
+! grep -q -e check-proxy-token -e check-proxy-cookie -e check-proxy-query "$work/log" ||
+  fail "the proxy logs a header or the query of a request"
+! grep -q '"uri":"/healthz"' "$work/log" || fail "the access log has the health checks"
+
 # The tls profile, offline: Caddy's own authority (local_certs) instead of Let's Encrypt.
 printf 'local_certs\nskip_install_trust\n' >"$work/tls-extra.caddy"
-chmod 0644 "$work/tls-extra.caddy"
+: >"$work/ca.pem"
+chmod 0644 "$work/tls-extra.caddy" "$work/ca.pem"
 # tls_headers <domain>: the headers of the tls profile's answer for that domain, in $work/tls.
 tls_headers() {
   domain=$1
   docker rm --force "$name-tls" >/dev/null 2>&1 || true
-  docker run --detach --name "$name-tls" --network "$name" \
+  docker run --detach --name "$name-tls" --network "$name" --network-alias "$domain" \
     --read-only --tmpfs /data --tmpfs /config --cap-drop ALL --cap-add NET_BIND_SERVICE \
-    --security-opt no-new-privileges:true --publish 127.0.0.1::443 \
+    --security-opt no-new-privileges:true --publish 127.0.0.1::443 --publish 127.0.0.1::80 \
     --env "LIBREDI_DOMAIN=$domain" --env "LIBREDI_HOSTS=$domain" \
     --volume "$PWD/infra/caddy/Caddyfile.tls:/etc/caddy/Caddyfile.tls:ro" \
     --volume "$PWD/infra/caddy/server.caddy:/etc/caddy/server.caddy:ro" \
     --volume "$PWD/infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro" \
-    --volume "$work/tls-extra.caddy:/etc/caddy/tls-extra.caddy:ro" \
+    --volume "$work/tls-extra.caddy:/etc/caddy/tls-extra.caddy:ro" --volume "$work/ca.pem:/ca.pem:ro" \
     "$image" caddy run --config /etc/caddy/Caddyfile.tls --adapter caddyfile >/dev/null
   tls_port=$(docker port "$name-tls" 443/tcp | head -n 1 | sed 's/.*://')
+  http_port=$(docker port "$name-tls" 80/tcp | head -n 1 | sed 's/.*://')
   rm -f "$work/tls"
   for _ in $(seq 1 50); do
     curl --silent --insecure --dump-header "$work/tls" --output /dev/null --max-time 2 \
@@ -207,8 +228,64 @@ tls_headers() {
 tls_headers edi.example.org
 [ "$(header "$work/tls" Strict-Transport-Security)" = "max-age=31536000" ] ||
   fail "no HSTS for a real domain"
+
+# TLS 1.2 and 1.3 only, and of TLS 1.2 only the suites with forward secrecy and an AEAD. OpenSSL is
+# told to offer the others (SECLEVEL=0), or it would refuse them itself.
+# tls_handshake <s_client options...>: whether the proxy agrees.
+tls_handshake() {
+  openssl s_client -connect "127.0.0.1:$tls_port" -servername edi.example.org "$@" \
+    </dev/null >"$work/handshake" 2>&1 && ! grep -q 'Cipher is (NONE)' "$work/handshake"
+}
+tls_handshake -tls1_3 || fail "the proxy refuses TLS 1.3"
+tls_handshake -tls1_2 || fail "the proxy refuses TLS 1.2"
+for version in tls1 tls1_1; do
+  ! tls_handshake "-$version" -cipher 'ALL:@SECLEVEL=0' || fail "the proxy takes $version"
+done
+! tls_handshake -tls1_2 -cipher 'ALL:!ECDHE+AESGCM:!ECDHE+CHACHA20:@SECLEVEL=0' ||
+  fail "the proxy takes a weak cipher suite: $(grep 'Cipher is' "$work/handshake")"
+
+# Plain HTTP is sent to HTTPS, for the domain; a request for another host gets no answer, over
+# either, and none of these answers names the server.
+curl --silent --head --max-time 5 --output "$work/redirect" --header 'Host: edi.example.org' \
+  "http://127.0.0.1:$http_port/messages?environment=test"
+[ "$(head -n 1 "$work/redirect" | cut -d ' ' -f 2)" = 308 ] &&
+  [ "$(header "$work/redirect" Location)" = "https://edi.example.org/messages?environment=test" ] ||
+  fail "the tls profile does not send HTTP to HTTPS"
+[ -z "$(header "$work/redirect" Server)" ] || fail "the redirect to HTTPS sends a Server header"
+[ "$(status --header 'Host: other.example' "http://127.0.0.1:$http_port/")" = 421 ] ||
+  fail "the tls profile answers another host over HTTP"
+[ "$(status --insecure --resolve "edi.example.org:$tls_port:127.0.0.1" \
+  --header 'Host: other.example' "https://edi.example.org:$tls_port/")" = 421 ] ||
+  fail "the tls profile answers another host over HTTPS"
+
 tls_headers localhost
 [ "$(head -n 1 "$work/tls" | cut -d ' ' -f 2)" = 200 ] || fail "the tls profile failed for localhost"
 [ -z "$(header "$work/tls" Strict-Transport-Security)" ] || fail "HSTS was sent for localhost"
 
-echo "OK: the proxy limits requests per address, bodies and slow clients, and sends its headers"
+# The certificate of a real domain, from an authority that asks for it over port 80, where the proxy
+# also redirects and refuses: Pebble, on the same network, which resolves the domain to the proxy.
+cat >"$work/pebble.json" <<'EOF'
+{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+  "certificate": "test/certs/localhost/cert.pem", "privateKey": "test/certs/localhost/key.pem",
+  "httpPort": 80, "tlsPort": 443, "retryAfter": {"authz": 1, "order": 1},
+  "profiles": {"default": {"description": "default", "validityPeriod": 7776000}}}}
+EOF
+chmod 0644 "$work/pebble.json"
+docker run --detach --name "$name-pebble" --network "$name" --network-alias pebble \
+  --env PEBBLE_VA_NOSLEEP=1 --volume "$work/pebble.json:/pebble.json:ro" \
+  "$pebble_image" -config /pebble.json >/dev/null
+docker cp "$name-pebble:/test/certs/pebble.minica.pem" "$work/ca.pem" >/dev/null
+chmod 0644 "$work/ca.pem"
+cat >"$work/tls-extra.caddy" <<'EOF'
+cert_issuer acme {
+  dir https://pebble:14000/dir
+  trusted_roots /ca.pem
+  disable_tlsalpn_challenge
+}
+EOF
+tls_headers edi.example.org
+openssl s_client -connect "127.0.0.1:$tls_port" -servername edi.example.org </dev/null 2>/dev/null |
+  openssl x509 -noout -issuer | grep -q 'Pebble' ||
+  fail "the tls profile did not get its certificate from the authority over port 80"
+
+echo "OK: the proxy limits requests per address, bodies and slow clients, logs no header, sends its headers, and gets its certificate"
