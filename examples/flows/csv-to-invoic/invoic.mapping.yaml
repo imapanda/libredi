@@ -1,0 +1,206 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical invoice to the retailer's INVOIC (EDIFACT D.96A)
+description: >-
+  Writes the invoice or credit note a fictitious retailer expects, in the EANCOM style: the dates,
+  the order and despatch advice invoiced (or the invoice a credit note corrects), the parties with
+  the supplier's VAT number, the lines with their amount, price and VAT, then the totals and the
+  VAT per rate. The envelope (UNB, UNH, UNT, UNZ) comes from the flow. The mirror of
+  invoic-to-csv/invoic.mapping.yaml, which reads the same message.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: INVOIC
+    version: D.96A
+  canonical:
+    documentType: invoice
+    schemaVersion: 1
+lookups:
+  documentNames:
+    invoice: "380"
+    creditNote: "381"
+  referenceQualifiers:
+    order: "ON"
+    despatchAdvice: AAK
+    invoice: IV
+  taxCategories:
+    standard: S
+    zero: Z
+    exempt: E
+    reverseCharge: AE
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '$lookup($lookups.documentNames, invoiceKind)' }
+      e2: { expression: documentNumber }
+      e3: { expression: '"9"' }
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 1001, document name code (380 commercial invoice, 381 credit note)
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        deliveryDate
+          ? {"e1": {"c1": "35", "c2": $replace(deliveryDate, "-", ""), "c3": "102"}},
+        payment.dueDate
+          ? {"e1": {"c1": "13", "c2": $replace(payment.dueDate, "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); 137 the invoice, 35 the delivery, 13 the due date.
+  SG1:
+    forEach: references
+    fields:
+      RFF:
+        fields:
+          e1:
+            fields:
+              c1:
+                expression: >-
+                  $lookup($lookups.referenceQualifiers, type) ?? $error("no qualifier for the reference " & type)
+              c2: { expression: value }
+  SG2:
+    forEach: >-
+      [
+        {"qualifier": "SU", "party": parties.supplier},
+        {"qualifier": "BY", "party": parties.buyer},
+        {"qualifier": "DP", "party": parties.shipTo}
+      ][party.gln]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1: { expression: party.gln }
+              c3: { expression: '"9"' }
+          e4:
+            fields:
+              c1: { expression: party.name }
+      SG3:
+        expression: >-
+          [party.identifiers[scheme = "vat"].{"RFF": {"e1": {"c1": "VA", "c2": value}}}]
+        note: The supplier's VAT number, in RFF VA of its NAD group (SG3).
+  SG7:
+    expression: '[{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "4"}}}]'
+    note: Currency of the invoice (2, reference currency), for invoicing (4).
+  SG25:
+    forEach: lines
+    fields:
+      LIN:
+        fields:
+          e1: { expression: $string(lineNumber) }
+          e3:
+            fields:
+              c1: { expression: product.gtin }
+              c2: { expression: 'product.gtin ? "EN"' }
+      PIA:
+        expression: >-
+          product.supplierItemId ? [{"e1": "1", "e2": {"c1": product.supplierItemId, "c2": "SA"}}]
+      QTY:
+        expression: '[{"e1": {"c1": "47", "c2": quantity.value, "c3": quantity.unit}}]'
+        note: 47, the quantity invoiced.
+      SG26:
+        expression: '[{"MOA": {"e1": {"c1": "203", "c2": lineAmount}}}]'
+        note: In D.96A the amount of a line is a group of its own, SG26, which MOA opens.
+      SG28:
+        expression: 'unitPrice ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount}}}]'
+      SG33:
+        expression: >-
+          [{"TAX": {"e1": "7", "e2": {"c1": "VAT"}, "e5": {"c4": tax.rate},
+            "e6": $lookup($lookups.taxCategories, tax.category)}}]
+  UNS:
+    fields:
+      e1: { expression: '"S"' }
+  CNT:
+    expression: '[{"e1": {"c1": "2", "c2": $string($count(lines))}}]'
+    note: Control total 2, the number of lines.
+  SG48:
+    expression: >-
+      [
+        {"MOA": {"e1": {"c1": "79", "c2": totals.netTotal}}},
+        {"MOA": {"e1": {"c1": "176", "c2": totals.taxTotal}}},
+        {"MOA": {"e1": {"c1": "77", "c2": totals.grossTotal}}},
+        {"MOA": {"e1": {"c1": "9", "c2": totals.payableAmount}}}
+      ]
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: >-
+        Data element 5025, monetary amount type (79 total line items, 176 total tax, 77 invoice
+        amount, 9 amount due)
+  SG50:
+    forEach: taxSubtotals
+    fields:
+      TAX:
+        fields:
+          e1: { expression: '"7"' }
+          e2:
+            fields:
+              c1: { expression: '"VAT"' }
+          e5:
+            fields:
+              c4: { expression: rate }
+          e6: { expression: '$lookup($lookups.taxCategories, category)' }
+      MOA:
+        expression: >-
+          [{"e1": {"c1": "125", "c2": taxableAmount}}, {"e1": {"c1": "124", "c2": taxAmount}}]
+fixtures:
+  - name: a credit note of one line
+    input:
+      documentType: invoice
+      schemaVersion: 1
+      invoiceKind: creditNote
+      documentNumber: CN-2030-0101
+      issueDate: "2030-10-30"
+      currency: EUR
+      parties:
+        supplier: { gln: "9520000000035", identifiers: [{ scheme: vat, value: FR00000000000 }] }
+        buyer: { gln: "9520000000011" }
+      references: [{ type: invoice, value: INV-2030-0101 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034", supplierItemId: SUP-003 }
+          quantity: { value: "2", unit: PCE }
+          unitPrice: { amount: "12.00" }
+          lineAmount: "24.00"
+          tax: { category: standard, rate: "20" }
+      taxSubtotals:
+        - { category: standard, rate: "20", taxableAmount: "24.00", taxAmount: "4.80" }
+      totals: { netTotal: "24.00", taxTotal: "4.80", grossTotal: "28.80", payableAmount: "28.80" }
+    expected:
+      BGM: { e1: { c1: "381" }, e2: CN-2030-0101, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301030", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: IV, c2: INV-2030-0101 } }
+      SG2:
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+          SG3:
+            - RFF: { e1: { c1: VA, c2: FR00000000000 } }
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+          SG3: []
+      SG7:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "4" } }
+      SG25:
+        - LIN: { e1: "1", e3: { c1: "9520000010034", c2: EN } }
+          PIA: [{ e1: "1", e2: { c1: SUP-003, c2: SA } }]
+          QTY: [{ e1: { c1: "47", c2: "2", c3: PCE } }]
+          SG26: [{ MOA: { e1: { c1: "203", c2: "24.00" } } }]
+          SG28: [{ PRI: { e1: { c1: AAA, c2: "12.00" } } }]
+          SG33:
+            - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "20" }, e6: S }
+      UNS: { e1: S }
+      CNT: [{ e1: { c1: "2", c2: "1" } }]
+      SG48:
+        - MOA: { e1: { c1: "79", c2: "24.00" } }
+        - MOA: { e1: { c1: "176", c2: "4.80" } }
+        - MOA: { e1: { c1: "77", c2: "28.80" } }
+        - MOA: { e1: { c1: "9", c2: "28.80" } }
+      SG50:
+        - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "20" }, e6: S }
+          MOA:
+            - { e1: { c1: "125", c2: "24.00" } }
+            - { e1: { c1: "124", c2: "4.80" } }

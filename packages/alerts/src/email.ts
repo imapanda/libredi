@@ -24,10 +24,18 @@ const KIND: Record<AlertEvent["kind"], string> = {
   "certificate-expired": "Certificate expired",
   "certificate-untrusted": "Certificate not trusted",
   "host-key-changed": "SFTP host key changed",
+  test: "Test",
 };
 
 /** The lines about the subject: a message, or an endpoint. */
 function subjectLines(event: AlertEvent): string[] {
+  if (event.kind === "test") {
+    return [
+      `Asked:       ${event.since}`,
+      "",
+      "Nothing needs a person: an administrator asked for this test, to check that alerts reach this channel.",
+    ];
+  }
   if ("messageId" in event) {
     return [
       `Message:     ${event.messageId}`,

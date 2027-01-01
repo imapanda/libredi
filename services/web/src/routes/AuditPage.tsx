@@ -37,6 +37,7 @@ export const AUDIT_ACTIONS: readonly Action[] = [
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",
+  "message.refused",
 ];
 const VIAS: readonly Via[] = ["console", "api", "mcp"];
 

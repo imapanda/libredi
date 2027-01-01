@@ -132,8 +132,9 @@ sandboxes and limits time, depth and memory.
   empty array.
 - A leaf may give an array of values. JSONata turns an array of one into its single element, so
   write `rows.note[]` to always get an array. An array of objects is a `forEach` group.
-- The properties of an object come out in the order written. Fixtures compare JSON values, in
-  which only the order of arrays counts.
+- The properties of an object come out in the order written, and the api keeps a version as
+  written. Fields named like integers (`"10"`) are the exception: JavaScript puts them first, in
+  their numeric order. Fixtures compare JSON values, in which only the order of arrays counts.
 - The result depends on the input alone: `$now()`, `$millis()`, `$random()`, `$shuffle()` and
   `$eval()` are not available. Pass a date in through the input if a mapping needs it.
 - To refuse an unknown code instead of dropping the field, write
@@ -169,7 +170,11 @@ fixtures:
 Running the mapping on `input` must give exactly `expected`. A revision can be promoted to
 production only when all its fixtures pass. For an inbound mapping `expected` is a canonical
 document and for an outbound one `input` is; either way it must be valid against its schema.
-Fixtures contain fictitious data only.
+The input of an inbound EDIFACT mapping holds text only, as the reader gives every value as a
+string: a fixture comparing with an unquoted `21` would pass and never match a message. `libredi
+test`, the MCP tool `test_mapping` and the promotion gate check both, and fail such a fixture
+with `FIXTURE_INVALID`, after what its run gave
+([#537](https://github.com/imapanda/libredi/issues/537)). Fixtures contain fictitious data only.
 
 ## Confidence and specification references
 
