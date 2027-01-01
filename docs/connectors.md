@@ -171,8 +171,8 @@ the connectors keep them apart (#437):
 
 - A `transport.deliver` job goes only through an endpoint of its envelope's `environment`
   with the name it gives. Two endpoints may share a name in two environments: a test flow
-  and its production copy share their folder, hence their `deliver.yaml`, and each reaches
-  its own endpoint. A job that names an endpoint of the other environment only is sent
+  and its production copy, promoted from it, name the same endpoints, and each reaches its
+  own. A job that names an endpoint of the other environment only is sent
   nowhere: it fails at once with the code `WRONG_ENVIRONMENT`.
 - A file received at an endpoint is recorded in the endpoint's environment, and an upload to
   the SFTP gateway in its user's (`sftpGateway.environments`). The intake token must be

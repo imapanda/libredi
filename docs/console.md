@@ -3,7 +3,8 @@
 The web console of Libredi, page by page: what each page is for, who sees it, and how to do the
 usual things. It is in English and in French (the language menu), follows the light or dark theme
 of the system or the one you choose, and works with the keyboard and screen readers
-([accessibility](accessibility.md)). What is in review is marked with its pull request.
+([accessibility](accessibility.md)). It describes the console of the release candidate
+v1.0.0-rc.1.
 
 The console reaches the API with the token you sign in with: what you see and what you may change
 depend on its **role**.
@@ -100,8 +101,8 @@ Everyone sees it.
   period are those of your browser's time zone: *Received from* starts at your midnight, and
   *Received before* stops at the midnight that starts its day.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
-  processed), then, once the worker processes messages (#316, in review), *Parsed*, *Validated*,
-  *Mapped*, *Delivered*, *Acknowledged*, or *Failed*.
+  processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
+  *Delivered*, *Acknowledged*, or *Failed*.
 - **Why a message failed**, under its state: a few words in the language of the console (the
   title of the catalogue of [validation errors](validation-errors.md), of a mapping failure, or of
   the worker's own codes such as `PROCESSING_STOPPED`), or the worker's sentence for a code the
@@ -228,9 +229,8 @@ Everyone sees them; an administrator creates them.
   lists which fields are set, to which sealing key and since when. The settings name it as
   `{"stored": "password"}`, and the connectors use it from their next restart
   ([the sealing keys of the secrets](operations.md#the-sealing-keys-of-the-secrets)).
-- **Test the connection**, in review: the connectors test an endpoint step by step (name, network,
-  TLS or SSH host key, sign-in, listing, writing) and say which step fails (#349); the button of
-  the console that calls it comes with #127.
+- **Test the connection**: the connectors test an endpoint step by step (name, network, TLS or
+  SSH host key, sign-in, listing, writing) and say which step fails (#349, #357).
 - The transports themselves: [connectors](connectors.md) and the [SFTP gateway](sftp-gateway.md).
 
 ## Flows

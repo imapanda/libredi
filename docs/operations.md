@@ -1,18 +1,20 @@
 # Operations
 
 For the person who runs Libredi during the pilot: what to check every day, and what to do when
-something goes wrong, with the exact commands. Every section says what works on `main` today and
-what is in review, with its pull request. Commands run from the folder of the Compose stack (the
-clone, or the folder of `scripts/install.sh`). Who holds each key, when to change it, and what to
-do when a token, a credential or a key leaks: [security operations](security-operations.md).
+something goes wrong, with the exact commands, for the release candidate v1.0.0-rc.1
+([production readiness](production-readiness.md)). Commands run from the folder of the Compose
+stack (the clone, or the folder of `scripts/install.sh`). Who holds each key, when to change it,
+and what to do when a token, a credential or a key leaks:
+[security operations](security-operations.md).
 
 > **Where the stack stands on `main` (12 December 2026).** Files are received, archived, processed
 > by the worker and delivered by the connectors, with their CONTRL; the console, the API, the MCP
 > server and the command line work. The worker tells people of a failed, stuck or unacknowledged
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
-> `check-postgres.sh` watch the disk, PostgreSQL and the queues. In review: retention on a schedule
-> (#496), the upgrade drill (#449), Alertmanager with a dead man's switch (#498).
+> `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
+> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
+> drill (#449).
 
 ## Every day
 
@@ -705,7 +707,7 @@ data is removed.
 | Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
-| Alerts sent (`worker.alert_sends`) | 90 days after they were sent | The alert sweep of the worker |
+| Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
