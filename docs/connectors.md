@@ -273,13 +273,14 @@ poll at that file and polls again only after the `Retry-After` the api gave (a m
 gave none, a day at most): no file is downloaded again meanwhile. The SFTP gateway's uploads are
 answered 503 and sent again by the sweeper.
 
-The wait is kept by the replica that got the answer, not shared: another replica that takes the
-endpoint's lease meanwhile polls it once, gets the same answer, and waits too.
+The wait is every replica's: none polls the endpoint before it is over. A replica that starts polls
+it once within its interval, whatever the wait.
 
 ## Files in
 
 Every source runs under a lease named after it, so among N replicas one polls it at a
-time. A received file is stored in the shared archive, then recorded by the api's intake
+time, and once an interval for all of them ([who polls an endpoint](scaling.md#who-polls-an-endpoint)).
+A received file is stored in the shared archive, then recorded by the api's intake
 by reference, `POST /messages/archived`: only the SHA-256, the size, the endpoint, the
 remote name and the time travel, never the bytes again (ADR 10, section 4), and the api
 checks that the archive holds the object with that size. The idempotency key is

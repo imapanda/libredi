@@ -5,7 +5,7 @@ import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { folderArchive } from "./archive.ts";
 import { readConfig } from "./config.ts";
@@ -29,6 +29,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
   let owner: pg.Pool;
   let scratch: string;
   let worker: RunningWorker | undefined;
+  let replica: (log: (entry: Record<string, unknown>) => void) => Promise<RunningWorker>;
   const logs: Record<string, unknown>[] = [];
   const ids: Record<string, string> = {};
   const yaml = async (path: string) =>
@@ -214,18 +215,20 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     const url = new URL(database.url);
     url.username = "libredi_test_worker";
     url.password = "test-only-password";
-    worker = await startWorker(
-      readConfig({
-        LIBREDI_DATABASE_URL: url.toString(),
-        LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
-        LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
-        LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
-        LIBREDI_WORKER_SCHEDULER_SECONDS: "1",
-        // A variable of earlier versions, which the worker says it no longer reads.
-        LIBREDI_FLOW_FOLDERS: "1=orders-to-csv",
-      }),
-      (entry) => logs.push(entry),
-    );
+    replica = (log) =>
+      startWorker(
+        readConfig({
+          LIBREDI_DATABASE_URL: url.toString(),
+          LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
+          LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+          LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
+          LIBREDI_WORKER_SCHEDULER_SECONDS: "1",
+          // A variable of earlier versions, which the worker says it no longer reads.
+          LIBREDI_FLOW_FOLDERS: "1=orders-to-csv",
+        }),
+        log,
+      );
+    worker = await replica((entry) => logs.push(entry));
   }, 30_000);
   afterAll(async () => {
     worker?.stop();
@@ -487,6 +490,69 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       );
     }
   }, 30_000);
+
+  it("shares the messages between two replicas, each once, and both run a new version at once", async () => {
+    const flow = ids["test flow"] as string;
+    const others: Record<string, unknown>[] = [];
+    const other = await replica((entry) => others.push(entry));
+    try {
+      const batch = async (version: string) => {
+        const messages = await Promise.all(Array.from({ length: 30 }, () => receive("test", flow)));
+        for (const id of messages) {
+          expect((await until(id, ["mapped", "failed"])).state).toBe("mapped");
+          expect(await mappedWith(id)).toEqual([version]);
+        }
+        // One delivery of each, whichever replica made it.
+        const { rows } = await owner.query<{ id: string; deliveries: string }>(
+          "SELECT message ->> 'messageId' AS id, count(*) AS deliveries FROM pgmq.q_connectors_deliver WHERE message ->> 'messageId' = ANY ($1) GROUP BY 1",
+          [messages],
+        );
+        expect(rows).toHaveLength(messages.length);
+        expect(rows.filter((row) => row.deliveries !== "1")).toEqual([]);
+        return messages;
+      };
+      // The jobs of the pipeline each replica did since it was last asked.
+      const counted = new Map<unknown, number>();
+      const done = (entries: readonly Record<string, unknown>[]) => {
+        const all = entries.filter(
+          (entry) => entry["result"] === "done" && entry["queue"] === "messages",
+        ).length;
+        const since = all - (counted.get(entries) ?? 0);
+        counted.set(entries, all);
+        return since;
+      };
+      done(logs);
+      await batch(ids["v2"] as string);
+      const [mine, theirs] = [done(logs), done(others)];
+      expect(mine).toBeGreaterThan(0);
+      expect(theirs).toBeGreaterThan(0);
+      expect(mine + theirs).toBe(30);
+
+      // Both keep the flow they read: a change reaches both within a second (migration 0020), and
+      // none goes on with the version before.
+      const heard = (entries: readonly Record<string, unknown>[]) =>
+        entries.filter((entry) => String(entry["msg"]).startsWith("configuration changed")).length;
+      const [first, second] = [heard(logs), heard(others)];
+      ids["v3"] = await newVersion(3);
+      await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
+        ids["v3"],
+        flow,
+      ]);
+      await vi.waitFor(
+        () => {
+          expect(heard(logs)).toBeGreaterThan(first);
+          expect(heard(others)).toBeGreaterThan(second);
+        },
+        { timeout: 1_000, interval: 20 },
+      );
+      await batch(ids["v3"] as string);
+      expect(done(logs)).toBeGreaterThan(0);
+      expect(done(others)).toBeGreaterThan(0);
+    } finally {
+      other.stop();
+      await other.closed();
+    }
+  }, 60_000);
 
   it("stops cleanly: the consumers finish and close their connections", async () => {
     worker?.stop();

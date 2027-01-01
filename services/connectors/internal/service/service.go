@@ -259,7 +259,9 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("database: %w", err)
 		}
-		leaser = &lease.Postgres{Config: pgcfg}
+		leases := &lease.Postgres{Config: pgcfg}
+		leaser = leases
+		s.closers = append(s.closers, leases.Close)
 		// One pool for the files set aside (short statements) and, with deliveries, the deliver queue.
 		size := int32(quarantineConnections)
 		if cfg.Deliver != nil {
@@ -497,11 +499,13 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Name: e.Name, Quarantine: setAside,
+				Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
 				}}
-			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), e.Name, w.Scan) })
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), e.Name, w.Scan)
+			})
 		} else {
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
 		}
@@ -574,23 +578,20 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 	return nil
 }
 
-// every runs scan every interval until ctx is done; a lease held elsewhere is silent.
-func (s *Service) every(ctx context.Context, interval time.Duration, name string, scan func(context.Context) ([]dropfolder.Received, error)) {
-	for {
+// every runs scan, which takes the lease key and rests, every interval until ctx is done: once an
+// interval for all the replicas (lease.Every). A turn that is another replica's is silent, and no
+// error stops it.
+func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration, name string,
+	scan func(context.Context) ([]dropfolder.Received, error)) {
+	_ = lease.Every(ctx, leases, key, owner, interval, func(ctx context.Context) (time.Duration, error) {
 		_, err := scan(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, name)
 			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
 		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
-		timer := time.NewTimer(retry.Wait(err, interval))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
+		return retry.Wait(err, interval), retry.NotPermanent(err)
+	})
 }
 
 // open reads an archived file as it comes: a delivery never holds it whole. A file the archive
@@ -1028,8 +1029,9 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 	}
 	ttl := max(2*interval, time.Minute)
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
-		return nil, lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
+		return nil, lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, h *lease.Held) error {
 			report, err := sweeper.Sweep(ctx)
+			h.Rest(interval)
 			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
 				for range n {
 					s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.swept }, outcome)
@@ -1038,7 +1040,9 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 			return err
 		})
 	}
-	s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, interval, "sftp-gateway", sweep) })
+	s.pollers = append(s.pollers, func(ctx context.Context) {
+		s.every(ctx, leaser, sweepLease, owner, interval, "sftp-gateway", sweep)
+	})
 	return nil
 }
 

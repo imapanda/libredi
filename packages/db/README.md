@@ -20,7 +20,7 @@ import { migrate } from "@libredi/db";
 const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
 ```
 
-- **Plain SQL files** in [`migrations/`](migrations), named `NNNN_name.sql` and applied in the
+- **Plain SQL files** in [`migrations/`](migrations), named `_name.sql` and applied in the
   order of their number. Plain SQL is what a reviewer, a DBA and a service written in another
   language (connectors, in Go) all read, and it uses everything PostgreSQL has.
 - **One transaction per file**: a migration that fails leaves nothing behind, and the runner stops
@@ -52,7 +52,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
-| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
+| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275); when each of its sources is due next (`turns`) |
 
 Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
 so a service has only the queues it was given: the service that consumes a queue gets its tables
@@ -404,6 +404,15 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
   is anyone's.
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
+
+### The turns of the connectors' sources ([`0035`](migrations/0035_connectors_turns.sql))
+
+`connectors.turns` says when each source the connectors look at again and again (a partner's server
+or mailbox, a folder, the sweep of the SFTP gateway) is due next, for every replica: an endpoint
+polled every five minutes is, whatever the number of replicas
+([scaling](../../docs/scaling.md#who-polls-an-endpoint)). One row for each source, updated at each
+turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
+PostgreSQL frees with the connection of a replica that dies.
 
 ## What the load test of PR #201 changed
 
