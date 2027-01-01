@@ -20,9 +20,8 @@ const (
 	// names of 200 characters over SFTP, which sends each name twice, some 500 bytes in all.
 	maxListingBytes = 64 << 20
 	// maxListingsBytes is what the listings of every open session hold together, as a replica polls
-	// many folders at once (pollConcurrency, 32 by default) in a container of 256 MiB. A listing of
-	// fairListingBytes, some thousands of files, is never refused for what the others hold: 1 MiB a
-	// poll at most beyond that bound.
+	// many folders at once in a container of 256 MiB. A listing of fairListingBytes, some thousands
+	// of files, is never refused for what the others hold: 1 MiB a poll at most beyond that bound.
 	maxListingsBytes = 64 << 20
 	fairListingBytes = 1 << 20
 	// maxAnswerBytes is the size of an FTP server's answer to one command.

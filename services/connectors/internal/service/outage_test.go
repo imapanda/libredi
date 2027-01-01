@@ -347,33 +347,3 @@ func TestAnEndpointThatRefusesItsPollerIsTriedAgain(t *testing.T) {
 		t.Errorf("%d runs, want the two refused and the one that went through", runs)
 	}
 }
-
-// At most pollConcurrency endpoints are polled at once; the others wait for their turn, and stop
-// waiting when the service stops.
-func TestPollsTakeTurns(t *testing.T) {
-	s := &Service{polling: make(chan struct{}, 2)}
-	first, err := s.turn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.turn(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	stopping, stop := context.WithCancel(t.Context())
-	waited := make(chan error, 1)
-	go func() { _, err := s.turn(stopping); waited <- err }()
-	select {
-	case err := <-waited:
-		t.Fatalf("a third poll did not wait: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	stop()
-	if err := <-waited; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the service stopping: %v", err)
-	}
-	go func() { _, err := s.turn(t.Context()); waited <- err }()
-	first()
-	if err := <-waited; err != nil {
-		t.Fatalf("once a turn ended: %v", err)
-	}
-}

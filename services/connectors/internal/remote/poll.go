@@ -74,9 +74,6 @@ type Poller struct {
 	Quarantine    *quarantine.Policy
 	QuarantineDir string
 
-	// Turn, when set, is asked for before each poll of Run, and gives what ends the turn: the
-	// service bounds the endpoints it polls at once.
-	Turn func(ctx context.Context) (done func(), err error)
 	// Polled, when set, is told how each poll of Run ended: lease.ErrHeld when another replica
 	// polls the endpoint.
 	Polled func(err error)
@@ -108,15 +105,25 @@ func cmpBool(a, b bool) int {
 // PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
 // every matching file. It returns lease.ErrHeld when another replica holds the lease.
 // A failing file does not stop the others; the errors come back joined.
-func (p *Poller) PollOnce(ctx context.Context) (received []Received, err error) {
+func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
+	received, _, err := p.pollOnce(ctx, 0)
+	return received, err
+}
+
+func (p *Poller) leaseKey() string { return "remote:" + p.Endpoint }
+
+// pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
+// leaves the endpoint alone until then.
+func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (received []Received, wait time.Duration, err error) {
 	// What a server answers, a library parses: a panic there is the failure of this endpoint.
 	defer obs.Recovered(&err)
+	wait = interval
 	if p.Dial == nil || p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
-		return nil, errors.New("poller: Dial, Archive, Deliver, Leases and Owner are required")
+		return nil, wait, errors.New("poller: Dial, Archive, Deliver, Leases and Owner are required")
 	}
 	if p.Pattern != "" {
 		if _, err := path.Match(p.Pattern, ""); err != nil {
-			return nil, fmt.Errorf("pattern %q: %w", p.Pattern, err)
+			return nil, wait, fmt.Errorf("pattern %q: %w", p.Pattern, err)
 		}
 	}
 	ttl := p.LeaseTTL
@@ -127,14 +134,30 @@ func (p *Poller) PollOnce(ctx context.Context) (received []Received, err error) 
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
-	err = lease.Hold(ctx, p.Leases, "remote:"+p.Endpoint, p.Owner, ttl, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, ttl, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		var err error
 		received, err = p.poll(ctx, h, timeout)
+		wait = p.waitAfter(err, interval)
+		h.Rest(wait)
 		return err
 	})
-	return received, err
+	return received, wait, err
+}
+
+// waitAfter is the wait after a poll: the interval, or the wait the intake asked for
+// (Retry-After), whichever is longer; a second when the poll took MaxFiles files and others wait.
+func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.next != "" && err == nil {
+		return min(interval, time.Second)
+	}
+	return retry.Wait(err, interval)
 }
 
 func (p *Poller) poll(ctx context.Context, h *lease.Held, timeout time.Duration) ([]Received, error) {
@@ -396,51 +419,20 @@ func checkUnchanged(s Session, remotePath string, listed Entry) error {
 	return nil
 }
 
-// pollInTurn is PollOnce in the turn of the endpoint.
-func (p *Poller) pollInTurn(ctx context.Context) error {
-	if p.Turn != nil {
-		done, err := p.Turn(ctx)
-		if err != nil {
-			return err
-		}
-		defer done()
-	}
-	_, err := p.PollOnce(ctx)
-	return err
-}
-
-// Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A permanent
-// connection failure (wrong password, host key mismatch, missing folder) stops Run after
-// reporting it: polling again with a wrong password could lock the partner's account.
+// Run polls every interval until ctx is done: one poll an interval for all the replicas of a
+// database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
+// other errors go to onError, which may be nil. A permanent connection failure (wrong password,
+// host key mismatch, missing folder) stops Run after reporting it: polling again with a wrong
+// password could lock the partner's account. Each other replica then tries once.
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	for {
-		err := p.pollInTurn(ctx)
+	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
+		_, wait, err := p.pollOnce(ctx, interval)
 		if p.Polled != nil && ctx.Err() == nil {
 			p.Polled(err)
 		}
-		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			if onError != nil {
-				onError(err)
-			}
-			if retry.IsPermanent(err) {
-				return err
-			}
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
+			onError(err)
 		}
-		// The interval, or the wait the intake asked for (Retry-After), whichever is longer; a
-		// second when the poll took MaxFiles files and others wait.
-		wait := retry.Wait(err, interval)
-		p.mu.Lock()
-		if p.next != "" && err == nil {
-			wait = min(wait, time.Second)
-		}
-		p.mu.Unlock()
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-	}
+		return wait, err
+	})
 }

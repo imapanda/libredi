@@ -25,7 +25,6 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `retryFor` (24 hours by default, 7 days at most) is how long a delivery to a server that is down is tried again; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
-| `pollConcurrency` | How many endpoints a replica polls at once: 32 by default, 512 at most |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
@@ -279,13 +278,14 @@ poll at that file and polls again only after the `Retry-After` the api gave (a m
 gave none, a day at most): no file is downloaded again meanwhile. The SFTP gateway's uploads are
 answered 503 and sent again by the sweeper.
 
-The wait is kept by the replica that got the answer, not shared: another replica that takes the
-endpoint's lease meanwhile polls it once, gets the same answer, and waits too.
+The wait is every replica's: none polls the endpoint before it is over. A replica that starts polls
+it once within its interval, whatever the wait.
 
 ## Files in
 
 Every source runs under a lease named after it, so among N replicas one polls it at a
-time. A received file is stored in the shared archive, then recorded by the api's intake
+time, and once an interval for all of them ([who polls an endpoint](scaling.md#who-polls-an-endpoint)).
+A received file is stored in the shared archive, then recorded by the api's intake
 by reference, `POST /messages/archived`: only the SHA-256, the size, the endpoint, the
 remote name and the time travel, never the bytes again (ADR 10, section 4), and the api
 checks that the archive holds the object with that size. The idempotency key is made of the
@@ -560,9 +560,6 @@ service restarted; this check then reads the key the server presents and alerts 
 
   The file stays at its source, nothing is delivered or set aside, and the next poll connects
   again. No goroutine stays stuck on the dead connection.
-- **Hundreds of endpoints:** a replica polls 32 of them at once (`pollConcurrency`, 512 at most), and
-  the others wait for their turn: each download holds 1 to 2 MiB. Its leases share one connection to
-  PostgreSQL, whatever their number, besides the service's pool.
 - **A poll is bounded three times:**
   - by `PollTimeout` (10 minutes);
   - by the listing of the folder: 100,000 entries or 64 MiB at most, over SFTP and FTP. Beyond, the
@@ -662,7 +659,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose server refuses the connectors, which try it again every hour (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_endpoint_unreachable` | gauge | `endpoint`, `environment`: 1 while the last delivery failed for what may pass (alert `LibrediEndpointUnreachable`) |
-| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll without an error, or the start of the service |
+| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll by this replica without an error, or the start of the service. Another replica may be the one that polls: take the latest |
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
