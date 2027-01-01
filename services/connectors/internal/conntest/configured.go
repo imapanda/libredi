@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/textproto"
 	"net/url"
 	"slices"
 	"strconv"
@@ -43,8 +42,14 @@ type Check struct {
 	Next    string // what to do about it; empty for a Pass
 }
 
-// checkedAtOnce bounds the endpoints tested at the same time.
-const checkedAtOnce = 8
+// How long the whole check takes, whatever the number of endpoints: with these, 500 partners that
+// all accept a connection and never answer are each tested, in less than two and a half minutes.
+// scripts/diagnose.sh waits for three: this must end first, or what was found would be lost.
+const (
+	checkedAtOnce = 32
+	checkTimeout  = 9 * time.Second
+	allChecksIn   = 160 * time.Second
+)
 
 // Warnings about what expires: as the certificate alerts (30 days), and the docs on tokens.
 const expiresSoon = 30 * 24 * time.Hour
@@ -66,33 +71,66 @@ var next = map[string]string{
 	"FOLDER_MISSING":        "create the folder, or fix its name in the endpoint",
 	"PERMISSION_DENIED":     "give the account (for a local folder, LIBREDI_UID) the right to read and write the folder",
 	"LIST_FAILED":           "check the folder of the endpoint with the partner",
+	"SESSION_REFUSED":       "ask who runs the relay whether it takes mail from the address of this machine",
 }
 
 // CheckConfigured tests every endpoint of cfg as its transfers would reach it, with the secrets
 // the service uses, and transfers nothing: it connects, checks the certificate or the host key,
 // logs in, and lists the folder of an endpoint that has one. It also asks the api whether it takes
-// the intake token. For the command of an operator on the machine itself: unlike the connection
-// test the api calls (Handler), its settings come from the configuration file alone, as the
-// transfers', so an endpoint reads its secrets wherever the configuration says they are.
-func CheckConfigured(ctx context.Context, cfg *service.Config, getenv func(string) string, opener Opener) []Check {
-	tester := &Tester{Getenv: getenv, Opener: opener, Endpoints: DestinationsFrom(cfg), trusted: true}
-	checks := make([]Check, len(cfg.Endpoints))
+// the intake token, and has the endpoints files come through. It calls found with each Check as soon
+// as it has it, one at a time: what is known is not lost if the caller is stopped. It always ends,
+// with a Check for every endpoint, those it had no time to test included.
+//
+// It is for the command of an operator on the machine itself: unlike the connection test the api
+// calls (Handler), its settings come from the configuration file alone, as the transfers', so an
+// endpoint reads its secrets wherever the configuration says they are.
+func CheckConfigured(ctx context.Context, cfg *service.Config, getenv func(string) string, opener Opener, found func(Check)) {
+	checker{timeout: checkTimeout, total: allChecksIn}.run(ctx, cfg, getenv, opener, found)
+}
+
+// checker holds the times of CheckConfigured, which its tests shorten.
+type checker struct{ timeout, total time.Duration }
+
+func (c checker) run(ctx context.Context, cfg *service.Config, getenv func(string) string, opener Opener, found func(Check)) {
+	ctx, cancel := context.WithTimeout(ctx, c.total)
+	defer cancel()
+	tester := &Tester{Getenv: getenv, Opener: opener, Endpoints: DestinationsFrom(cfg), Timeout: c.timeout, trusted: true}
+	var one sync.Mutex
+	report := func(name string, check Check) {
+		one.Lock()
+		defer one.Unlock()
+		check.Name = name
+		found(check)
+	}
+	// The intake first: it is one question, and the one that says whether any file is taken in.
+	for _, check := range checkIntake(ctx, cfg, getenv, c.timeout, time.Now()) {
+		report(check.Name, check)
+	}
 	slots := make(chan struct{}, checkedAtOnce)
 	var wg sync.WaitGroup
-	for i, e := range cfg.Endpoints {
+	for _, e := range cfg.Endpoints {
+		name := cfg.EndpointEnvironment(e) + "/" + e.Name
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			report(name, Check{Level: Fail, Message: "not tested: the time of the whole check ran out",
+				Next: "fix the endpoints that do not answer, then run it again"})
+			continue
+		}
 		wg.Go(func() {
-			slots <- struct{}{}
 			defer func() { <-slots }()
-			checks[i] = tester.endpoint(ctx, e)
-			checks[i].Name = cfg.EndpointEnvironment(e) + "/" + e.Name
+			report(name, tester.endpoint(ctx, e))
 		})
 	}
 	wg.Wait()
-	return append(checks, checkIntake(ctx, cfg, getenv, time.Now())...)
 }
 
-// endpoint tests one endpoint of the configuration.
+// endpoint tests one endpoint of the configuration, within the time of a test.
 func (t *Tester) endpoint(ctx context.Context, e service.Endpoint) Check {
+	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
+	defer cancel()
 	// A mailbox whose senders cannot be checked is off, whatever its server answers.
 	if e.IMAP != nil && e.IMAP.SenderCheck() != nil {
 		return Check{Level: Fail, Message: "the mailbox is not polled: its senders cannot be checked (SENDER_CHECK_NOT_CONFIGURED)",
@@ -119,9 +157,9 @@ func (t *Tester) endpoint(ctx context.Context, e service.Endpoint) Check {
 			result, err = t.Run(ctx, req)
 		}
 	}
-	if err != nil {
-		// Its settings passed service.Load: what is left is a file or a variable it names.
-		return Check{Level: Fail, Message: "the endpoint cannot be tested: a secret or a file it names cannot be used",
+	if err != nil || len(result.Steps) == 0 {
+		// Its settings passed service.Load: what is left is a file it names.
+		return Check{Level: Fail, Message: "the endpoint cannot be tested: a file it names cannot be used",
 			Next: next["SECRET_UNAVAILABLE"]}
 	}
 	if !result.OK {
@@ -137,17 +175,26 @@ func (t *Tester) endpoint(ctx context.Context, e service.Endpoint) Check {
 	if e.Folder != nil && !writable(e.Folder.Dir) {
 		return Check{Level: Fail, Message: "the connectors may not write in the folder", Next: next["PERMISSION_DENIED"]}
 	}
+	return answered(e, result)
+}
+
+// answered is the Check of an endpoint whose test passed, with what to see to all the same.
+func answered(e service.Endpoint, result Result) Check {
 	reached := make([]string, 0, len(result.Steps))
+	var warnings, todo []string
 	for _, s := range result.Steps {
 		reached = append(reached, s.Step)
 		if s.DaysLeft != nil && *s.DaysLeft < int(expiresSoon.Hours()/24) {
-			return Check{Level: Warn, Message: fmt.Sprintf("the server's certificate expires in %d days", *s.DaysLeft),
-				Next: "ask who runs the server when it renews it (docs/operations.md#a-certificate-or-a-host-key)"}
+			warnings = append(warnings, fmt.Sprintf("the server's certificate expires in %d days", *s.DaysLeft))
+			todo = append(todo, "ask who runs the server when it renews it (docs/operations.md#a-certificate-or-a-host-key)")
 		}
 	}
 	if e.IMAP != nil && e.IMAP.Authentication() == email.AuthNone {
-		return Check{Level: Warn, Message: "the mailbox answers, but its senders are not checked (requireAuthentication: none): From is taken as written",
-			Next: "set requireAuthentication to dmarc and authServId, unless only a relay you trust writes to it (docs/connectors.md#files-in)"}
+		warnings = append(warnings, "the senders of the mailbox are not checked (requireAuthentication: none): From is taken as written")
+		todo = append(todo, "set requireAuthentication to dmarc and authServId, unless only a relay you trust writes to it (docs/connectors.md#files-in)")
+	}
+	if len(warnings) > 0 {
+		return Check{Level: Warn, Message: strings.Join(warnings, "; "), Next: strings.Join(todo, "; ")}
 	}
 	return Check{Level: Pass, Message: fmt.Sprintf("%s answers (%s)", e.Kind, strings.Join(reached, ", "))}
 }
@@ -167,11 +214,14 @@ func (t *Tester) openSecrets(ctx context.Context, id string, v any) error {
 func requestOf(e service.Endpoint) (Request, error) {
 	var kind, dir string
 	var settings any
-	switch {
-	case e.Poll != nil:
-		dir = e.Poll.Dir
-	case e.Push != nil:
-		dir = e.Push.Dir
+	// Only the remote folders are settings of their transport's test: poll.dir of a mailbox is not.
+	if e.SFTP != nil || e.FTP != nil {
+		switch {
+		case e.Poll != nil:
+			dir = e.Poll.Dir
+		case e.Push != nil:
+			dir = e.Push.Dir
+		}
 	}
 	switch {
 	case e.SFTP != nil:
@@ -213,12 +263,6 @@ func requestOf(e service.Endpoint) (Request, error) {
 // smtp tests a mail relay: the contract of the connection test has no such kind, as the api has
 // no endpoint of it. It logs in, and sends nothing.
 func (t *Tester) smtp(ctx context.Context, e service.SMTPEndpoint, id string) (Result, error) {
-	timeout := t.Timeout
-	if timeout <= 0 {
-		timeout = 9 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	r := &run{ctx: ctx, start: time.Now()}
 	if err := t.openSecrets(ctx, id, &e); err != nil {
 		r.secretStep(err)
@@ -251,18 +295,23 @@ func (t *Tester) smtp(ctx context.Context, e service.SMTPEndpoint, id string) (R
 			return r.result(), nil
 		}
 	}
-	r.step("authentication", func(*Step) string {
+	// A relay without a user takes mail without a login: what it refuses then is the session.
+	step := "authentication"
+	if e.User == "" {
+		step = "session"
+	}
+	r.step(step, func(*Step) string {
 		err := sender.Check(ctx)
-		if err == nil {
-			return ""
-		}
 		var reply *smtp.SMTPError
-		if errors.As(err, &reply) {
+		switch {
+		case err == nil:
+			return ""
+		case timeoutOr(ctx, "") != "":
+			return "TIMEOUT"
+		case errors.Is(err, email.ErrLogin):
 			return "AUTHENTICATION_FAILED"
-		}
-		var protocol *textproto.Error
-		if errors.As(err, &protocol) {
-			return "AUTHENTICATION_FAILED"
+		case errors.As(err, &reply):
+			return "SESSION_REFUSED"
 		}
 		return connectFailure(ctx, err)
 	})
@@ -272,13 +321,13 @@ func (t *Tester) smtp(ctx context.Context, e service.SMTPEndpoint, id string) (R
 // checkIntake asks the api who the intake token is, for each environment the connectors record
 // files in, and whether it has the endpoints those files come through: a token that expired, was
 // revoked or may not act on an environment, and an endpoint the api does not have, take no file in.
-func checkIntake(ctx context.Context, cfg *service.Config, getenv func(string) string, now time.Time) []Check {
+func checkIntake(ctx context.Context, cfg *service.Config, getenv func(string) string, timeout time.Duration, now time.Time) []Check {
 	if cfg.Intake == nil {
 		return nil
 	}
 	sources := intakeSources(cfg)
 	environments := slices.Sorted(maps.Keys(sources))
-	client, failure := newIntakeClient(cfg.Intake, getenv)
+	client, failure := newIntakeClient(cfg.Intake, getenv, timeout)
 	var token *api.ApiToken
 	if failure == nil {
 		token = &api.ApiToken{}
@@ -339,7 +388,7 @@ type intakeClient struct {
 }
 
 // newIntakeClient reads the intake token, or returns the Check that says it cannot be read.
-func newIntakeClient(in *service.IntakeConfig, getenv func(string) string) (*intakeClient, *Check) {
+func newIntakeClient(in *service.IntakeConfig, getenv func(string) string, timeout time.Duration) (*intakeClient, *Check) {
 	token, err := in.Token.Resolve(getenv)
 	if err != nil {
 		return nil, &Check{Level: Fail, Message: "the connectors cannot read their intake token", Next: newToken}
@@ -347,7 +396,7 @@ func newIntakeClient(in *service.IntakeConfig, getenv func(string) string) (*int
 	// The token goes to the api alone, wherever an answer points.
 	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &intakeClient{url: strings.TrimSuffix(in.URL, "/"), token: string(token),
-		http: &http.Client{Timeout: 9 * time.Second, CheckRedirect: stay}}, nil
+		http: &http.Client{Timeout: timeout, CheckRedirect: stay}}, nil
 }
 
 // maxAnswer bounds what is read of an answer of the api: the endpoints of an environment take

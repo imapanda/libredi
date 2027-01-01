@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,8 +34,10 @@ const bin = join(folder, "bin");
 mkdirSync(bin);
 const install = join(folder, "libredi");
 const world = join(folder, "world");
+const OWNER_PASSWORD = "e".repeat(32);
 const PASSWORDS = { api: "a".repeat(32), worker: "b".repeat(32), connectors: "c".repeat(32) };
-const SFTPGO_PASSWORD = "d".repeat(32);
+// The operator chooses this one: Compose writes its $ twice, and quotes it in its own way.
+const SFTPGO_PASSWORD = `it's "$5": \\ok`;
 
 function stub(name: string, body: string) {
   writeFileSync(join(bin, name), `#!/bin/sh\n${body}`);
@@ -45,9 +48,13 @@ stub(
   `echo "$*" >>"$WORLD/argv"
 case "$*" in
   "version "*) [ -z "\${STUB_DOCKER_DOWN:-}" ] || { echo "permission denied while trying to connect" >&2; exit 1; }; echo 28.5.1 ;;
+  *"$STUB_HANG"*) [ -z "$STUB_HANG" ] || exec sleep 30 ;;
+esac
+case "$*" in
   "compose config") [ -z "\${STUB_BAD_ENV:-}" ] || { echo "$STUB_BAD_ENV" >&2; exit 1; }; cat "$WORLD/stack.yaml" ;;
   "compose config --hash *") cat "$WORLD/hashes" ;;
-  "compose ps --all --quiet") cut -d'|' -f2 "$WORLD/containers" ;;
+  "compose ps --all --quiet") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; cut -d'|' -f2 "$WORLD/containers" ;;
+  "inspect --format {{range .Config.Env}}"*) cat "$WORLD/env.\${*##* }" 2>/dev/null ;;
   "compose port proxy 80") echo 127.0.0.1:18080 ;;
   "compose port proxy-tls 443") echo 0.0.0.0:443 ;;
   "compose port sftp-gateway 2022") echo "[::]:2022" ;;
@@ -67,10 +74,11 @@ case "$*" in
     case "$(cat)" in
       *pg_database_size*) cat "$WORLD/databases" ;;
       *libredi_migrations.applied*) cat "$WORLD/applied" ;;
-      *jsonb_array_elements*) cat "$WORLD/channels" ;;
+      *jsonb_array_elements*) [ -z "\${STUB_NO_SETTINGS:-}" ] || exit 1; cat "$WORLD/channels" ;;
       *api.alert_settings*) cut -d'|' -f1 "$WORLD/channels" | sort -u ;;
       *) echo "unexpected query" >&2; exit 9 ;;
     esac ;;
+  "version "*) ;;
   *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
 `,
@@ -113,11 +121,12 @@ const image = (service: string, version = "1.2.3") =>
 /** The stack as `docker compose config` writes it. */
 function stackYaml(): string {
   const environment: Record<string, string[]> = {
+    migrate: [`LIBREDI_DATABASE_URL: postgres://libredi:${OWNER_PASSWORD}@postgres:5432/libredi`],
     proxy: ["LIBREDI_HOSTS: edi.pilot.invalid localhost"],
     "proxy-tls": ["LIBREDI_DOMAIN: edi.pilot.invalid"],
     "sftp-gateway": [
       "SFTPGO_DATA_PROVIDER__NAME: sftpgo",
-      `SFTPGO_DATA_PROVIDER__PASSWORD: ${SFTPGO_PASSWORD}`,
+      `SFTPGO_DATA_PROVIDER__PASSWORD: '${SFTPGO_PASSWORD.replaceAll("$", "$$$$").replaceAll("'", "''")}'`,
       "SFTPGO_DATA_PROVIDER__USERNAME: sftpgo",
     ],
   };
@@ -233,6 +242,7 @@ beforeEach(() => {
   );
   write("passwords", [
     ...Object.entries(PASSWORDS).map(([service, p]) => `libredi_${service}_login ${p}`),
+    `libredi ${OWNER_PASSWORD}`,
     `sftpgo ${SFTPGO_PASSWORD}`,
   ]);
   write("databases", []);
@@ -262,6 +272,7 @@ function diagnose(env: Record<string, string> = {}, args: string[] = []) {
       HOME: folder,
       TMPDIR: folder,
       WORLD: world,
+      STUB_HANG: "",
       STUB_STARTS: opensslDate(Date.now() - 30 * DAY),
       STUB_ENDS: opensslDate(Date.now() + 60 * DAY),
       ...env,
@@ -295,6 +306,7 @@ describe("scripts/diagnose.sh", () => {
       "pass  role api: libredi_api_login logs in to the database libredi",
       "pass  role worker: libredi_worker_login logs in to the database libredi",
       "pass  role connectors: libredi_connectors_login logs in to the database libredi",
+      "pass  role owner: libredi logs in to the database libredi",
       "pass  role sftp-gateway: sftpgo logs in to the database sftpgo",
       "pass  clocks: 7 containers agree with this machine, whose clock is synchronised",
       "pass  proxy: http://127.0.0.1:18080 answers for the api (its database included), the MCP server and the console",
@@ -302,12 +314,12 @@ describe("scripts/diagnose.sh", () => {
         /^pass {2}https: https:\/\/edi\.pilot\.invalid answers with a trusted certificate, for (59|60) days more$/,
       ),
       "pass  sftp: the gateway answers with the host keys partners pin",
-      "pass  endpoint test/erp: folder answers (list)",
-      "pass  endpoint production/ops-mail: smtp answers (dns, tcp, tls, authentication)",
       "pass  endpoint intake/production: the api takes the connectors' token",
+      "pass  endpoint production/ops-mail: smtp answers (dns, tcp, tls, authentication)",
+      "pass  endpoint test/erp: folder answers (list)",
       "pass  alert channels: every channel of the alerts names an endpoint of the connectors",
       "",
-      "0 failed, 0 warnings, 23 passed",
+      "0 failed, 0 warnings, 24 passed",
       "",
     ]);
     expect(run.status).toBe(0);
@@ -322,7 +334,7 @@ describe("scripts/diagnose.sh", () => {
     const run = diagnose({}, ["--json"]);
     const argv = readFileSync(join(world, "argv"), "utf8");
     expect(argv).toContain("--username=libredi_api_login");
-    for (const password of [...Object.values(PASSWORDS), SFTPGO_PASSWORD]) {
+    for (const password of [...Object.values(PASSWORDS), SFTPGO_PASSWORD, OWNER_PASSWORD]) {
       expect(run.out).not.toContain(password);
       expect(argv).not.toContain(password);
     }
@@ -361,7 +373,7 @@ describe("scripts/diagnose.sh", () => {
     const run = diagnose({ STUB_NTP: "no" }, ["--quiet"]);
     expect(run).toMatchObject({ status: 0, err: "" });
     expect(run.out).toBe(
-      "warn  clocks: the clock of this machine is not synchronised -> sudo timedatectl set-ntp true, or your own NTP client\n0 failed, 1 warnings, 22 passed\n",
+      "warn  clocks: the clock of this machine is not synchronised -> sudo timedatectl set-ntp true, or your own NTP client\n0 failed, 1 warnings, 23 passed\n",
     );
   });
 
@@ -401,6 +413,15 @@ describe("scripts/diagnose.sh", () => {
     expect(readFileSync(join(world, "check-stack.sh.args"), "utf8")).toBe(
       `--backups ${join(install, "backups")}\n`,
     );
+  });
+
+  it("says so when check-stack.sh stops on its way, whatever it said before", () => {
+    script("check-stack.sh", "Services\n  ok       api: 1 running, healthy\nQueues", 1);
+    const run = diagnose();
+    expect(of(run.out, "services")).toEqual([
+      "pass services: api: 1 running, healthy",
+      "fail services: scripts/check-stack.sh did not end, and some parts are not checked: Queues -> scripts/check-stack.sh",
+    ]);
   });
 
   it("says so when one of the scripts it runs breaks, instead of passing over it", () => {
@@ -539,11 +560,73 @@ describe("scripts/diagnose.sh", () => {
     expect(of(run.out, "role sftp-gateway")[0]).toMatch(/^fail .* SFTPGO_DB_PASSWORD/);
   });
 
-  it("asks nothing of a database that does not answer", () => {
+  it("tries the password a service runs with, and the ones of .env that nothing sets again", () => {
+    // .env changed, and the services not started again: they work, and the next start sets it.
+    writeFileSync(
+      join(world, "env.id-worker"),
+      `PATH=/bin\nLIBREDI_DATABASE_URL=postgres://libredi_worker_login:before-the-change@postgres:5432/libredi\n`,
+    );
+    write("passwords", [
+      `libredi_api_login ${PASSWORDS.api}`,
+      "libredi_worker_login before-the-change",
+      `libredi_connectors_login ${PASSWORDS.connectors}`,
+      "libredi another-owner-password",
+      `sftpgo ${SFTPGO_PASSWORD}`,
+    ]);
+    const run = diagnose();
+    expect(of(run.out, "role worker")[0]).toMatch(/^pass/);
+    expect(of(run.out, "role owner")[0]).toMatch(
+      /^fail role owner: libredi cannot log in: .* -> set the same POSTGRES_PASSWORD in the database and in \.env before the next start/,
+    );
+    expect(run.out + run.err).not.toContain("before-the-change");
+  });
+
+  it("says what it could not check when the database does not answer", () => {
     const run = diagnose({ STUB_DB_DOWN: "1" });
-    for (const check of ["migrations", "role api", "postgresql", "alert channels"]) {
+    for (const check of ["migrations", "role api", "alert channels"]) {
       expect(of(run.out, check)).toEqual([]);
     }
+    expect(of(run.out, "postgresql")).toEqual([
+      "fail postgresql: PostgreSQL does not answer: the migrations, the roles of the services and the alert channels are not checked -> docker compose ps postgres; docker compose logs --tail 50 postgres (docs/operations.md#postgresql)",
+    ]);
+    expect(run.status).toBe(1);
+  });
+
+  it.each([
+    ["compose ps", "images", /could not be listed within 1 s/],
+    ["pg_isready", "postgresql", /PostgreSQL does not answer/],
+    ["--host=postgres", "role api", /cannot log in/],
+    ["date +%s", "clocks", /no container told its time/],
+  ])("gives up on a call that hangs (%s), says so, and goes on", (hang, check, said) => {
+    const started = Date.now();
+    const run = diagnose({ STUB_HANG: hang, CHECK_STACK_TIMEOUT: "1" });
+    expect(of(run.out, check)[0]).toMatch(said);
+    expect(of(run.out, "installation")).toHaveLength(1);
+    expect(run.out).toMatch(/\d+ failed, \d+ warnings, \d+ passed\n$/);
+    expect(Date.now() - started).toBeLessThan(40_000);
+  });
+
+  it("does not take a list of containers that failed for a stack that does not exist", () => {
+    const run = diagnose({ STUB_PS_FAILS: "1" });
+    expect(of(run.out, "images")[0]).toMatch(/^fail images: the containers could not be listed/);
+    expect(run.out).not.toContain("no container of this stack exists");
+  });
+
+  it("looks at every replica of a service", () => {
+    containers();
+    const lines = readFileSync(join(world, "containers"), "utf8").trimEnd().split("\n");
+    const worker = lines.find((line) => line.startsWith("worker|")) as string;
+    write("containers", [
+      ...lines,
+      worker.replace("id-worker", "id-worker-2").replace(":1.2.3", ":1.2.2"),
+      worker.replace("id-worker", "id-worker-3").replace("libredi_work ", ""),
+    ]);
+    const run = diagnose();
+    expect(of(run.out, "images")[0]).toMatch(
+      /worker \(ghcr\.io\/imapanda\/libredi-worker:1\.2\.2\)/,
+    );
+    expect(of(run.out, "networks")[0]).toMatch(/they need: worker \(libredi_work\)/);
+    expect(of(run.out, "clocks")[0]).toMatch(/9 containers agree/);
   });
 
   it("finds clocks apart, and says when it cannot know whether NTP runs", () => {
@@ -608,6 +691,12 @@ describe("scripts/diagnose.sh", () => {
     expect(of(diagnose({ STUB_ENDPOINTS_EXIT: "1" }).out, "endpoints")[0]).toMatch(
       /^fail endpoints: .*could not test their endpoints \(exit 1\)/,
     );
+    // Stopped by its time limit: what it found stays, and what it did not is said.
+    write("endpoints", ["pass\ttest/first\tsftp answers\t", "pass\ttest/cut sh"]);
+    const late = diagnose({ STUB_ENDPOINTS_EXIT: "124" });
+    expect(of(late.out, "endpoint test/first")[0]).toMatch(/^pass/);
+    expect(of(late.out, "endpoints")[0]).toMatch(/^fail endpoints: stopped after 180 s/);
+    write("endpoints", ENDPOINTS);
     const skipped = diagnose({}, ["--skip-endpoints"]);
     expect(of(skipped.out, "endpoints")[0]).toMatch(/^warn endpoints: not checked/);
     expect(skipped.out).not.toContain("endpoint test/erp");
@@ -627,6 +716,61 @@ describe("scripts/diagnose.sh", () => {
     );
     expect(of(diagnose().out, "alert channels")[0]).toMatch(
       /^fail alert channels: .*: production\/gone/,
+    );
+  });
+
+  it("says that the alerts of the file are not checked, rather than that there is none", () => {
+    write("channels", []);
+    writeFileSync(join(install, "config/alerts/alerts.json"), "{ not json");
+    expect(of(diagnose().out, "alert channels")[0]).toMatch(/alerts\.json is not valid JSON/);
+    expect(of(diagnose({ STUB_NO_SETTINGS: "1" }).out, "alert channels")[0]).toMatch(/^warn/);
+    // A machine without jq: the programs that the script needs, and no other.
+    const few = join(folder, "few");
+    mkdirSync(few);
+    for (const tool of "sh awk sed grep date sort tail head cat cut tr mktemp rm timeout sha256sum id uname dirname basename sleep wc".split(
+      " ",
+    )) {
+      symlinkSync(
+        spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim(),
+        join(few, tool),
+      );
+    }
+    const run = diagnose({ PATH: `${bin}:${few}` });
+    expect(run.err).toBe("");
+    expect(of(run.out, "alert channels")[0]).toMatch(/^warn alert channels: .* it takes jq/);
+  });
+
+  it("never prints the value that Compose could not read", () => {
+    const run = diagnose({
+      STUB_BAD_ENV:
+        'The "w0rd" variable is not set.\ninvalid interpolation format for services.worker.environment.PARTNER_PASSWORD.\nYou may need to escape any $ with another $.\npa$w0rd${',
+    });
+    expect(run.out).toMatch(
+      /^fail {2}settings: Compose cannot read the stack of .*: invalid interpolation format for services\.worker\.environment\.PARTNER_PASSWORD/,
+    );
+    expect(run.out + run.err).not.toContain("w0rd");
+    const other = diagnose({ STUB_BAD_ENV: "something else: w0rd" });
+    expect(other.out).toContain("docker compose config --quiet says why");
+    expect(other.out).not.toContain("w0rd");
+  });
+
+  it("writes JSON that a program reads even when a text is not UTF-8", () => {
+    script("check-stack.sh", "Services\n  ok       caf\u00e9 BYTES\nOK: nothing needs a person");
+    const path = join(install, "scripts/check-stack.sh");
+    const [before, after] = readFileSync(path, "latin1").split("BYTES") as [string, string];
+    writeFileSync(path, `${before}\x9b31m \xe9 \xe2\x28${after}`, "latin1");
+    const run = spawnSync("sh", [join(install, "scripts/diagnose.sh"), "--json"], {
+      env: {
+        PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+        HOME: folder,
+        TMPDIR: folder,
+        WORLD: world,
+        STUB_HANG: "",
+      },
+    });
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(run.stdout);
+    expect(JSON.parse(text).checks).toContainEqual(
+      expect.objectContaining({ check: "services", message: "caf\u00e9 ?31m ? ?(" }),
     );
   });
 

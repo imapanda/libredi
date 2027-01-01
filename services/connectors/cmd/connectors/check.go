@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/imapanda/libredi/services/connectors/internal/conntest"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
@@ -56,16 +57,19 @@ func checkEndpoints(getenv func(string) string, stdout io.Writer) int {
 			opener = store
 		}
 	}
-	for _, c := range conntest.CheckConfigured(ctx, cfg, getenv, opener) {
+	conntest.CheckConfigured(ctx, cfg, getenv, opener, func(c conntest.Check) {
 		write(c)
 		if c.Level == conntest.Fail {
 			code = 1
 		}
-	}
+	})
 	return code
 }
 
-// oneLine keeps a field on its line: no tab, no line break, no other control character.
+// oneLine keeps a field on its line: no tab, no line break, no other control character, nor one
+// that changes the direction of the text, which could show a line as it is not.
 func oneLine(s string) string {
-	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r < 0x20 || (r >= 0x7f && r < 0xa0) }), " ")
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+	}), " ")
 }
