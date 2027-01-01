@@ -4,6 +4,8 @@ How Libredi writes the files an ERP imports, and reads the files it exports. A f
 configuration, written in YAML or JSON and checked by a JSON Schema (2020-12), not code: an AI
 assistant can draft one from the import guide of an ERP, and a person can review it. The code
 that runs them is [`packages/erp-formats`](../../packages/erp-formats/README.md).
+[Describing an ERP file](../../docs/erp-files.md) goes from a sample to a description, with the draft
+that `libredi format propose` makes and a worked example for each kind of file.
 
 | Format | Schema | Writes | Reads |
 | --- | --- | --- | --- |

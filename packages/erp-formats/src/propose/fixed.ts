@@ -1,10 +1,10 @@
 import { isBlank } from "../values.ts";
 import { type Choices, largest, quoted } from "./choices.ts";
-import { countOf } from "./csv.ts";
+import { addSigns, countOf } from "./csv.ts";
 import { fieldName, UniqueNames } from "./names.ts";
 import { recordCodes, recordRoles } from "./records.ts";
 import type { SampleText } from "./text.ts";
-import { type ColumnGuess, guessColumn, type NumberSigns, numberSigns } from "./values.ts";
+import { type ColumnGuess, guessColumn, numberSigns } from "./values.ts";
 
 /*
  * Drafts a fixed-width format. Nothing in the file says where a column ends: what the sample shows
@@ -112,16 +112,8 @@ export function proposeFixedWidth(
       cuts.map((cut, index) => line.slice(cut, cuts[index + 1] ?? length).trim()),
     ),
   );
-  const signs: NumberSigns & { shownBy?: string } = numberSigns(texts);
-  if (signs.decimalMark !== undefined) {
-    options["decimalMark"] = signs.decimalMark;
-    choices.add(
-      "sure",
-      "/decimalMark",
-      `decimals after ${quoted(signs.decimalMark)}`,
-      `a value shows it: ${quoted(signs.shownBy ?? "")}`,
-    );
-  }
+  const signs = numberSigns(texts);
+  addSigns(signs, options, choices);
 
   const records = roles.map((role, r) => {
     const { own, cuts, length } = layouts[r] as (typeof layouts)[number];

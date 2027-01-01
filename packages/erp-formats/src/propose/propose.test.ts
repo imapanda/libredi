@@ -207,6 +207,14 @@ describe("what the sample does not say", () => {
     expect(column(proposal, 1)).not.toHaveProperty("type");
   });
 
+  it("is the decimal mark of numbers that only show their thousands", () => {
+    const proposal = propose("a;b\nx;1.234.567\ny;12\n");
+    expect(proposal.format).toMatchObject({ thousandsSeparator: ".", decimalMark: "," });
+    expect(choiceAt(proposal, "/decimalMark")?.confidence).toBe("likely");
+    expect(column(proposal, 1)).toMatchObject({ type: "decimal" });
+    expect(proposal.trial).toMatchObject({ reads: true, same: true });
+  });
+
   it("is the encoding of a sample without a special character", () => {
     expect(choiceAt(propose("a;b\n1;2\n"), "/encoding")).toMatchObject({
       confidence: "guess",

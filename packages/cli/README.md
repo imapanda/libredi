@@ -1,6 +1,6 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has five commands:
+The `libredi` command line program. Today it has eight commands:
 
 | Command | What it does |
 | --- | --- |
@@ -10,6 +10,7 @@ The `libredi` command line program. Today it has five commands:
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
+| `libredi format propose <sample>` | Drafts the description of an ERP file from a sample of it, with each choice it made and how sure it is ([Describing an ERP file](../../docs/erp-files.md)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
 ```bash
@@ -255,6 +256,48 @@ Result: 1 of 2 versions fail on jsonata 2.3.1: do not upgrade before they are fi
 | 2 | The command line is wrong |
 | 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
+
+## `libredi format propose`
+
+```text
+libredi format propose <sample> [--kind <kind>] [--document <path>] [--output <path>] [--json]
+```
+
+Drafts the description of an ERP file ([`contracts/erp-formats`](../../contracts/erp-formats/README.md))
+from a sample: CSV, fixed width, XML, JSON or JSON Lines, of up to 10 MiB. The draft is YAML, on
+standard output or in the file of `--output`, which is never written over. Every choice is listed on
+standard error, the least sure first:
+
+```text
+despatches.csv: 18 choices, 3 of them guesses to check.
+  guess   /files/0/records/0/columns/3: DATE is a date written dd/MM/yyyy, because the 12 values are dates, such as "01/02/2030".
+          Otherwise: MM/dd/yyyy, which the sample fits too.
+  likely  /files/0/header: the first line names the columns, because it holds texts only, where the other lines hold numbers or dates.
+  sure    /separator: a semicolon between values, because no other separator cuts the lines into the same number of values.
+The draft reads 3 documents in the sample, and writes the same file again.
+```
+
+`sure` means that the sample can be read no other way, `likely` that it speaks for the choice, and
+`guess` that it does not say: a column of digits is drafted as a text, which loses nothing, until you
+say that it is a number. What is not sure is also a comment in the draft, next to what it is about.
+The comments and the list quote values of the sample: delete the comments before you share the file.
+
+| Option | Meaning |
+| --- | --- |
+| `--kind <kind>` | `csv`, `fixed-width`, `xml` or `json`, when the file is taken for something else |
+| `--document <path>` | XML and JSON: where the documents are, such as `Export/Orders/Order` |
+| `--output <path>` | Write the draft there |
+| `--json` | The draft, the choices and the trial on the sample as one JSON document |
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The draft reads the sample |
+| 1 | It does not: the reason is given, and the draft is written to be corrected |
+| 2 | The command line is wrong |
+| 3 | The sample cannot be read, or looks like no format |
+| 4 | Something else went wrong: the output exists already or cannot be written, or a bug |
+
+[Describing an ERP file](../../docs/erp-files.md) says what to do with the draft.
 
 ## `libredi convert`
 

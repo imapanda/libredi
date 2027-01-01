@@ -222,6 +222,15 @@ export function addSigns(
   if (signs.decimalMark !== undefined) {
     options["decimalMark"] = signs.decimalMark;
     choices.add("sure", "/decimalMark", `decimals after ${quoted(signs.decimalMark)}`, because);
+  } else if (signs.thousandsSeparator === ".") {
+    // The default is a point, which these numbers have between their thousands.
+    options["decimalMark"] = ",";
+    choices.add(
+      "likely",
+      "/decimalMark",
+      'decimals after ","',
+      "a point is between thousands, and the sample has no decimals",
+    );
   }
   if (signs.thousandsSeparator !== undefined && signs.thousandsSeparator !== signs.decimalMark) {
     options["thousandsSeparator"] = signs.thousandsSeparator;

@@ -1,5 +1,5 @@
 import { compileDatePattern, readDate } from "../dates.ts";
-import type { ThousandsSeparator } from "../values.ts";
+import { type NumberStyle, readDecimal, type ThousandsSeparator } from "../values.ts";
 import { type Confidence, quoted } from "./choices.ts";
 
 /*
@@ -279,6 +279,10 @@ function asNumber(
     type: "decimal" as const,
     ...(trailing ? { sign: "trailing" as const } : {}),
   };
+  const sign = trailing ? ("trailing" as const) : ("leading" as const);
+  /** Whether every value is a number in a style: 01.23.45.67 has marks, and is none. */
+  const allIn = (style: NumberStyle) =>
+    values.every((value) => readDecimal(value, { ...style, sign }) !== undefined);
   const known = [...marks].every((used) => used === mark || used === thousands);
   if (marks.size === 0) {
     return {
@@ -290,6 +294,9 @@ function asNumber(
     };
   }
   if (known) {
+    const decimalMark = mark ?? (thousands === "." ? "," : ".");
+    const style = thousands === undefined ? {} : { thousandsSeparator: thousands };
+    if (!allIn({ decimalMark, ...style })) return undefined;
     return {
       options,
       choice: "a decimal number",
@@ -300,6 +307,7 @@ function asNumber(
   }
   const [only] = marks;
   if (marks.size !== 1 || (only !== "." && only !== ",")) return undefined;
+  if (!allIn({ decimalMark: only })) return undefined;
   // 1,500 and nothing in the file that says whether it is one and a half or fifteen hundred.
   return {
     options: { ...options, ...(only === (signs.decimalMark ?? ".") ? {} : { decimalMark: only }) },
