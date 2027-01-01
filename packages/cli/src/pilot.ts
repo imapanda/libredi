@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type CliContext, EXIT } from "./context.ts";
-import { compareDay, type DaySummary, PilotBusy, summaryText } from "./pilot-day.ts";
+import { compareDay, type DaySummary, exitOf, PilotBusy, summaryText } from "./pilot-day.ts";
 import { dayOf, isDay, previous } from "./pilot-days.ts";
 import { type Pilot, PilotError, readPilot } from "./pilot-file.ts";
 import { reason } from "./plain.ts";
@@ -30,9 +30,9 @@ pilot file. What the folder of a day holds and is not a file (a subfolder, a hid
 compared, and counted in the summary. Run it again for a day to compare it again: its reports are
 replaced; the days after keep their count until they are compared again.
 
-A flow without a file on either side is not identical: the summary names it. On a working day where
-other flows have files, and when it had some before, the day is not clean until the pilot file says
-why (quiet, for that day, or mayBeEmpty).
+A flow with nothing to compare on either side (no file, or no message of its types) is not
+identical: the summary names it, and a working day is not clean until the pilot file says why, for
+that day (quiet) or for the flow (mayBeEmpty).
 
 Options:
   --date <YYYY-MM-DD>   The day. Default: yesterday, in the time zone of the pilot file.
@@ -43,6 +43,8 @@ The pilot file (YAML; paths are relative to it):
 
   reports: reports              # where the reports go
   timeZone: Europe/Paris        # which day a file belongs to (default UTC)
+  quiet:                        # optional: days on which no flow needs files, each with its reason
+    - { date: 2030-12-25, reason: a public holiday }
   flows:
     - name: orders              # lowercase letters, digits and dashes
       flow: flows/orders-to-csv/flow.yaml
@@ -67,8 +69,8 @@ The pilot file (YAML; paths are relative to it):
       ignore:
         - { place: UNB.7, reason: an application reference that the partner does not read }
 
-Exit status: 0 when every flow is identical or has no file, as expected, 1 when one differs, or has
-no file and nobody said why, 2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared (its summary says why), 4 when the
+Exit status: 0 when every flow is identical, or has nothing to compare as expected, 1 when one
+differs, or has nothing to compare and nobody said why, 2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared (its summary says why), 4 when the
 reports cannot be written or another run compares the same day (<reports>/.run-<date>/, which a
 killed run leaves behind: remove it).
 `;
@@ -141,9 +143,5 @@ export async function pilotCommand(
   await context.stdout(
     values.json === true ? `${JSON.stringify(summary, null, 2)}\n` : summaryText(summary),
   );
-  return summary.result === "failed"
-    ? EXIT.unreadable
-    : summary.result === "identical" || summary.result === "empty"
-      ? EXIT.ok
-      : EXIT.invalid;
+  return exitOf(summary);
 }

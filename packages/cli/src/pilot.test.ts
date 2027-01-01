@@ -210,7 +210,7 @@ describe("libredi pilot day", () => {
       context(),
       () => new Date("2030-10-16T05:30:00Z"),
     );
-    expect(status).toBe(0);
+    expect(status).toBe(1); // nothing on a Tuesday, and nobody said why
     expect((await summaryOf("2030-10-15")).result).toBe("empty");
     expect(dayOf(new Date("2030-10-15T22:30:00Z"), "Europe/Paris")).toBe("2030-10-16");
   });
@@ -283,10 +283,14 @@ describe("libredi pilot day", () => {
       return pilotCommand(["day", "pilot.yaml", "--date", date], context());
     };
     expect(await day("2030-10-14", true)).toBe(0);
-    expect(await day("2030-10-15", false)).toBe(0);
-    expect(await summaryOf("2030-10-15")).toMatchObject({ files: 0, cleanWorkingDays: 1 });
+    expect(await day("2030-10-15", false)).toBe(1);
+    expect(await summaryOf("2030-10-15")).toMatchObject({
+      result: "empty",
+      files: 0,
+      cleanWorkingDays: 1,
+    });
     expect(await readFile(join(root, "reports/2030-10-15/summary.md"), "utf8")).toContain(
-      "No file on either side",
+      "No flow has anything to compare",
     );
     expect(await day("2030-10-16", true)).toBe(0);
     expect((await summaryOf("2030-10-16")).cleanWorkingDays).toBe(2);
@@ -383,7 +387,7 @@ describe("libredi pilot day, from the review of 2027-01-01", () => {
   });
 });
 
-describe("libredi pilot day, a flow without files", () => {
+describe("libredi pilot day, a flow with nothing to compare", () => {
   /** The pilot of above, and a second flow of the same format. */
   const TWO = `${PILOT}  - name: confirmations
     flow: ${JSON.stringify(FLOW)}
@@ -391,7 +395,7 @@ describe("libredi pilot day, a flow without files", () => {
     theirs: provider/confirmations
     pairBy: header.ORDER_NO
 `;
-  const pilot = (more = "") => writeFile(join(root, "pilot.yaml"), `${TWO}${more}`);
+  const pilot = (flow = "", all = "") => writeFile(join(root, "pilot.yaml"), `${all}${TWO}${flow}`);
   /** Compares a day on which these flows have a file, the same on both sides. */
   async function day(date: string, ...flows: string[]) {
     for (const flow of ["orders", "confirmations"]) {
@@ -407,23 +411,24 @@ describe("libredi pilot day, a flow without files", () => {
     expect(err.join("")).toBe("");
     return { status, summary: await summaryOf(date), text: out.join("") };
   }
-  const emptyOf = (summary: DaySummary) =>
-    summary.flows.find((flow) => flow.name === "confirmations")?.empty;
 
-  it("is not a clean day when it had files before, until a person says why (#669)", async () => {
+  it("is not a clean day until a person says why, the first time as the others (#669)", async () => {
     await pilot();
+    // Never any file: its folders may be wrong.
+    expect((await day("2030-10-11", "orders")).summary.result).toBe("unconfirmed");
     expect((await day("2030-10-14", "orders", "confirmations")).status).toBe(0);
     const stopped = await day("2030-10-15", "orders");
     expect(stopped.status).toBe(1);
     expect(stopped.summary).toMatchObject({ result: "unconfirmed", cleanWorkingDays: 0 });
     expect(stopped.summary.flows.map((flow) => flow.result)).toEqual(["identical", "empty"]);
-    expect(emptyOf(stopped.summary)).toEqual({ why: "unconfirmed" });
-    expect(stopped.text.split("\n").slice(2, 5).join("\n")).toContain(
-      "**No file on either side, where there were some before: confirmations.**",
-    );
+    expect(stopped.text).toContain("nobody said why: confirmations.**");
     // The next clean day does not count it, until the pilot file says what was found.
     const next = await day("2030-10-16", "orders", "confirmations");
-    expect(next.summary.cleanWorkingDays).toBe(1);
+    expect(next.summary).toMatchObject({
+      cleanWorkingDays: 1,
+      stoppedBy: { date: "2030-10-15", why: "not confirmed" },
+    });
+    expect(next.text).toContain("The day before these working days, 2030-10-15: not confirmed.");
     await pilot("    quiet: [{ date: 2030-10-15, reason: the supplier was closed }]\n");
     const said = await day("2030-10-15", "orders");
     expect([said.status, said.summary.cleanWorkingDays]).toEqual([0, 2]);
@@ -437,25 +442,35 @@ describe("libredi pilot day, a flow without files", () => {
     await day("2030-10-17", "orders", "confirmations");
     const friday = await day("2030-10-18", "orders");
     expect([friday.status, friday.summary.cleanWorkingDays]).toEqual([0, 2]);
-    expect(emptyOf(friday.summary)).toEqual({ why: "expected", reason: "one confirmation a week" });
+    expect(friday.summary.flows[1]?.emptyBecause).toBe("one confirmation a week");
     await pilot();
     const saturday = await day("2030-10-19", "orders");
     expect([saturday.status, saturday.summary.result]).toEqual([0, "identical"]);
   });
 
-  it("is named on every day when it never had one: its folders may be wrong", async () => {
+  it("neither counts nor ends the clean days when every flow is so, and asks why", async () => {
     await pilot();
-    const first = await day("2030-10-15", "orders");
-    expect([first.status, emptyOf(first.summary)]).toEqual([0, { why: "never" }]);
-    expect(first.text).toContain("on any day so far: confirmations. Check the folders");
+    await day("2030-12-24", "orders", "confirmations");
+    const unsaid = await day("2030-12-25");
+    expect([unsaid.status, unsaid.summary.result]).toEqual([1, "empty"]);
+    await pilot("", "quiet: [{ date: 2030-12-25, reason: a public holiday }]\n");
+    const said = await day("2030-12-25");
+    expect([said.status, said.summary.result, said.summary.cleanWorkingDays]).toEqual([
+      0,
+      "empty",
+      1,
+    ]);
+    expect((await day("2030-12-26", "orders", "confirmations")).summary.cleanWorkingDays).toBe(2);
   });
 
-  it("does not count a day without any file at all, whatever its flows had before", async () => {
+  it("says what stops the count of clean days when a summary cannot be read", async () => {
     await pilot();
     await day("2030-10-15", "orders", "confirmations");
-    const holiday = await day("2030-10-16");
-    expect([holiday.status, holiday.summary.result]).toEqual([0, "empty"]);
-    expect(holiday.summary.cleanWorkingDays).toBe(1);
+    await writeFile(join(root, "reports/2030-10-15/summary.json"), '{"result":');
+    expect((await day("2030-10-16", "orders", "confirmations")).summary).toMatchObject({
+      cleanWorkingDays: 1,
+      stoppedBy: { date: "2030-10-15", why: "a summary that cannot be read" },
+    });
   });
 });
 
@@ -531,13 +546,28 @@ flows:
     expect(out.join("")).not.toMatch(/126|162|INV-1/);
   });
 
-  it("names the messages that no flow compares", async () => {
+  it("names the messages that no flow compares, by their type when it is one", async () => {
     await writeFile(join(root, "pilot.yaml"), PILOT_EDIFACT);
+    const odd = contrl("R-78").replace("CONTRL", "|SAMPLE|");
+    await write("provider", "3.edi", interchange("77003", odd));
     expect(await run()).toBe(0);
-    expect((await summaryOf("2030-10-15")).flows[0]?.uncompared).toEqual({ CONTRL: 2 });
+    expect((await summaryOf("2030-10-15")).flows[0]?.uncompared).toEqual({ CONTRL: 2, other: 1 });
     expect(out.join("")).toContain(
-      "Messages that no flow compares: CONTRL 2 in the folders of invoices.",
+      "Messages that no flow compares: CONTRL 2, other 1 in the folders of invoices.",
     );
+  });
+
+  it("does not take a flow for identical when its folders hold messages of other types only", async () => {
+    await rm(join(root, "libredi/retail/2030-10-15/b.edi"));
+    await rm(join(root, "provider/retail/2030-10-15/2.edi"));
+    expect(await run()).toBe(1);
+    const summary = await summaryOf("2030-10-15");
+    expect(summary.result).toBe("unconfirmed");
+    expect(summary.flows.map((flow) => [flow.name, flow.result])).toEqual([
+      ["invoices", "identical"],
+      ["acknowledgements", "empty"],
+    ]);
+    expect(out.join("")).toContain("acknowledgements (files, and no message of its types).**");
   });
 
   it.each([

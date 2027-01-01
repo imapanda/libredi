@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { compare } from "./compare.ts";
 import { compareEdifact } from "./compare-edifact.ts";
@@ -6,6 +6,7 @@ import { type CliContext, EXIT } from "./context.ts";
 import { dayOf, isWorkingDay, previous } from "./pilot-days.ts";
 import type { Pilot, PilotFlow } from "./pilot-file.ts";
 import { reason } from "./plain.ts";
+import { writeWhole } from "./write-whole.ts";
 
 /*
  * One day of the shadow pilot: for each flow, the files of both sides gathered in the reports
@@ -57,9 +58,9 @@ async function gather(
       }
       await copyFile(path, join(target, entry.name));
     } catch (error) {
-      // A file taken away meanwhile (a rotation), or a link to nothing, is not part of the day.
+      // A file taken away meanwhile (a rotation), or a link to nothing, cannot be compared.
       if (isMissing(error)) {
-        if (dated) skipped++;
+        if (dated || entry.isFile()) skipped++;
         continue;
       }
       throw error;
@@ -70,21 +71,10 @@ async function gather(
 }
 
 /**
- * `empty`: no file on either side. It proves nothing: for the day, it neither counts as clean nor
- * ends the run of clean days. For a flow of a day that has other files, see `unconfirmed`.
+ * `empty`: nothing to compare on either side, no file or none with a message of the types of the
+ * flow. Never identical: two feeds that stopped, or two folders that are not the right ones, look so.
  */
 type FlowResult = "identical" | "different" | "empty" | "failed";
-
-/** The day of a flow without any file, and whether that is as it should be. */
-export interface Emptiness {
-  /**
-   * `unconfirmed`: the flow had files on an earlier day, and nobody said why it has none this
-   * working day: a feed that stopped on both sides looks so. `never`: it had none on any day yet.
-   */
-  readonly why: "unconfirmed" | "never" | "expected";
-  /** Why it is expected: the reason the pilot file gives, or a day that is no working day. */
-  readonly reason?: string;
-}
 
 export interface FlowSummary {
   readonly name: string;
@@ -93,25 +83,35 @@ export interface FlowSummary {
   /** Entries of the day that were not compared (see gather): said, never left out in silence. */
   readonly skipped: { readonly ours: number; readonly theirs: number };
   readonly summary?: Readonly<Record<string, number>>;
-  readonly empty?: Emptiness;
+  /** Why it is no surprise that the flow is empty: the pilot file says so, or nobody works. */
+  readonly emptyBecause?: string;
   readonly error?: string;
   /** The rules of the pilot for this flow, each with its reason. */
   readonly rules: readonly { readonly rule: string; readonly reason: string }[];
   /** EDIFACT: how often each rule took two values as equal; the report has the values. */
   readonly absorbed?: Readonly<Record<string, number>>;
-  /** EDIFACT: messages in these folders of types that no flow of the pilot compares there. */
+  /**
+   * EDIFACT: messages in these folders of types that no flow of the pilot compares there; `other`
+   * counts those whose type is none, as it is a value of the file.
+   */
   readonly uncompared?: Readonly<Record<string, number>>;
 }
 
 export interface DaySummary {
   readonly date: string;
-  /** `unconfirmed`: nothing differs, and a flow has no file where nobody said why. */
+  /**
+   * `empty`: every flow is (a holiday, nothing delivered). It proves nothing: the day neither counts
+   * as clean nor ends the run of clean days. `unconfirmed`: some are, where others are identical,
+   * and nobody said why: the day is not clean.
+   */
   readonly result: FlowResult | "unconfirmed";
   readonly flows: readonly FlowSummary[];
   /** The files compared, both sides and every flow. */
   readonly files: number;
   /** The working days in a row, this one included, whose result is identical (criterion 5). */
   readonly cleanWorkingDays: number;
+  /** The working day before them that is not clean, and what it is. */
+  readonly stoppedBy?: { readonly date: string; readonly why: string };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -129,8 +129,8 @@ function comparisonOf(flow: PilotFlow): { command: typeof compare; args: string[
     ...(flow.pairBy === undefined ? [] : [`--pair-by=${flow.pairBy}`]),
     ...flow.rules.map((rule) => rule.option),
     "--json",
-    // A flow without files on either side is said as such (Emptiness): for the comparison alone,
-    // it is a failure (#535).
+    // A flow with nothing to compare is said as such (`empty`): for the comparison alone, it is a
+    // failure (#535).
     "--allow-empty",
   ];
   return "flow" in flow.files
@@ -157,7 +157,8 @@ function detailsOf(report: Record<string, unknown>, pilot: Pilot, flow: PilotFlo
           "edifact" in other.files &&
           other.files.edifact.includes(type),
       );
-      if (!compared) uncompared[type] = (uncompared[type] ?? 0) + count;
+      const name = /^[A-Z]{6}$/.test(type) ? type : "other";
+      if (!compared) uncompared[name] = (uncompared[name] ?? 0) + count;
     }
   }
   return {
@@ -230,10 +231,11 @@ async function compareFlow(
       return failed("the comparison gave a report without its summary", files, skipped);
     }
     await writeFile(join(pilot.reports, day, `${flow.name}.json`), report);
+    // What was compared, not the files: two folders may hold files, and no message of the flow.
+    const nothing = COUNTS.every((key) => summary[key] === 0);
     return {
       name: flow.name,
-      result:
-        files.ours + files.theirs === 0 ? "empty" : status === EXIT.ok ? "identical" : "different",
+      result: nothing ? "empty" : status === EXIT.ok ? "identical" : "different",
       files,
       skipped,
       summary,
@@ -245,93 +247,79 @@ async function compareFlow(
   }
 }
 
-/** The summaries of the days before `day`, the last one first; undefined for a day without one. */
-async function* earlier(
-  reports: string,
-  day: string,
-): AsyncGenerator<{ day: string; summary: Record<string, unknown> | undefined }> {
-  // A year of days at most: the pilot lasts weeks.
-  for (let d = previous(day), seen = 0; seen < 366; d = previous(d), seen++) {
-    let summary: unknown;
-    try {
-      summary = JSON.parse(await readFile(join(reports, d, "summary.json"), "utf8"));
-    } catch {
-      summary = undefined;
-    }
-    yield { day: d, summary: isObject(summary) ? summary : undefined };
-  }
-}
-
-/** Which of these flows had a file on a day before `day`: one pass over the summaries for all. */
-async function hadFiles(
-  reports: string,
-  day: string,
-  names: ReadonlySet<string>,
-): Promise<Set<string>> {
-  const found = new Set<string>();
-  if (names.size === 0) return found;
-  for await (const { summary } of earlier(reports, day)) {
-    for (const flow of Array.isArray(summary?.["flows"]) ? summary["flows"] : []) {
-      if (!isObject(flow) || typeof flow["name"] !== "string" || !names.has(flow["name"])) continue;
-      const files = flow["files"];
-      if (isCounts(files) && Object.values(files).some((count) => count > 0)) {
-        found.add(flow["name"]);
-      }
-    }
-    if (found.size === names.size) break;
-  }
-  return found;
-}
-
-/** Why a flow may have no file this day, as far as the pilot file says. */
-function expectedEmpty(flow: PilotFlow, day: string): string | undefined {
+/** Why a flow may have nothing to compare this day, as far as the pilot file says. */
+function emptyBecause(flow: PilotFlow, day: string): string | undefined {
   const quiet = flow.quiet.find(({ date }) => date === day);
   return quiet?.reason ?? flow.mayBeEmpty ?? (isWorkingDay(day) ? undefined : "not a working day");
 }
 
+/** The result in the summary of an earlier day, or why there is none. */
+async function resultOf(reports: string, day: string): Promise<string> {
+  let summary: unknown;
+  try {
+    summary = JSON.parse(await readFile(join(reports, day, "summary.json"), "utf8"));
+  } catch (error) {
+    return isMissing(error) ? "no summary" : "a summary that cannot be read";
+  }
+  const result = isObject(summary) ? summary["result"] : undefined;
+  return typeof result === "string" ? result : "a summary that cannot be read";
+}
+
 /**
- * How many working days in a row up to `day` are clean, from the summaries of the reports. A
- * working day not compared, or not identical, ends the run; a day without any file, and Saturdays
- * and Sundays, are passed over.
+ * How many working days in a row up to `day` are clean, from the summaries of the reports, and the
+ * one that stops them. A working day not compared, or not identical, ends the run; a day without
+ * anything to compare, and Saturdays and Sundays, are passed over.
  */
 async function cleanStreak(
   reports: string,
   day: string,
   result: DaySummary["result"],
-): Promise<number> {
-  if (result !== "identical" && result !== "empty") return 0;
-  let count = isWorkingDay(day) && result === "identical" ? 1 : 0;
-  for await (const before of earlier(reports, day)) {
-    if (!isWorkingDay(before.day) || before.summary?.["result"] === "empty") continue;
-    if (before.summary?.["result"] !== "identical") break;
-    count++;
+): Promise<Pick<DaySummary, "cleanWorkingDays" | "stoppedBy">> {
+  if (result !== "identical" && result !== "empty") return { cleanWorkingDays: 0 };
+  let cleanWorkingDays = isWorkingDay(day) && result === "identical" ? 1 : 0;
+  // A year of days at most: the pilot lasts weeks.
+  for (let d = previous(day), seen = 0; seen < 366; d = previous(d), seen++) {
+    if (!isWorkingDay(d)) continue;
+    const before = await resultOf(reports, d);
+    if (before === "identical") cleanWorkingDays++;
+    else if (before !== "empty") {
+      const why = Object.hasOwn(RESULT_TEXT, before)
+        ? RESULT_TEXT[before as DaySummary["result"]]
+        : before;
+      return { cleanWorkingDays, stoppedBy: { date: d, why } };
+    }
   }
-  return count;
+  return { cleanWorkingDays };
 }
 
 const RESULT_TEXT: Record<DaySummary["result"], string> = {
   identical: "identical",
   different: "different",
-  empty: "no file",
+  empty: "nothing to compare",
   unconfirmed: "not confirmed",
   failed: "not compared",
 };
 
-/** What to look at first: the flows without files, and the messages that nothing compares. */
+/** What to look at first: the flows with nothing to compare, and the messages that none compares. */
 function* notes(summary: DaySummary): Generator<string> {
-  const empty = (why: Emptiness["why"]) => summary.flows.filter((flow) => flow.empty?.why === why);
-  const names = (flows: readonly FlowSummary[]) => flows.map((flow) => flow.name).join(", ");
+  const { stoppedBy } = summary;
+  if (stoppedBy !== undefined) {
+    yield `The day before these working days, ${stoppedBy.date}: ${stoppedBy.why}.`;
+  }
+  const empty = summary.flows.filter((flow) => flow.result === "empty");
+  const unexplained = empty.filter((flow) => flow.emptyBecause === undefined);
   if (summary.result === "empty") {
-    yield "No file on either side: the day proves nothing and does not count. Check that both sides delivered.";
-  } else if (empty("unconfirmed").length > 0) {
-    yield `**No file on either side, where there were some before: ${names(empty("unconfirmed"))}.** A feed that stopped on both sides looks so. Look at both, then say what you found in the pilot file (\`quiet\`, or \`mayBeEmpty\`) and compare the day again.`;
+    yield "No flow has anything to compare: the day proves nothing and does not count. Check that both sides delivered.";
   }
-  if (empty("never").length > 0) {
-    yield `No file on either side, on any day so far: ${names(empty("never"))}. Check the folders that the pilot file gives.`;
+  if (unexplained.length > 0) {
+    const names = unexplained.map(({ name, files }) =>
+      files.ours + files.theirs === 0 ? name : `${name} (files, and no message of its types)`,
+    );
+    yield `**Nothing to compare on either side, and nobody said why: ${names.join(", ")}.** Two feeds that stopped, or two folders that are not the right ones, look so. Look at both sides, say what you found in the pilot file (\`quiet\` for a day, \`mayBeEmpty\` for a flow) and compare the day again.`;
   }
-  const expected = empty("expected");
-  if (summary.result !== "empty" && expected.length > 0) {
-    yield `No file on either side, as expected: ${expected.map((flow) => `${flow.name} (${flow.empty?.reason})`).join(", ")}.`;
+  const expected = empty.filter((flow) => flow.emptyBecause !== undefined);
+  if (expected.length > 0) {
+    yield `Nothing to compare on either side, as expected: ${expected.map((flow) => `${flow.name} (${flow.emptyBecause})`).join(", ")}.`;
   }
   const uncompared = summary.flows.filter((flow) => flow.uncompared !== undefined);
   if (uncompared.length > 0) {
@@ -407,6 +395,15 @@ export function summaryText(summary: DaySummary): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** The exit status of a day: 0 when nobody has to look at it. */
+export function exitOf({ result, flows }: DaySummary): number {
+  if (result === "failed") return EXIT.unreadable;
+  const settled = flows.every(
+    (flow) => flow.result === "identical" || flow.emptyBecause !== undefined,
+  );
+  return settled ? EXIT.ok : EXIT.invalid;
+}
+
 /** Another run compares the same day: the two would replace each other's files. */
 export class PilotBusy extends Error {
   constructor(lock: string) {
@@ -415,13 +412,6 @@ export class PilotBusy extends Error {
     );
     this.name = "PilotBusy";
   }
-}
-
-/** Writes a file whole or not at all: a reader never finds half of it. */
-async function writeWhole(path: string, content: string): Promise<void> {
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, content);
-  await rename(temporary, path);
 }
 
 /**
@@ -457,25 +447,12 @@ async function compareDayAlone(
   const folder = join(pilot.reports, day);
   await rm(join(folder, "summary.json"), { force: true });
   await rm(join(folder, "summary.md"), { force: true });
-  const compared: FlowSummary[] = [];
-  const expected = new Map<string, string>();
-  const unexplained = new Set<string>();
+  const flows: FlowSummary[] = [];
   for (const flow of pilot.flows) {
     const summary = await compareFlow(pilot, flow, day, context);
-    compared.push(summary);
-    if (summary.result !== "empty") continue;
-    const reason = expectedEmpty(flow, day);
-    if (reason === undefined) unexplained.add(flow.name);
-    else expected.set(flow.name, reason);
+    const because = summary.result === "empty" ? emptyBecause(flow, day) : undefined;
+    flows.push(because === undefined ? summary : { ...summary, emptyBecause: because });
   }
-  const before = await hadFiles(pilot.reports, day, unexplained);
-  const flows = compared.map((summary): FlowSummary => {
-    const { name } = summary;
-    const reason = expected.get(name);
-    if (reason !== undefined) return { ...summary, empty: { why: "expected", reason } };
-    if (!unexplained.has(name)) return summary;
-    return { ...summary, empty: { why: before.has(name) ? "unconfirmed" : "never" } };
-  });
   const some = (result: FlowResult) => flows.some((flow) => flow.result === result);
   const result: DaySummary["result"] = some("failed")
     ? "failed"
@@ -483,7 +460,7 @@ async function compareDayAlone(
       ? "different"
       : !some("identical")
         ? "empty"
-        : flows.some((flow) => flow.empty?.why === "unconfirmed")
+        : flows.some((flow) => flow.result === "empty" && flow.emptyBecause === undefined)
           ? "unconfirmed"
           : "identical";
   const summary: DaySummary = {
@@ -491,7 +468,7 @@ async function compareDayAlone(
     result,
     flows,
     files: flows.reduce((sum, flow) => sum + flow.files.ours + flow.files.theirs, 0),
-    cleanWorkingDays: await cleanStreak(pilot.reports, day, result),
+    ...(await cleanStreak(pilot.reports, day, result)),
   };
   await mkdir(folder, { recursive: true });
   await writeWhole(join(folder, "summary.md"), summaryText(summary));

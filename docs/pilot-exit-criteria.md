@@ -121,14 +121,16 @@ Each morning, cron compares the day before, with the cron lines of
   none; a day without any file on either side (a public holiday, or nothing delivered) proves
   nothing: it neither counts nor ends the run, and its summary says to check that both sides
   delivered.
-- **A flow without a file on either side** is never identical (#669). When it had some on an earlier
-  day, and other flows have files this working day, the day is *not confirmed*, which ends the run
-  of clean days: two feeds that stopped look so. Look at both sides, say what you found in the
-  pilot file, and compare the day again: `quiet: [{ date: 2030-10-15, reason: … }]` for that day,
-  or `mayBeEmpty: <reason>` for a flow that often has none. A flow that never had a file is named
-  each day, as its folders may be wrong.
-- **The exit status** is 0 when every flow is identical, or has no file as expected, 1 when one
-  differs or has no file without a reason, 3 when the pilot file cannot be read or a flow could not
+- **A flow with nothing to compare on either side** (no file, or no message of its types) is never
+  identical (#669): two feeds that stopped, or two folders that are not the right ones, look so. On
+  a working day where other flows have something, the day is *not confirmed*, which ends the run of
+  clean days. Look at both sides, say what you found in the pilot file, and compare the day again:
+  `quiet: [{ date: 2030-10-15, reason: … }]` for that day, in the flow, or at the top of the file
+  for every flow (a public holiday); `mayBeEmpty: <reason>` for a flow that often has nothing.
+- **What could not be compared** (a subfolder, a hidden file, a link to nothing in the files of the
+  day) does not change the result: the summary counts it, each day, until it is moved.
+- **The exit status** is 0 when every flow is identical, or has nothing to compare as expected, 1
+  when one differs or has nothing to compare without a reason, 3 when the pilot file cannot be read or a flow could not
   be compared (its folders are missing, its flow is not valid):
   `summary.json` says why; 4 when the reports cannot be written, or another run compares the same
   day (it holds `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The

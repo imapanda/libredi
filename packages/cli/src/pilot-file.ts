@@ -29,9 +29,9 @@ export interface PilotFlow {
   readonly theirs: string;
   readonly pairBy?: string;
   readonly rules: readonly PilotRule[];
-  /** Why a working day without a file of this flow is nothing to look at. */
+  /** Why a working day with nothing of this flow to compare is no surprise. */
   readonly mayBeEmpty?: string;
-  /** The days without a file that a person looked at, each with what they found. */
+  /** The days with nothing to compare that a person looked at, each with what they found. */
   readonly quiet: readonly { readonly date: string; readonly reason: string }[];
 }
 
@@ -144,6 +144,13 @@ function erpRules(flow: Record<string, unknown>, where: string): PilotRule[] {
   ];
 }
 
+const quietDays = (value: unknown, where: string) =>
+  reasoned(value, where, ["date"]).map(({ entry, where, reason }) => {
+    const date = text(entry["date"], `${where}.date`);
+    if (!isDay(date)) throw new PilotError(`${where}.date is a day such as 2030-10-15`);
+    return { date, reason };
+  });
+
 /** Reads and checks a pilot file; its paths become absolute. */
 export async function readPilot(path: string): Promise<Pilot> {
   let document: unknown;
@@ -153,7 +160,7 @@ export async function readPilot(path: string): Promise<Pilot> {
     throw new PilotError(`cannot read the pilot file: ${reason(error)}`);
   }
   if (!isObject(document)) throw new PilotError("the pilot file is not a YAML mapping");
-  known(document, ["reports", "timeZone", "flows"], "the pilot file");
+  known(document, ["reports", "timeZone", "quiet", "flows"], "the pilot file");
   const folder = dirname(path);
   const timeZone =
     document["timeZone"] === undefined ? "UTC" : text(document["timeZone"], "timeZone");
@@ -166,6 +173,7 @@ export async function readPilot(path: string): Promise<Pilot> {
   if (!Array.isArray(flows) || flows.length === 0) {
     throw new PilotError("flows is a list of at least one flow");
   }
+  const holidays = quietDays(document["quiet"], "quiet");
   const names = new Set<string>();
   const reports = resolve(folder, text(document["reports"], "reports"));
   /** A folder to read from, never inside the reports, which each run replaces. */
@@ -232,13 +240,7 @@ export async function readPilot(path: string): Promise<Pilot> {
         ...(flow["mayBeEmpty"] === undefined
           ? {}
           : { mayBeEmpty: text(flow["mayBeEmpty"], `${where}.mayBeEmpty`) }),
-        quiet: reasoned(flow["quiet"], `${where}.quiet`, ["date"]).map(
-          ({ entry, where, reason }) => {
-            const date = text(entry["date"], `${where}.date`);
-            if (!isDay(date)) throw new PilotError(`${where}.date is a day such as 2030-10-15`);
-            return { date, reason };
-          },
-        ),
+        quiet: [...quietDays(flow["quiet"], `${where}.quiet`), ...holidays],
       };
     }),
   };

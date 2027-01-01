@@ -449,10 +449,10 @@ For each flow of the pilot file, the files of the day from both sides are copied
 its `flow`, for ERP files) or `libredi compare-edifact` (one with `edifact`, the types of its
 messages), and the day is summed up in `summary.json` and `summary.md`: the counts of each flow, the
 rules with their reasons, and the working days in a row without a difference. Without `--date`, the
-day before, in the time zone of the pilot file. A flow without a file on either side is `empty`,
-never identical: where it had files before and others have some, the day is not clean until the pilot
-file says why (#669). The status is 0 when every flow is identical or empty as expected, 1 when one
-differs or is empty without a reason, 2 on a usage error, 3 when the pilot file cannot be read or a
+day before, in the time zone of the pilot file. A flow with nothing to compare on either
+side is `empty`, never identical: the working day is not clean until the pilot file says why (#669).
+The status is 0 when every flow is identical or empty as expected, 1 when one differs or is empty
+without a reason, 2 on a usage error, 3 when the pilot file cannot be read or a
 flow could not be compared, 4 when the reports cannot be written or another run compares the same
 day (`<reports>/.run-<date>/`). What the folder of a day holds and is not a file is not compared, and counted in the summary.
 
