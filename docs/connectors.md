@@ -97,9 +97,10 @@ no file over the largest `maxFileBytes` of the configuration.
 A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
 a message over it is reported once and goes to the error mailbox. The connectors close the
 connection rather than read the rest, and move the message through a new one, in the same
-poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
-an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
-reported once.
+poll (at most 8 such cuts a poll). A message whose connection is lost half-way stays unread for
+the next poll, and does not hold the others back: the poll goes on with them through a new
+connection. A message within the limit is held while it is read, and an attachment over the
+endpoint's `maxFileBytes` sends the message to the error mailbox, reported once.
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -389,9 +390,9 @@ already had never drops the second file of a message.
 
 A delivery is completed in the database once its file is sent. When that statement fails
 (PostgreSQL restarting, a dropped connection), the connectors try it again with the same
-claim, every 200 ms up to every 5 s, while they keep the job's lease: the job is not taken
-again, and its file not sent again, unless the replica stops or loses the lease meanwhile.
-A stopping replica leaves such a job to its lease rather than giving it back at once. The
+claim, every 200 ms up to every 5 s, and keep renewing the job's lease: the job is not taken
+again, and its file not sent again, unless the replica stops or another one takes the job
+meanwhile. A stopping replica leaves such a job to its lease rather than giving it back at once. The
 log line `job done but not completed` says which jobs wait.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
@@ -556,12 +557,24 @@ service restarted; this check then reads the key the server presents and alerts 
 
   One poll runs at a time per endpoint, under its lease.
 - **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
-  `timeout` while idle.
+  `timeout` while idle. A receiver or a relay that reads the file and does not confirm it gets
+  it again, under the same `Idempotency-Key` or Message-ID; once it has confirmed it, nothing
+  that goes wrong on the connection sends it again.
+- **PostgreSQL that stops answering** with its connections open holds nothing either:
+  - each statement of the delivery queue ends within a third of the lease of a job (10 s), and
+    the connectors take and give back jobs again once it answers;
+  - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
+    another replica may have the job by then, and runs again. One that was sent and waits for
+    its completion is not: it is completed with its claim once PostgreSQL answers.
+- **A file written again under the same name** while the intake records it, on a partner's
+  server or in a drop folder, is another file: it stays where it is, and is taken once stable.
 
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
-download or an upload. `scripts/test-connectors-resilience.sh` does the same with real
-servers in containers.
+download or an upload. The `*fault_test.go` files serve FTP, IMAP, SMTP and webhook servers
+that cut a transfer, lie about its size or never confirm it, and `internal/jobs/stall_test.go`
+cuts the network in front of a real PostgreSQL. `scripts/test-connectors-resilience.sh` does
+the same with real partner servers in containers.
 
 ## Observability
 
