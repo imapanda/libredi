@@ -466,7 +466,7 @@ describe("scripts/install.sh", () => {
     writeFileSync(join(source, "scripts/init-env.sh"), "exit 0\n");
     writeFileSync(
       join(source, "scripts/check-upgrade.sh"),
-      'echo "check" >>"$CALLS"\nexit "$STUB_CHECK"\n',
+      'echo "check $LIBREDI_STACK_DIR" >>"$CALLS"\nexit "$STUB_CHECK"\n',
     );
     writeFileSync(join(source, "scripts/backup.sh"), 'echo "backup $*" >>"$CALLS"\n');
     const dir = join(folder, "checked");
@@ -488,7 +488,8 @@ describe("scripts/install.sh", () => {
           "--upgrade",
           "--backup-plaintext",
         ],
-        { STUB_CHECK: check },
+        // Another stack named in the caller's environment: the checks run on this installation's.
+        { STUB_CHECK: check, LIBREDI_STACK_DIR: "/srv/another-stack" },
       );
     for (const [check, said] of [
       [
@@ -500,7 +501,7 @@ describe("scripts/install.sh", () => {
       const stopped = upgrade(check);
       expect(stopped.status).toBe(1);
       expect(stopped.err).toContain(said);
-      expect(stopped.calls).toContain("check");
+      expect(stopped.calls).toContain(`check ${dir}`);
       // Nothing pulled, stopped or backed up: the old version runs as it did.
       expect(stopped.calls.filter((call) => /compose (pull|stop|up)|^backup/.test(call))).toEqual(
         [],

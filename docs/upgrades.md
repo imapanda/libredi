@@ -156,8 +156,8 @@ fictitious data:
 3. It runs the [checks before an upgrade](#checks-before-an-upgrade) of the checkout on the old
    data, fixes what they list as an operator would (the partner's GLN), and runs them again: they
    must pass.
-4. It builds the images of the checkout, backs up the running stack (encrypted and signed), and
-   starts the checkout on the same volumes and archive, without its worker.
+4. It builds the images of the checkout, stops the services that take files, backs up (encrypted
+   and signed), and starts the checkout on the same volumes and archive, without its worker.
 5. It checks that every migration of the checkout is applied, and that the messages,
    transitions, audit log, archive objects and numbering of before are unchanged, row for row.
 6. It imports the flow folders of before through the api (`libredi flow import`), then starts the

@@ -544,7 +544,8 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     echo "    would run the checks before an upgrade of the $origin (scripts/check-upgrade.sh) on the running stack"
   elif [ -f "$dir/scripts/check-upgrade.sh" ]; then
     checked=0
-    (cd "$dir" && sh scripts/check-upgrade.sh) || checked=$?
+    # On this installation's stack, whatever LIBREDI_STACK_DIR the caller's environment has.
+    (cd "$dir" && LIBREDI_STACK_DIR="$dir" sh scripts/check-upgrade.sh) || checked=$?
     case "$checked" in
       0) ;;
       1) fail "the $origin would refuse what is listed above: fix it while Libredi $previous runs, then run this command again (nothing was migrated; docs/upgrades.md, \"Checks before an upgrade\")" ;;

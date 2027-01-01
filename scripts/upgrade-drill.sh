@@ -10,8 +10,9 @@
 # 1. The earlier version, in a worktree of its own, runs its own end-to-end test
 #    (scripts/e2e-compose.sh with E2E_KEEP): its stack stays up with the messages of #114 and #115.
 # 2. Its worker stops and the partner uploads one more order: its job waits in the queue.
-# 3. The upgrade: this checkout's images are built, scripts/backup.sh backs up the running stack
-#    (encrypted and signed, keys of this run), then `docker compose up` starts this version on the
+# 3. The upgrade: this checkout's images are built, the services that take files stop,
+#    scripts/backup.sh backs up (encrypted and signed, keys of this run), then
+#    `docker compose up` starts this version on the
 #    same volumes and archive; its migrate service applies the missing migrations.
 # 4. Checks: every migration of this checkout is applied; the messages, transitions, audit log,
 #    archive objects and numbering of before are unchanged row for row; every archive file of
@@ -26,6 +27,9 @@ cd "$(dirname "$0")/.."
 repo=$(pwd)
 # The latest release before this commit (HEAD^: a tagged commit would upgrade to itself).
 from="${UPGRADE_FROM:-$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || echo 6175c0b)}"
+case "$from" in
+  -*) echo "UPGRADE_FROM names a tag or a commit, not an option" >&2; exit 2 ;;
+esac
 project="${UPGRADE_PROJECT:-libredi-upgrade}"
 # The drill removes every volume of its project: never one of a real stack.
 case "$project" in
@@ -69,9 +73,12 @@ cleanup() {
     docker volume ls --quiet --filter "label=com.docker.compose.project=$project" |
       xargs -r docker volume rm >/dev/null 2>&1 || true
     # By name, and the images of the earlier version that the new build left without a name;
-    # never by force, which would untag the same image under another project's name.
-    docker images --format '{{.Repository}}:{{.Tag}}' --filter "reference=$project-*" |
-      xargs -r docker rmi >/dev/null 2>&1 || true
+    # never by force, which would untag the same image under another project's name. Each name is
+    # that of a service of this project: a drill of another project, whose name starts the same,
+    # keeps its images.
+    compose config --no-interpolate --services 2>/dev/null | while read -r service; do
+      docker images --format '{{.Repository}}:{{.Tag}}' --filter "reference=$project-$service"
+    done | xargs -r docker rmi >/dev/null 2>&1 || true
     echo "$old_images" | xargs -r docker rmi >/dev/null 2>&1 || true
     docker network ls --quiet --filter "label=com.docker.compose.project=$project" |
       xargs -r docker network rm >/dev/null 2>&1 || true
@@ -81,6 +88,7 @@ cleanup() {
     fi
     git worktree remove --force "$old/src" >/dev/null 2>&1 || true
     rm -rf "$old"
+    git worktree prune >/dev/null 2>&1 || true
   else
     echo "Left running as project $project; files in $oldwork"
   fi
@@ -173,6 +181,7 @@ fingerprint() {
 }
 fingerprint >"$old/before"
 as_root sh -c 'cd /w/archive && find objects -type f | sort | xargs sha256sum' >"$old/files-before"
+[ -s "$old/files-before" ] || { echo "The archive of $from has no file: nothing to compare" >&2; exit 1; }
 before_migrations=$(query "SELECT count(*) FROM libredi_migrations.applied")
 
 # 3. The upgrade, as docs/upgrades.md says: the configuration this version needs, its images built
@@ -228,6 +237,10 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/k
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/keys:ro" \
   --entrypoint age-keygen "$postgres_image" -y /keys/identity.txt >"$old/keys/recipients.txt"
 ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$old/keys/sign"
+# As the procedure does (docs/upgrades.md, "A git checkout", 4): the services that take files stop,
+# then the backup is the last state of the old version (its worker stopped already).
+compose stop api connectors sftp-gateway >/dev/null 2>&1 ||
+  { echo "Cannot stop the services of $from that take files" >&2; exit 1; }
 COMPOSE_PROJECT_NAME="$project" scripts/backup.sh --recipients "$old/keys/recipients.txt" \
   --sign-key "$old/keys/sign" --out "$old/backup" --archive "$oldwork/archive"
 # Everything but the worker first, so that the data is compared before the order that waited
@@ -284,7 +297,8 @@ until [ "$(query "SELECT state FROM api.messages WHERE id = '$waiting'")" = deli
   sleep 1
 done
 tries=0
-until [ "$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all() WHERE right(queue_name, 4) <> '_dlq'")" = 0 ]; do
+# The queues the order goes through; the schedules and the retention send jobs of their own.
+until [ "$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all() WHERE queue_name IN ('messages', 'worker_events', 'connectors_deliver')")" = 0 ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 30 ] || { echo "The queues are not empty after the upgrade" >&2; query "SELECT queue_name, queue_length FROM pgmq.metrics_all()"; exit 1; }
   sleep 1

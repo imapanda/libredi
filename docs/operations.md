@@ -769,8 +769,8 @@ the command below prints it).
      still open.
   2. Restart the services that use them: `docker compose up --detach api connectors`.
   3. Seal every stored value again to the new key, with the connectors' own configuration
-     (the `CONNECTORS_CONFIG` and its file that your Compose override gives the service, for its
-     `database`): `docker compose run --rm connectors rewrap-secrets`. It says how many it
+     (`compose.yaml` gives the service its `CONNECTORS_CONFIG`, with its `database`):
+     `docker compose run --rm connectors rewrap-secrets`. It says how many it
      rewrapped, and names any that does not open (exit code 1); a value an admin changed
      meanwhile is kept, already sealed to the new key. Run it again until it rewraps nothing.
   4. Check that no value names the old key: the *Secrets* panel (or
