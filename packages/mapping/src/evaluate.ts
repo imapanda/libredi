@@ -143,6 +143,36 @@ function freeVariables(ast: unknown): Set<string> {
 }
 
 /**
+ * Evaluations that an expression which cannot recurse may have under way at once: JSONata starts
+ * the groups of `rows{key: value}` together. Tens of thousands of groups, not any number.
+ */
+const MAX_AT_ONCE = 100_000;
+
+/**
+ * How deep the evaluations of an expression can nest: as deep as its syntax tree, unless it writes
+ * a function, which may call itself (`function`, and the transform operator, whose parts are
+ * evaluated at each call). `Infinity` then, or for a tree that holds itself.
+ */
+function nesting(ast: unknown): number {
+  const known = new Map<object, number>();
+  const visit = (node: unknown): number => {
+    if (typeof node !== "object" || node === null) return 0;
+    const before = known.get(node);
+    if (before !== undefined) return before;
+    const { type } = node as { type?: unknown };
+    if (type === "lambda" || type === "transform") return Number.POSITIVE_INFINITY;
+    known.set(node, Number.POSITIVE_INFINITY); // while it is being read: met again, it holds itself
+    let deepest = 0;
+    for (const child of Object.values(node)) deepest = Math.max(deepest, visit(child));
+    // An array is not evaluated, its items are.
+    const depth = Array.isArray(node) ? deepest : deepest + 1;
+    known.set(node, depth);
+    return depth;
+  };
+  return visit(ast);
+}
+
+/**
  * `$join()` as JSONata writes it, but refusing a result longer than the limit before building it:
  * joining the same long string many times would allocate it in one step.
  */
@@ -325,12 +355,20 @@ function compileExpression(source: string, field: string, limits: Limits): Expre
   let expression: Expression;
   let used: Set<string>;
   try {
-    expression = jsonata(source, {
-      timeout: limits.timeoutMs,
-      stack: limits.maxDepth,
-      sequence: limits.maxSequence,
-    });
-    used = freeVariables(expression.ast());
+    const guardrails = { timeout: limits.timeoutMs, sequence: limits.maxSequence };
+    expression = jsonata(source, { ...guardrails, stack: limits.maxDepth });
+    const ast = expression.ast();
+    used = freeVariables(ast);
+    // JSONata counts the evaluations that have started and not ended, and it starts the groups of
+    // `rows{key: value}` all at once: more than a few hundred groups would count as a recursion
+    // (#724). For an expression that cannot nest deeper than the limit, that count is only of what
+    // is under way at once, and gets a limit of its own.
+    if (nesting(ast) <= limits.maxDepth) {
+      expression = jsonata(source, {
+        ...guardrails,
+        stack: Math.max(limits.maxDepth, MAX_AT_ONCE),
+      });
+    }
   } catch (thrown) {
     throw toMappingError(thrown, field);
   }
