@@ -18,6 +18,7 @@ import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
+import { SpecificationService } from "./specifications/service.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
 export { SERVICE } from "./app.ts";
@@ -110,6 +111,12 @@ export async function createApiServer(
     repository: storage?.endpointSecrets,
     sealKey: sealKeyFromEnv(env),
   });
+  // A partner's specifications and samples (#143): kept as given, behind the roles and
+  // environments of their routes (docs/threat-model.md).
+  const specifications = new SpecificationService({
+    configuration,
+    repository: storage?.specifications,
+  });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =
     storage === undefined
@@ -164,6 +171,7 @@ export async function createApiServer(
     ...(storage === undefined ? {} : { audit: storage.audit }),
     configuration,
     endpointSecrets,
+    specifications,
   });
   app.addHook("onClose", async () => forwarders.close());
   await app.ready();
