@@ -23,6 +23,7 @@ describe("the simulation", () => {
       "messages retry",
       "messages lost",
       "files that arrived twice",
+      "messages mapped a minute after a promotion",
     ]) {
       expect(found.counts.get(met), met).toBeDefined();
     }
@@ -42,6 +43,23 @@ describe("the simulation", () => {
     // And from the faults that struck, rather than drawn again.
     const script = await simulate({ ...first.plan, faults: first.faults }, { tracing: true });
     expect(script.trace).toEqual(first.trace);
+  });
+
+  it("brings every file to a partner whose server was down for longer than the connectors try", async () => {
+    let sentAgain = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const faults = ["connectors-1", "connectors-2"].flatMap((replica) =>
+        ["partner-1", "partner-2"].map((partner) => ({
+          at: `${replica} ${partner}-server look #1`,
+          kind: "outage" as const,
+          ms: 300_000,
+        })),
+      );
+      const { violation, counts } = await simulate({ ...planOf(seed), faults });
+      expect(violation).toBeUndefined();
+      sentAgain += counts.get("deliveries sent again by a person") ?? 0;
+    }
+    expect(sentAgain).toBeGreaterThan(10);
   });
 
   it("plays other runs for other seeds", async () => {

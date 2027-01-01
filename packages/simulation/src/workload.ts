@@ -50,7 +50,12 @@ export interface Replay {
   readonly versions: readonly string[];
 }
 
+/** What the connectors say of a server that refuses or closes their connections. */
+const SERVER_DOWN = /connection (refused|reset by peer)$/;
 const ENDED = new Set(["failed", "delivered", "acknowledged"]);
+
+/** A worker keeps a flow for a minute at most, and a step of a message is short of ten seconds. */
+export const PROMOTION_HEARD_MS = 70_000;
 
 export class Workload {
   readonly businesses: Business[] = [];
@@ -69,10 +74,19 @@ export class Workload {
   /** Plans the files of the run, in its first seconds, and how they are received. */
   start(files: readonly number[], withinMs: number): void {
     const { dice } = this.#simulation;
+    const promotion = dice.chance("promotion", 0.4)
+      ? dice.roll("promotion at") * withinMs * 1.5
+      : undefined;
+    if (promotion !== undefined) {
+      this.#later(promotion, () => this.#waitFor(this.#world.promoteOrders()));
+    }
     for (const i of files) {
       const item = `file ${i}`;
       const partner = dice.pick(`${item} partner`, this.#world.partners);
-      const at = dice.roll(`${item} at`) * withinMs;
+      // Some come once every worker must have heard of the promotion.
+      const late = promotion !== undefined && dice.chance(`${item} late`, 0.3);
+      const from = late ? promotion + PROMOTION_HEARD_MS : 0;
+      const at = from + dice.roll(`${item} at`) * withinMs;
       const business = this.#plan(i, partner);
       this.businesses.push(business);
       const bytes = this.#bytesOf(business);
@@ -96,10 +110,6 @@ export class Workload {
       };
       if (dice.chance(`${item} copied`, 0.25)) again("copy", bytes);
       if (dice.chance(`${item} rewritten`, 0.2)) again("rewritten", rewritten(bytes));
-    }
-    if (dice.chance("promotion", 0.4)) {
-      const at = dice.roll("promotion at") * withinMs * 1.5;
-      this.#later(at, () => this.#waitFor(this.#world.promoteOrders()));
     }
     this.#watchLetters();
     for (const partner of this.#world.partners) {
@@ -212,8 +222,16 @@ export class Workload {
             if (!business.replays.includes(replay)) business.replays.push(replay);
             return;
           }
+          // Not ended yet, or the api unavailable: any other answer is not one to this request.
+          if (answer.status !== 409 && answer.status < 500) {
+            this.#world.onError("person", `a replay is answered ${answer.status}`);
+          }
         }
         await this.#simulation.sleep(1_000 + dice.roll(`${item} replay ${click} ${n}`) * 20_000);
+      }
+      // A message that never ends cannot be replayed, and breaks a promise of its own.
+      if (ENDED.has(this.#original(business)?.state ?? "")) {
+        this.#world.onError("person", "a replay is never taken");
       }
     };
     const replays = new Map<string, Replay>();
@@ -224,24 +242,25 @@ export class Workload {
   }
 
   /**
-   * Told by an alert that a delivery was given up, the partner's server being down, a person sends
-   * it again from the dead-letter queue (docs/operations.md), until the letter is gone. Not a
-   * replay: the file may have arrived, and would come again under another reference.
+   * Told by an alert that a delivery was given up because its server was down, a person sends it
+   * again from the dead-letter queue (docs/operations.md), until the letter is gone. Not a replay:
+   * the file may have arrived, and would come again under another reference. A letter for any other
+   * reason stays, and breaks a promise.
    */
   #watchLetters(): void {
     const handled = new Set<number>();
     const queue = deadLetterQueue(DELIVER_QUEUE);
-    this.#world.onLetter = (id) => {
-      if (handled.has(id)) return;
+    this.#world.onLetter = (id, letter) => {
+      if (handled.has(id) || !SERVER_DOWN.test(letter.reason)) return;
       handled.add(id);
+      this.#simulation.count("deliveries sent again by a person");
       const wait = 30_000 + this.#simulation.dice.roll(`letter ${handled.size}`) * 600_000;
       const there = () => this.#world.jobs(queue).some((row) => row.id === id);
       this.#later(wait, () => {
         this.#simulation.as(this.#person, () => {
           this.#waitFor(
             (async () => {
-              const letter = this.#world.jobs(queue).find((row) => row.id === id)?.message;
-              const select = (one: DeadLetter) => one.id === (letter as DeadLetter).id;
+              const select = (one: DeadLetter) => one.id === letter.id;
               while (there()) {
                 const client = new SimClient(this.#world.database, this.#person);
                 await redrive(client, DELIVER_QUEUE, { select }).catch((error: unknown) =>

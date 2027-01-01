@@ -75,8 +75,8 @@ what a paused process still does.
 | `partner-gets-each-interchange` | The partner gets one interchange for each file of the ERP | end |
 | `numbering` | The references a partner receives follow each other, with no gap and no repeat | end |
 | `acknowledgements` | An interchange that asks for a CONTRL gets one, accepted if and only if its orders reach the ERP; its repeats are rejected | end |
-| `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; a promotion is heard by every worker within a minute | end |
-| `no-dead-letter` | No job is given up, or a person sent it again | end |
+| `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; a minute after a promotion, no message runs the version before it | end |
+| `no-dead-letter` | No job is given up but for a server that is down, and a person sends that one again | end |
 | `no-unexplained-repeat` | The worker hands each file to the connectors once. A file is written a second time at its destination only once its receiver has taken the first, after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | each commit, end |
 
 The last one is the limit of "nothing sent twice": over SFTP, a delivery whose answer is lost is
@@ -104,11 +104,10 @@ that name.
   and polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files
   of a drop folder, or a file read while it is being written.
 - **Short outages of the archive.** A delivery is given up within half a minute
-  ([#664](https://github.com/imapanda/libredi/issues/664)). A partner's server may be down for
-  longer, as a person then sends the delivery again; the archive is never out for longer than half a
-  second. No fault strikes the reading
-  of the archive for a partner's server, which gives the delivery up at once
-  ([#808](https://github.com/imapanda/libredi/issues/808)).
+  ([#664](https://github.com/imapanda/libredi/issues/664)). A partner's server or the folder of the
+  ERP may be down for longer, as a person then sends the delivery again; the archive is never out
+  for longer than half a second. No fault strikes the reading of the archive for a partner's server,
+  which gives the delivery up at once ([#808](https://github.com/imapanda/libredi/issues/808)).
 - **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or
   volume.
 - **The faults are those of the list.** A disk that loses what it said it wrote, a network that

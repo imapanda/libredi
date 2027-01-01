@@ -1,4 +1,4 @@
-import { deadLetterQueue, type Job } from "@libredi/queue";
+import { type DeadLetter, deadLetterQueue, type Job } from "@libredi/queue";
 import {
   DELIVER_QUEUE,
   EVENTS_QUEUE,
@@ -79,8 +79,8 @@ export class World {
   /** What is still to come from outside: files to send, files to read, answers to give. */
   pending = 0;
   onCommit: (changes: readonly Change[], session: string) => void = () => {};
-  /** Told of each delivery that is given up, by the id of its dead letter. */
-  onLetter: (id: number) => void = () => {};
+  /** Told of each delivery that is given up: the id of its job in the queue, and its letter. */
+  onLetter: (id: number, letter: DeadLetter) => void = () => {};
   /** Told of each error a service met, as it reports it: one that stops it, or a job of it. */
   onError: (process: string, error: string) => void = () => {};
   readonly #apis = new Map<SimProcess, SimApi>();
@@ -331,7 +331,8 @@ export class World {
       if (!change.table.startsWith("pgmq.q_")) continue;
       const queue = change.table.slice("pgmq.q_".length);
       if (queue === deadLetterQueue(DELIVER_QUEUE) && change.before === undefined) {
-        this.onLetter((change.after as JobRow).id);
+        const { id, message } = change.after as JobRow;
+        this.onLetter(id, message as DeadLetter);
       }
       const watchers = this.#jobWatchers.get(queue);
       if (watchers === undefined) continue;

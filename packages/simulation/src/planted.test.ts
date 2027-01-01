@@ -239,6 +239,22 @@ const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
       }),
   },
   {
+    invariant: "right-version",
+    bug: "the flow of the orders is never read again after a promotion",
+    plant: (world) =>
+      planted(world, /api\.worker_flow/, async (usual, tx) => {
+        const result = await usual();
+        const first = tx.get(versions, "1");
+        for (const row of result.rows) {
+          for (const mapping of row["mappings"] as Record<string, unknown>[]) {
+            if (mapping["versionId"] !== "4" || first === undefined) continue;
+            Object.assign(mapping, { versionId: "1", version: 1, document: first.document });
+          }
+        }
+        return result;
+      }),
+  },
+  {
     invariant: "no-orphan",
     bug: "the job of a step that failed is not sent",
     plant: (world) =>

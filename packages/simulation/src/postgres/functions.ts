@@ -321,7 +321,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     return { value: `${prefix}${digits.padStart(width, "0")}` };
   },
 
-  // 0008 and 0010
+  // 0033, for the versions of a run, which are all promoted
   async replay_message(tx, [id, , chosen, , key]) {
     const original = tx.get(messages, text(id));
     if (original === undefined) throw new DatabaseError("23503", `no message ${text(id)}`);

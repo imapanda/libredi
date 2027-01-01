@@ -13,7 +13,7 @@ import {
   type TransitionRow,
   transitions,
 } from "./postgres/schema.ts";
-import type { Business, Workload } from "./workload.ts";
+import { type Business, PROMOTION_HEARD_MS, type Workload } from "./workload.ts";
 import {
   DAMAGE,
   ordersOfCsv,
@@ -59,9 +59,6 @@ const OF_CONCURRENCY = /deadlock detected|due to lock timeout|current transactio
 const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
 /** What `@libredi/queue` says of a job that outlasted its lease or its time. */
 const OF_LEASES = /^(JobTimeoutError|LeaseLostError)\b/;
-
-/** A flow is kept for a minute at most, and a step of a message is short of ten seconds. */
-const PROMOTION_HEARD_MS = 70_000;
 
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);
@@ -447,11 +444,13 @@ export class Invariants {
 
   #checkPromotion(mapped: TransitionRow, named: string, say: (text: string) => string): void {
     const { promotedAt } = this.#world;
-    const faults = this.#simulation.faults.struck;
-    // A step may be long between the reading of its flow and its end, and a clock may have moved.
-    if (promotedAt === undefined || faults.some((fault) => fault.ms !== 0)) return;
-    const late = mapped.at - EPOCH - promotedAt > PROMOTION_HEARD_MS;
-    if (late && named !== secondOrdersVersion.id) {
+    if (promotedAt === undefined) return;
+    // A fault may make a step long between the reading of its flow and its end, or move a clock.
+    const faults = this.#simulation.faults.struck.map((fault) => Math.abs(fault.ms));
+    const heard = faults.reduce((sum, ms) => sum + ms, PROMOTION_HEARD_MS);
+    if (mapped.at - EPOCH - promotedAt <= heard) return;
+    this.#simulation.count("messages mapped a minute after a promotion");
+    if (named !== secondOrdersVersion.id) {
       this.#violate("right-version", say("an old version ran a minute after the promotion"));
     }
   }
