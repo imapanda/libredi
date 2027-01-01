@@ -89,6 +89,9 @@ CREATE FUNCTION api.retention_due(
 RETURNS TABLE (id uuid, received_at timestamptz)
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp
+-- Planned for the values of each call: a plan for any `p_held` could not use messages_held, nor one
+-- for any limit know that it stops early.
+SET plan_cache_mode = force_custom_plan
 AS $$
   SELECT m.id, m.received_at
   FROM api.messages m

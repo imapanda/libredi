@@ -307,7 +307,8 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
 - `api.messages.legal_hold`: a message on hold stays, with its files, whatever its age. Setting
   or lifting it writes an audit entry (a trigger on that column only).
 - `api.worker_retention_report(environment, policy..., limit)` counts the messages past their
-  retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
+  retention now (a dry run); `api.worker_retention_sweep(...)` (0041, before it
+  `worker_retention_apply`) removes up to `limit` of them (1,000
   at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
   it stays (of the message, or of one of its interchanges). The policy comes as a default and
   message types, each with an ISO 8601 duration at least the floor of the environment (`0029`): the
@@ -360,7 +361,7 @@ From the production review of `0021`:
   owner sets, each change written in the audit log (`retention.floor-set`,
   `retention.floor-removed`, with the floor before and after). Without a row, 6 years where
   `is_production`, a day elsewhere.
-  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
+  `api.worker_retention_sweep` refuses a policy under it, whatever the worker passes: each
   duration must have the form of `contracts/retention` (a whole number of years, months or days)
   and keep to the floor from any day of reception (a month from the 31st is shorter than from the
   1st), and a policy has 200 message types at most. `api.worker_retention_floor_check` gives the
@@ -423,7 +424,7 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
   messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
 
-### Retention at volume ([`NNNN`](migrations/NNNN_retention_at_volume.sql))
+### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
 
 - `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
   reads the messages past their retention in the order of reception and stops at the limit, and

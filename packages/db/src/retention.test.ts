@@ -33,13 +33,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("a retention sweep", () => {
   it("removes a message that younger ones replay, and keeps them as replays (#683)", async () => {
     // The oldest message with a flow and a file, replayed twice today as the api does it.
     const { rows } = await pool.query<{ id: string; flow_id: string; file: string }>(
-      `SELECT id, flow_id, encode(file_sha256, 'hex') AS file FROM api.messages
+      `SELECT id, flow_id, encode(file_sha256, 'hex') AS file FROM api.messages m
         WHERE environment_id = $1 AND state = 'delivered' AND direction = 'inbound'
-          AND file_sha256 IS NOT NULL AND replay_of IS NULL
+          AND file_sha256 IS NOT NULL AND NOT replay
+          -- One that waits for nothing: no copy of it, nor of its interchange.
+          AND NOT EXISTS (SELECT FROM api.messages d WHERE d.duplicate_of = m.id)
+          AND NOT EXISTS (SELECT FROM api.interchanges o JOIN api.interchanges d ON d.duplicate_of = o.id
+            WHERE o.message_id = m.id)
         ORDER BY received_at, id LIMIT 1`,
       [production],
     );
     const original = rows[0] as { id: string; flow_id: string; file: string };
+    expect(original).toBeDefined();
     const replays: string[] = [];
     for (const reason of ["first", "second"]) {
       const replay = await pool.query<{ id: string }>(
@@ -155,8 +160,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("a retention sweep", () => {
     for (let job = 0; job < 100 && (await sweep(200, true))?.more; job += 1);
     expect((await pool.query("SELECT FROM worker.retention_progress")).rowCount).toBe(0);
     expect(await there()).toBe(true);
-    // The next hour.
-    expect(await sweep(200, false)).toMatchObject({ messages: 1, more: false });
+    // The next hour: that one, and the originals whose copy went after them.
+    expect(await sweep(200, false)).toMatchObject({ more: false });
     expect(await there()).toBe(false);
   });
 
