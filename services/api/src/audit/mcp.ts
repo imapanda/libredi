@@ -9,12 +9,21 @@ declare module "fastify" {
   interface FastifyContextConfig {
     /** A route that changes nothing although its method is not GET (the check of a promotion). */
     changesNothing?: boolean;
+    /**
+     * A route that changes something and that an assistant may call (ADR 8), as a tool of the MCP
+     * server does. Without it, an assistant is refused: the route is a person's.
+     */
+    assistant?: boolean;
   }
 }
 
 const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
 
 const throughMcp = (request: FastifyRequest) => request.headers["libredi-client"] === "mcp";
+
+/** A call of an assistant: of the MCP server, or of a token made for an assistant, whatever calls. */
+const byAssistant = (request: FastifyRequest) =>
+  request.token !== null && (request.token.assistant || throughMcp(request));
 
 function outcomeOf(status: number): AuditOutcome {
   if (status < 400) return "success";
@@ -71,12 +80,12 @@ export function registerMcpAudit(
     keyGenerator: (request) => `mcp:${request.token?.id ?? ""}`,
   });
   scope.addHook("onRequest", async (request, reply) => {
-    if (!throughMcp(request) || request.token === null) return;
+    if (!byAssistant(request)) return;
     const result = await limit(request);
     if (result.isAllowed || !result.isExceeded) return;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
-      detail: `A token may make ${MCP_CALLS_PER_MINUTE} calls a minute through the MCP server. Retry in ${result.ttlInSeconds} seconds.`,
+      detail: `A token may make ${MCP_CALLS_PER_MINUTE} calls a minute for an assistant. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });
   const refuseProduction = (
@@ -84,13 +93,22 @@ export function registerMcpAudit(
     reply: FastifyReply,
     environments: readonly string[],
   ) => {
-    if (!throughMcp(request) || request.token === null || readsOnly(request)) return;
+    if (!byAssistant(request) || readsOnly(request)) return;
     const production = environments.find(isProduction);
     if (production === undefined) return;
     return sendProblem(request, reply, 403, {
       detail: `An assistant changes nothing in production: a person does it, in the console or through the api. Work in a test environment instead of ${production}.`,
     });
   };
+  // What ADR 8 leaves to a person, in test too: promotions, tokens, secrets.
+  scope.addHook("onRequest", async (request, reply) => {
+    if (!byAssistant(request) || readsOnly(request)) return;
+    if (request.routeOptions.config.assistant === true) return;
+    return sendProblem(request, reply, 403, {
+      detail:
+        "This is a person's to do, in the console or with a token of their own: an assistant promotes nothing, and manages no token and no secret.",
+    });
+  });
   // Before the body is read, for what the route, the path and the query say.
   scope.addHook("onRequest", async (request, reply) =>
     refuseProduction(request, reply, [
@@ -104,7 +122,7 @@ export function registerMcpAudit(
   );
   scope.addHook("onResponse", async (request, reply) => {
     const route = request.routeOptions.url;
-    if (!throughMcp(request) || request.token === null || route === undefined) return;
+    if (request.token === null || !byAssistant(request) || route === undefined) return;
     // Calls over a limit are not entries: refusing them is what keeps the log from filling up.
     if (reply.statusCode === 429) return;
     const params = shortArguments(request.params);
@@ -113,7 +131,6 @@ export function registerMcpAudit(
     const tool = request.headers["libredi-mcp-tool"];
     await audit(log, request, {
       action: "mcp.call",
-      via: "mcp",
       environment: environmentOf(request.token.environments, named),
       targetType: "route",
       targetId: `${request.method} ${route}`,

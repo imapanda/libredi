@@ -25,6 +25,7 @@ async function connect(environments: ["test"] | ["test", "production"]): Promise
       name: `assistant of ${environments.join(" and ")}`,
       role: "admin",
       environments,
+      assistant: true,
       expiresInDays: 1,
     },
   });

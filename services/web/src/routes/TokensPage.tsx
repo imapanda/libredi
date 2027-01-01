@@ -89,7 +89,10 @@ function TokensAdmin() {
               return (
                 <tr key={token.id}>
                   <th scope="row">{token.name}</th>
-                  <td>{t(`role.${token.role}`)}</td>
+                  <td>
+                    {t(`role.${token.role}`)}
+                    {token.assistant && `, ${t("tokens.assistant")}`}
+                  </td>
                   <td>{token.environments.map((key) => t(`environment.${key}`)).join(", ")}</td>
                   <td>{dates.format(new Date(token.createdAt))}</td>
                   <td>
@@ -146,6 +149,7 @@ function CreateTokenForm({
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("viewer");
   const [days, setDays] = useState("");
+  const [assistant, setAssistant] = useState(false);
   // Test only unless production is ticked: the least access. Only what this token has is offered.
   const mine = useMe().environments;
   const [environments, setEnvironments] = useState<Environment[]>(["test"]);
@@ -158,6 +162,7 @@ function CreateTokenForm({
           role,
           // One or both: the form refuses none, and the contract types the pair as a tuple.
           environments: environments as ApiToken["environments"],
+          ...(assistant ? { assistant } : {}),
           ...(days === "" ? {} : { expiresInDays: Number(days) }),
         },
       }),
@@ -165,6 +170,7 @@ function CreateTokenForm({
       onCreated({ name: created.token.name, secret: created.secret });
       setName("");
       setDays("");
+      setAssistant(false);
       setEnvironments(["test"]);
       return queryClient.invalidateQueries({ queryKey: ["tokens"] });
     },
@@ -221,6 +227,18 @@ function CreateTokenForm({
         </p>
         {environments.length === 0 && <p role="alert">{t("tokens.create.noEnvironment")}</p>}
       </fieldset>
+      <label>
+        <input
+          type="checkbox"
+          checked={assistant}
+          aria-describedby={`${id}-assistant-hint`}
+          onChange={(event) => setAssistant(event.target.checked)}
+        />{" "}
+        {t("tokens.create.assistant")}
+      </label>
+      <p className="hint" id={`${id}-assistant-hint`}>
+        {t("tokens.create.assistantHint")}
+      </p>
       <label htmlFor={`${id}-days`}>{t("tokens.create.expires")}</label>
       <input
         id={`${id}-days`}

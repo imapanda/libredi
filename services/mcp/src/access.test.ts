@@ -189,7 +189,7 @@ const named = new Set<string>();
 const acts = new Set<string>();
 
 beforeAll(async () => {
-  const { client } = await instance.connect(await instance.api.token("viewer"));
+  const { client } = await instance.connect(await instance.api.assistantToken("viewer"));
   for (const tool of (await client.listTools()).tools) {
     const properties = Object.keys(tool.inputSchema.properties ?? {});
     if (properties.includes("environment")) named.add(tool.name);
@@ -215,7 +215,7 @@ async function use(
   more: Record<string, unknown> = {},
 ) {
   if (tool === "read_specification" || tool === "delete_specification") {
-    const operator = await instance.connect(await instance.api.token("operator"));
+    const operator = await instance.connect(await instance.api.assistantToken("operator"));
     const kept = await operator.call("ingest_specification", { name: "Kept", content: "Page 1" });
     specification = /specification (\S+),/.exec(kept.text)?.[1] as string;
   }
@@ -246,7 +246,7 @@ const TOKENS = ROLES.flatMap((role) =>
 
 describe("what each tool lets a token do", () => {
   it.each(TOKENS)("is what the api lets a $role of $environments do", async (token) => {
-    const secret = await instance.api.token(token.role, token.environments);
+    const secret = await instance.api.assistantToken(token.role, token.environments);
     const assistant = await instance.connect(secret);
     for (const tool of TOOLS) {
       for (const environment of ["test", "production"] as const) {
@@ -278,7 +278,7 @@ describe("what each tool lets a token do", () => {
 
   it("changes nothing in production, even for an admin of production, and says who does", async () => {
     const assistant = await instance.connect(
-      await instance.api.token("admin", ["test", "production"]),
+      await instance.api.assistantToken("admin", ["test", "production"]),
     );
     for (const tool of [...acts].filter((name) => named.has(name)) as ToolName[]) {
       const refused = await use(assistant, tool, "production");
@@ -295,7 +295,7 @@ describe("what each tool lets a token do", () => {
   it("says in a dry run what the token may not do, and does nothing", async () => {
     const before = await changes();
     for (const role of ROLES) {
-      const assistant = await instance.connect(await instance.api.token(role));
+      const assistant = await instance.connect(await instance.api.assistantToken(role));
       for (const tool of [...acts] as ToolName[]) {
         const planned = await use(assistant, tool, "test", { dry_run: true });
         const enough = rank(role) >= rank(roleOf(tool));
@@ -311,7 +311,7 @@ describe("what each tool lets a token do", () => {
   });
 
   it("is recorded in the audit log, call by call, under the token, with the tool", async () => {
-    const assistant = await instance.connect(await instance.api.token("admin"));
+    const assistant = await instance.connect(await instance.api.assistantToken("admin"));
     await assistant.call("create_partner", { name: "Audited partner" });
     const log = await assistant.call("list_audit_log", { action: "mcp.call", limit: 10 });
     expect(dataOf(log.text)).toContainEqual(
@@ -328,7 +328,7 @@ describe("what each tool lets a token do", () => {
 
   it("calls the operations it declares, and no other", async () => {
     // The paths the calls above do not take: a second call of the same, a document by its hash.
-    const assistant = await instance.connect(await instance.api.token("admin"));
+    const assistant = await instance.connect(await instance.api.assistantToken("admin"));
     await assistant.call("read_message_file", {
       id: seeded.test.messageId,
       sha256: seeded.test.output,

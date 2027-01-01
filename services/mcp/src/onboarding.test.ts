@@ -20,8 +20,8 @@ it("puts a partner in place through the tools, and leaves the promotion to a per
   const both = ["test", "production"] as const;
   const steps: string[] = [];
   const { flowId } = await onboard({
-    assistant: await instance.connect(await api.token("admin")),
-    checker: await instance.connect(await api.token("admin", both)),
+    assistant: await instance.connect(await api.assistantToken("admin")),
+    checker: await instance.connect(await api.assistantToken("admin", both)),
     person: createApiClient({ baseUrl: api.base, token: await api.token("admin", both) }),
     processed: false,
     log: (step) => steps.push(step),

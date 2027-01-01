@@ -1290,6 +1290,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         createdAt: new Date("2026-01-01T00:00:00Z"),
         expiresAt: null,
         revokedAt: null,
+        assistant: false,
         bootstrap: false,
       });
       const first = new PgTokens(api);
@@ -1439,6 +1440,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       createdAt: new Date("2026-01-01T00:00:00Z"),
       expiresAt: null,
       revokedAt: null,
+      assistant: false,
       bootstrap: false,
     };
     await tokens.insert({ ...base, environments: ["test", "production"] } as never);

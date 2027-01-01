@@ -204,3 +204,31 @@ describe("the permissions of the remote MCP tools (#149)", () => {
     ).toBe(written);
   });
 });
+
+describe("what the api lets an assistant change (x-libredi-assistant)", () => {
+  it("is what the tools do, and nothing else", () => {
+    const paths = openapi.paths as unknown as Record<string, Record<string, unknown>>;
+    const flagged = Object.values(paths).flatMap((item) =>
+      Object.values(item).flatMap((operation) => {
+        const { operationId, "x-libredi-assistant": may } = (operation ?? {}) as {
+          operationId?: string;
+          "x-libredi-assistant"?: boolean;
+        };
+        return may === true && operationId !== undefined ? [operationId] : [];
+      }),
+    );
+    const writes = new Set(
+      Object.values(paths).flatMap((item) =>
+        Object.entries(item).flatMap(([method, operation]) =>
+          ["post", "put", "patch", "delete"].includes(method)
+            ? [(operation as { operationId: string }).operationId]
+            : [],
+        ),
+      ),
+    );
+    const used = new Set<string>(Object.values(TOOL_OPERATIONS).flat());
+    // One message is replayed by the tool that replays several.
+    used.add("replayMessage");
+    expect(flagged.sort()).toEqual([...used].filter((operation) => writes.has(operation)).sort());
+  });
+});

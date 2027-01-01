@@ -282,7 +282,7 @@ describe("the audit log", () => {
     ] as const) {
       const answer = await call(method, url, {}, undefined, mcp);
       expect(answer.statusCode, `${method} ${url}`).toBe(403);
-      expect(answer.json().detail, `${method} ${url}`).toMatch(/in production/);
+      expect(answer.json().detail, `${method} ${url}`).toMatch(/in production|a person's to do/);
     }
     // Refused before the request is read, and recorded as refused, with the tool.
     const recorded = (await audit.list({ limit: 20 })).items;

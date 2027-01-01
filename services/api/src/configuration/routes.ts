@@ -78,7 +78,7 @@ export function registerConfigurationRoutes(
   /** What was changed: the names of the fields sent, never their values (settings may hold paths). */
   const fields = (body: object) => ({ fields: Object.keys(body).sort() });
   const read = { access: "viewer" } as const;
-  const write = { access: "admin" } as const;
+  const write = { access: "admin", assistant: true } as const;
 
   api.get(
     "/environments",
@@ -328,7 +328,12 @@ export function registerConfigurationRoutes(
     "/environments/:environment/flows/:id/promotion",
     // Production is changed by the promotion: an admin of test alone cannot promote (#274).
     {
-      config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
+      // A person's decision (ADR 8): an assistant is not let in.
+      config: {
+        access: "admin",
+        environments: ["production"],
+        timeoutMs: SLOW_ROUTE_TIMEOUT_MS,
+      },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } },
     },
     async (request, reply) => {

@@ -88,7 +88,7 @@ export function registerAlertRoutes(
   api.put(
     "/environments/:environment/alert-settings",
     {
-      config: { access: "admin" },
+      config: { access: "admin", assistant: true },
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
     async (request, reply) => {
@@ -124,7 +124,7 @@ export function registerAlertRoutes(
 
   api.post(
     "/environments/:environment/alert-settings/test",
-    { config: { access: "admin" }, schema: { params: Params, response: { 202: AlertTestResult } } },
+    { config: { access: "admin", assistant: true }, schema: { params: Params, response: { 202: AlertTestResult } } },
     async (request, reply) => {
       const sent = await alerts.sendTest(request.params.environment);
       request.log.info(
@@ -164,7 +164,7 @@ export function registerAlertRoutes(
   api.post(
     "/environments/:environment/alerts/:incident/acknowledge",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({
           environment: Params.shape.environment,

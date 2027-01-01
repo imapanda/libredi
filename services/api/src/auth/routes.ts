@@ -26,6 +26,7 @@ export function tokenView(token: StoredToken, now: Date = new Date()): z.input<t
     name: token.name,
     role: token.role,
     environments: [...token.environments],
+    assistant: token.assistant,
     createdAt: token.createdAt.toISOString(),
     expiresAt: token.expiresAt?.toISOString() ?? null,
     revokedAt: retiring ? null : (token.revokedAt?.toISOString() ?? null),
@@ -81,6 +82,7 @@ export function registerAuthRoutes(
           name: created.token.name,
           role: created.token.role,
           environments: [...created.token.environments],
+          assistant: created.token.assistant,
           expiresAt: created.token.expiresAt?.toISOString() ?? null,
         },
       });

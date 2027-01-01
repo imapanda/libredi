@@ -15,6 +15,8 @@ export interface TokenRecord {
    * environments and any other for test only, as migration 0010 decides.
    */
   readonly environments?: readonly ("test" | "production")[];
+  /** Made for an AI assistant; not one when it is not given, as its migration decides. */
+  readonly assistant?: boolean;
 }
 
 interface Row extends Record<string, unknown> {
@@ -27,6 +29,7 @@ interface Row extends Record<string, unknown> {
   revoked_at: Date | null;
   bootstrap: boolean;
   environments: ("test" | "production")[];
+  assistant: boolean;
 }
 
 const token = (row: Row): TokenRecord => ({
@@ -39,6 +42,7 @@ const token = (row: Row): TokenRecord => ({
   revokedAt: row.revoked_at === null ? null : new Date(row.revoked_at),
   bootstrap: row.bootstrap,
   environments: row.environments,
+  assistant: row.assistant,
 });
 
 /**
@@ -55,7 +59,7 @@ export class PgTokenRepository {
 
   async insert(value: TokenRecord): Promise<void> {
     await this.#client.query(
-      "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, expires_at, revoked_at, bootstrap, environments) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[])",
+      "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, expires_at, revoked_at, bootstrap, environments, assistant) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10)",
       [
         value.id,
         value.name,
@@ -66,6 +70,7 @@ export class PgTokenRepository {
         value.revokedAt,
         value.bootstrap,
         [...(value.environments ?? (value.bootstrap ? ["test", "production"] : ["test"]))],
+        value.assistant ?? false,
       ],
     );
   }

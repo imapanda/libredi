@@ -12,6 +12,7 @@ export function describeTokenRepository(name: string, create: () => Promise<Toke
     createdAt: new Date(createdAt),
     expiresAt: null,
     revokedAt: null,
+    assistant: false,
     bootstrap: false,
   });
 

@@ -16,6 +16,12 @@ export interface StoredToken {
   readonly createdAt: Date;
   readonly expiresAt: Date | null;
   readonly revokedAt: Date | null;
+  /**
+   * Made for an AI assistant (ADR 8): whatever its role and however it calls, it does what the tools
+   * of the MCP server do and nothing that is left to a person. Never changed once created. On
+   * PostgreSQL: `api.tokens.assistant`.
+   */
+  readonly assistant: boolean;
   /** The bootstrap token of .env (LIBREDI_ADMIN_TOKEN), short-lived. Not shown in the API. */
   readonly bootstrap: boolean;
 }
