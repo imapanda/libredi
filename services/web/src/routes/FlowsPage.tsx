@@ -16,7 +16,7 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 type NewFlow = Components["schemas"]["NewFlow"];
 
 export function FlowsPage() {
-  const { t, language } = useI18n();
+  const { t } = useI18n();
   const { api } = useSession();
   const admin = roleAllows(useMe().role, "admin");
   const start = useStartEnvironment("test");
@@ -76,9 +76,7 @@ export function FlowsPage() {
                 <td>
                   {t(`flows.direction.${flow.direction}`)} {flow.messageType} {flow.messageVersion}
                   {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
-                  {messageTypeName(flow.messageType, language) !== undefined && (
-                    <p className="hint">{messageTypeName(flow.messageType, language)}</p>
-                  )}
+                  <MessageTypeName type={flow.messageType} />
                 </td>
                 <td>
                   <ol className="plain">
@@ -116,6 +114,13 @@ export function FlowsPage() {
       )}
     </section>
   );
+}
+
+/** What the message of a flow is, in words, after its code: "ORDERS D.96A (order)". */
+function MessageTypeName({ type }: { type: string }) {
+  const { language } = useI18n();
+  const name = messageTypeName(type, language);
+  return name === undefined ? null : <span className="hint"> ({name})</span>;
 }
 
 function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone: () => void }) {
