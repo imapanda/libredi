@@ -6,7 +6,7 @@ import type { Invariant } from "./invariants.ts";
 import { INVARIANTS } from "./invariants.ts";
 import type { Interpreter, Transaction } from "./postgres/engine.ts";
 import { send } from "./postgres/pgmq.ts";
-import { counters, type JobRow, jobsOf, transitions } from "./postgres/schema.ts";
+import { counters, type JobRow, jobsOf, transitions, versions } from "./postgres/schema.ts";
 import { planOf, simulate } from "./simulate.ts";
 import type { OutgoingFolder } from "./world/outside.ts";
 import type { World } from "./world/world.ts";
@@ -81,6 +81,7 @@ const BUGS: Record<Invariant, Bug> = {
           to: "acknowledged",
           at: tx.database.clock(),
           component: "worker",
+          versions: null,
           detail: {},
         });
         return usual();
@@ -150,6 +151,19 @@ const BUGS: Record<Invariant, Bug> = {
       planted(world, /pgmq\.send/, async (usual, _tx, [, job]) =>
         String(job).includes(".contrl.edi") ? nothing : usual(),
       ),
+  },
+  "right-version": {
+    bug: "a promoted version runs the document of the one before it",
+    plant: (world) =>
+      planted(world, /api\.worker_flow/, async (usual, tx) => {
+        const result = await usual();
+        for (const row of result.rows) {
+          for (const mapping of row["mappings"] as { versionId: string; document: unknown }[]) {
+            if (mapping.versionId === "4") mapping.document = tx.get(versions, "1")?.document;
+          }
+        }
+        return result;
+      }),
   },
   "no-dead-letter": {
     bug: "a job read once counts as read ten times, and is given up at its first retry",

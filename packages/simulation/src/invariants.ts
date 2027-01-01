@@ -1,7 +1,7 @@
 import { canMove, replay, type State } from "@libredi/lifecycle";
 import { deadLetterQueue, type Job } from "@libredi/queue";
 import { DELIVER_QUEUE, EVENTS_QUEUE, MESSAGES_QUEUE } from "@libredi/worker/pipeline";
-import type { Simulation } from "./core/simulation.ts";
+import { EPOCH, type Simulation } from "./core/simulation.ts";
 import type { Change } from "./postgres/engine.ts";
 import {
   counters,
@@ -13,7 +13,14 @@ import {
   transitions,
 } from "./postgres/schema.ts";
 import type { Business, Workload } from "./workload.ts";
-import { DAMAGE, ordersOfCsv, type Received, readInterchange } from "./world/files.ts";
+import {
+  DAMAGE,
+  ordersOfCsv,
+  type Received,
+  readInterchange,
+  secondOrdersVersion,
+  versionOfCsv,
+} from "./world/files.ts";
 import type { Arrival, OutgoingFolder } from "./world/outside.ts";
 import type { World } from "./world/world.ts";
 
@@ -37,6 +44,7 @@ export const INVARIANTS = [
   "partner-gets-each-interchange",
   "numbering",
   "acknowledgements",
+  "right-version",
   "no-dead-letter",
   "history-explains",
   "no-unexplained-repeat",
@@ -50,6 +58,9 @@ const OF_CONCURRENCY = /deadlock detected|due to lock timeout|current transactio
 const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
 /** What `@libredi/queue` says of a job that outlasted its lease or its time. */
 const OF_LEASES = /^(JobTimeoutError|LeaseLostError)\b/;
+
+/** A flow is kept for a minute at most, and a step of a message is short of ten seconds. */
+const PROMOTION_HEARD_MS = 70_000;
 
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);
@@ -222,6 +233,14 @@ export class Invariants {
     );
   }
 
+  /** The replays a person asked for, of the message of a business. */
+  #replaysOf(business: Business): MessageRow[] {
+    const keys = new Set(business.replays.map((replay) => replay.key));
+    return [...this.#world.database.committed(messages).values()].filter(
+      (message) => message.replayOf !== null && keys.has(message.idempotencyKey ?? ""),
+    );
+  }
+
   #oneMessagePerFile(): void {
     const recorded = new Map<string, string[]>();
     for (const message of this.#world.database.committed(messages).values()) {
@@ -239,6 +258,13 @@ export class Invariants {
       }
       if (sent.folder.rejected.some((file) => file.name === sent.name)) {
         this.#violate("one-message-per-file", `${sent.folder.name}/${sent.name} was rejected`);
+      }
+    }
+    for (const replay of this.#workload.businesses.flatMap((business) => business.replays)) {
+      const own = recorded.get(replay.key) ?? [];
+      recorded.delete(replay.key);
+      if (own.length !== 1) {
+        this.#violate("one-message-per-file", `${replay.key} is ${own.length} messages`);
       }
     }
     for (const ids of recorded.values()) {
@@ -289,13 +315,18 @@ export class Invariants {
     const all = this.#messagesOf(business);
     const say = (text: string) =>
       `${business.kind} ${business.reference}: ${text} (${all.map((m) => `${m.state}${m.error === null ? "" : ` ${m.error.code}`}`).join(", ")})`;
-    const originals = all.filter((message) => message.state !== "duplicate");
+    const firsts = all.filter((message) => message.state !== "duplicate");
+    const replays = this.#replaysOf(business);
     const damaged = business.kind === "damaged orders";
     // Bytes that differ are two originals when none of them claims its interchange: a damaged file.
     const contents = new Set(business.sent.map((sent) => sent.sha256)).size;
-    if (originals.length !== (damaged ? contents : 1)) {
-      this.#violate("processed-once", say(`${originals.length} messages are not duplicates`));
+    if (firsts.length !== (damaged ? contents : 1)) {
+      this.#violate("processed-once", say(`${firsts.length} messages are not duplicates`));
     }
+    const strays = replays.filter((one) => !firsts.some((first) => first.id === one.replayOf));
+    if (strays.length > 0) this.#violate("processed-once", say("a replay is of another message"));
+    // A replay is a message of its own, which ends as the one it repeats.
+    const originals = [...firsts, ...replays];
     const ids = new Set(all.map((message) => message.id));
     if (all.some((one) => one.duplicateOf !== null && !ids.has(one.duplicateOf))) {
       this.#violate("processed-once", say("a duplicate is not one of this file"));
@@ -316,6 +347,7 @@ export class Invariants {
     if (business.kind === "contrl") return;
     if (business.kind === "confirmation") this.#checkConfirmation(business, originals, say);
     else this.#checkOrders(business, originals, all, say);
+    this.#checkVersions(business, originals, say);
   }
 
   /** The orders reach the ERP in one file, and the partner gets the CONTRL it asked for. */
@@ -333,7 +365,9 @@ export class Invariants {
       }
     }
     const given = [...files.values()].map((file) => ordersOfCsv(file.bytes).join(" "));
-    const expected = business.kind === "orders" ? [business.numbers.join(" ")] : [];
+    // One file for the message, and one for each of its replays.
+    const expected =
+      business.kind === "orders" ? originals.map(() => business.numbers.join(" ")) : [];
     if (given.join("; ") !== expected.join("; ")) {
       this.#violate("erp-gets-each-order", say(`the ERP got ${given.join("; ") || "nothing"}`));
     }
@@ -363,7 +397,52 @@ export class Invariants {
     }
   }
 
-  /** The partner gets one interchange for the file of the ERP. */
+  /**
+   * What a message gave was made by the versions its history names; a replay's are those chosen;
+   * and a promotion is heard within a minute, a minute after it at the latest.
+   */
+  #checkVersions(
+    business: Business,
+    originals: readonly MessageRow[],
+    say: (text: string) => string,
+  ): void {
+    const moves = [...this.#world.database.committed(transitions).values()];
+    for (const message of originals) {
+      const mapped = moves.find((move) => move.messageId === message.id && move.to === "mapped");
+      if (mapped === undefined) continue;
+      const named = mapped.versions?.join() ?? "none";
+      const replay = business.replays.find((one) => one.key === message.idempotencyKey);
+      if (message.replayOf !== null && named !== replay?.versions.join()) {
+        this.#violate("right-version", say(`the replay ran ${named}, not ${replay?.versions}`));
+      }
+      const output = this.#world.database.committed(outputs).get(message.id);
+      if (output?.versions.join() !== named) {
+        this.#violate("right-version", say(`its output says ${output?.versions}, not ${named}`));
+      }
+      if (business.kind !== "orders") continue;
+      const files = this.#world.erp.arrivals.filter((got) =>
+        output?.files.some((file) => file.fileName === got.name),
+      );
+      const made = files.map((file) => versionOfCsv(file.bytes));
+      if (made.some((version) => version !== named)) {
+        this.#violate("right-version", say(`version ${made} made what ${named} is said to`));
+      }
+      if (message.replayOf === null) this.#checkPromotion(mapped, named, say);
+    }
+  }
+
+  #checkPromotion(mapped: TransitionRow, named: string, say: (text: string) => string): void {
+    const { promotedAt } = this.#world;
+    const faults = this.#simulation.faults.struck;
+    // A step may be long between the reading of its flow and its end, and a clock may have moved.
+    if (promotedAt === undefined || faults.some((fault) => fault.ms !== 0)) return;
+    const late = mapped.at - EPOCH - promotedAt > PROMOTION_HEARD_MS;
+    if (late && named !== secondOrdersVersion.id) {
+      this.#violate("right-version", say("an old version ran a minute after the promotion"));
+    }
+  }
+
+  /** The partner gets one interchange for the file of the ERP, and one for each replay. */
   #checkConfirmation(
     business: Business,
     originals: readonly MessageRow[],
@@ -372,7 +451,7 @@ export class Invariants {
     const interchanges = this.#received(business.partner.server).filter((one) =>
       one.documents.includes(business.reference),
     );
-    if (originals.length === 1 && interchanges.length !== 1) {
+    if (interchanges.length !== originals.length) {
       const got = interchanges.map((one) => one.reference).join(", ");
       this.#violate("partner-gets-each-interchange", say(`the partner got ${got || "nothing"}`));
     }

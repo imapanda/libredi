@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { canMove, type State } from "@libredi/lifecycle";
 import { HarnessError } from "../core/simulation.ts";
 import { DatabaseError, type Table, type Transaction } from "./engine.ts";
@@ -76,7 +77,12 @@ function recordTransition(
   to: State,
   component: string,
   detail: Record<string, unknown>,
-  more: { flowId?: string | null; error?: MessageRow["error"]; duplicateOf?: string | null } = {},
+  more: {
+    flowId?: string | null;
+    versions?: readonly string[] | null;
+    error?: MessageRow["error"];
+    duplicateOf?: string | null;
+  } = {},
 ): void {
   if (more.error != null && to !== "failed") {
     throw new DatabaseError("22023", `an error goes with a move to failed, not to ${to}`);
@@ -108,6 +114,7 @@ function recordTransition(
     to,
     at: tx.database.clock(),
     component,
+    versions: more.versions ?? null,
     detail,
   });
 }
@@ -209,12 +216,13 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       }));
   },
 
-  async try_transition(tx, [id, from, to, component, detail, flowId, , error]) {
+  async try_transition(tx, [id, from, to, component, detail, flowId, mappings, error]) {
     const message = await lockMessage(tx, text(id), text(from));
     if (message === undefined) return { value: false };
     await tx.between();
     recordTransition(tx, message, text(to) as State, text(component), json(detail), {
       flowId: optional(flowId),
+      versions: (mappings as string[] | null) ?? null,
       error: error == null ? null : json(error),
     });
     return { value: true };
@@ -309,6 +317,58 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       throw new DatabaseError("22003", `the counter of partner ${flow.partnerId} is full`);
     }
     return { value: `${prefix}${digits.padStart(width, "0")}` };
+  },
+
+  // 0008 and 0010
+  async replay_message(tx, [id, , chosen, , key]) {
+    const original = tx.get(messages, text(id));
+    if (original === undefined) throw new DatabaseError("23503", `no message ${text(id)}`);
+    await tx.lock(messages, original.id, "share");
+    const message = tx.get(messages, original.id) as MessageRow;
+    const earlier = () => {
+      const found = tx
+        .all(messages)
+        .find((row) => row.environment === message.environment && row.idempotencyKey === key);
+      if (found !== undefined && found.replayOf !== message.id) {
+        throw new DatabaseError("23505", `the key ${text(key)} was used for another message`);
+      }
+      return found;
+    };
+    const made = key == null ? undefined : earlier();
+    if (made !== undefined) return { value: made.id };
+    if (!["failed", "delivered", "acknowledged"].includes(message.state)) {
+      throw new DatabaseError("55000", `message ${message.id} is ${message.state}`);
+    }
+    const flow = message.flowId === null ? undefined : tx.get(flows, message.flowId);
+    if (flow === undefined) throw new DatabaseError("22023", "the message has no flow");
+    const mappingOf = (version: string) => tx.get(versions, version)?.mappingId;
+    const given = (chosen as string[] | null) ?? [];
+    const wanted = flow.versionIds.map(mappingOf);
+    if (given.map(mappingOf).join() !== wanted.join()) {
+      throw new DatabaseError("22023", "the versions are not those of the mappings of the flow");
+    }
+    await tx.between();
+    const replay: MessageRow = {
+      ...message,
+      id: randomUUID(),
+      state: "received",
+      duplicateOf: null,
+      error: null,
+      idempotencyKey: optional(key),
+      receivedAt: new Date(tx.startedAt),
+      recordedAt: tx.database.clock(),
+      replayOf: message.id,
+      replayVersions: given,
+    };
+    if (replay.idempotencyKey !== null) {
+      const index = JSON.stringify([replay.environment, replay.idempotencyKey]);
+      if ((await tx.unique(UNIQUE.idempotencyKey, index, replay.id)) !== undefined) {
+        return { value: earlier()?.id ?? null };
+      }
+    }
+    await tx.unique(UNIQUE.message, replay.id, replay.id);
+    tx.put(messages, replay.id, replay);
+    return { value: replay.id };
   },
 
   // 0015

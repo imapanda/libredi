@@ -1,5 +1,5 @@
-import type { Simulation } from "./core/simulation.ts";
-import { messages } from "./postgres/schema.ts";
+import { SimProcess, type Simulation } from "./core/simulation.ts";
+import { flows, type MessageRow, messages, versions } from "./postgres/schema.ts";
 import { uploadKey } from "./world/connectors.ts";
 import {
   confirmationFile,
@@ -37,10 +37,22 @@ export interface Business {
   /** The partner asks for a CONTRL. */
   readonly acknowledge: boolean;
   readonly sent: Sent[];
+  /** The replays a person asked for, by the key of each request. */
+  readonly replays: Replay[];
 }
+
+/** A message sent through again by a person, and the mapping versions they chose. */
+export interface Replay {
+  readonly key: string;
+  readonly versions: readonly string[];
+}
+
+const ENDED = new Set(["failed", "delivered", "acknowledged"]);
 
 export class Workload {
   readonly businesses: Business[] = [];
+  /** Who asks for replays, in a browser: it never dies. */
+  readonly #person = new SimProcess("person", 1);
   readonly #world: World;
   readonly #simulation: Simulation;
   /** The interchanges each partner has read, so that it answers each once. */
@@ -65,6 +77,13 @@ export class Workload {
       const folder = confirmation ? partner.drop : partner.gateway;
       const extension = confirmation ? "csv" : "edi";
       this.#send(business, folder, `${item.replace(" ", "-")}.${extension}`, bytes, at);
+      // A replay of an interchange that asks for a CONTRL gets a second one (#606).
+      const replayable = confirmation || !business.acknowledge;
+      if (replayable && dice.chance(`${item} replayed`, 0.3)) {
+        this.#later(at + dice.roll(`${item} replayed at`) * withinMs * 2, () =>
+          this.#replay(business, item),
+        );
+      }
       if (confirmation) continue;
       // Sent again: the same bytes under another name, or the same interchange in other bytes.
       const again = (name: string, other: Uint8Array) => {
@@ -74,6 +93,10 @@ export class Workload {
       };
       if (dice.chance(`${item} copied`, 0.25)) again("copy", bytes);
       if (dice.chance(`${item} rewritten`, 0.2)) again("rewritten", rewritten(bytes));
+    }
+    if (dice.chance("promotion", 0.4)) {
+      const at = dice.roll("promotion at") * withinMs * 1.5;
+      this.#later(at, () => this.#waitFor(this.#world.promoteOrders()));
     }
     for (const partner of this.#world.partners) {
       partner.server.onArrival = (arrival) => this.#taken(partner, arrival);
@@ -87,8 +110,8 @@ export class Workload {
     const number = String(i).padStart(4, "0");
     if (draw < 0.35) {
       const reference = `ORS-${number}`;
-      const business = { partner, reference, numbers: [reference], acknowledge: true, sent: [] };
-      return { kind: "confirmation", ...business };
+      const business = { partner, reference, numbers: [reference], acknowledge: true };
+      return { kind: "confirmation", ...business, sent: [], replays: [] };
     }
     const orders = dice.between(`file ${i} orders`, 1, 3);
     return {
@@ -98,6 +121,7 @@ export class Workload {
       numbers: Array.from({ length: orders }, (_, n) => `PO-${number}-${n + 1}`),
       acknowledge: dice.chance(`file ${i} asks`, 0.7),
       sent: [],
+      replays: [],
     };
   }
 
@@ -138,6 +162,75 @@ export class Workload {
     });
   }
 
+  /** Something outside goes on for a while: the run does not end before it. */
+  #waitFor(work: Promise<void>): void {
+    this.#world.pending++;
+    work.then(
+      () => this.#world.pending--,
+      (error: unknown) => this.#simulation.break(error),
+    );
+  }
+
+  /** The message of a business that is no duplicate, if it is recorded. */
+  #original(business: Business): MessageRow | undefined {
+    const keys = new Set(business.sent.map((sent) => sent.key));
+    return [...this.#world.database.committed(messages).values()].find(
+      (message) => message.state !== "duplicate" && keys.has(message.idempotencyKey ?? ""),
+    );
+  }
+
+  /**
+   * A person sends a message through again, sometimes before it has ended, which is refused, and
+   * sometimes with two clicks: requests with the same key until one is answered.
+   */
+  #replay(business: Business, item: string): void {
+    const { dice } = this.#simulation;
+    const ask = async (click: number): Promise<void> => {
+      for (let n = 1; n <= 200; n++) {
+        const message = this.#original(business);
+        const early = dice.chance(`${item} replay ${click} ${n} early`, 0.3);
+        if (message?.flowId != null && (early || ENDED.has(message.state))) {
+          const replay = replays.get(message.id) ?? this.#chosen(message, `replay-${item}`);
+          replays.set(message.id, replay);
+          const answer = await this.#world
+            .askApiFromOutside("POST replay", (api) =>
+              api.replay({
+                environment: this.#world.environment,
+                messageId: message.id,
+                mappings: replay.versions.map((id) => this.#mappingOf(id)),
+                idempotencyKey: replay.key,
+                tokenId: "person",
+              }),
+            )
+            .catch(() => ({ status: 503 }));
+          if (answer.status === 200 || answer.status === 201) {
+            if (!business.replays.includes(replay)) business.replays.push(replay);
+            return;
+          }
+        }
+        await this.#simulation.sleep(1_000 + dice.roll(`${item} replay ${click} ${n}`) * 20_000);
+      }
+    };
+    const replays = new Map<string, Replay>();
+    const clicks = dice.chance(`${item} clicked twice`, 0.4) ? 2 : 1;
+    this.#simulation.as(this.#person, () => {
+      for (let click = 1; click <= clicks; click++) this.#waitFor(ask(click));
+    });
+  }
+
+  /** The versions of a replay: those the flow runs now, or those the message ran first. */
+  #chosen(message: MessageRow, key: string): Replay {
+    const flow = this.#world.database.committed(flows).get(message.flowId ?? "");
+    const first = flow?.messageType === "ORDERS" && this.#simulation.dice.chance(key, 0.5);
+    return { key, versions: first ? ["1"] : (flow?.versionIds ?? []) };
+  }
+
+  #mappingOf(versionId: string): { mappingId: string; version: number } {
+    const row = this.#world.database.committed(versions).get(versionId);
+    if (row === undefined) throw new Error(`no mapping version ${versionId}`);
+    return { mappingId: row.mappingId, version: row.version };
+  }
+
   /** The receiver takes a file away, some at once, others later, then reads it. */
   #taken(partner: Partner | undefined, arrival: Arrival): void {
     const { dice } = this.#simulation;
@@ -174,6 +267,7 @@ export class Workload {
       numbers: [reference],
       acknowledge: false,
       sent: [],
+      replays: [],
     };
     this.businesses.push(business);
     const bytes = partnerContrl(arrival.bytes, business.reference);

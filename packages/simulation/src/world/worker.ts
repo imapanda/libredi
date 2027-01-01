@@ -1,5 +1,6 @@
 import { PgMessageStore, PgReferences } from "@libredi/db";
 import { consume, type Outcome, type SqlClient } from "@libredi/queue";
+import { ConfigurationListener } from "@libredi/worker/configuration";
 import { StoredFlows } from "@libredi/worker/flows";
 import {
   createDeadLetterHandler,
@@ -31,6 +32,14 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
   const { simulation, database, archive } = world;
   const signal = process.stopping.signal;
   const store = new PgMessageStore();
+  const flows = new StoredFlows(registries);
+  const connect = async () => new SimClient(database, process) as unknown as pg.Client;
+  const configuration = new ConfigurationListener(
+    connect,
+    () => flows.invalidate(),
+    () => {},
+  );
+  await configuration.start();
   const pipeline = createPipeline({
     store,
     archive: {
@@ -39,7 +48,7 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
       has: async (sha256) => (await archive.sizeOf(sha256)) !== undefined,
     },
     translator: world.translator,
-    flows: new StoredFlows(registries),
+    flows,
     references: new PgReferences(),
     chainSteps: world.options.chainSteps,
   });
@@ -47,17 +56,13 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
   const heartbeat = new SimPool(database, process, SHARED_CONNECTIONS);
 
   // Each queue has its wake-up: `consume` would otherwise wait on a timer of the machine.
-  const wakeupOf = (queue: string) =>
-    new Wakeup(
-      async () => new SimClient(database, process) as unknown as pg.Client,
-      queue,
-      () => {},
-    );
+  const wakeupOf = (queue: string) => new Wakeup(connect, queue, () => {});
   const wakeups = { messages: wakeupOf(MESSAGES_QUEUE), events: wakeupOf(EVENTS_QUEUE) };
   await Promise.all([wakeups.messages.start(), wakeups.events.start()]);
   signal.addEventListener("abort", () => {
     void wakeups.messages.close();
     void wakeups.events.close();
+    void configuration.close();
   });
 
   const told = (queue: string) => (outcome: Outcome) => {
