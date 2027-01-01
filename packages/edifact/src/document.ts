@@ -78,13 +78,26 @@ export function layoutFor(
 const text = (component: Component | undefined): string | undefined =>
   component === undefined || component.empty ? undefined : component.text();
 
+/** A numeric value as the validator accepts it: a sign, digits, at most one decimal mark. */
+const NUMERIC = /^(-?)(\d*)(?:[.,](\d*))?$/;
+
 /**
- * A number of the message with a point as decimal mark, whatever the interchange uses: a mapping
- * copies it into a canonical document as it is. A number has at most one mark, and only `.` or
- * `,` can be one, so a comma in a numeric value is the decimal mark.
+ * A number of the message in the form of a canonical decimal, whatever the interchange uses: a
+ * mapping copies it into a canonical document as it is. A number has at most one mark, and only
+ * `.` or `,` can be one, so a comma in a numeric value is the decimal mark. The zeros before the
+ * integer part go (`012` → `12`, `02.50` → `2.50`), a mark with no digit after it goes (`24.` →
+ * `24`) and one with no digit before it gets a `0` (`.5` → `0.5`, `-.5` → `-0.5`, #534); no other
+ * digit changes: no trailing zero goes, nothing is rounded.
  */
-const number = (value: string | undefined, numeric: boolean | undefined): string | undefined =>
-  numeric && value !== undefined ? value.replace(",", ".") : value;
+function number(value: string | undefined, numeric: boolean | undefined): string | undefined {
+  if (!numeric || value === undefined) return value;
+  const parts = NUMERIC.exec(value);
+  const [, sign = "", whole = "", fraction = ""] = parts ?? [];
+  // Not a number (the validator reports it): as written, with a point for a comma.
+  if (parts === null || whole + fraction === "") return value.replace(",", ".");
+  const integer = whole.replace(/^0+(?=\d)/, "") || "0";
+  return fraction === "" ? `${sign}${integer}` : `${sign}${integer}.${fraction}`;
+}
 
 /** Leaves out the properties that are undefined. */
 function compact(entries: [string, unknown][]): Record<string, unknown> {

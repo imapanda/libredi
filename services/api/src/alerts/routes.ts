@@ -18,15 +18,20 @@ import type { AlertSettingsService } from "./service.ts";
 
 const Params = z.strictObject({ environment: z.enum(["test", "production"]) });
 
-/** The settings without the secrets of the webhooks: those are written, never read back. */
-export function settingsView(settings: AlertSettings): z.input<typeof AlertSettingsView> {
+/** The settings as the api answers them: each channel with its endpoint, and no secret. */
+export function settingsView(saved: {
+  settings: AlertSettings;
+  savedAt: Date | null;
+}): z.input<typeof AlertSettingsView> {
+  const { settings } = saved;
   return {
     ...settings,
     channels: settings.channels.map((channel) =>
       channel.type === "email"
-        ? { type: "email" as const, to: [...channel.to] }
-        : { type: "webhook" as const, url: channel.url, secretSet: channel.secret !== "" },
+        ? { type: "email" as const, to: [...channel.to], endpoint: channel.endpoint ?? "" }
+        : { type: "webhook" as const, url: channel.url, endpoint: channel.endpoint ?? "" },
     ),
+    savedAt: saved.savedAt === null ? null : saved.savedAt.toISOString(),
   };
 }
 
@@ -57,7 +62,7 @@ export function registerAlertRoutes(
       config: { access: "viewer" },
       schema: { params: Params, response: { 200: AlertSettingsView } },
     },
-    async (request) => settingsView(await alerts.get(request.params.environment)),
+    async (request) => settingsView(await alerts.view(request.params.environment)),
   );
 
   api.put(
@@ -67,7 +72,8 @@ export function registerAlertRoutes(
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
     async (request, reply) => {
-      const saved = await alerts.save(request.params.environment, request.body);
+      const result = await alerts.save(request.params.environment, request.body);
+      const saved = result.settings;
       // JSON, never HTML: the saved settings echo what was sent.
       reply.header("content-type", "application/json; charset=utf-8");
       request.log.info(
@@ -86,9 +92,13 @@ export function registerAlertRoutes(
           acknowledgementWithinMinutes: saved.acknowledgementWithinMinutes,
           emailChannels: saved.channels.filter((channel) => channel.type === "email").length,
           webhookChannels: saved.channels.filter((channel) => channel.type === "webhook").length,
+          // Where the alerts now go and where they link to, without an address or a URL's path:
+          // the endpoints of the connectors that send them, and the host of the console.
+          endpoints: [...new Set(saved.channels.map((channel) => channel.endpoint ?? ""))],
+          consoleHost: new URL(saved.consoleUrl).host,
         },
       });
-      return settingsView(saved);
+      return settingsView(result);
     },
   );
 
@@ -97,7 +107,10 @@ export function registerAlertRoutes(
     { config: { access: "admin" }, schema: { params: Params, response: { 202: AlertTestResult } } },
     async (request, reply) => {
       const sent = await alerts.sendTest(request.params.environment);
-      request.log.info({ alertId: sent.id, channels: sent.channels }, "test alert handed over");
+      request.log.info(
+        { alertId: sent.id, channels: sent.channels },
+        "test alert asked: the next sweep sends it",
+      );
       await audit(log, request, {
         action: "alert-settings.test",
         environment: request.params.environment,

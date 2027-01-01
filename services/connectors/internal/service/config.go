@@ -157,7 +157,23 @@ type IntakeConfig struct {
 type DeliverConfig struct {
 	Queue       string `json:"queue,omitempty"` // connectors_deliver when empty
 	Concurrency int    `json:"concurrency,omitempty"`
+	// PerEndpoint bounds the deliveries to one endpoint at once, DefaultPerEndpoint when zero:
+	// a slow or silent partner server holds that many workers at most, never all of them. A
+	// job beyond waits, without its attempts running out.
+	PerEndpoint int `json:"perEndpoint,omitempty"`
+	// ForeignWait is how long a job of an environment with no destination here is given back for
+	// the deployment that serves it, before it fails here; DefaultForeignWait when zero. Longer
+	// than that deployment may be stopped (an upgrade, an outage).
+	ForeignWait Duration `json:"foreignWait,omitempty"`
 }
+
+// DefaultPerEndpoint is how many deliveries go to one endpoint at once, per replica.
+const DefaultPerEndpoint = 2
+
+// MaxBusyWait is how long an endpoint may have all its delivery slots taken, none of them freed,
+// before it is taken as stuck. Until then, a delivery waiting for a slot is given back without
+// its attempts counted; after, it fails as any other, and ends dead-lettered.
+const MaxBusyWait = 30 * time.Minute
 
 // Endpoint kinds.
 const (
@@ -277,11 +293,17 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
 		}
 	}
+	if c.Deliver != nil && c.Deliver.ForeignWait < 0 {
+		errs = append(errs, errors.New("deliver.foreignWait must not be negative"))
+	}
 	if c.Deliver != nil && c.Database.IsZero() {
 		errs = append(errs, errors.New("deliver needs database"))
 	}
 	if c.Deliver != nil && (c.Deliver.Concurrency < 0 || c.Deliver.Concurrency > maxDeliverConcurrency) {
 		errs = append(errs, fmt.Errorf("deliver.concurrency must be from 1 to %d, or unset for the default", maxDeliverConcurrency))
+	}
+	if c.Deliver != nil && (c.Deliver.PerEndpoint < 0 || c.Deliver.PerEndpoint > maxDeliverConcurrency) {
+		errs = append(errs, fmt.Errorf("deliver.perEndpoint must be from 1 to %d, or unset for the default", maxDeliverConcurrency))
 	}
 	if !c.Database.IsZero() {
 		errs = append(errs, c.Database.Validate())
@@ -407,6 +429,10 @@ func (c *Config) Validate() error {
 	}
 	return errors.Join(errs...)
 }
+
+// DefaultForeignWait is how long a delivery job of an environment no destination here serves is
+// given back, for the deployment that serves it, before it fails here (deliver.foreignWait).
+const DefaultForeignWait = 30 * time.Minute
 
 // maxDeliverConcurrency bounds the deliveries a replica makes at once: each streams its file,
 // but holds a connection, buffers and a file of the archive open.
