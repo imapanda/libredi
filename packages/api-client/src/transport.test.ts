@@ -103,12 +103,12 @@ describe("the API client", () => {
     const client = createApiClient({ baseUrl: "/api", fetch });
     const bytes = new TextEncoder().encode("UNA:+.? 'UNB+UNOC:3'");
     await client.receiveMessage({
-      query: { environment: "test" },
+      query: { environment: "test", partnerId: "7" },
       headers: { "Idempotency-Key": "k-1" },
       body: bytes,
     });
     const headers = new Headers(calls[0]?.init.headers);
-    expect(calls[0]?.url).toBe("/api/messages?environment=test");
+    expect(calls[0]?.url).toBe("/api/messages?environment=test&partnerId=7");
     expect(headers.get("idempotency-key")).toBe("k-1");
     expect(headers.get("content-type")).toBe("application/octet-stream");
     expect(calls[0]?.init.body).toBe(bytes);
