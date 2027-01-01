@@ -59,6 +59,16 @@ docker cp "$container:/licenses/THIRD_PARTY_LICENSES.txt" - | tar -xOf - | grep 
   exit 1
 }
 
+# The console serves its own, which its page links. Any other path answers the page itself.
+if [ "$service" = web ]; then
+  docker exec "$container" node -e 'fetch("http://127.0.0.1:" + process.env.PORT + "/THIRD_PARTY_LICENSES.txt")
+    .then((answer) => answer.text())
+    .then((text) => process.exit(text.includes("each under its own licence") ? 0 : 1))' || {
+    echo "web: /THIRD_PARTY_LICENSES.txt is not served" >&2
+    exit 1
+  }
+fi
+
 docker stop --time 15 "$container" >/dev/null
 exit_code=$(docker inspect --format '{{.State.ExitCode}}' "$container")
 if [ "$exit_code" != 0 ]; then

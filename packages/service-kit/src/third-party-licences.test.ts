@@ -21,8 +21,10 @@ const install = (name: string, manifest: object, files: Record<string, string> =
   for (const [file, text] of Object.entries(files)) write(`${folder}/${file}`, text);
   return folder;
 };
-const bundle = (sources: (string | null)[], map = "dist/main.js.map") =>
-  write(map, JSON.stringify({ sources }));
+const bundle = (sources: (string | null)[], script = "dist/main.js") => {
+  write(script, "");
+  write(`${script}.map`, JSON.stringify({ sources }));
+};
 const licences = (...folders: string[]) =>
   thirdPartyLicences((folders.length > 0 ? folders : ["dist"]).map((folder) => join(root, folder)));
 
@@ -36,7 +38,7 @@ describe("the licences of what a bundle holds", () => {
     );
     install("unused", { license: "MIT" }, { LICENSE: "MIT of unused" });
     bundle([`../${a}/index.js`, `../${a}/lib/x.js?commonjs-module`, "../src/main.ts", null]);
-    bundle([`../../${b}/dist/index.js`], "dist/assets/worker.js.map");
+    bundle([`../../${b}/dist/index.js`], "dist/assets/worker.js");
     const text = licences();
     expect(text).toContain("holds code of these npm packages (2)");
     expect(text.indexOf("@scope/b 1.2.3 ((Apache-2.0 OR GPL-3.0-only))")).toBeGreaterThan(0);
@@ -75,10 +77,27 @@ describe("the licences of what a bundle holds", () => {
     expect(() => licences()).toThrow(message);
   });
 
-  it("fails on a bundle without source maps, which would hide what it holds", () => {
-    write("dist/main.js", "");
-    expect(() => licences()).toThrow("no source map");
+  it("fails on a script without its source map, which would hide what it holds", () => {
+    write("dist/style.css", "");
+    expect(() => licences()).toThrow("holds no script");
+    bundle(["../src/main.ts"]);
+    write("dist/assets/worker.mjs", "");
+    expect(() => licences()).toThrow("worker.mjs.map is missing");
   });
+
+  it.each(["LICENSE_MIT", "MIT-LICENSE.txt", "UNLICENSE", "licence.md", "COPYING"])(
+    "ships the package's own file when it is named %s",
+    (file) => {
+      const a = install(
+        "a",
+        { license: "MIT", author: "Ada" },
+        { [file]: "Copyright (c) 2010 Bo" },
+      );
+      bundle([`../${a}/index.js`]);
+      expect(licences()).toContain("Copyright (c) 2010 Bo");
+      expect(licences()).not.toContain("holds no licence file");
+    },
+  );
 
   it("says so when a bundle holds no package", () => {
     bundle(["../src/main.ts"]);

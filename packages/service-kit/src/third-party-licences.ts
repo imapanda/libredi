@@ -12,6 +12,9 @@ import { pathToFileURL } from "node:url";
  * The source maps of the bundle name every file whose code is in it, workers included, so the list
  * is what is shipped, not what is installed. The build fails on a licence that is not in ALLOWED:
  * a dependency, or its update, cannot bring one in that AGPL-3.0 does not accept.
+ *
+ * What source maps do not show is not listed: the style sheet of a package (none is bundled today),
+ * and the few lines of helpers that esbuild and Vite, both MIT, add to what they write.
  */
 
 /** Licences whose code may be part of an AGPL-3.0 program. Add one only after reading it. */
@@ -61,10 +64,13 @@ export function packageFolder(file: string): string | undefined {
 
 /** The files whose code is in the bundles of a folder, from their source maps. */
 function bundledFiles(folder: string): string[] {
-  const maps = readdirSync(folder, { recursive: true, encoding: "utf8" })
-    .filter((name) => name.endsWith(".js.map"))
-    .map((name) => join(folder, name));
-  if (maps.length === 0) throw new Error(`${folder} has no source map: build it with them`);
+  const scripts = readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((name) =>
+    /\.[cm]?js$/.test(name),
+  );
+  if (scripts.length === 0) throw new Error(`${folder} holds no script: build it first`);
+  const maps = scripts.map((name) => join(folder, `${name}.map`));
+  const without = maps.find((map) => !existsSync(map));
+  if (without !== undefined) throw new Error(`${without} is missing: build with source maps`);
   return maps.flatMap((map) => {
     const { sources } = JSON.parse(readFileSync(map, "utf8")) as { sources: (string | null)[] };
     return sources
@@ -83,7 +89,9 @@ function readPackage(folder: string): Package {
     throw new Error(`${name}: the licence "${licence}" is not one that Libredi may ship`);
   }
   const texts = readdirSync(folder)
-    .filter((file) => /^(licen[cs]e|copying|notice|copyright)([.-].*)?$/i.test(file))
+    .filter(
+      (file) => /licen[cs]e|copying|copyright|notice/i.test(file) && !/\.[cm]?[jt]s/.test(file),
+    )
     .sort()
     .map((file) => readFileSync(join(folder, file), "utf8").trim());
   return {

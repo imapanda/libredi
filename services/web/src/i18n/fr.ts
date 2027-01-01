@@ -22,7 +22,7 @@ export const fr: Messages = {
   "licences.sftpgo.notice": "Termes additionnels de SFTPGo",
   "licences.packages.title": "Paquets de la console",
   "licences.packages.text":
-    "La console contient des paquets libres, chacun sous sa propre licence. Votre navigateur les télécharge avec elle.",
+    "La console contient des paquets libres, chacun sous sa propre licence.",
   "licences.packages.link": "Leurs mentions et leurs licences",
   "licences.libredi.title": "Libredi",
   "licences.libredi.text":

@@ -77,7 +77,7 @@ jobs:
             # The status of the run first: a part can pass before another one fails.
             if [ "$OUTCOME" = success ]; then echo "**Everything passed.**"; else echo "**The run failed**: see the log below and the job's output. What passed before:"; fi
             echo
-            grep '^OK: ' e2e.log | sed 's/^/- /' || echo "- nothing"
+            if grep -q '^OK: ' e2e.log; then grep '^OK: ' e2e.log | sed 's/^/- /'; else echo "- nothing"; fi
             echo
             echo '```text'
             grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' e2e.log | tail -n 150

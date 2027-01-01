@@ -19,8 +19,7 @@ export const en = {
   "licences.sftpgo.licence": "SFTPGo's licence (GNU AGPL v3.0)",
   "licences.sftpgo.notice": "SFTPGo's additional terms",
   "licences.packages.title": "Packages in the console",
-  "licences.packages.text":
-    "The console holds open-source packages, each under its own licence. Your browser downloads them with it.",
+  "licences.packages.text": "The console holds open-source packages, each under its own licence.",
   "licences.packages.link": "Their notices and licences",
   "licences.libredi.title": "Libredi",
   "licences.libredi.text":
