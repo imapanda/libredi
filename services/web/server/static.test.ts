@@ -67,6 +67,24 @@ describe("the static server of the console", () => {
     expect(post.headers.get("allow")).toBe("GET, HEAD");
   });
 
+  // docs/threat-model.md: no inline script or style, no code made from text, nothing from elsewhere.
+  it("keeps its Content Security Policy strict", () => {
+    const policy = SECURITY_HEADERS["content-security-policy"] ?? "";
+    const directives = policy.split("; ");
+    for (const directive of [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self'",
+      "connect-src 'self'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "frame-ancestors 'none'",
+    ]) {
+      expect(directives).toContain(directive);
+    }
+    expect(policy).not.toMatch(/unsafe-|\*|https?:/);
+  });
+
   it("refuses to start without an index.html", () => {
     expect(() => createStaticServer({ service: "web", files: new Map() })).toThrow(/index\.html/);
   });
