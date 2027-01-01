@@ -122,7 +122,7 @@ if [ "$status" -eq 0 ]; then
   now=$(value checked_timestamp_seconds)
   archived=$(value archived_timestamp_seconds)
   [ "$((now - archived))" -lt "$archived_seconds" ] ||
-    say "the archived log ends $([ "$archived" -gt 0 ] && echo "$((now - archived)) s ago" || echo "nowhere: nothing was ever archived"), and $(value waiting_files) files wait on the disk of the database: is the repository full, or gone? (docker compose logs postgres)"
+    say "the archived log ends $([ "$archived" -gt 0 ] && echo "$((now - archived)) s ago" || echo "nowhere that can be seen: the repository is gone, or nothing was ever archived"), and $(value waiting_files) files wait on the disk of the database: is the repository full, or its rights changed? (docker compose logs postgres)"
   [ "$(value gap)" -eq 0 ] ||
     say "a part of the log was given up, or is missing ($(grep -h "^the log since" "$work.err" || echo "docker compose exec postgres cat /var/lib/postgresql/pitr-gap")): no recovery can go past it. Make room, then run scripts/pitr-base.sh, which starts again"
   base=$(value base_timestamp_seconds)

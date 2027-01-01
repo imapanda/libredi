@@ -423,7 +423,7 @@ rm -rf "$newest"
 must scripts/pitr-base.sh --sign-key "$work/keys/sign"
 # The folder that came back from the bucket belongs to the user of the host.
 broken() { chmod "$1" "$repository/$first_system/wal"; }
-broken 0500
+broken 0550
 write 2001 2100
 sql "SELECT pg_switch_wal()" >/dev/null
 write 2101 2200

@@ -279,8 +279,8 @@ volume destroyed while it is written to, a repository that refuses files, one th
 that were changed, a machine with nothing but the bucket. Every recovery must bring back exactly the
 rows of its time.
 
-Measured on 1 January 2027 on a machine of 16 cores under heavy load from other work, PostgreSQL with the
-2 processors of the stack: take them as what to expect at worst, and time your own.
+Measured on 1 January 2027 on a machine of 16 cores under heavy load from other work, PostgreSQL with
+the 2 processors of the stack: take them as what to expect at worst, and time your own.
 
 | What | Figure |
 | --- | --- |
