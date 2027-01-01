@@ -5,8 +5,10 @@ description: >-
   Reads the INVOIC a fictitious supplier sends to its customers, in the EANCOM style, and builds the
   canonical invoice or credit note: the dates, the order and despatch advice invoiced, the invoice a
   credit note corrects with its date, the parties as the message names them (often a GLN only) with
-  their VAT number and SIRET when it gives them, the lines with their description, amount and VAT,
-  the VAT per rate and the totals. Amounts are copied as they are written: nothing is computed. What
+  their VAT number and SIRET when it gives them, the lines with their description, discounts,
+  charges, amount and VAT, the discounts and charges of the whole invoice, the VAT per rate with the
+  reason of an exemption, the totals, what was prepaid, and the VAT in the currency it is accounted
+  for when the message gives it in a second one. Amounts are copied as they are written: nothing is computed. What
   the message does not say is left out, for the e-invoice format of the flow to complete.
 version: 1
 flow:
@@ -35,6 +37,12 @@ lookups:
     Z: zero
     E: exempt
     AE: reverseCharge
+    K: intraCommunity
+    G: export
+    O: notSubject
+  adjustmentKinds:
+    A: allowance
+    C: charge
 fields:
   documentType:
     expression: '"invoice"'
@@ -58,6 +66,14 @@ fields:
       $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
   currency:
     expression: 'SG7.CUX.e1[c1 = "2"].c2 ?? $error("the invoice gives no currency")'
+  accountingTax:
+    expression: >-
+      ($currency := SG7.CUX.e1[c1 = "2"].c2;
+      $total := SG48.MOA.e1[c1 = "176" and c3 and c3 != $currency];
+      $total ? {"currency": $total.c3, "taxTotal": $total.c2})
+    note: The partner gives the total VAT twice when the invoice is not in euros, the second with its currency.
+  notes:
+    expression: '[FTX[e1 = "AAI"].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ")]'
   parties:
     fields:
       supplier:
@@ -134,6 +150,15 @@ fields:
       unitPrice:
         fields:
           amount: { expression: 'SG28.PRI.e1[c1 = "AAA"].c2' }
+          basisQuantity: { expression: 'SG28.PRI.e1[c1 = "AAA"].c5' }
+      adjustments:
+        forEach: SG38
+        fields:
+          kind:
+            expression: >-
+              $lookup($lookups.adjustmentKinds, ALC.e1) ?? $error("unknown allowance or charge " & ALC.e1)
+          amount: { expression: 'SG41.MOA.e1[c1 = "8"].c2 ?? $error("a discount or charge has no amount (MOA 8)")' }
+          reason: { expression: ALC.e5.c4 }
       lineAmount:
         expression: >-
           SG26.MOA.e1[c1 = "203"].c2 ?? $error("line " & LIN.e1 & " has no amount (MOA 203)")
@@ -145,6 +170,21 @@ fields:
               $lookup($lookups.taxCategories, SG33[0].TAX.e6)
               ?? $error("unknown tax category " & SG33[0].TAX.e6)
           rate: { expression: 'SG33[0].TAX.e5.c4' }
+  adjustments:
+    forEach: SG15
+    fields:
+      kind:
+        expression: >-
+          $lookup($lookups.adjustmentKinds, ALC.e1) ?? $error("unknown allowance or charge " & ALC.e1)
+      amount: { expression: 'SG19.MOA.e1[c1 = "8"].c2 ?? $error("a discount or charge has no amount (MOA 8)")' }
+      reason: { expression: ALC.e5.c4 }
+      tax:
+        fields:
+          category:
+            expression: >-
+              $lookup($lookups.taxCategories, SG21[0].TAX.e6)
+              ?? $error("unknown tax category " & SG21[0].TAX.e6)
+          rate: { expression: 'SG21[0].TAX.e5.c4' }
   taxSubtotals:
     forEach: SG50
     fields:
@@ -154,17 +194,23 @@ fields:
       rate: { expression: TAX.e5.c4 }
       taxableAmount: { expression: 'MOA.e1[c1 = "125"].c2' }
       taxAmount: { expression: 'MOA.e1[c1 = "124"].c2' }
+      exemptionReason:
+        expression: 'TAX.e6 != "S" ? $root.FTX[e1 = "TXD"].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ")'
   totals:
     fields:
       netTotal: { expression: 'SG48.MOA.e1[c1 = "79"].c2' }
-      taxTotal: { expression: 'SG48.MOA.e1[c1 = "176"].c2' }
+      taxTotal:
+        expression: >-
+          ($currency := SG7.CUX.e1[c1 = "2"].c2;
+          SG48.MOA.e1[c1 = "176" and ($not($exists(c3)) or c3 = $currency)].c2)
       grossTotal: { expression: 'SG48.MOA.e1[c1 = "77"].c2' }
+      prepaidAmount: { expression: 'SG48.MOA.e1[c1 = "113"].c2' }
       payableAmount: { expression: 'SG48.MOA.e1[c1 = "9"].c2' }
     specRef:
       source: UN/EDIFACT D.96A
       location: >-
         Data element 5025, monetary amount type (79 total line items, 176 total tax, 77 invoice
-        amount, 9 amount due)
+        amount, 113 prepaid amount, 9 amount due)
 fixtures:
   - name: a credit note of one line, its parties named by GLN only
     input:

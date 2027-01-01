@@ -308,6 +308,18 @@ export function checkEn16931(
     );
   }
 
+  if (invoice.accountingTax !== undefined) {
+    read(invoice.accountingTax.taxTotal, "accountingTax.taxTotal");
+    if (invoice.accountingTax.currency === invoice.currency) {
+      add(
+        "ACCOUNTING_CURRENCY",
+        "accountingTax.currency",
+        "the tax is given a second time in the currency it is accounted for only when that is another one",
+        "BT-6",
+      );
+    }
+  }
+
   // The totals of the invoice.
   const total = (name: keyof Invoice["totals"]) => {
     const value = invoice.totals[name];
@@ -318,6 +330,7 @@ export function checkEn16931(
     tax: total("taxTotal"),
     gross: total("grossTotal"),
     prepaid: total("prepaidAmount"),
+    rounding: total("roundingAmount"),
     payable: total("payableAmount"),
   };
   const all = <T>(values: readonly (T | undefined)[]): values is readonly T[] =>
@@ -358,16 +371,25 @@ export function checkEn16931(
       "BR-CO-15",
     );
   }
-  if (given.gross !== undefined && given.prepaid !== undefined && given.payable !== undefined) {
+  if (
+    given.gross !== undefined &&
+    given.prepaid !== undefined &&
+    given.rounding !== undefined &&
+    given.payable !== undefined
+  ) {
     check(
       "totals.payableAmount",
-      "the gross total minus what was prepaid",
-      given.gross - given.prepaid,
+      given.rounding === 0n
+        ? "the gross total minus what was prepaid"
+        : "the gross total minus what was prepaid, rounded",
+      given.gross - given.prepaid + given.rounding,
       given.payable,
       "BR-CO-16",
     );
   }
+  // Of an invoice: what a credit note gives back has no day to be paid by.
   if (
+    invoice.invoiceKind === "invoice" &&
     given.payable !== undefined &&
     given.payable > 0n &&
     invoice.payment?.dueDate === undefined &&
@@ -393,6 +415,7 @@ export function checkEn16931(
       tax: given.tax as bigint,
       gross: given.gross as bigint,
       prepaid: given.prepaid as bigint,
+      rounding: given.rounding as bigint,
       payable: given.payable as bigint,
     },
   };

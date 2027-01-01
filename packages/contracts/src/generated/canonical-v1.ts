@@ -272,6 +272,7 @@ export interface Invoice {
    * Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.
    */
   vatOnDebits?: boolean;
+  accountingTax?: AccountingTax;
   parties: {
     supplier: Party;
     buyer: Party;
@@ -303,15 +304,23 @@ export interface Invoice {
    */
   taxSubtotals: [TaxSubtotal, ...TaxSubtotal[]];
   /**
-   * `netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.
+   * `netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`, which may be negative.
    */
   totals: {
     netTotal: Decimal;
     taxTotal: Decimal;
     grossTotal: Decimal;
     prepaidAmount?: Decimal;
+    roundingAmount?: Decimal;
     payableAmount: Decimal;
   };
+}
+/**
+ * The total tax in the currency it is accounted for, when that is not the currency of the invoice, as the sender converted it.
+ */
+export interface AccountingTax {
+  currency: CurrencyCode;
+  taxTotal: Decimal;
 }
 /**
  * `lineAmount` is the quantity times the price, after the line adjustments, without tax.

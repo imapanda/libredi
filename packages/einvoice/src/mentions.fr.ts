@@ -18,6 +18,7 @@ export const LAW = {
   operationCategory: `${ARTICLE}-8° bis`,
   vatOnDebits: `${ARTICLE}-11° bis`,
   exemption: `${ARTICLE}-12°`,
+  taxInEuros: "CGI, art. 289, IV ; BOI-TVA-DECLA-30-20-20-10, § 380",
   correctedInvoice: "CGI, annexe IV, art. 41 septies D, I",
   correctedInvoiceDate: "CGI, annexe IV, art. 41 septies D, II",
 } as const;

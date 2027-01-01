@@ -95,6 +95,24 @@ export function checkFrance(invoice: Invoice): EInvoiceProblem[] {
     );
   }
 
+  // The tax is determined in euros whatever the currency of the invoice. For services taxed when
+  // they are paid, the rate is that of the payment, which the invoice cannot know.
+  const taxedNow = category === "goods" || invoice.vatOnDebits === true;
+  const taxed = invoice.taxSubtotals.some((subtotal) => !/^-?[0.]+$/.test(subtotal.taxAmount));
+  if (
+    invoice.currency !== "EUR" &&
+    invoice.accountingTax?.currency !== "EUR" &&
+    taxed &&
+    taxedNow
+  ) {
+    add(
+      "MISSING_TAX_IN_EUROS",
+      "accountingTax",
+      "an invoice in another currency gives its total VAT in euros too",
+      LAW.taxInEuros,
+    );
+  }
+
   const corrected = (invoice.references ?? [])
     .map((reference, i) => ({ ...reference, path: `references[${i}]` }))
     .filter((reference) => reference.type === "invoice");

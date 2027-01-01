@@ -18,6 +18,7 @@ export type EInvoiceErrorCode =
   | "INVALID_VAT_ID"
   | "VAT_ID_NOT_ALLOWED"
   | "TAX_CATEGORIES_MIXED"
+  | "ACCOUNTING_CURRENCY"
   // What completing the invoice found (complete.ts).
   | "PARTY_DATA_CONFLICT"
   | "CUSTOMER_AMBIGUOUS"
@@ -29,7 +30,8 @@ export type EInvoiceErrorCode =
   | "MISSING_OPERATION_CATEGORY"
   | "MISSING_DELIVERY_ADDRESS"
   | "MISSING_VAT_ON_DEBITS"
-  | "MISSING_CORRECTED_INVOICE";
+  | "MISSING_CORRECTED_INVOICE"
+  | "MISSING_TAX_IN_EUROS";
 
 /** One thing that keeps an invoice from being written: a stable code, and where. */
 export interface EInvoiceProblem {
@@ -244,5 +246,6 @@ export interface Totals {
   readonly tax: bigint;
   readonly gross: bigint;
   readonly prepaid: bigint;
+  readonly rounding: bigint;
   readonly payable: bigint;
 }

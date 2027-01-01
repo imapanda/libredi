@@ -26,8 +26,13 @@ try {
       const flow = await loadFlow(join(flows, name, "flow.yaml"));
       if (flow.format.format !== "einvoice") continue;
       const inSyntax: Flow = { ...flow, format: { ...flow.format, syntax } };
-      for (const { input } of flow.fixtures) {
-        const source = resolve(flow.folder, input as string);
+      // The fixtures, and the other invoices of `cases/`, which the flow file does not name.
+      const cases = (await readdir(join(flow.folder, "cases"))).sort();
+      const sources = [
+        ...flow.fixtures.map(({ input }) => resolve(flow.folder, input as string)),
+        ...cases.map((file) => join(flow.folder, "cases", file)),
+      ];
+      for (const source of sources) {
         const files = await convertInbound(
           inSyntax,
           await readFile(source),

@@ -65,6 +65,8 @@ const N = 15;
 // Every repetition is invented and uniform: 9 for a segment, 99 for a group.
 const SEGMENTS = 9;
 const GROUPS = 99;
+// Of the lines of an invoice: one of a long invoice has more than the others need.
+const LINES = 9999;
 
 const dataElements: Record<string, DataElementView> = {
   "0000": element("position left empty", "an", 1, AN),
@@ -104,8 +106,10 @@ const dataElements: Record<string, DataElementView> = {
   "5153": element("tax type", "an", 1, AN),
   "5278": element("tax rate", "n", 1, N),
   "5283": element("duty function", "an", 1, AN),
+  "5284": element("price basis", "n", 1, N),
   "5305": element("tax category", "an", 1, AN),
   "5375": element("price type", "an", 1, AN),
+  "5463": element("allowance or charge", "an", 1, AN),
   "6060": element("quantity", "an", 1, AN),
   "6063": element("quantity qualifier", "an", 1, AN),
   "6066": element("control value", "an", 1, AN),
@@ -117,6 +121,7 @@ const dataElements: Record<string, DataElementView> = {
   "7008": element("item description", "an", 1, AN),
   "7065": element("packaging type", "an", 1, AN),
   "7077": element("description format", "an", 1, AN),
+  "7160": element("special service", "an", 1, AN),
   "7140": element("item number", "an", 1, AN),
   "7143": element("item number type", "an", 1, AN),
   "7164": element("hierarchical identifier", "an", 1, AN),
@@ -154,14 +159,25 @@ const composites: RegistryView["composites"] = {
   C241: { name: "Test tax type", components: [C("5153")] },
   // The INVOIC fixture sends the rate as the fourth component; the three before it stay empty.
   C243: { name: "Test tax rate", components: [C("0000"), C("0000"), C("0000"), C("5278")] },
-  C509: { name: "Test price information", components: [M("5125"), C("5118"), C("5375")] },
-  C516: { name: "Test monetary amount", components: [M("5025"), C("5004")] },
+  C214: {
+    name: "Test special service",
+    components: [C("0000"), C("0000"), C("0000"), C("7160")],
+  },
+  C509: {
+    name: "Test price information",
+    components: [M("5125"), C("5118"), C("5375"), C("0000"), C("5284"), C("6411")],
+  },
+  C516: { name: "Test monetary amount", components: [M("5025"), C("5004"), C("6345")] },
 };
 
 type Release = "96A" | "01B";
 
 // Only the elements the samples fill, up to the last one they fill.
 const segments = (release: Release): RegistryView["segments"] => ({
+  ALC: {
+    name: "Test allowance or charge",
+    elements: [M("5463"), C("0000"), C("0000"), C("0000"), C("C214")],
+  },
   BGM: {
     name: "Test beginning of message",
     // The document number: a simple element in D.96A, a composite from D.97A on.
@@ -267,16 +283,24 @@ const messages = (release: Release): RegistryView["messages"] => {
     INVOIC: {
       nodes: [
         ...header,
+        seg("FTX", "C", SEGMENTS),
         group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
         ...parties("SG2", "SG3"),
         group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
-        group(d96a ? "SG25" : "SG26", "LIN", GROUPS, [
+        group(d96a ? "SG15" : "SG16", "ALC", GROUPS, [
+          group(d96a ? "SG19" : "SG20", "MOA", GROUPS),
+          group(d96a ? "SG21" : "SG22", "TAX", GROUPS),
+        ]),
+        group(d96a ? "SG25" : "SG26", "LIN", LINES, [
           seg("PIA", "C", SEGMENTS),
           seg("IMD", "C", SEGMENTS),
           seg("QTY", "C", SEGMENTS),
           group(d96a ? "SG26" : "SG27", "MOA", GROUPS),
           group(d96a ? "SG28" : "SG29", "PRI", GROUPS),
           group(d96a ? "SG33" : "SG34", "TAX", GROUPS, [seg("MOA", "C", SEGMENTS)]),
+          group(d96a ? "SG38" : "SG39", "ALC", GROUPS, [
+            group(d96a ? "SG41" : "SG42", "MOA", GROUPS),
+          ]),
         ]),
         ...trailer,
         group(d96a ? "SG48" : "SG50", "MOA", GROUPS),

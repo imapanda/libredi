@@ -119,6 +119,7 @@ export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
   const corrected = refs.filter((r) => r.type === "invoice");
   const { supplier, buyer, shipTo } = invoice.parties;
   const adjustments = invoice.adjustments ?? [];
+  const accounting = invoice.accountingTax;
 
   const lines = invoice.lines.map((line, i) =>
     el(
@@ -239,6 +240,7 @@ export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
       el(
         "ram:ApplicableHeaderTradeSettlement",
         {},
+        text("ram:TaxCurrencyCode", accounting?.currency),
         text("ram:InvoiceCurrencyCode", currency),
         invoice.payment?.iban === undefined
           ? ""
@@ -292,6 +294,17 @@ export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
             : "",
           text("ram:TaxBasisTotalAmount", amount(totals.net)),
           text("ram:TaxTotalAmount", amount(totals.tax), { currencyID: currency }),
+          // The tax in the currency it is accounted for, next to the one of the invoice.
+          accounting === undefined
+            ? ""
+            : text(
+                "ram:TaxTotalAmount",
+                amount(cents(accounting.taxTotal, "accountingTax.taxTotal")),
+                { currencyID: accounting.currency },
+              ),
+          invoice.totals.roundingAmount === undefined
+            ? ""
+            : text("ram:RoundingAmount", amount(totals.rounding)),
           text("ram:GrandTotalAmount", amount(totals.gross)),
           invoice.totals.prepaidAmount === undefined
             ? ""
