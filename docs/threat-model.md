@@ -192,8 +192,10 @@ On `main`:
   untrusted-content markers; 300 calls a minute per token. The tools that act (try a sample or a
   mapping, configure a partner and its flows, send a test file, replay) work in test only, with a
   dry run (#366, #372): the api refuses (403) and records every call of the MCP server that is not a
-  read and names a production environment, whatever the role of the token. No tool promotes a flow,
-  manages a token or takes a secret, and a draft keeps the fields of low confidence for a person.
+  read and acts on a production environment, a promotion included, whatever the role of the token.
+  No tool manages a token, takes a secret, or names one by a variable or a file of the connectors;
+  the address of a webhook is given without its path; and a draft keeps the fields of low
+  confidence for a person.
 - **The local MCP server only reads**, only inside the folders it is given, and marks text taken
   from files as untrusted ([local MCP server](mcp-local.md)); a partner's specification and samples
   are taken in on the machine, into a folder only the user can read (#343).

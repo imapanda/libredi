@@ -122,8 +122,8 @@ the API token of the connection, so it needs the role and the environments of th
 calls, and the api records each call in its audit log under that token.
 
 - **An assistant changes nothing in production** ([ADR 8](adr/0008-mcp-scope.md)): the api refuses
-  (403) every call of the MCP server that is not a read and names a production environment,
-  whatever the role of its token, and records the refusal. No tool promotes a flow: a person does.
+  (403) every call of the MCP server that is not a read and acts on a production environment, named
+  by the call or changed by a promotion, whatever the role of its token, and records the refusal.
 - **A tool calls the operations it declares**: it gets an API client that has the operations of
   `services/mcp/src/permissions.ts` and nothing else, however its code reaches them.
   `services/mcp/src/access.test.ts` calls every tool against the api with every role and set of

@@ -105,7 +105,7 @@ export function registerSampleTools(tools: Toolbox): void {
     name: "ingest_specification",
     title: "Keep a partner's specification or sample privately, in test",
     description:
-      "Keeps the text of a partner's specification (separate its pages with form feeds to cite them) or one of its sample files, in a test environment, under a name, for this connection's assistant to read back while drafting a flow. A call to this server is 1 MiB at most, JSON included: about 700 KB of text, or a sample of about 700 KB in base64. Keep a longer guide in parts, one name each; a larger sample goes through the api (4 MiB and 1 MiB there). Nothing is sent anywhere. The same name and content again gives back the one kept; another content under a kept name is refused: delete it first.",
+      "Keeps the text of a partner's specification (separate its pages with form feeds to cite them) or one of its sample files, in a test environment, under a name, for this connection's assistant to read back while drafting a flow. One call takes 1,000,000 characters: a sample of about 730 KB in base64. Keep a longer guide in parts, one name each; a person gives a larger sample to the api (1 MiB there). Nothing is sent anywhere. The same name and content again gives back the one kept; another content under a kept name is refused: delete it first.",
     input: {
       environment: testEnvironment,
       name: z
@@ -117,7 +117,7 @@ export function registerSampleTools(tools: Toolbox): void {
         .default("specification")
         .describe("`specification`: the text of a partner's guide; `sample`: one of its files."),
       partnerId: itemId("The partner it is about.").optional(),
-      // A request to this server is 1.5 MiB at most (http.ts), its JSON included.
+      // A request to this server is 1.5 MiB at most (http.ts), the escapes of its JSON included.
       content: z.string().min(1).max(1_000_000).describe("The text, or the file."),
       encoding: z
         .enum(["text", "base64"])

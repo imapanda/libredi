@@ -45,6 +45,13 @@ describe("a mapping an assistant drafts (ADR 8)", () => {
     ] as const) {
       expect(draftProblems(draft, versions)).toEqual([expect.stringMatching(/only a person/)]);
     }
+    // Nor left out, nor under another name: it would stop no promotion, and nobody would know.
+    const renamed = mapping({ unitPrice: { expression: "PRI.e1", ...sure } });
+    for (const draft of [without, renamed]) {
+      expect(draftProblems(draft, [low])).toEqual([
+        expect.stringMatching(/^price: its confidence is low, and the draft leaves it out/),
+      ]);
+    }
     // Still low: a better expression is welcome. Raised by a person since: it is theirs.
     const better = mapping({ price: { expression: "PRI.e2", confidence: "low", specRef } });
     expect(draftProblems(better, [low])).toEqual([]);

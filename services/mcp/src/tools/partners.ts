@@ -11,6 +11,7 @@ import {
   pageOf,
   result,
   sameValue,
+  shown,
   type Toolbox,
   testEnvironment,
   untrusted,
@@ -154,7 +155,7 @@ export function registerPartnerTools(tools: Toolbox): void {
         body: body as Parameters<typeof api.updatePartner>[0]["body"],
       });
       return result(
-        `Partner ${id} of ${environment} is changed (${names.join(", ")}).\n${untrusted(json(partner))}`,
+        `Partner ${id} of ${environment} is changed (${names.join(", ")}).\n${untrusted(shown(partner))}`,
       );
     },
   });

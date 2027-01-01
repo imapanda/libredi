@@ -597,7 +597,8 @@ describe("trying things in test (#141)", () => {
     expect(ran.text).toContain('"number": "PO-7"');
     const stopped = await call(client, "run_mapping", { mappingId: "m1", version: 1, input: {} });
     expect(stopped.isError).toBe(true);
-    expect(stopped.text).toMatch(/^The mapping stopped \(TIMEOUT in number\) after 1000 ms\./);
+    expect(stopped.text).toMatch(/^The mapping stopped after 1000 ms\.\n/);
+    expect(stopped.text).toMatch(/"code": "TIMEOUT",\n *"field": "number"/);
     await client.close();
   });
 });

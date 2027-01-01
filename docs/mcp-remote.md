@@ -71,13 +71,13 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `list_incidents` | List what waits for a person | **`environment`**, `limit` |
 | `acknowledge_incident` | Say "I am on it" for an incident, in test | **`incident`**, `environment`, `note`, `dry_run` |
 | `get_alert_settings` | Read the alert settings | **`environment`** |
-| `save_alert_settings` | Save the alert settings of test | **`failed`**, **`stuckAfterMinutes`**, **`acknowledgementWithinMinutes`**, **`consoleUrl`**, **`channels`**, `environment`, `dry_run` |
+| `save_alert_settings` | Change the alert settings of test | `environment`, `failed`, `stuckAfterMinutes`, `acknowledgementWithinMinutes`, `consoleUrl`, `channels`, `dry_run` |
 | `send_test_alert` | Send a test alert from test | `environment`, `dry_run` |
 | `list_partners` | List partners | **`environment`**, `text`, `start`, `limit` |
 | `create_partner` | Create a partner in test | **`name`**, `environment`, `identifiers`, `dry_run` |
 | `update_partner` | Change a partner in test | **`id`**, `environment`, `name`, `active`, `identifiers`, `dry_run` |
 | `list_endpoints` | List endpoints | **`environment`**, `text`, `partnerId`, `start`, `limit` |
-| `get_endpoint` | Read an endpoint | **`environment`**, **`id`** |
+| `get_endpoint` | Read an endpoint | **`environment`**, **`id`**, `start` |
 | `create_endpoint` | Create an endpoint in test | **`name`**, **`kind`**, `environment`, `partnerId`, `settings`, `enabled`, `dry_run` |
 | `update_endpoint` | Change an endpoint in test | **`id`**, `environment`, `name`, `settings`, `enabled`, `dry_run` |
 | `test_endpoint` | Test the connection to an endpoint, in test | **`id`**, `environment`, `write`, `dry_run` |
@@ -88,7 +88,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `create_mapping_version` | Draft a new version of a mapping | **`mappingId`**, **`document`**, `dry_run` |
 | `run_mapping` | Run a mapping version in test | **`mappingId`**, **`version`**, **`input`**, `environment`, `idempotency_key`, `dry_run` |
 | `list_flows` | List flows | **`environment`**, `text`, `partnerId`, `start`, `limit` |
-| `get_flow` | Read a flow | **`environment`**, **`id`** |
+| `get_flow` | Read a flow | **`environment`**, **`id`**, `start` |
 | `create_flow` | Create a flow in test | **`partnerId`**, **`direction`**, **`messageType`**, **`messageVersion`**, **`name`**, **`mappings`**, `environment`, `associationCode`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `dry_run` |
 | `update_flow` | Change a flow in test | **`id`**, `environment`, `name`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `mappings`, `dry_run` |
 | `check_promotion` | Check whether a flow can be promoted | **`id`**, `environment` |
@@ -115,7 +115,11 @@ The arguments in bold are required; `environment` is `test` by default for the t
 - **A draft says where it comes from.** `create_mapping_version` refuses a version where a field
   that reads the input, and that the assistant added or changed, has no `confidence` or no
   `specRef` with a source and a location. A field of `low` confidence blocks the promotion until a
-  person raises it: through this server, it stays low.
+  person raises it: through this server, it stays where it is, and low.
+- **Secrets stay a person's.** The settings of an endpoint name a secret as
+  `{"stored": "<field>"}`, which a person stores in the console; a reference to a variable or a file
+  of the connectors is refused. Of an alert webhook, the assistant reads where it goes, never the
+  whole address.
 - **A flow's settings are checked by name and shape**: the ERP format and the envelope, as
   [contracts/flow](../contracts/flow/README.md#in-the-database) has them.
 - **Sizes**: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the

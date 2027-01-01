@@ -3,6 +3,7 @@ import {
   changesOf,
   environment,
   given,
+  inParts,
   isConflict,
   itemId,
   json,
@@ -10,6 +11,8 @@ import {
   pageInput,
   pageOf,
   result,
+  shown,
+  startInput,
   type Toolbox,
   testEnvironment,
   untrusted,
@@ -43,8 +46,41 @@ const name = z
 const settings = z
   .record(z.string().min(1).max(100), z.unknown())
   .describe(
-    'What its kind needs, such as {"host": "sftp.example.com", "user": "libredi", "password": {"stored": "password"}}. Never a secret: a password, key or token is a reference, {"stored": "<field>"}, {"env": "NAME"} or {"file": "/path"}, and a person stores its value in the console.',
+    'What its kind needs, such as {"host": "sftp.example.com", "user": "libredi", "password": {"stored": "password"}}. Never a secret: a password, key or token is the reference {"stored": "<field>"}, and a person stores its value in the console.',
   );
+
+const SETTINGS_REFUSED =
+  'the settings name a secret by env or file, which a person does in the console: use {"stored": "<field>"}';
+const notGiven = (problems: readonly string[]) =>
+  // The names are those of the settings given.
+  result(`Nothing was changed.\n${untrusted(problems.join("\n"))}`, true);
+
+/** Deeper settings are refused by the api. */
+const DEPTH = 16;
+
+/**
+ * Why settings are not ones an assistant may give: a secret is the one a person stored for this
+ * endpoint. A variable or a file of the connectors (`env`, `file`) is no property of the endpoint,
+ * and which one an endpoint reads, and where it then goes, is a person's choice.
+ */
+export function settingsProblems(settings: unknown): string[] {
+  const walk = (value: unknown, at: string, depth: number): string[] => {
+    if (value === null || typeof value !== "object" || depth > DEPTH) return [];
+    const entries = Object.entries(value);
+    const [only] = entries;
+    if (!Array.isArray(value) && entries.length === 1 && only !== undefined) {
+      if ((only[0] === "env" || only[0] === "file") && typeof only[1] === "string") {
+        return [
+          `${at === "" ? "settings" : at} names a secret by ${only[0]}, which a person does in the console: use {"stored": "<field>"}`,
+        ];
+      }
+    }
+    return entries.flatMap(([name, inner]) =>
+      walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
+    );
+  };
+  return walk(settings, "", 0);
+}
 
 /** How files come in and go out. */
 export function registerEndpointTools(tools: Toolbox): void {
@@ -76,8 +112,12 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "get_endpoint",
     title: "Read an endpoint",
     description:
-      "Gives one endpoint of an environment with its settings, and the names of its secrets that are stored, with when each was set: never a value, which nobody can read back. Use it before changing an endpoint, or to see why a connection fails (a secret the settings name and nobody stored).",
-    input: { environment, id: itemId("The id of the endpoint, from list_endpoints.") },
+      "Gives one endpoint of an environment with its settings, and the names of its secrets that are stored, with when each was set: never a value, which nobody can read back; in parts from `start` when it is long. Use it before changing an endpoint, or to see why a connection fails (a secret the settings name and nobody stored).",
+    input: {
+      environment,
+      id: itemId("The id of the endpoint, from list_endpoints."),
+      start: startInput,
+    },
     run: async (input, api) => {
       const { items } = await api.listEndpoints({ params: { environment: input.environment } });
       const endpoint = items.find((known) => known.id === input.id);
@@ -90,7 +130,11 @@ export function registerEndpointTools(tools: Toolbox): void {
       const secrets = await api.listEndpointSecrets({
         params: { environment: input.environment, id: input.id },
       });
-      return result(untrusted(json({ ...endpoint, storedSecrets: secrets.items })));
+      return inParts(
+        `Endpoint ${endpoint.id} of ${endpoint.environment}`,
+        json({ ...endpoint, storedSecrets: secrets.items }),
+        input.start,
+      );
     },
   });
 
@@ -130,12 +174,15 @@ export function registerEndpointTools(tools: Toolbox): void {
         problems: asked
           ? []
           : [
+              ...(settingsProblems(wanted.settings).length > 0 ? [SETTINGS_REFUSED] : []),
               ...(same === undefined ? [] : [`endpoint ${same.id} already has this name`]),
               ...(unknown ? [`there is no partner ${wanted.partnerId} in ${environment}`] : []),
             ],
       };
     },
     run: async ({ environment, ...wanted }, api) => {
+      const refused = settingsProblems(wanted.settings);
+      if (refused.length > 0) return notGiven(refused);
       const params = { environment };
       try {
         const endpoint = await api.createEndpoint({ params, body: wanted });
@@ -156,7 +203,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "update_endpoint",
     title: "Change an endpoint in test",
     description:
-      "Changes an endpoint of a test environment: its name, its settings, whether it is enabled. What is not given stays as it is; `settings`, when given, replaces all of them: read them with get_endpoint first and give them whole. Check it with test_endpoint afterwards.",
+      "Changes an endpoint of a test environment: its name, its settings, whether it is enabled. What is not given stays as it is; `settings`, when given, replaces all of them: read them with get_endpoint first and give them whole. An endpoint whose secrets are named by a variable or a file (`env`, `file`) has its settings changed by a person. Check it with test_endpoint afterwards.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the endpoint, from list_endpoints."),
@@ -179,6 +226,7 @@ export function registerEndpointTools(tools: Toolbox): void {
       return {
         would: `change ${Object.keys(changes).length === 0 ? "nothing" : Object.keys(changes).join(", ")} of endpoint ${id} in ${environment}`,
         details: changes,
+        problems: settingsProblems(patch.settings).length > 0 ? [SETTINGS_REFUSED] : [],
       };
     },
     run: async ({ environment, id, ...patch }, api) => {
@@ -187,12 +235,14 @@ export function registerEndpointTools(tools: Toolbox): void {
       if (names.length === 0) {
         return result("Nothing to change: give name, settings or enabled.", true);
       }
+      const refused = settingsProblems(patch.settings);
+      if (refused.length > 0) return notGiven(refused);
       const endpoint = await api.updateEndpoint({
         params: { environment, id },
         body: body as Parameters<typeof api.updateEndpoint>[0]["body"],
       });
       return result(
-        `Endpoint ${id} of ${environment} is changed (${names.join(", ")}).\n${untrusted(json(endpoint))}`,
+        `Endpoint ${id} of ${environment} is changed (${names.join(", ")}).\n${untrusted(shown(endpoint))}`,
       );
     },
   });

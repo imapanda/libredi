@@ -2,6 +2,7 @@ import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import {
   idempotencyKey,
+  inParts,
   isConflict,
   itemId,
   json,
@@ -9,8 +10,8 @@ import {
   mentions,
   pageInput,
   pageOf,
-  partOf,
   result,
+  shown,
   startInput,
   TEXT_PART,
   type Toolbox,
@@ -147,13 +148,11 @@ export function registerMappingTools(tools: Toolbox): void {
       const found = await api.getMappingVersion({
         params: { id: input.mappingId, version: String(input.version) },
       });
-      const document = json(found.document);
-      const part = partOf(document, input.start);
-      return part === undefined
-        ? result(`There are ${document.length} characters: start must be below that.`, true)
-        : result(
-            `Version ${found.version} (${found.status}) of mapping ${found.mappingId}, characters ${part.start} to ${part.end} of ${document.length}.${part.rest}\n${untrusted(part.text)}`,
-          );
+      return inParts(
+        `Version ${found.version} (${found.status}) of mapping ${found.mappingId}`,
+        json(found.document),
+        input.start,
+      );
     },
   });
 
@@ -198,7 +197,7 @@ export function registerMappingTools(tools: Toolbox): void {
     name: "create_mapping_version",
     title: "Draft a new version of a mapping",
     description:
-      "Adds a version to a mapping: a draft, which runs in test once a flow names it (update_flow) and reaches production only when a person promotes the flow. Use it to draft a mapping from a specification, or to correct one: a version never changes, a correction is a new one. Every field that reads the input and that you add or change needs a `confidence` and a `specRef` with its source and location. Say `low` where the specification is unclear: such a field blocks the promotion until a person raises it, and you cannot raise it yourself. The same document asked again gives back the version that has it. Then try it with run_mapping on the input of each fixture.",
+      "Adds a version to a mapping: a draft, which runs in test once a flow names it (update_flow) and reaches production only when a person promotes the flow. Use it to draft a mapping from a specification, or to correct one: a version never changes, a correction is a new one. Every field that reads the input and that you add or change needs a `confidence` and a `specRef` with its source and location. Say `low` where the specification is unclear: such a field blocks the promotion until a person raises it; you cannot raise it, rename it or leave it out yourself. The same document asked again gives back the version that has it. Then try it with run_mapping on the input of each fixture.",
     input: {
       mappingId: itemId("The id of the mapping, from list_mappings or create_mapping."),
       document: mappingDocument,
@@ -293,14 +292,15 @@ export function registerMappingTools(tools: Toolbox): void {
         if (run.error === null) {
           return result("The mapping stopped, and the API does not say why: try again.", true);
         }
-        const where = run.error.field === null ? "" : ` in ${run.error.field}`;
+        // The field is a name of the mapping, and the message may quote the input: data, both.
+        const { code, field, message } = run.error;
         return result(
-          `The mapping stopped (${run.error.code}${where}) after ${run.durationMs} ms.\n${untrusted(run.error.message)}`,
+          `The mapping stopped after ${run.durationMs} ms.\n${untrusted(json({ code, field, message }))}`,
           true,
         );
       }
       // The output is made of the input: data, not instructions.
-      return result(`Output, in ${run.durationMs} ms:\n${untrusted(json(run.output))}`);
+      return result(`Output, in ${run.durationMs} ms:\n${untrusted(shown(run.output, TEXT_PART))}`);
     },
   });
 }

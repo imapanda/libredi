@@ -1,9 +1,16 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "../problem.ts";
 import { type AuditLog, type AuditOutcome, audit, shortArguments } from "./log.ts";
 
 /** Calls one token may make through the MCP server per minute, each one an audit entry. */
 export const MCP_CALLS_PER_MINUTE = 300;
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    /** A route that changes nothing although its method is not GET (the check of a promotion). */
+    changesNothing?: boolean;
+  }
+}
 
 const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -28,14 +35,15 @@ function environmentOf(environments: readonly string[], named: unknown): string 
 /** The methods that change nothing. */
 const READS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 
-/** The environment the path or the query of a request names, as the routes name it. */
-function namedEnvironment(request: FastifyRequest): string | undefined {
-  for (const part of [request.params, request.query]) {
-    const named = (part as { environment?: unknown } | null | undefined)?.environment;
-    if (typeof named === "string") return named;
-  }
-  return undefined;
+/** The environment a part of a request (path, query, body) names, as the routes name it. */
+function namedIn(part: unknown): string[] {
+  const named = (part as { environment?: unknown } | null | undefined)?.environment;
+  return typeof named === "string" ? [named] : [];
 }
+
+/** Whether a call only reads: by its method, or a route that says it changes nothing. */
+const readsOnly = (request: FastifyRequest) =>
+  READS.has(request.method) || request.routeOptions.config.changesNothing === true;
 
 /**
  * The api records every call the MCP server makes for an assistant (`Libredi-Client: mcp`), under
@@ -45,8 +53,9 @@ function namedEnvironment(request: FastifyRequest): string | undefined {
  * from changes so that they never push one out.
  *
  * An assistant changes nothing in production (ADR 8): a call of the MCP server that is not a read
- * and names a production environment is refused (403) whatever the role of its token, before its
- * body is read, and recorded like the others. Here rather than in each tool: no tool can forget it.
+ * and acts on a production environment is refused (403) whatever the role of its token, and
+ * recorded like the others: one that its path, its query or its body names, or that its route
+ * changes besides (a promotion from test). Here rather than in each tool: no tool can forget it.
  *
  * Registered after the authentication hook: the token is known when these run.
  */
@@ -70,14 +79,29 @@ export function registerMcpAudit(
       detail: `A token may make ${MCP_CALLS_PER_MINUTE} calls a minute through the MCP server. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });
-  scope.addHook("onRequest", async (request, reply) => {
-    if (!throughMcp(request) || request.token === null || READS.has(request.method)) return;
-    const named = namedEnvironment(request);
-    if (named === undefined || !isProduction(named)) return;
+  const refuseProduction = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    environments: readonly string[],
+  ) => {
+    if (!throughMcp(request) || request.token === null || readsOnly(request)) return;
+    const production = environments.find(isProduction);
+    if (production === undefined) return;
     return sendProblem(request, reply, 403, {
-      detail: `An assistant changes nothing in production: a person does it, in the console or through the api. Work in a test environment instead of ${named}.`,
+      detail: `An assistant changes nothing in production: a person does it, in the console or through the api. Work in a test environment instead of ${production}.`,
     });
-  });
+  };
+  // Before the body is read, for what the route, the path and the query say.
+  scope.addHook("onRequest", async (request, reply) =>
+    refuseProduction(request, reply, [
+      ...namedIn(request.params),
+      ...namedIn(request.query),
+      ...(request.routeOptions.config.environments ?? []),
+    ]),
+  );
+  scope.addHook("preHandler", async (request, reply) =>
+    refuseProduction(request, reply, namedIn(request.body)),
+  );
   scope.addHook("onResponse", async (request, reply) => {
     const route = request.routeOptions.url;
     if (!throughMcp(request) || request.token === null || route === undefined) return;

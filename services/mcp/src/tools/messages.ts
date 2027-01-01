@@ -1,4 +1,4 @@
-import type { LibrediApi } from "@libredi/api-client";
+import { ApiError, type LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import {
   bytesOf,
@@ -75,6 +75,14 @@ const mappings = z
     'The mapping versions to run instead of those each message\'s flow runs now, in order, such as [{"mappingId": "12", "version": 3}]. Leave it out after fixing the flow.',
   );
 
+/** A moment, with any offset: the API takes UTC. */
+const time = (what: string) =>
+  z.iso
+    .datetime({ offset: true })
+    .transform((value) => new Date(value).toISOString())
+    .optional()
+    .describe(what);
+
 type ReplayBody = Parameters<LibrediApi["replayMessages"]>[0]["body"];
 
 /** What was received, what happened to it, and sending it again in test. */
@@ -89,11 +97,8 @@ export function registerMessageTools(tools: Toolbox): void {
       state: z.enum(states).optional().describe("Only messages in this state."),
       partnerId: itemId("Only messages of this partner (its id, from list_partners).").optional(),
       text: z.string().min(1).max(200).optional().describe("Found in the file name or the id."),
-      receivedFrom: z.iso
-        .datetime()
-        .optional()
-        .describe("Received at or after this time, such as `2030-10-15T00:00:00Z`."),
-      receivedTo: z.iso.datetime().optional().describe("Received before this time."),
+      receivedFrom: time("Received at or after this time, such as `2030-10-15T00:00:00Z`."),
+      receivedTo: time("Received before this time."),
       limit: z.int().min(1).max(100).optional().describe("Messages per page, 50 by default."),
       cursor: z.string().min(1).max(64).optional().describe("The `nextCursor` of the page before."),
     },
@@ -123,7 +128,8 @@ export function registerMessageTools(tools: Toolbox): void {
       let history: Awaited<ReturnType<typeof api.getMessageHistory>>;
       try {
         history = await api.getMessageHistory(params);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error;
         return result(
           `Its history could not be read now (why in detail, the versions that mapped it, its replays): call again in a moment.\n${untrusted(json(message))}`,
         );
@@ -328,6 +334,7 @@ export function registerMessageTools(tools: Toolbox): void {
         ),
     },
     role: "operator",
+    outside: true,
     idempotent: true,
     plan: async (input, api) => {
       // Each message is read: twenty are enough to see what a mistake would do.
@@ -401,6 +408,7 @@ export function registerMessageTools(tools: Toolbox): void {
       idempotency_key: idempotencyKey,
     },
     role: "operator",
+    outside: true,
     idempotent: false,
     plan: async (input, api) => {
       const { items } = await api.listPartners({ params: { environment: input.environment } });

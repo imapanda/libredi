@@ -197,8 +197,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.addHook("onClose", () => configuration.close());
   const samples = options.samples ?? new SampleValidator(EMPTY_LIBRARY);
   app.addHook("onClose", () => samples.close());
+  // An environment the instance does not know counts as production: it is refused, not tried.
   const isProduction = (key: string) =>
-    configuration.environments().some((known) => known.key === key && known.isProduction);
+    configuration.environments().find((known) => known.key === key)?.isProduction !== false;
   void app.register(
     v1Routes(shutdown, tokens, audit, isProduction, limits, (scope) => {
       registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);

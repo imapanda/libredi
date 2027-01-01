@@ -1,8 +1,59 @@
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
-import { changesOf, json, result, type Toolbox, untrusted } from "../tool.ts";
+import { changesOf, given, json, result, type Toolbox, untrusted } from "../tool.ts";
 
+type Saved = Awaited<ReturnType<LibrediApi["getAlertSettings"]>>;
 type Settings = Parameters<LibrediApi["saveAlertSettings"]>[0]["body"];
+
+/**
+ * The address of a webhook as an assistant reads it: where it goes, without its path, which is
+ * often its credential. The api gives the whole address to an admin, who types it in the console;
+ * an assistant reads for its model too (ADR 8).
+ */
+export function maskedUrl(url: string): string {
+  try {
+    return `${new URL(url).origin}/…`;
+  } catch {
+    return "…";
+  }
+}
+
+const masked = <T extends Pick<Saved, "channels">>(settings: T): T => ({
+  ...settings,
+  channels: settings.channels.map((channel) =>
+    channel.type === "webhook" ? { ...channel, url: maskedUrl(channel.url) } : channel,
+  ),
+});
+
+/** What is saved: the settings now, with what the call gives. */
+function merged(current: Saved, patch: Partial<Settings>): Settings {
+  const { environment: _, savedAt: __, ...settings } = current;
+  const channels = patch.channels as Saved["channels"] | undefined;
+  return {
+    ...settings,
+    ...given(patch),
+    // A webhook given back as it was read keeps its address.
+    channels: (channels ?? settings.channels).map((channel) => {
+      const same =
+        channel.type === "webhook" &&
+        settings.channels.find(
+          (now) =>
+            now.type === "webhook" &&
+            now.endpoint === channel.endpoint &&
+            maskedUrl(now.url) === channel.url,
+        );
+      return same ? same : channel;
+    }),
+  } as unknown as Settings;
+}
+
+/** A webhook whose address is a masked one of no channel: it would be sent nowhere. */
+const unknownUrls = (settings: Settings) =>
+  (settings.channels as unknown as Saved["channels"]).some(
+    (channel) => channel.type === "webhook" && channel.url.includes("…"),
+  );
+const UNKNOWN_URL =
+  "a webhook has a masked address (…) that no saved channel of its endpoint has: give the whole address, or leave the channel to a person";
 
 // The alerts belong to the two environments of an instance, by name.
 const environment = z
@@ -97,8 +148,13 @@ export function registerAlertTools(tools: Toolbox): void {
         params: { environment: input.environment, incident: input.incident },
         body: input.note === undefined ? {} : { note: input.note },
       });
+      const first = incident.acknowledged;
+      const kept =
+        input.note === undefined || first?.note === input.note
+          ? ""
+          : " It was acknowledged before: that stays, and your note is not kept.";
       return result(
-        `Acknowledged at ${incident.acknowledged?.at ?? "an unknown time"} by token ${incident.acknowledged?.tokenId ?? "unknown"}.\n${untrusted(json(incident))}`,
+        `Acknowledged at ${first?.at ?? "an unknown time"} by token ${first?.tokenId ?? "unknown"}.${kept}\n${untrusted(json(incident))}`,
       );
     },
   });
@@ -107,50 +163,61 @@ export function registerAlertTools(tools: Toolbox): void {
     name: "get_alert_settings",
     title: "Read the alert settings",
     description:
-      "Gives what alerts in one environment (failed messages, messages stuck in a step, missing acknowledgements, with their delays) and where alerts go. Use it to explain why an alert came or did not. No secret is given; the whole address of a webhook is for an admin only. `savedAt` is null when nothing was saved: the worker then alerts from its file.",
+      "Gives what alerts in one environment (failed messages, messages stuck in a step, missing acknowledgements, with their delays) and where alerts go. Use it to explain why an alert came or did not. No secret is given, and of a webhook only where it goes. `savedAt` is null when nothing was saved: the worker then alerts from its file.",
     input: { environment },
     run: async (input, api) =>
       result(
-        untrusted(json(await api.getAlertSettings({ params: { environment: input.environment } }))),
+        untrusted(
+          json(masked(await api.getAlertSettings({ params: { environment: input.environment } }))),
+        ),
       ),
   });
 
   tools.action({
     name: "save_alert_settings",
-    title: "Save the alert settings of test",
+    title: "Change the alert settings of test",
     description:
-      "Replaces the alert settings of a test environment, all of them: read them with get_alert_settings first and give every field. The worker uses them within a minute. Use it when the user asks to change who is alerted, or when. Each channel names an endpoint of the connectors, which holds the credentials: no secret is given here. Check it with send_test_alert. In production a person saves them, in the console.",
+      "Changes the alert settings of a test environment. Use it when the user asks to change who is alerted, or when; the worker uses them within a minute. What is not given stays as it is; `channels`, when given, replaces all of them: read them with get_alert_settings first, and give a webhook back as you read it to keep its address. Each channel names an endpoint of the connectors, which holds the credentials: no secret is given here. Check it with send_test_alert. In production a person saves them, in the console.",
     input: {
       environment: testEnvironment,
-      failed: z.boolean().describe("Alert when a message fails."),
-      stuckAfterMinutes: minutes("Alert when a message stays this long in a step; null, never."),
+      failed: z.boolean().optional().describe("Alert when a message fails."),
+      stuckAfterMinutes: minutes(
+        "Alert when a message stays this long in a step; null, never.",
+      ).optional(),
       acknowledgementWithinMinutes: minutes(
         "Alert when a delivered message has no acknowledgement after this long; null, never.",
-      ),
+      ).optional(),
       consoleUrl: z
         .string()
         .min(1)
         .max(2000)
+        .optional()
         .describe("The address of the console, which alerts link to."),
-      channels,
+      channels: channels.optional(),
     },
     role: "admin",
     idempotent: true,
-    plan: async ({ environment, ...wanted }, api) => {
+    plan: async ({ environment, ...patch }, api) => {
       const current = await api.getAlertSettings({ params: { environment } });
-      const changes = changesOf(current, wanted);
+      const wanted = merged(current, patch as Partial<Settings>);
+      const names = Object.keys(changesOf(current, wanted));
+      const off = wanted.channels.length === 0 ? ", whose alerts go nowhere: no channel" : "";
       return {
-        would: `change ${Object.keys(changes).length === 0 ? "nothing" : Object.keys(changes).join(", ")} in the alert settings of ${environment}${wanted.channels.length === 0 ? ", whose alerts would be off: there is no channel" : ""}`,
-        details: changes,
+        would: `change ${names.length === 0 ? "nothing" : names.join(", ")} in the alert settings of ${environment}${off}`,
+        details: changesOf(masked(current), masked(wanted as unknown as Saved)),
+        problems: unknownUrls(wanted) ? [UNKNOWN_URL] : [],
       };
     },
-    run: async ({ environment, ...wanted }, api) => {
-      const saved = await api.saveAlertSettings({
-        params: { environment },
-        body: wanted as unknown as Settings,
-      });
+    run: async ({ environment, ...patch }, api) => {
+      if (Object.keys(given(patch)).length === 0) {
+        return result("Nothing to change: give a setting, such as stuckAfterMinutes.", true);
+      }
+      const current = await api.getAlertSettings({ params: { environment } });
+      const body = merged(current, patch as Partial<Settings>);
+      if (unknownUrls(body)) return result(`Nothing was saved: ${UNKNOWN_URL}.`, true);
+      const saved = await api.saveAlertSettings({ params: { environment }, body });
       return result(
-        `The alert settings of ${environment} are saved. Check them with send_test_alert.\n${untrusted(json(saved))}`,
+        `The alert settings of ${environment} are saved. Check them with send_test_alert.\n${untrusted(json(masked(saved)))}`,
       );
     },
   });
@@ -169,7 +236,7 @@ export function registerAlertTools(tools: Toolbox): void {
       const none = settings.savedAt === null || settings.channels.length === 0;
       return {
         would: `send a test alert to ${settings.channels.length} channels of ${input.environment}`,
-        details: settings.channels,
+        details: masked(settings).channels,
         problems: none ? ["no saved settings have a channel: save_alert_settings first"] : [],
       };
     },

@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TOOL_OPERATIONS, type ToolName } from "./permissions.ts";
 import {
   type Assistant,
+  DRAFT,
   dataOf,
   FORMAT,
-  MAPPING,
   OPERATIONS,
   startInstance,
   type TestInstance,
@@ -79,10 +79,11 @@ async function seed(environment: "test" | "production", n: number): Promise<Seed
     destinationEndpointId: endpoint.id,
     mappings: [{ mappingId, version: 1 }],
   };
+  // Production gets its flow as it always does: by the promotion of the one of test.
   const flowId =
     environment === "test"
       ? (await api.configuration.createFlow("test", input)).id
-      : "no flow is created in production";
+      : (await api.configuration.promoteFlow("test", seeded.test.flowId)).flow.id;
   return {
     partnerId: partner.id,
     endpointId: endpoint.id,
@@ -96,7 +97,7 @@ async function seed(environment: "test" | "production", n: number): Promise<Seed
 beforeAll(async () => {
   instance = await startInstance();
   mappingId = (await instance.api.configuration.createMapping({ name: "Sample orders" })).id;
-  await instance.api.configuration.createVersion(mappingId, MAPPING);
+  await instance.api.configuration.createVersion(mappingId, DRAFT);
   seeded.test = await seed("test", 1);
   seeded.production = await seed("production", 2);
 });
@@ -154,7 +155,7 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   create_mapping: (_of, n) => ({ name: `Mapping ${n}` }),
   create_mapping_version: (_of, n) => ({
     mappingId,
-    document: { ...MAPPING, description: `Draft ${n}` },
+    document: { ...DRAFT, description: `Draft ${n}` },
   }),
   run_mapping: () => ({ mappingId, version: 1, input: { BGM: { e2: "PO-7" } } }),
   list_flows: () => ({}),
@@ -216,7 +217,6 @@ async function use(
     const operator = await instance.connect(await instance.api.token("operator"));
     const kept = await operator.call("ingest_specification", { name: "Kept", content: "Page 1" });
     specification = /specification (\S+),/.exec(kept.text)?.[1] as string;
-    instance.called.get("ingest_specification")?.add("ingestSpecification");
   }
   // A test alert waits for the worker, which takes it within a minute.
   instance.api.sweep();
@@ -227,6 +227,14 @@ async function use(
     ...more,
   });
 }
+
+/**
+ * How the api refuses a token: its role, its environments, an assistant in production, what is of a
+ * test environment only; and a message or a flow of an environment the token does not have, or
+ * that is not in the one named, is not there.
+ */
+const REFUSED =
+  /needs the (operator|admin) role|needs access to (test|production)|An assistant changes nothing in production|test environment|^There is no such item/;
 
 const TOKENS = ROLES.flatMap((role) =>
   ([["test"], ["production"], ["test", "production"]] as const).map((environments) => ({
@@ -254,15 +262,15 @@ describe("what each tool lets a token do", () => {
         // Specifications, and the flows a promotion starts from, are of a test environment.
         const testOnly =
           acts.has(tool) || /_specification/.test(tool) || tool === "check_promotion";
-        const noSuch = tool === "get_flow" && environment === "production";
         const allowed =
           enough &&
           granted &&
           also &&
-          !noSuch &&
           !(environment === "production" && named.has(tool) && testOnly);
         const answer = await use(assistant, tool, environment);
         expect(!answer.isError, `${tool} in ${environment}: ${answer.text}`).toBe(allowed);
+        // Refused for what the token is, or for the environment: never for another reason.
+        if (!allowed) expect(answer.text, `${tool} in ${environment}`).toMatch(REFUSED);
       }
     }
   });

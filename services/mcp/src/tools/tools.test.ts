@@ -1,3 +1,4 @@
+import { createApiClient } from "@libredi/api-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   type Assistant,
@@ -27,6 +28,7 @@ beforeAll(async () => {
 });
 afterAll(async () => instance?.close());
 
+const pick = ({ channels }: { channels: object[] }) => ({ channels });
 const messageId = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 const idIn = (text: string) =>
   /(?:Created \w+|Partner|Endpoint|Flow|Mapping) ([\w-]+)/i.exec(text)?.[1];
@@ -109,6 +111,24 @@ describe("partners and endpoints", () => {
     expect(dataOf(found)).toMatchObject([{ name: "Sample Retail" }]);
     const none = await ok(admin, "list_partners", { environment: "test", start: 40 });
     expect(none).toMatch(/^2 partners in test, none from 40\./);
+  });
+
+  it("names the secrets of an endpoint by what a person stored for it, and by nothing else", async () => {
+    for (const reference of [{ env: "OTHER_PASSWORD" }, { file: "/run/secrets/other" }]) {
+      const settings = { host: "sftp.example.com", auth: [{ password: reference }] };
+      const wanted = { name: "by-reference", kind: "sftp-remote", settings };
+      expect(await refused(admin, "create_endpoint", wanted)).toMatch(
+        /^Nothing was changed\.[\s\S]*auth\.0\.password names a secret by (env|file)/,
+      );
+      expect(await refused(admin, "create_endpoint", { ...wanted, dry_run: true })).toMatch(
+        /which a person does in the console/,
+      );
+      const existing = { name: "stored", kind: "sftp-remote" };
+      const id = idIn(await ok(admin, "create_endpoint", existing));
+      expect(await refused(admin, "update_endpoint", { id, settings })).toMatch(/Nothing was/);
+      // Its name changes, whatever its settings say.
+      await ok(admin, "update_endpoint", { id, enabled: true });
+    }
   });
 
   it("creates, reads, changes and tests an endpoint, never a secret", async () => {
@@ -422,6 +442,8 @@ describe("alerts, usage and the audit log", () => {
     expect(await ok(operator, "acknowledge_incident", { incident, note })).toMatch(
       /^Acknowledged at \S+ by token /,
     );
+    const other = { incident, note: "Me too." };
+    expect(await ok(operator, "acknowledge_incident", other)).toContain("your note is not kept");
     expect(await ok(operator, "acknowledge_incident", { incident, dry_run: true })).toMatch(
       /would change nothing: someone is on this incident already/,
     );
@@ -449,6 +471,38 @@ describe("alerts, usage and the audit log", () => {
     expect(read).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
     expect(await ok(admin, "send_test_alert")).toMatch(/goes to 1 channels within a minute/);
     expect(await refused(admin, "send_test_alert")).toMatch(/already waits for the next sweep/);
+  });
+
+  it("gives of a webhook where it goes, never its address, and keeps the address it has", async () => {
+    const url = "https://hooks.example.com/services/T000/very-secret";
+    const webhook = { type: "webhook", url, endpoint: "alerts-hook" };
+    const texts = [
+      await ok(admin, "save_alert_settings", { channels: [webhook], dry_run: true }),
+      await ok(admin, "save_alert_settings", { channels: [webhook] }),
+      await ok(admin, "get_alert_settings", { environment: "test" }),
+    ];
+    const read = dataOf(texts[2] as string) as { channels: object[] };
+    expect(read.channels).toEqual([{ ...webhook, url: "https://hooks.example.com/…" }]);
+    // Another setting, the channels as they were read, and the channels left out.
+    texts.push(await ok(admin, "save_alert_settings", { ...pick(read), stuckAfterMinutes: 20 }));
+    texts.push(await ok(admin, "save_alert_settings", { stuckAfterMinutes: 25 }));
+    instance.api.sweep();
+    texts.push(await ok(admin, "send_test_alert", { dry_run: true }));
+    for (const text of texts) expect(text).not.toContain("very-secret");
+    const person = createApiClient({
+      baseUrl: instance.api.base,
+      token: await instance.api.token("admin"),
+    });
+    const saved = await person.getAlertSettings({ params: { environment: "test" } });
+    expect(saved).toMatchObject({ stuckAfterMinutes: 25, channels: [webhook] });
+    // A masked address that is no saved one would go nowhere.
+    const other = { ...webhook, url: "https://other.example.com/…" };
+    for (const dry_run of [true, false]) {
+      expect(await refused(admin, "save_alert_settings", { channels: [other], dry_run })).toMatch(
+        /a webhook has a masked address/,
+      );
+    }
+    expect(await refused(admin, "save_alert_settings")).toMatch(/^Nothing to change/);
   });
 
   it("gives the counters per day, and the changes made", async () => {

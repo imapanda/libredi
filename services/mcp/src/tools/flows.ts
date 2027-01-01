@@ -5,6 +5,7 @@ import {
   environment,
   given,
   ifThere,
+  inParts,
   isConflict,
   itemId,
   json,
@@ -13,6 +14,7 @@ import {
   pageOf,
   result,
   SLOW_API_TIMEOUT_MS,
+  startInput,
   type Toolbox,
   testEnvironment,
   untrusted,
@@ -85,8 +87,8 @@ export function registerFlowTools(tools: Toolbox): void {
     name: "get_flow",
     title: "Read a flow",
     description:
-      "Gives one flow of an environment whole, its settings included: the format of the ERP file, the envelope of its interchanges, the expected parties. Use it before changing a flow, or to take the ERP format of a flow that works for a new one.",
-    input: { environment, id: itemId("The id of the flow, from list_flows.") },
+      "Gives one flow of an environment whole, its settings included: the format of the ERP file, the envelope of its interchanges, the expected parties; in parts from `start` when it is long. Use it before changing a flow, or to take the ERP format of a flow that works for a new one.",
+    input: { environment, id: itemId("The id of the flow, from list_flows."), start: startInput },
     run: async (input, api) => {
       const { items } = await api.listFlows({ params: { environment: input.environment } });
       const flow = items.find((known) => known.id === input.id);
@@ -95,7 +97,7 @@ export function registerFlowTools(tools: Toolbox): void {
             `There is no flow ${input.id} in ${input.environment}: list_flows gives the ids.`,
             true,
           )
-        : result(untrusted(json(flow)));
+        : inParts(`Flow ${flow.id} of ${flow.environment}`, json(flow), input.start);
     },
   });
 
@@ -129,15 +131,15 @@ export function registerFlowTools(tools: Toolbox): void {
     idempotent: true,
     plan: async ({ environment, ...wanted }, api) => {
       const params = { environment };
-      const [flows, partners, endpoints] = [
-        (await api.listFlows({ params })).items,
-        (await api.listPartners({ params })).items,
-        (await api.listEndpoints({ params })).items,
-      ];
-      const same = flows.find((flow) => sameMessage(flow, wanted));
+      const [flows, partners, endpoints] = await Promise.all([
+        api.listFlows({ params }),
+        api.listPartners({ params }),
+        api.listEndpoints({ params }),
+      ]);
+      const same = flows.items.find((flow) => sameMessage(flow, wanted));
       const asked = same !== undefined && Object.keys(changesOf(same, wanted)).length === 0;
       const missing = [wanted.sourceEndpointId, wanted.destinationEndpointId].filter(
-        (id) => id !== null && !endpoints.some((endpoint) => endpoint.id === id),
+        (id) => id !== null && !endpoints.items.some((endpoint) => endpoint.id === id),
       );
       return {
         would: asked
@@ -146,7 +148,7 @@ export function registerFlowTools(tools: Toolbox): void {
         problems: asked
           ? []
           : [
-              ...(partners.some((partner) => partner.id === wanted.partnerId)
+              ...(partners.items.some((partner) => partner.id === wanted.partnerId)
                 ? []
                 : [`there is no partner ${wanted.partnerId} in ${environment}`]),
               ...missing.map((id) => `there is no endpoint ${id} in ${environment}`),

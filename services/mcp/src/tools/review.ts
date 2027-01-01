@@ -53,7 +53,9 @@ const claimOf = (field: Field) =>
 /**
  * Why a draft is not one an assistant may keep as a new version: one line per field. `versions`
  * are those of the mapping, newest first. A field left as the newest version has it is not asked
- * anything: a person may have written it.
+ * anything: a person may have written it. A field of low confidence stays where it is, and low:
+ * left out, renamed or raised, it would no longer stop the promotion, and nobody would have
+ * looked at it.
  */
 export function draftProblems(
   document: Readonly<Record<string, unknown>>,
@@ -61,7 +63,15 @@ export function draftProblems(
 ): string[] {
   const earlier = versions.map(fieldsOf);
   const problems: string[] = [];
-  for (const [path, field] of fieldsOf(document)) {
+  const draft = fieldsOf(document);
+  for (const [path, field] of earlier[0] ?? []) {
+    if (field.confidence === "low" && !draft.has(path)) {
+      problems.push(
+        `${path}: its confidence is low, and the draft leaves it out: keep it, still low, until a person has looked at it`,
+      );
+    }
+  }
+  for (const [path, field] of draft) {
     // The last thing said of this field, even if a version in between left it out.
     const last = earlier.find((fields) => fields.has(path))?.get(path);
     const before = earlier[0]?.get(path);
