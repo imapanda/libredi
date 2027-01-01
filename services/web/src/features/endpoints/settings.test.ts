@@ -113,8 +113,18 @@ describe("the settings of an endpoint", () => {
     const draft = draftOf("sftp-remote", { password: "hunter2", apiToken: "s3cret" });
     expect(JSON.stringify(draft)).not.toMatch(/hunter2|s3cret/);
     expect(settingsOf("sftp-remote", draft)).toEqual({
-      problem: { reason: "secretName", name: "password" },
+      problem: { reason: "secretName", name: "password", row: "password" },
     });
+    // Inside an object too, from before the api refused it: emptied, and to be named.
+    const nested = draftOf("as2", { proxy: { host: "p", password: "hunter2" }, list: [1] });
+    expect(JSON.stringify(nested)).not.toContain("hunter2");
+    expect(settingsOf("as2", nested)).toEqual({
+      problem: { reason: "secret", name: "password", row: 0 },
+    });
+  });
+
+  it("does not set a known text that is blank, as the connectors read an empty one", () => {
+    expect(unchanged("local-folder", { dir: "  " })).toEqual({});
   });
 
   it.each<[string, Partial<Row>, object]>([
@@ -134,22 +144,29 @@ describe("the settings of an endpoint", () => {
     ["a value without a name", { value: "x" }, { reason: "noName", name: "" }],
   ])("refuses %s, naming the setting", (_, fields, problem) => {
     expect(settingsOf("as2", others(fields))).toEqual({
-      problem: { name: fields.name, ...problem },
+      problem: { name: fields.name, row: 0, ...problem },
     });
   });
 
   it("refuses a setting given twice, among the others or as a known one", () => {
-    const twice = { problem: { reason: "twice", name: "host" } };
+    const twice = (row: number) => ({ problem: { reason: "twice", name: "host", row } });
     const host = { name: "host", value: "a" };
-    expect(settingsOf("as2", others(host, host))).toEqual(twice);
+    // A row left empty is ignored, and does not shift the place of the next ones.
+    expect(settingsOf("as2", others(host, {}, host))).toEqual(twice(2));
     expect(settingsOf("sftp-remote", { known: { host: row(host) }, others: [row(host)] })).toEqual(
-      twice,
+      twice(0),
     );
   });
 
   it("leaves out the known settings of another kind, chosen before this one", () => {
     const known = { dir: row({ name: "dir", value: "/in" }), user: row({ value: "edi" }) };
     expect(settingsOf("local-folder", { known, others: [] })).toEqual({ settings: { dir: "/in" } });
+    // "explicit" is a choice of FTP, which a mailbox does not have.
+    const tls = { tls: row({ name: "tls", value: "explicit" }) };
+    expect(settingsOf("ftp-remote", { known: tls, others: [] })).toEqual({
+      settings: { tls: "explicit" },
+    });
+    expect(settingsOf("mailbox", { known: tls, others: [] })).toEqual({ settings: {} });
   });
 
   it("takes for a secret the names the api does", () => {

@@ -168,6 +168,12 @@ describe("the form of an endpoint (#587)", () => {
       "The setting “apiToken” has the value of a secret: remove the value and give the name of the secret instead.",
     );
     expect(api.calls.some((call) => call.startsWith("PATCH"))).toBe(false);
+    // The focus is on the setting to change, which is read with the problem.
+    const value = within(form).getByLabelText("Value");
+    expect(document.activeElement).toBe(value);
+    expect(value.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    // And what was typed there is hidden, as in the list.
+    expect((value as HTMLInputElement).type).toBe("password");
 
     await user.selectOptions(within(form).getByLabelText("Type"), "Secret, by its name");
     // What was typed as a value is not taken for the name of the secret.
@@ -176,11 +182,79 @@ describe("the form of an endpoint (#587)", () => {
     await user.type(name, "token");
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await screen.findByText(/its settings name a secret that is not stored yet/i);
+    const secrets = "Sealed secrets of “retailer-sftp”";
+    await waitFor(() => expect(document.activeElement?.textContent).toBe(secrets));
     expect(api.config.endpoints[0]?.settings).toEqual({
       host: "a.test",
       password: { env: "RETAILER_PASSWORD" },
       apiToken: { stored: "token" },
     });
+  });
+
+  it("opens the secrets again, with the focus, when a second save still names one to store", async () => {
+    const api = fakeApi();
+    api.config.endpoints.push(endpoint({ settings: { password: { stored: "password" } } }));
+    const user = await open(api);
+    const secrets = "Sealed secrets of “retailer-sftp”";
+    for (const _ of [1, 2]) {
+      await user.click(
+        await screen.findByRole("button", { name: "Change the endpoint “retailer-sftp”" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/store it below/);
+      await waitFor(() => expect(document.activeElement?.textContent).toBe(secrets));
+    }
+    // What it said is over once something else is opened.
+    await user.click(
+      screen.getByRole("button", { name: "Test the connection to “retailer-sftp”" }),
+    );
+    expect(screen.queryByText(/store it below/)).toBeNull();
+  });
+
+  it("does nothing to the page once cancelled, even if the save ends later", async () => {
+    const api = fakeApi();
+    api.config.endpoints.push(endpoint({}));
+    let answer: () => void = () => {};
+    const { fetch } = api;
+    const slow = {
+      ...api,
+      fetch: (async (input: string, init?: RequestInit) => {
+        if (init?.method === "PATCH") {
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return fetch(input, init);
+      }) as typeof globalThis.fetch,
+    };
+    const user = await open(slow);
+    await user.click(
+      await screen.findByRole("button", { name: "Change the endpoint “retailer-sftp”" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "New endpoint" }));
+    await user.type(screen.getByLabelText("Name"), "another");
+    const before = api.calls.length;
+    answer();
+    // The list is read again, and the form opened meanwhile stays.
+    await waitFor(() => expect(api.calls.length).toBeGreaterThan(before + 1));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("another");
+    expect(screen.queryByText("The endpoint “retailer-sftp” is saved.")).toBeNull();
+  });
+
+  it("names each row added, and moves the focus to it, then back when it is removed", async () => {
+    const api = fakeApi();
+    const user = await open(api);
+    await user.click(screen.getByRole("button", { name: "New endpoint" }));
+    const add = screen.getByRole("button", { name: "Add a setting" });
+    await user.click(add);
+    const row = screen.getByRole("group", { name: "Setting 1" });
+    expect(document.activeElement).toBe(within(row).getByLabelText("Setting"));
+    await user.keyboard("timeout");
+    expect(screen.getByRole("group", { name: "timeout" })).toBe(row);
+    await user.click(within(row).getByRole("button", { name: "Remove the setting “timeout”" }));
+    expect(document.activeElement).toBe(add);
   });
 
   it("says what the connection test still needs, in its panel", async () => {

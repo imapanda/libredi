@@ -11,7 +11,7 @@ export const endpointsEn = {
   "endpointForm.edit": "Change the endpoint “{name}”",
   "endpointForm.fixed":
     "{kind}, {partner}. Neither changes: create another endpoint for another kind or partner.",
-  "endpointForm.enabled": "Enabled: files are received through it",
+  "endpointForm.enabled": "Enabled (receives files)",
   "endpointForm.settingsHint":
     "The connectors transfer files with their own configuration (connectors.json), which names the endpoint by its name. What is saved here is what the connection test uses and, for the largest file accepted, what the API applies: change both.",
   "endpointForm.missing": "To be tested, its settings still need {settings}.",
@@ -44,7 +44,12 @@ export const endpointsEn = {
   "endpointForm.secret.name.stored": "Field of the sealed secret, such as password",
   "endpointForm.secret.name.env": "Name of the variable",
   "endpointForm.secret.name.file": "Path of the file",
+  "endpointForm.secret.format.stored":
+    "A lowercase letter, then letters, digits and dashes, 32 characters at most.",
+  "endpointForm.secret.format.env": "Letters, digits, dots, dashes and underscores.",
+  "endpointForm.secret.format.file": "An absolute path: it starts with a slash.",
   "endpointForm.others": "Other settings",
+  "endpointForm.other.row": "Setting {number}",
   "endpointForm.other.name": "Setting",
   "endpointForm.other.type": "Type",
   "endpointForm.other.value": "Value",

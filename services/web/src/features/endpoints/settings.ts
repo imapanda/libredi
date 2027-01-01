@@ -4,7 +4,8 @@ import type { Components } from "@libredi/contracts/api";
  * The settings of an endpoint, between the api's JSON and the rows of the form (#587). The
  * connectors decode them into typed fields (contracts/openapi/connectors.yaml, EndpointTest): a
  * port is a number, and a password is the reference of a secret. So each row has a type, and the
- * settings read from the api come back the same when nothing was changed.
+ * settings read from the api come back the same when nothing was changed, but for a known text: it
+ * is trimmed, and not set when it is blank, which is what the connectors make of an empty one.
  */
 
 export type EndpointKind = Components["schemas"]["EndpointKind"];
@@ -179,17 +180,31 @@ export function storedSecrets(settings: unknown): string[] {
   return Object.values(settings).flatMap(storedSecrets);
 }
 
-/** The names of the settings that hold the value of a secret, at any depth: the api refuses them. */
+/** Whether a setting of this name holds the value of a secret, which the api refuses. */
+const holdsSecret = (name: string, value: unknown): boolean =>
+  namesASecret(name) &&
+  value !== null &&
+  typeof value !== "boolean" &&
+  secretReference(value) === undefined;
+
+/** The names of the settings that hold the value of a secret, at any depth. */
 function heldSecrets(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(heldSecrets);
-  if (typeof value !== "object" || value === null || secretReference(value)) return [];
+  if (typeof value !== "object" || value === null) return [];
   return Object.entries(value).flatMap(([name, inner]) =>
-    namesASecret(name) &&
-    inner !== null &&
-    typeof inner !== "boolean" &&
-    secretReference(inner) === undefined
-      ? [name]
-      : heldSecrets(inner),
+    holdsSecret(name, inner) ? [name] : heldSecrets(inner),
+  );
+}
+
+/** A value with the secrets it holds emptied: the page never has them, and they have to be named. */
+function withoutSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutSecrets);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, inner]) => [
+      name,
+      holdsSecret(name, inner) ? "" : withoutSecrets(inner),
+    ]),
   );
 }
 
@@ -209,10 +224,10 @@ function rowOf(name: string, value: unknown): Row {
   const row = emptyRow(name);
   if (typeof value === "boolean") return { ...row, type: "boolean", value: String(value) };
   // A secret saved by its value, by a version that took it: a reference has to replace it.
-  if (value !== null && namesASecret(name)) return { ...row, type: "secret" };
+  if (holdsSecret(name, value)) return { ...row, type: "secret" };
   if (typeof value === "string") return { ...row, value };
   if (typeof value === "number") return { ...row, type: "number", value: String(value) };
-  return { ...row, type: "json", value: JSON.stringify(value, null, 2) };
+  return { ...row, type: "json", value: JSON.stringify(withoutSecrets(value), null, 2) };
 }
 
 /** The row of a known setting, or undefined when its value is not what the setting takes. */
@@ -230,7 +245,7 @@ function knownRow(known: KnownSetting, value: unknown): Row | undefined {
       return row.type === "text" && known.choices.some((choice) => choice === row.value)
         ? row
         : undefined;
-    default:
+    case "text":
       return row.type === "text" ? row : undefined;
   }
 }
@@ -259,6 +274,8 @@ export function draftOf(kind: EndpointKind, settings: Settings): SettingsDraft {
 export interface SettingsProblem {
   readonly reason: "secret" | "secretName" | "number" | "json" | "twice" | "noName";
   readonly name: string;
+  /** The row to change: the name of a known setting, or the place of another one. */
+  readonly row: string | number;
 }
 
 function readRow(row: Row): { readonly value: unknown } | SettingsProblem["reason"] {
@@ -287,27 +304,35 @@ export function settingsOf(
   kind: EndpointKind,
   draft: SettingsDraft,
 ): { readonly settings: Settings } | { readonly problem: SettingsProblem } {
-  const rows = [
-    ...KNOWN_SETTINGS[kind].flatMap(({ name }) => {
+  const rows: { readonly at: string | number; readonly row: Row }[] = [
+    ...KNOWN_SETTINGS[kind].flatMap((setting) => {
+      const { name } = setting;
       const row = draft.known[name];
+      // Chosen for another kind, which has other choices: the form shows it as not set.
+      if (setting.type === "choice" && !setting.choices.some((choice) => choice === row?.value)) {
+        return [];
+      }
       // A secret whose place is chosen needs its name; any other setting left empty is not set.
       return row === undefined || (row.type !== "secret" && row.value.trim() === "")
         ? []
-        : [row.type === "text" ? { ...row, value: row.value.trim() } : row];
+        : [{ at: name, row: row.type === "text" ? { ...row, value: row.value.trim() } : row }];
     }),
     ...draft.others
-      .map((row) => ({ ...row, name: row.name.trim() }))
-      .filter((row) => row.name !== "" || row.value.trim() !== ""),
+      .map((row, at) => ({ at, row: { ...row, name: row.name.trim() } }))
+      .filter(({ row }) => row.name !== "" || row.value.trim() !== ""),
   ];
   const entries: [string, unknown][] = [];
-  for (const row of rows) {
+  for (const { at, row } of rows) {
     const { name } = row;
-    if (name === "") return { problem: { reason: "noName", name } };
-    if (entries.some(([other]) => other === name)) return { problem: { reason: "twice", name } };
+    const problem = (reason: SettingsProblem["reason"], of = name) => ({
+      problem: { reason, name: of, row: at },
+    });
+    if (name === "") return problem("noName");
+    if (entries.some(([other]) => other === name)) return problem("twice");
     const read = readRow(row);
-    if (typeof read === "string") return { problem: { reason: read, name } };
+    if (typeof read === "string") return problem(read);
     const [held] = heldSecrets({ [name]: read.value });
-    if (held !== undefined) return { problem: { reason: "secret", name: held } };
+    if (held !== undefined) return problem("secret", held);
     entries.push([name, read.value]);
   }
   return { settings: Object.fromEntries(entries) as Settings };

@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../EnvironmentSelect.tsx";
+import { useEndpointsText } from "../features/endpoints/messages.ts";
 import { SECRET_FIELD, storedSecrets } from "../features/endpoints/settings.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -32,6 +33,7 @@ export function EndpointSecrets({
   onClose: () => void;
 }) {
   const { t, language } = useI18n();
+  const et = useEndpointsText();
   const { api } = useSession();
   const admin = roleAllows(useMe().role, "admin");
   const queryClient = useQueryClient();
@@ -169,6 +171,7 @@ export function EndpointSecrets({
             id={`${id}-field`}
             required
             pattern={SECRET_FIELD}
+            title={et("endpointForm.secret.format.stored")}
             maxLength={32}
             autoComplete="off"
             spellCheck={false}

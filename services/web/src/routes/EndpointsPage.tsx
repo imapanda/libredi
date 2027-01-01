@@ -26,9 +26,10 @@ export function EndpointsPage() {
   const admin = roleAllows(role, "admin");
   const operator = roleAllows(role, "operator");
   const [testing, setTesting] = useState<string | undefined>(undefined);
-  const [sealing, setSealing] = useState<{ id: string; field?: string | undefined } | undefined>(
-    undefined,
-  );
+  /** The secrets shown: of which endpoint, on which field, and how many times they were opened. */
+  const [sealing, setSealing] = useState<
+    { id: string; field?: string | undefined; turn: number } | undefined
+  >(undefined);
   const start = useStartEnvironment("test");
   const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   const endpoints = useQuery({
@@ -44,8 +45,13 @@ export function EndpointsPage() {
   const noticed = useRef<HTMLParagraphElement>(null);
   /** One panel at a time under the list: a connection test or the secrets. */
   const showPanel = (panel: { test?: string; secrets?: string; field?: string } = {}) => {
+    setNotice(undefined);
     setTesting(panel.test);
-    setSealing(panel.secrets === undefined ? undefined : { id: panel.secrets, field: panel.field });
+    setSealing((current) =>
+      panel.secrets === undefined
+        ? undefined
+        : { id: panel.secrets, field: panel.field, turn: (current?.turn ?? 0) + 1 },
+    );
   };
   const edit = (what: Endpoint | "new" | undefined) => {
     setNotice(undefined);
@@ -58,7 +64,9 @@ export function EndpointsPage() {
       setNotice({ text: et("endpointForm.saved", { name: endpoint.name }), focus: true });
       return;
     }
-    // The next thing to do: store the secret its settings name.
+    // The next thing to do: store the secret its settings name. The panel opens anew, even when it
+    // was open already, and takes the focus.
+    showPanel({ secrets: endpoint.id, field });
     setNotice({
       text: et("endpointForm.savedStoreSecret", {
         name: endpoint.name,
@@ -66,7 +74,6 @@ export function EndpointsPage() {
       }),
       focus: false,
     });
-    showPanel({ secrets: endpoint.id, field });
   };
   // Saving removes the form and its focused button: the focus goes to the notice, unless the panel
   // of the secrets opened, which takes it.
@@ -84,7 +91,7 @@ export function EndpointsPage() {
         onChange={(value) => {
           // Partners and endpoints are per environment (#586): a form begun in one never creates
           // in the other, with a partner the new environment does not have.
-          edit(undefined);
+          setEditing(undefined);
           showPanel();
           setEnvironment(value);
         }}
@@ -104,11 +111,14 @@ export function EndpointsPage() {
           onCancel={() => edit(undefined)}
         />
       )}
-      {notice !== undefined && (
-        <p role="status" ref={noticed} tabIndex={-1}>
-          {notice.text}
-        </p>
-      )}
+      {/* Always there, so that what it says is announced even when the focus goes to the panel. */}
+      <div role="status">
+        {notice !== undefined && (
+          <p ref={noticed} tabIndex={-1}>
+            {notice.text}
+          </p>
+        )}
+      </div>
       {endpoints.isPending ? (
         <p role="status">{t("endpoints.loading")}</p>
       ) : endpoints.isError ? (
@@ -215,7 +225,7 @@ export function EndpointsPage() {
         const endpoint = endpoints.data?.items.find((item) => item.id === sealing?.id);
         return endpoint === undefined ? null : (
           <EndpointSecrets
-            key={`${endpoint.id}-${sealing?.field}`}
+            key={`${endpoint.id}-${sealing?.turn}`}
             environment={environment}
             endpoint={endpoint}
             firstField={sealing?.field}

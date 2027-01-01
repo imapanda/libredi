@@ -53,11 +53,16 @@ export function MissingForTest({ kind, settings }: { kind: EndpointKind; setting
   );
 }
 
+/** What ties a control to the problem of its setting, whose text is the element of this id. */
+const problemProps = (problemId: string | undefined) =>
+  problemId === undefined ? {} : { "aria-invalid": true, "aria-describedby": problemId };
+
 /** Where a secret is, and its name there: never its value. */
 function SecretFields({
   row,
   stored,
   optional,
+  problemId,
   onChange,
 }: {
   row: Row | undefined;
@@ -65,6 +70,7 @@ function SecretFields({
   stored: readonly string[];
   /** Whether the setting may be left out: a row added by hand is removed instead. */
   optional?: { readonly name: string };
+  problemId: string | undefined;
   onChange: (row: Row | undefined) => void;
 }) {
   const et = useEndpointsText();
@@ -98,6 +104,8 @@ function SecretFields({
           <input
             required
             pattern={NAME_PATTERNS[row.source]}
+            title={et(`endpointForm.secret.format.${row.source}`)}
+            {...problemProps(problemId)}
             maxLength={row.source === "stored" ? 32 : 1024}
             autoComplete="off"
             spellCheck={false}
@@ -123,11 +131,13 @@ function KnownField({
   setting,
   row,
   stored,
+  problemId,
   onChange,
 }: {
   setting: KnownSetting;
   row: Row | undefined;
   stored: readonly string[];
+  problemId: string | undefined;
   onChange: (row: Row | undefined) => void;
 }) {
   const et = useEndpointsText();
@@ -149,7 +159,13 @@ function KnownField({
       <fieldset>
         <legend>{label}</legend>
         <div className="row">
-          <SecretFields row={row} stored={stored} optional={{ name }} onChange={onChange} />
+          <SecretFields
+            row={row}
+            stored={stored}
+            optional={{ name }}
+            problemId={problemId}
+            onChange={onChange}
+          />
         </div>
       </fieldset>
     );
@@ -176,6 +192,7 @@ function KnownField({
           {...(setting.type === "number"
             ? { type: "number", min: 1, step: 1, ...(name === "port" ? { max: 65_535 } : {}) }
             : { spellCheck: false })}
+          {...problemProps(problemId)}
           value={row?.value ?? ""}
           onChange={(event) => set(event.target.value)}
         />
@@ -187,12 +204,17 @@ function KnownField({
 /** A setting of any name: its name, its type and its value. */
 function OtherField({
   row,
+  number,
   stored,
+  problem,
   onChange,
   onRemove,
 }: {
   row: Row;
+  /** Its place, from 1: what names it until it has a name. */
+  number: number;
   stored: readonly string[];
+  problem: { readonly id: string; readonly reason: SettingsProblem["reason"] } | undefined;
   onChange: (row: Row) => void;
   onRemove: () => void;
 }) {
@@ -200,11 +222,19 @@ function OtherField({
   const id = useId();
   const value = (event: { target: { value: string } }) =>
     onChange({ ...row, value: event.target.value });
+  // The problem is in the name when there is none or when it is another's, else in the value.
+  const ofName = problem?.reason === "noName" || problem?.reason === "twice";
+  const nameProblem = ofName ? problem?.id : undefined;
+  const valueProblem = ofName ? undefined : problem?.id;
+  const label = row.name.trim() || et("endpointForm.other.row", { number: String(number) });
   return (
-    <div className="row">
+    <fieldset className="row">
+      <legend className="visually-hidden">{label}</legend>
       <label>
         {et("endpointForm.other.name")}
         <input
+          data-row-name
+          {...problemProps(nameProblem)}
           value={row.name}
           spellCheck={false}
           onChange={(event) => onChange({ ...row, name: event.target.value })}
@@ -217,9 +247,10 @@ function OtherField({
           onChange={(event) => {
             const type = event.target.value as RowType;
             // What was typed as a value is not the name of a secret, nor a yes or a no.
-            const kept = type === "secret" || type === "boolean" || row.type === "secret";
+            const reset = type === "secret" || type === "boolean" || row.type === "secret";
             const blank = type === "boolean" ? "true" : "";
-            onChange({ ...row, type, value: kept ? blank : row.value });
+            const unread = type === "number" && Number.isNaN(Number(row.value));
+            onChange({ ...row, type, value: reset || unread ? blank : row.value });
           }}
         >
           {ROW_TYPES.map((type) => (
@@ -233,6 +264,7 @@ function OtherField({
         <SecretFields
           row={row}
           stored={stored}
+          problemId={valueProblem}
           onChange={(next) => next !== undefined && onChange(next)}
         />
       ) : (
@@ -260,8 +292,9 @@ function OtherField({
                     // Hidden under the same names as in the list of the endpoints.
                     type: looksSecret(row.name) ? "password" : "text",
                     spellCheck: false,
-                    autoComplete: "off",
+                    autoComplete: looksSecret(row.name) ? "new-password" : "off",
                   })}
+              {...problemProps(valueProblem)}
               value={row.value}
               onChange={value}
             />
@@ -270,12 +303,12 @@ function OtherField({
       )}
       <button
         type="button"
-        aria-label={et("endpointForm.other.removeLabel", { name: row.name })}
+        aria-label={et("endpointForm.other.removeLabel", { name: label })}
         onClick={onRemove}
       >
         {et("endpointForm.other.remove")}
       </button>
-    </div>
+    </fieldset>
   );
 }
 
@@ -320,6 +353,20 @@ export function EndpointForm({
   const [draft, setDraft] = useState<SettingsDraft>(() => draftOf(kind, endpoint?.settings ?? {}));
   const [problem, setProblem] = useState<SettingsProblem | undefined>(undefined);
 
+  const form = useRef<HTMLFormElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  // The focus goes to the control of the problem, which is read with it.
+  useEffect(() => {
+    if (problem !== undefined)
+      form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [problem]);
+  // A setting just added takes the focus; its row is there once the page is rendered.
+  const [added, setAdded] = useState(0);
+  useEffect(() => {
+    if (added > 0)
+      [...(form.current?.querySelectorAll<HTMLElement>("[data-row-name]") ?? [])].at(-1)?.focus();
+  }, [added]);
+
   // The form opens on its heading, so that a keyboard or screen reader user lands in it.
   useEffect(() => {
     heading.current?.focus();
@@ -341,23 +388,24 @@ export function EndpointForm({
             params: { environment, id: endpoint.id },
             body: { name: name.trim(), settings, enabled },
           }),
-    onSuccess: async (saved) => {
-      await queryClient.invalidateQueries({ queryKey: ["endpoints", environment] });
-      // Without the list of the stored secrets, nothing is said about them.
-      const known = endpoint === undefined || secrets.isSuccess;
-      const named = known ? storedSecrets(saved.settings) : [];
-      onSaved(
-        saved,
-        [...new Set(named)].filter((field) => !stored.includes(field)),
-      );
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["endpoints", environment] }),
   });
+  const done = (saved: Endpoint) => {
+    // Without the list of the stored secrets, nothing is said about them.
+    const known = endpoint === undefined || secrets.isSuccess;
+    const named = known ? storedSecrets(saved.settings) : [];
+    onSaved(
+      saved,
+      [...new Set(named)].filter((field) => !stored.includes(field)),
+    );
+  };
 
   const read = settingsOf(kind, draft);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setProblem("problem" in read ? read.problem : undefined);
-    if ("settings" in read) save.mutate(read.settings);
+    // Given to this call: a form closed meanwhile no longer acts on the page.
+    if ("settings" in read) save.mutate(read.settings, { onSuccess: done });
   };
   const setOther = (index: number, row: Row) =>
     setDraft((current) => ({
@@ -368,7 +416,7 @@ export function EndpointForm({
     of === null ? t("endpoints.erp") : (partners.data?.items.find((p) => p.id === of)?.name ?? of);
 
   return (
-    <form onSubmit={submit} aria-labelledby={`${id}-title`}>
+    <form ref={form} onSubmit={submit} aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
         {endpoint === undefined
           ? t("endpoints.new")
@@ -437,6 +485,7 @@ export function EndpointForm({
             setting={setting}
             row={draft.known[setting.name]}
             stored={stored}
+            problemId={problem?.row === setting.name ? `${id}-problem` : undefined}
             onChange={(row) =>
               setDraft((current) => {
                 const { [setting.name]: _previous, ...known } = current.known;
@@ -456,27 +505,38 @@ export function EndpointForm({
           <OtherField
             key={index}
             row={row}
+            number={index + 1}
             stored={stored}
+            problem={
+              problem?.row === index ? { id: `${id}-problem`, reason: problem.reason } : undefined
+            }
             onChange={(next) => setOther(index, next)}
-            onRemove={() =>
+            onRemove={() => {
+              // The rows move: a problem is that of a place.
+              setProblem(undefined);
               setDraft((current) => ({
                 ...current,
                 others: current.others.filter((_, i) => i !== index),
-              }))
-            }
+              }));
+              addButton.current?.focus();
+            }}
           />
         ))}
         <button
+          ref={addButton}
           type="button"
-          onClick={() =>
-            setDraft((current) => ({ ...current, others: [...current.others, emptyRow()] }))
-          }
+          onClick={() => {
+            setDraft((current) => ({ ...current, others: [...current.others, emptyRow()] }));
+            setAdded((count) => count + 1);
+          }}
         >
           {et("endpointForm.other.add")}
         </button>
       </fieldset>
       {problem !== undefined && (
-        <p role="alert">{et(`endpointForm.problem.${problem.reason}`, { name: problem.name })}</p>
+        <p role="alert" id={`${id}-problem`}>
+          {et(`endpointForm.problem.${problem.reason}`, { name: problem.name })}
+        </p>
       )}
       {save.isError && <ProblemMessage error={save.error} message="endpoints.saveError" />}
       <div className="row">

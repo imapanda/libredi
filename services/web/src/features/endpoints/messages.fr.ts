@@ -4,10 +4,10 @@ export const endpointsFr: EndpointsMessages = {
   "endpointForm.edit": "Modifier le point d’échange «\u00A0{name}\u00A0»",
   "endpointForm.fixed":
     "{kind}, {partner}. Ni l’un ni l’autre ne change\u00A0: créez un autre point d’échange pour un autre type ou un autre partenaire.",
-  "endpointForm.enabled": "Activé\u00A0: des fichiers sont reçus par lui",
+  "endpointForm.enabled": "Activé (reçoit des fichiers)",
   "endpointForm.settingsHint":
     "Les connecteurs transfèrent les fichiers avec leur propre configuration (connectors.json), qui désigne le point d’échange par son nom. Ce qui est enregistré ici sert au test de connexion et, pour la taille maximale d’un fichier, à l’API\u00A0: changez les deux.",
-  "endpointForm.missing": "Pour être testé, il manque à ses paramètres {settings}.",
+  "endpointForm.missing": "Pour tester la connexion, il manque encore\u00A0: {settings}.",
   "endpointForm.known.host": "Nom ou adresse du serveur",
   "endpointForm.known.port": "Port (vide pour le port habituel)",
   "endpointForm.known.user": "Nom d’utilisateur",
@@ -39,7 +39,13 @@ export const endpointsFr: EndpointsMessages = {
   "endpointForm.secret.name.stored": "Champ du secret scellé, comme password",
   "endpointForm.secret.name.env": "Nom de la variable",
   "endpointForm.secret.name.file": "Chemin du fichier",
+  "endpointForm.secret.format.stored":
+    "Une lettre minuscule, puis des lettres, des chiffres et des tirets, 32 caractères au plus.",
+  "endpointForm.secret.format.env":
+    "Des lettres, des chiffres, des points, des tirets et des tirets bas.",
+  "endpointForm.secret.format.file": "Un chemin absolu, qui commence par une barre oblique.",
   "endpointForm.others": "Autres paramètres",
+  "endpointForm.other.row": "Paramètre {number}",
   "endpointForm.other.name": "Paramètre",
   "endpointForm.other.type": "Type",
   "endpointForm.other.value": "Valeur",

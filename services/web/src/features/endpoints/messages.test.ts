@@ -27,6 +27,7 @@ describe("the texts of the form of an endpoint", () => {
       ...SECRET_SOURCES.flatMap((source) => [
         `endpointForm.secret.source.${source}`,
         `endpointForm.secret.name.${source}`,
+        `endpointForm.secret.format.${source}`,
       ]),
       ...["secret", "secretName", "number", "json", "twice", "noName"].map(
         (reason) => `endpointForm.problem.${reason}`,
