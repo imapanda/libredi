@@ -37,18 +37,31 @@ export interface TakenOver {
 /** The code of a file that mixes interchanges received already with new ones (the worker's). */
 export const RECEIVED_IN_PART = "INTERCHANGE_RECEIVED_ALREADY";
 
+/** A message of a file, as the question "would this deliver it again?" reads it. */
+export interface Delivering extends TakenOver {
+  /** Whether some of its output files were delivered: the delivery of another failed it. */
+  readonly inPart: boolean;
+}
+
 /**
  * Why a replay of a message would deliver orders that were delivered, or are on their way, a second
- * time (#665, #686): undefined when it would not. `other` is a message of the same file, by
- * replays, that did not fail.
+ * time (#665, #686): undefined when it would not. `others` are the messages of the same file, by
+ * replays, the newest first, without those the message itself replays: somebody asked for this one
+ * after them.
  */
 export function deliversAgain(
-  message: Pick<StoredMessage, "state" | "error">,
-  other: TakenOver | undefined,
+  message: Delivering & { readonly errorCode: string | undefined },
+  others: readonly Delivering[],
 ): string | undefined {
   if (message.state !== "failed") return `The message was ${message.state}.`;
-  if (other !== undefined) return `Message ${other.id}, of the same file, is ${other.state}.`;
-  if (message.error?.code === RECEIVED_IN_PART) {
+  if (message.inPart) return "Some of its files were delivered before it failed.";
+  const other = others.find(({ state, inPart }) => state !== "failed" || inPart);
+  if (other !== undefined) {
+    return other.state === "failed"
+      ? `Some files of message ${other.id}, of the same file, were delivered before it failed.`
+      : `Message ${other.id}, of the same file, is ${other.state}.`;
+  }
+  if (message.errorCode === RECEIVED_IN_PART) {
     return "Some interchanges of the file were received already, in another message or twice in this one.";
   }
   return undefined;
@@ -411,17 +424,27 @@ export class MemoryMessageRepository implements MessageRepository {
     );
   }
 
-  /** A message of the same file, by replays in either direction, that did not fail. */
-  #otherOf(message: StoredMessage): TakenOver | undefined {
+  /** The same, as it is delivered: some of its output files may be. */
+  #delivering({ id, state }: StoredMessage): Delivering {
+    const files = (this.#histories.get(id)?.outputs ?? []).flatMap((output) => output.files);
+    return { id, state, inPart: files.some((file) => file.deliveredAt !== null) };
+  }
+
+  /** Why a replay of a message would deliver again: see {@link deliversAgain}. */
+  #deliversAgain(message: StoredMessage): string | undefined {
+    const before = new Set<string>();
     let root = message;
     for (let up = root.replayOf; up !== null; up = root.replayOf) {
-      const before = this.#messages.get(up);
-      if (before === undefined) break;
-      root = before;
+      const original = this.#messages.get(up);
+      if (original === undefined) break;
+      before.add(original.id);
+      root = original;
     }
-    return [root, ...this.#after(root.id)]
-      .filter((other) => other.id !== message.id && other.state !== "failed")
-      .sort((a, b) => (a.id < b.id ? 1 : -1))[0];
+    const others = this.#after(root.id).filter(({ id }) => id !== message.id && !before.has(id));
+    return deliversAgain(
+      { ...this.#delivering(message), errorCode: message.error?.code },
+      others.sort((a, b) => (a.id < b.id ? 1 : -1)).map((other) => this.#delivering(other)),
+    );
   }
 
   async replay(record: ReplayRecord): Promise<{ message: StoredMessage; replayed: boolean }> {
@@ -447,7 +470,7 @@ export class MemoryMessageRepository implements MessageRepository {
         `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
       );
     }
-    const again = deliversAgain(original, this.#otherOf(original));
+    const again = this.#deliversAgain(original);
     if (again !== undefined && !record.deliverAgain) throw new WouldDeliverAgain(again);
     const draft = record.versions.find((version) => version.status === "draft");
     if (record.production && draft !== undefined) {

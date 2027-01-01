@@ -189,6 +189,23 @@ describe("replaying a message", () => {
     };
     await refused(DELIVERED, /The message was delivered\./);
     await refused(ACKNOWLEDGED, /The message was acknowledged\./);
+    // One of its files reached its endpoint, and the other failed the message.
+    const IN_PART = "01900000-0000-7000-8000-000000000007";
+    await messages.insert(message({ id: IN_PART }));
+    const file = { fileName: "a.csv", sha256: "b".repeat(64), size: 1 };
+    messages.recordHistory(IN_PART, {
+      outputs: [
+        {
+          version: 1,
+          createdAt: new Date(),
+          files: [
+            { ...file, deliveredAt: new Date() },
+            { ...file, deliveredAt: null },
+          ],
+        },
+      ],
+    });
+    await refused(IN_PART, /Some of its files were delivered before it failed\./);
     await refused(PARTLY, /received already, in another message or twice/);
     expect((await audit.list({ limit: 1 })).items[0]).toMatchObject({ outcome: "refused" });
 
@@ -225,6 +242,11 @@ describe("replaying a message", () => {
       outcome: "success",
       details: { deliverAgain: true },
     });
+    // What a message replays is no reason to ask again: somebody wanted this one after it.
+    const resent = (await replay("test", DELIVERED, { ...chosen, deliverAgain: true })).json();
+    await moved(resent.id, "failed");
+    const third = await replay("test", resent.id, chosen);
+    expect(third.statusCode).toBe(201);
     const list = await app.inject({
       url: "/messages?environment=test",
       headers: { authorization: `Bearer ${admin}` },
@@ -233,7 +255,8 @@ describe("replaying a message", () => {
       list.json().items.map((item: { id: string; replay: unknown }) => [item.id, item.replay]),
     );
     expect(replays.get(FAILED)).toEqual({ id: wanted.json().id, state: "received" });
-    expect(replays.get(DELIVERED)).toBeNull();
+    expect(replays.get(DELIVERED)).toEqual({ id: third.json().id, state: "received" });
+    expect(replays.get(ACKNOWLEDGED)).toBeNull();
   });
 
   it("lets only an admin of production replay there, and with promoted versions only", async () => {

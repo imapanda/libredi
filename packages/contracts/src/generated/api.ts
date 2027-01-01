@@ -1826,9 +1826,9 @@ export interface Problem {
    * `IDEMPOTENCY_KEY_REUSED` (409),
    * `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
    * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
-   * `PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller
-   * read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`. A replay does
-   * that would deliver a file twice (409): `WOULD_DELIVER_AGAIN`.
+   * `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
+   * `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
+   * twice has `WOULD_DELIVER_AGAIN` (409).
    *
    */
   code?: string;

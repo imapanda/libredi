@@ -332,7 +332,10 @@ export class PgMessageRepository implements MessageRepository {
             return;
           }
         }
-        const again = await this.#deliversAgain(client, original.id);
+        // One still in progress, or a duplicate, is refused by the function below.
+        const again = REPLAYABLE_STATES.includes(original.state)
+          ? await this.#deliversAgain(client, original.id)
+          : undefined;
         if (again !== undefined && !record.deliverAgain) throw new WouldDeliverAgain(again);
         const versions = (
           await client.query<{ id: string | null }>(
@@ -395,36 +398,45 @@ export class PgMessageRepository implements MessageRepository {
    * time, by the primary key and the index on replay_of.
    */
   async #deliversAgain(client: pg.PoolClient, id: string): Promise<string | undefined> {
-    const [first] = (
+    // The message, the one it replays, and so on up to the first one received.
+    const before = (
       await client.query<{ id: string }>(
         `WITH RECURSIVE up AS (
             SELECT id, replay_of, 0 AS step FROM api.messages WHERE id = $1
             UNION ALL
             SELECT m.id, m.replay_of, up.step + 1 FROM up JOIN api.messages m ON m.id = up.replay_of
           )
-          SELECT id FROM up ORDER BY step DESC LIMIT 1`,
+          SELECT id FROM up ORDER BY step`,
         [id],
       )
-    ).rows;
+    ).rows.map((row) => row.id);
+    const first = before.at(-1) ?? id;
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-      `libredi.replayed.${first?.id}`,
+      `libredi.replayed.${first}`,
     ]);
     // Read under the lock: what another replay committed while this one waited is seen.
-    const { rows } = await client.query<{ id: string; state: MessageState; code: string | null }>(
+    const { rows } = await client.query<{
+      id: string;
+      state: MessageState;
+      errorCode: string | undefined;
+      inPart: boolean;
+    }>(
       `WITH RECURSIVE family AS (
           SELECT id FROM api.messages WHERE id = $1
           UNION ALL
           SELECT m.id FROM family f JOIN api.messages m ON m.replay_of = f.id
         )
-        SELECT m.id, m.state, m.error->>'code' AS code
+        SELECT m.id, m.state, m.error->>'code' AS "errorCode", EXISTS (
+            SELECT FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
+              WHERE o.message_id = m.id AND f.delivered_at IS NOT NULL) AS "inPart"
           FROM family JOIN api.messages m USING (id) ORDER BY m.id DESC`,
-      [first?.id],
+      [first],
     );
     const message = rows.find((row) => row.id === id);
-    if (message === undefined || !REPLAYABLE_STATES.includes(message.state)) return undefined;
+    if (message === undefined) return undefined;
     return deliversAgain(
-      { state: message.state, error: { code: message.code ?? "", message: "" } },
-      rows.find((row) => row.id !== id && row.state !== "failed"),
+      message,
+      rows.filter((row) => !before.includes(row.id)),
     );
   }
 

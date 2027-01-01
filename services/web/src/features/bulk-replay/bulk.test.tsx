@@ -97,6 +97,31 @@ describe("replaying several messages from the list", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it("asks to confirm the messages that the api refused to deliver twice, when selected again", async () => {
+    let failed = "";
+    const { api, user } = await open("operator", (api) => {
+      failed = api.addMessage({ fileName: "failed.edi", state: "failed" });
+      api.config.delivered.add(failed);
+    });
+    const send = async () => {
+      await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
+      await user.click(screen.getByRole("button", { name: "Replay now (1)" }));
+    };
+    const confirm = /their files will be delivered again/;
+    await user.click(await screen.findByRole("checkbox", { name: "Select failed.edi" }));
+    expect(screen.queryByLabelText(confirm)).toBeNull();
+    await send();
+    await screen.findByText(/Replayed: 0\..*Refused: 1\./);
+    await user.click(screen.getByRole("checkbox", { name: "Select failed.edi" }));
+    await user.click(screen.getByLabelText(confirm));
+    await send();
+    await screen.findByText(/Replayed: 1\..*Refused: 0\./);
+    expect(api.bulkReplays.map(({ body }) => body)).toEqual([
+      { messageIds: [failed] },
+      { messageIds: [failed], deliverAgain: true },
+    ]);
+  });
+
   it("replays with the versions of each message's flow by default, sending none", async () => {
     let failed = "";
     const { api, user } = await open("operator", (api) => {

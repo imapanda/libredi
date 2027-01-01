@@ -354,6 +354,9 @@ export function registerMessageRoutes(
   /** A message, with the one that took it over when it was replayed. */
   const viewOf = async (message: StoredMessage) =>
     messageView(message, (await intake.takenOver([message])).get(message.id));
+  /** The answer to a file: one just recorded was replayed by nobody, which needs no query. */
+  const answerOf = async ({ message, replayed }: { message: StoredMessage; replayed: boolean }) =>
+    replayed ? viewOf(message) : messageView(message, undefined);
   // POST /messages: files of a token in a minute, and the uploads this replica is receiving.
   const perToken = app.createRateLimit({
     max: UPLOADS_PER_MINUTE,
@@ -510,7 +513,7 @@ export function registerMessageRoutes(
         );
         await recordReceived(request, result, "upload");
         reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
-        return viewOf(result.message);
+        return answerOf(result);
       },
     );
     done();
@@ -558,7 +561,7 @@ export function registerMessageRoutes(
       );
       await recordReceived(request, result, "archive");
       reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
-      return viewOf(result.message);
+      return answerOf(result);
     },
   );
 

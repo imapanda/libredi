@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { randomId } from "../../random-id.ts";
-import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
+import { VersionChoice, type VersionMode, WOULD_DELIVER_AGAIN } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
 import { FileProblem } from "../message-detail/FileProblem.tsx";
 import { useBulkText } from "./messages.ts";
@@ -72,10 +72,14 @@ export function BulkReplayPanel({
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [review, setReview] = useState<Review | undefined>();
-  // Delivered already, by the message or by the one that replayed it: the api asks too.
+  // Delivered already, by the message or by the one that replayed it. The api knows more, such as a
+  // replay made since: the messages it refused for that are asked about when selected again.
+  const [refused, setRefused] = useState<ReadonlySet<string>>(new Set());
   const redelivers = selected.some(
     (message) =>
-      message.state !== "failed" || (message.replay != null && message.replay.state !== "failed"),
+      refused.has(message.id) ||
+      message.state !== "failed" ||
+      (message.replay != null && message.replay.state !== "failed"),
   );
   const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
   const nameOfEnvironment = (key: string) =>
@@ -96,7 +100,9 @@ export function BulkReplayPanel({
           ...(order.deliverAgain ? { deliverAgain: true } : {}),
         },
       }),
-    onSuccess: async (_result, order) => {
+    onSuccess: async (result, order) => {
+      const again = result.items.filter((item) => item.code === WOULD_DELIVER_AGAIN);
+      setRefused((before) => new Set([...before, ...again.map((item) => item.messageId)]));
       setReview(undefined);
       setConfirmed(false);
       setFocus("outcome");

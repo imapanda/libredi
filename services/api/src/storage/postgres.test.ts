@@ -1133,7 +1133,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           to,
           error === null ? null : JSON.stringify(error),
         ]);
-      const replay = (originalId: string, deliverAgain = false) =>
+      const replay = (
+        originalId: string,
+        deliverAgain = false,
+        idempotencyKey = `twice-${made++}`,
+      ) =>
         messages.replay({
           id: uuidv7(Date.now()),
           originalId,
@@ -1142,7 +1146,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           versions: [{ mappingId: mapping, version: 1, status: "draft" }],
           actor: { kind: "token", id: "0123456789abcdef" },
           reason: null,
-          idempotencyKey: `twice-${made++}`,
+          idempotencyKey,
           deliverAgain,
           at: new Date(),
         });
@@ -1175,7 +1179,65 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           [first.id, { id: second.id, state: "delivered" }],
         ]),
       );
-      expect((await replay(original.id, true)).message.replayOf).toBe(original.id);
+      const wanted = (await replay(original.id, true)).message;
+      expect(wanted.replayOf).toBe(original.id);
+      // Another replay of the same file does not go beside it, in whatever state it is.
+      for (const state of ["received", "parsed", "validated", "mapped", "acknowledged"]) {
+        await moved(wanted.id, state);
+        await expect(replay(first.id), state).rejects.toMatchObject({
+          ...refused,
+          message: expect.stringContaining(`Message ${wanted.id}, of the same file, is ${state}`),
+        });
+      }
+    });
+
+    it("is not asked about again when a second delivery that was wanted fails", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "delivered");
+      const wanted = (await replay(original.id, true)).message;
+      await moved(wanted.id, "failed", { code: "PROCESSING_STOPPED", message: "x" });
+      expect((await replay(wanted.id)).message.replayOf).toBe(wanted.id);
+      // On its way now: the one that failed is not sent beside it.
+      await expect(replay(wanted.id)).rejects.toMatchObject(refused);
+    });
+
+    it("gives back the replay made with the same key, without asking", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INVALID", message: "x" });
+      const first = await replay(original.id, false, "the-same-key");
+      expect(await replay(original.id, false, "the-same-key")).toEqual({
+        message: first.message,
+        replayed: true,
+      });
+    });
+
+    it("is refused for a message that failed once some of its files were delivered", async () => {
+      const { original, moved, replay } = await setup();
+      const delivered = (id: string) =>
+        owner.query(
+          `WITH file AS (
+              INSERT INTO api.archive_objects VALUES (sha256($1::text::bytea), 1) RETURNING sha256
+            ), output AS (
+              INSERT INTO api.outputs (message_id, version, mapping_version_ids)
+                VALUES ($1::uuid, 1, '{}') RETURNING id
+            )
+            INSERT INTO api.output_files (output_id, sha256, file_name, delivered_at)
+              SELECT output.id, file.sha256, 'a.csv', now() FROM output, file`,
+          [id],
+        );
+      await moved(original.id, "failed", { code: "DELIVERY_FAILED", message: "x" });
+      const first = (await replay(original.id)).message;
+      await moved(first.id, "failed", { code: "DELIVERY_FAILED", message: "x" });
+      await delivered(first.id);
+      await expect(replay(first.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining("Some of its files were delivered before it failed."),
+      });
+      await expect(replay(original.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining(`Some files of message ${first.id}`),
+      });
+      expect((await replay(first.id, true)).replayed).toBe(false);
     });
 
     it("is refused for a file whose interchanges were received in part", async () => {

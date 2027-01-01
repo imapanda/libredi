@@ -94,6 +94,39 @@ describe("replaying a message from its page", () => {
     expect(api.replays.map((replay) => replay.id)).toEqual([id]);
   });
 
+  const AGAIN = /Its file was delivered, whole or in part, or is on its way/;
+
+  it("asks to confirm when a replay of the failed message went through", async () => {
+    const { api, user, token } = setup({
+      state: "failed",
+      replay: { id: "01900000-0000-7000-8000-000000000099", state: "delivered" },
+    });
+    await signIn(user, token);
+    const submit = (await screen.findByRole("button", {
+      name: "Replay in test",
+    })) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await user.click(screen.getByLabelText(AGAIN));
+    await user.click(submit);
+    await screen.findByText("Replayed as a new message:");
+    expect(api.replays[0]?.body).toEqual({ deliverAgain: true });
+  });
+
+  it("asks to confirm once the api says that the file was delivered by another message", async () => {
+    const { api, id, user, token } = setup({ state: "failed" });
+    api.config.delivered.add(id);
+    await signIn(user, token);
+    const submit = await screen.findByRole("button", { name: "Replay in test" });
+    expect(screen.queryByLabelText(AGAIN)).toBeNull();
+    await user.click(submit);
+    await user.click(await screen.findByLabelText(AGAIN));
+    expect(screen.getByText("The message could not be replayed.")).toBeTruthy();
+    expect(api.replays).toEqual([]);
+    await user.click(submit);
+    await screen.findByText("Replayed as a new message:");
+    expect(api.replays).toMatchObject([{ id, body: { deliverAgain: true } }]);
+  });
+
   it("is not offered on a message still in progress", async () => {
     const received = setup({ state: "received" });
     await signIn(received.user, received.token);
