@@ -1,0 +1,153 @@
+import type { Result, Transaction } from "./engine.ts";
+import { type JobRow, jobsOf, throttles } from "./schema.ts";
+
+/*
+ * pgmq, and the statements that @libredi/queue and the connectors run on the tables of its queues:
+ * reading hides a job for a while and counts the reading; a change names the reading it was given
+ * (`read_ct`), and does nothing once another reader has the job.
+ */
+
+const rows = (found: Record<string, unknown>[]): Result => ({
+  rows: found,
+  rowCount: found.length,
+});
+
+/** pgmq.send, with the trigger that notifies who listens. */
+export async function send(
+  tx: Transaction,
+  queue: string,
+  message: unknown,
+  delaySeconds = 0,
+): Promise<number> {
+  const id = tx.database.serial();
+  const now = tx.database.clock();
+  tx.put<JobRow>(jobsOf(queue), String(id), {
+    queue,
+    id,
+    readCount: 0,
+    visibleAt: now + delaySeconds * 1000,
+    enqueuedAt: now,
+    message,
+  });
+  // The trigger updates the row of the queue when it is due: a sender that finds it so waits for
+  // another that has just updated it, until that one commits, then finds it is no longer due.
+  const due = () => {
+    const throttle = tx.get(throttles, queue);
+    const elapsed = tx.database.clock() - (throttle?.lastNotifiedAt ?? 0);
+    return throttle !== undefined && elapsed >= throttle.everyMs ? throttle : undefined;
+  };
+  if (due() !== undefined) {
+    await tx.lock(throttles, queue, "no key update");
+    const throttle = due();
+    if (throttle !== undefined) {
+      tx.put(throttles, queue, { ...throttle, lastNotifiedAt: tx.database.clock() });
+      tx.notifications.push(`pgmq.q_${queue}.INSERT`);
+    }
+  }
+  return id;
+}
+
+/** pgmq.read: the oldest jobs that are due and that nobody is changing. */
+export function read(tx: Transaction, queue: string, seconds: number, most: number): JobRow[] {
+  const table = jobsOf(queue);
+  const now = tx.database.clock();
+  const taken: JobRow[] = [];
+  for (const job of tx.all(table).sort((a, b) => a.id - b.id)) {
+    if (taken.length === most) break;
+    if (job.visibleAt > now || !tx.tryLock(table, String(job.id), "update")) continue;
+    const leased = { ...job, readCount: job.readCount + 1, visibleAt: now + seconds * 1000 };
+    tx.put(table, String(job.id), leased);
+    taken.push(leased);
+  }
+  return taken;
+}
+
+/** A job as the reader that holds it sees it once locked; undefined when it holds it no more. */
+async function held(
+  tx: Transaction,
+  queue: string,
+  id: string,
+  readCount: number,
+): Promise<JobRow | undefined> {
+  const table = jobsOf(queue);
+  if (tx.get(table, id)?.readCount !== readCount) return undefined;
+  await tx.lock(table, id, "update");
+  const job = tx.get(table, id);
+  return job?.readCount === readCount ? job : undefined;
+}
+
+/** DELETE ... WHERE msg_id = $1 AND read_ct = $2: the job, or undefined when it was not held. */
+export async function remove(
+  tx: Transaction,
+  queue: string,
+  id: string,
+  readCount: number,
+): Promise<JobRow | undefined> {
+  const job = await held(tx, queue, id, readCount);
+  if (job !== undefined) tx.remove(jobsOf(queue), id);
+  return job;
+}
+
+/** UPDATE ... SET vt = ... WHERE msg_id = $1 AND read_ct = $2; `uncount` gives the reading back. */
+export async function delay(
+  tx: Transaction,
+  queue: string,
+  id: string,
+  readCount: number,
+  seconds: number,
+  uncount = false,
+): Promise<boolean> {
+  const job = await held(tx, queue, id, readCount);
+  if (job === undefined) return false;
+  tx.put(jobsOf(queue), id, {
+    ...job,
+    visibleAt: tx.database.clock() + seconds * 1000,
+    readCount: uncount ? job.readCount - 1 : job.readCount,
+  });
+  return true;
+}
+
+const READ = /^SELECT .* FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
+const SEND = /^SELECT pgmq\.send\(\$1, \$2::jsonb(?:, \$3::integer)?\)(?:::text AS (\w+))?$/;
+const FENCED_DELETE =
+  /^DELETE FROM pgmq\."q_(\w+)" WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
+const FENCED_DELAY =
+  /^UPDATE pgmq\."q_(\w+)" SET vt = clock_timestamp\(\) \+ make_interval\(secs => \$3\) WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
+
+/** A statement of @libredi/queue or of the api on a queue; undefined when it is none of them. */
+export async function pgmqStatement(
+  tx: Transaction,
+  statement: string,
+  values: readonly unknown[],
+): Promise<Result | undefined> {
+  const text = statement.trim().replaceAll(/\s+/g, " ");
+  const reading = READ.exec(text);
+  if (reading !== null) {
+    const given = (word: string | undefined, value: unknown) =>
+      Number(word?.startsWith("$") ? value : word);
+    const seconds = given(reading[1], values[1]);
+    const jobs = read(tx, String(values[0]), seconds, given(reading[2], values[2]));
+    return rows(
+      jobs.map((job) => ({ msg_id: String(job.id), read_ct: job.readCount, message: job.message })),
+    );
+  }
+  const sending = SEND.exec(text);
+  if (sending !== null) {
+    const message: unknown = JSON.parse(String(values[1]));
+    const id = await send(tx, String(values[0]), message, Number(values[2] ?? 0));
+    return rows([{ [sending[1] ?? "send"]: String(id) }]);
+  }
+  const deleting = FENCED_DELETE.exec(text);
+  if (deleting !== null) {
+    const job = await remove(tx, deleting[1] as string, String(values[0]), Number(values[1]));
+    return rows(job === undefined ? [] : [{ msg_id: String(job.id) }]);
+  }
+  const delaying = FENCED_DELAY.exec(text);
+  if (delaying !== null) {
+    const queue = delaying[1] as string;
+    const id = String(values[0]);
+    const done = await delay(tx, queue, id, Number(values[1]), Number(values[2]));
+    return rows(done ? [{ msg_id: id }] : []);
+  }
+  return undefined;
+}
