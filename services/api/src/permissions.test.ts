@@ -30,7 +30,7 @@ interface Operation {
   readonly parameters?: readonly Parameter[];
   readonly "x-libredi-role"?: string;
   readonly "x-libredi-role-in-production"?: string;
-  /** The same rule where it is checked before the handler (sending a file as a partner). */
+  /** The same rule for a file sent as a partner, without an endpoint (#480). */
   readonly "x-libredi-production-role"?: string;
   readonly "x-libredi-environments"?: readonly string[];
   readonly "x-libredi-environment-filter"?: boolean;
@@ -80,7 +80,7 @@ function role(operation: Operation): string {
   const base = operation["x-libredi-role"] ?? "undeclared";
   const production = operation["x-libredi-role-in-production"];
   if (production !== undefined) return `${base}; ${production} in production`;
-  // Checked before the handler, for a file sent as a partner, without an endpoint.
+  // For a file sent as a partner, without an endpoint (#480).
   const asPartner = operation["x-libredi-production-role"];
   return asPartner === undefined ? base : `${base}; ${asPartner} in production as a partner`;
 }
