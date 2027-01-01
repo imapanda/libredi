@@ -5,9 +5,9 @@ slowly, cuts the connection, answers nonsense, or stays down for an hour or a we
 operator who sees one of these, and for whoever changes a call to a dependency: a new call needs its
 row here, and its test.
 
-The page covers the api, the worker and the translator. The connectors, the MCP server, the console
+The page covers the api, the worker, the translator and the connectors. The MCP server, the console
 and the command line follow (their own pages say what they do today:
-[connectors](connectors.md), [remote MCP server](mcp-remote.md)).
+[remote MCP server](mcp-remote.md), [console](console.md)).
 
 ## The rules
 
@@ -36,6 +36,11 @@ and the command line follow (their own pages say what they do today:
 | A transaction left open with no statement | 4 minutes for the api, 6 for the worker | PostgreSQL ends the session and gives its locks back |
 | A mapping asked of the translator | 30 s | The message waits for the translator |
 | A job of the worker | 5 minutes, then 10 s to stop | The job alone is tried again; a job that does not stop ends the process |
+| A statement of the connectors | 30 s, and 5 s more for PostgreSQL to say that it cancelled it | The poll or the job fails, and the connection is closed |
+| A partner's or mail server that is silent | The endpoint's `timeout` (30 s) for the connection, the login (twice that for FTP), then each read and write | The poll or the delivery fails, and is tried again |
+| A poll of an endpoint; a delivery | 10 minutes; 5 minutes, whatever the server sends meanwhile | The same |
+| A webhook receiver | The endpoint's `timeout` (30 s) for the whole call | The delivery is tried again |
+| The api, from the connectors | 60 s | The file stays at its source until the next poll |
 | Closing a service | 10 s | The process ends |
 
 ## The api
@@ -78,6 +83,24 @@ the worker makes them again.
 | The archive | Does not give or take files | 503 `archive-unavailable`: the message waits | `services/translator/src/mappings.test.ts` |
 | The archive | Has no such file, or holds it damaged | 404 `archive-object-not-found`, 500 `archive-corrupted`: the worker looks at the file itself, and the message fails if it is lost | `services/translator/src/mappings.test.ts` |
 | A mapping | Runs for ever, or fills the memory | Its worker process is stopped and replaced: 422 `TIMEOUT` or `OUT_OF_MEMORY` for that document | `packages/mapping/src/pool.test.ts` |
+
+## The connectors
+
+A poll that fails leaves the files where they are, and the next one takes them; a delivery that fails
+is a job of a queue, which is tried again. An endpoint has its own poller, and its own places among
+the deliveries (`deliver.perEndpoint`), so that one that hangs holds none of the others. More in
+[connectors](connectors.md#when-a-partners-server-misbehaves).
+
+| What fails | How | What the connectors do | What you see | Test |
+| --- | --- | --- | --- | --- |
+| A partner's SFTP or FTP server, a mail server, a webhook receiver, the api | Refuses, resets, closes at once, accepts and says nothing, answers something else, or sends a byte now and then for ever | The call ends in the times above, whatever the server sends, and is never taken for a refusal of the file | `poll failed` or `job will be tried again`, with the kind of error; `libredi_connector_poll_errors_total` | `services/connectors/internal/outages/outages_test.go` |
+| A partner's server | Cuts a file in the middle | Nothing is stored or delivered; an upload leaves no file under its final name | The same | `services/connectors/internal/remote/resilience_test.go` |
+| The api | Is down, busy or slow when a file is handed over | The file stays at its source, and the poll stops there; the next one waits for as long as `Retry-After` asks. It does not count against the file | `poll failed` | `services/connectors/internal/remote/quarantine_test.go` |
+| The archive | Full disk, read only | The same: no file is set aside for it | `poll failed`, with the system's code; `LibrediStorageFilling` | `services/connectors/internal/remote/quarantine_test.go`, `services/connectors/internal/dropfolder/quarantine_test.go` |
+| PostgreSQL | Hangs, or the network drops what is sent | Each statement and each wait for a connection ends; a poll that cannot take its lease waits for the next one | `could not claim jobs`, `poll failed` | `services/connectors/internal/database/database_test.go` |
+| PostgreSQL | Refuses, restarts | The queue is asked again less and less often, every 10 to 15 s in the end, and the deliveries go on once it answers. A file delivered while it was down is recorded as soon as it is back, and is not sent twice unless the service stops first | `could not claim jobs`, with the number of `failures` in a row | `services/connectors/internal/jobs/claim_test.go`, `services/connectors/internal/jobs/complete_test.go` |
+| PostgreSQL | Is down when the service stops | The claim under way is waited for a quarter of the time given to the running jobs, then left | `jobs stopped` | `services/connectors/internal/jobs/claim_test.go` |
+| PostgreSQL | Ends the session of a lease | The poll stops before it removes a file, and another replica may take the endpoint | `lease: lost` | `services/connectors/internal/lease/postgres_test.go` |
 
 ## With a pooler in front of PostgreSQL
 

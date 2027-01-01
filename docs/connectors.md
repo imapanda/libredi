@@ -527,7 +527,8 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A server that stops answering** (a network partition, a half-open connection, a firewall
   that drops packets) ends what was under way within the endpoint's `timeout` (30 s by
   default):
-  - the connection and the handshake, then every read and write;
+  - the connection and the handshake (twice the `timeout` for an FTP login, which takes several
+    exchanges), then every read and write;
   - SFTP sessions send keepalives, so a healthy but idle session is not cut.
 
   The file stays at its source, nothing is delivered or set aside, and the next poll connects
@@ -558,6 +559,9 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
   `timeout` while idle.
 
+`services/connectors/internal/outages/outages_test.go` puts every transport in front of a server that
+refuses, says nothing, answers something else, resets, or sends a byte now and then for ever: each
+call ends in its time, and leaves no goroutine behind.
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
 download or an upload. `scripts/test-connectors-resilience.sh` does the same with real

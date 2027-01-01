@@ -11,7 +11,7 @@ const root = new URL("../../../", import.meta.url);
 const page = readFileSync(new URL("docs/failure-modes.md", root), "utf8");
 const named = [
   ...new Set(
-    [...page.matchAll(/`((?:packages|services|scripts)\/[^`]+\.(?:test\.ts|sh))`/g)].map(
+    [...page.matchAll(/`((?:packages|services|scripts)\/[^`]+(?:\.test\.ts|_test\.go|\.sh))`/g)].map(
       (match) => match[1] as string,
     ),
   ),
