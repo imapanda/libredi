@@ -415,7 +415,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
 		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
-			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
+			obs.LogWarn(ctx, log, intakeFailure(err), err)
 			return err
 		}
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
@@ -509,7 +509,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
-		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
+		p.Deliver = func(ctx context.Context, r email.Received) error {
+			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
+		}
 		p.TooLarge = tooLarge
 		p.Rejected = func(from, id string) {
 			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
