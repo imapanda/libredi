@@ -4,7 +4,7 @@ The web console of Libredi, page by page: what each page is for, who sees it, an
 usual things. It is in English and in French (the language menu), follows the light or dark theme
 of the system or the one you choose, and works with the keyboard and screen readers
 ([accessibility](accessibility.md)). It describes the console of the release candidate
-v1.0.0-rc.1.
+v1.0.0-rc.2.
 
 The console reaches the API with the token you sign in with: what you see and what you may change
 depend on its **role**.

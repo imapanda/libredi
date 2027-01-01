@@ -13,7 +13,7 @@ other way. It is built as a set of Docker services that you can run yourself, fo
 
 <!-- x-release-please-start-version -->
 
-> **Status: release candidate v1.0.0-rc.1, for a shadow pilot.** Libredi processes messages end
+> **Status: release candidate v1.0.0-rc.2, for a shadow pilot.** Libredi processes messages end
 > to end on one machine; run it next to your current EDI provider until the
 > [pilot exit criteria](docs/pilot-exit-criteria.md) are met. What it covers and what waits is in
 > [production readiness](docs/production-readiness.md). Follow the

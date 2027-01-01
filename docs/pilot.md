@@ -80,13 +80,13 @@ release's `SHA256SUMS`: no `--domain` and no `--sftp`, since nothing reaches it 
 <!-- x-release-please-start-version -->
 
 ```bash
-sh install.sh --version v1.0.0-rc.1 --dir /srv/pilot/libredi
+sh install.sh --version v1.0.0-rc.2 --dir /srv/pilot/libredi
 ```
 
 **The command line**, from a clone at the same release:
 
 ```bash
-git clone --depth 1 --branch v1.0.0-rc.1 https://github.com/imapanda/libredi.git /srv/pilot/cli
+git clone --depth 1 --branch v1.0.0-rc.2 https://github.com/imapanda/libredi.git /srv/pilot/cli
 cd /srv/pilot/cli && pnpm install --frozen-lockfile
 alias libredi='pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi'
 ```
