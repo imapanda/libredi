@@ -246,6 +246,7 @@ jobs:
               - 'services/web/**'
             connectors:
               - '.github/workflows/ci.yml'
+              - 'contracts/archive/**'
               - 'contracts/jobs/**'
               - 'contracts/openapi/**'
               - 'scripts/generate-go.sh'
@@ -288,6 +289,7 @@ jobs:
               - '.nvmrc'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'contracts/archive/**'
               - 'packages/archive/**'
               - 'scripts/test-archive-s3.sh'
             # A partner's SFTP account cannot reach another partner's folder (#399).

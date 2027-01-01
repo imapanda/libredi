@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  ArchiveError,
+  answering,
   type Content,
   checkAddress,
   chunksOf,
@@ -11,6 +13,7 @@ import {
   type PutResult,
   type RemovableArchive,
   type Sha256,
+  unavailable,
 } from "./archive.ts";
 
 /**
@@ -30,7 +33,10 @@ export interface S3Client {
     /** The SHA-256 of the body in base64: the store refuses a body that does not match it. */
     ChecksumSHA256: string;
   }): Promise<unknown>;
-  getObject(input: { Bucket: string; Key: string }): Promise<{ Body?: unknown }>;
+  getObject(input: {
+    Bucket: string;
+    Key: string;
+  }): Promise<{ Body?: unknown; ContentLength?: number | undefined }>;
   headObject(input: {
     Bucket: string;
     Key: string;
@@ -51,8 +57,10 @@ function status(error: unknown): number | undefined {
   return metadata?.httpStatusCode;
 }
 
+/** The key has no object. A bucket that does not exist is a 404 too, and says nothing of the key. */
 const isMissing = (error: unknown) => {
   const name = (error as { name?: string } | undefined)?.name;
+  if (name === "NoSuchBucket") return false;
   return status(error) === 404 || name === "NoSuchKey" || name === "NotFound";
 };
 
@@ -67,10 +75,17 @@ async function* bodyOf(body: unknown): AsyncIterable<Uint8Array> {
     for await (const chunk of body as AsyncIterable<Uint8Array>) yield chunk;
   } else if (body !== null && typeof body === "object" && "getReader" in body) {
     const reader = (body as ReadableStream<Uint8Array>).getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      yield value;
+    let ended = false;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        ended = done;
+        if (done) break;
+        yield value;
+      }
+    } finally {
+      // A reader that stops before the end frees the connection.
+      if (!ended) await reader.cancel().catch(() => undefined);
     }
   } else if (body !== undefined) {
     throw new TypeError("the S3 client gave a body that is not a stream of bytes");
@@ -128,16 +143,18 @@ export class S3Archive implements RemovableArchive {
       ContentLength: size,
       ChecksumSHA256: digest.toString("base64"),
     };
-    try {
-      await this.#client.putObject({ ...request, IfNoneMatch: "*" });
-      return { sha256, size, created: true };
-    } catch (error) {
-      if (!isTaken(error)) throw error;
-    }
-    // Already there: the same bytes, unless the stored copy is damaged, which the good bytes
-    // just hashed then replace.
-    if (!(await this.#intact(sha256))) await this.#client.putObject(request);
-    return { sha256, size, created: false };
+    return answering("store the object", sha256, async () => {
+      try {
+        await this.#client.putObject({ ...request, IfNoneMatch: "*" });
+        return { sha256, size, created: true };
+      } catch (error) {
+        if (!isTaken(error)) throw error;
+      }
+      // Already there: the same bytes, unless the stored copy is damaged, which the good bytes
+      // just hashed then replace.
+      if (!(await this.#intact(sha256))) await this.#client.putObject(request);
+      return { sha256, size, created: false };
+    });
   }
 
   async get(sha256: Sha256): Promise<Uint8Array> {
@@ -152,20 +169,36 @@ export class S3Archive implements RemovableArchive {
 
   async *read(sha256: Sha256): AsyncIterable<Uint8Array> {
     const key = this.keyOf(sha256);
-    let answer: { Body?: unknown };
-    try {
-      answer = await this.#client.getObject({ Bucket: this.#bucket, Key: key });
-    } catch (error) {
-      if (isMissing(error)) throw notFound(sha256);
-      throw error;
-    }
+    const answer = await answering("read the object", sha256, async () => {
+      try {
+        return await this.#client.getObject({ Bucket: this.#bucket, Key: key });
+      } catch (error) {
+        throw isMissing(error) ? notFound(sha256) : error;
+      }
+    });
     const hash = createHash("sha256");
+    let size = 0;
     // The last chunk waits until the address is checked, as on the filesystem.
     let pending: Uint8Array | undefined;
-    for await (const chunk of bodyOf(answer.Body)) {
-      hash.update(chunk);
-      if (pending) yield pending;
-      pending = chunk;
+    const body = bodyOf(answer.Body)[Symbol.asyncIterator]();
+    try {
+      for (;;) {
+        const { done, value: chunk } = await answering("read the object", sha256, () =>
+          body.next(),
+        );
+        if (done) break;
+        hash.update(chunk);
+        size += chunk.length;
+        if (pending) yield pending;
+        pending = chunk;
+      }
+    } finally {
+      await body.return?.();
+    }
+    // An answer cut before its end says nothing of the object, which a new call may read whole.
+    if (answer.ContentLength !== undefined && size < answer.ContentLength) {
+      const cause = `the answer stopped after ${size} of ${answer.ContentLength} bytes`;
+      throw unavailable("read the object", cause, sha256);
     }
     const actual = hash.digest("hex");
     if (actual !== sha256) throw corrupted(sha256, actual);
@@ -173,34 +206,45 @@ export class S3Archive implements RemovableArchive {
   }
 
   async stat(sha256: Sha256): Promise<{ size: number } | undefined> {
-    try {
-      const answer = await this.#client.headObject({
-        Bucket: this.#bucket,
-        Key: this.keyOf(sha256),
-      });
-      return { size: answer.ContentLength ?? 0 };
-    } catch (error) {
-      if (isMissing(error)) return undefined;
-      throw error;
-    }
+    const key = this.keyOf(sha256);
+    return answering("look for the object", sha256, async () => {
+      try {
+        const { ContentLength } = await this.#client.headObject({ Bucket: this.#bucket, Key: key });
+        if (ContentLength === undefined) throw new Error("the store does not say its size");
+        return { size: ContentLength };
+      } catch (error) {
+        if (isMissing(error)) return undefined;
+        throw error;
+      }
+    });
   }
 
   async has(sha256: Sha256): Promise<boolean> {
     return (await this.stat(sha256)) !== undefined;
   }
 
-  /** S3 answers a delete of a missing key with success: the existence is asked first. */
+  /**
+   * S3 answers a delete of a missing key with success: the existence is asked first. The delete is
+   * sent all the same, as the existence of a key says nothing of a bucket that is not there.
+   */
   async remove(sha256: Sha256): Promise<boolean> {
-    if (!(await this.has(sha256))) return false;
-    await this.#client.deleteObject({ Bucket: this.#bucket, Key: this.keyOf(sha256) });
-    return true;
+    const key = this.keyOf(sha256);
+    const there = await this.has(sha256);
+    await answering("remove the object", sha256, () =>
+      this.#client.deleteObject({ Bucket: this.#bucket, Key: key }),
+    );
+    return there;
   }
 
+  /** False when the stored copy is damaged, or went meanwhile; an error says nothing of it. */
   async #intact(sha256: Sha256): Promise<boolean> {
     try {
-      await this.get(sha256);
+      for await (const _ of this.read(sha256)) {
+        // Only the check at the end matters.
+      }
       return true;
-    } catch {
+    } catch (error) {
+      if (!(error instanceof ArchiveError) || error.code === "UNAVAILABLE") throw error;
       return false;
     }
   }

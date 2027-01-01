@@ -459,6 +459,20 @@ func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testin
 	}
 }
 
+// The worker is told whose failure it was: an archive that does not answer is not a partner that
+// cannot be reached.
+func TestAnArchiveThatDoesNotAnswerHasItsCode(t *testing.T) {
+	for err, want := range map[error]string{
+		archive.ErrUnavailable: "ARCHIVE_UNAVAILABLE",
+		archive.ErrCorrupted:   "FILE_UNAVAILABLE",
+		archive.ErrNotFound:    "FILE_UNAVAILABLE",
+	} {
+		if got := classify(fmt.Errorf("push /in/orders.edi: %w", err)).Code; got != want {
+			t.Errorf("classify(%v) = %s, want %s", err, got, want)
+		}
+	}
+}
+
 func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
 	cfg := Config{ArchiveDir: t.TempDir(), ConnectionTest: &ConnectionTestConfig{AllowedDirs: []string{"/run/secrets", "relative/dir"}}}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "relative/dir") {

@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ArchiveError, sha256Of } from "./archive.ts";
 import { archiveConformance } from "./conformance.ts";
 import { FakeS3 } from "./fake-s3.ts";
 import { FilesystemArchive } from "./filesystem.ts";
@@ -73,18 +74,104 @@ describe("the S3 archive", () => {
     await expect(new S3Archive(empty, { bucket: "b" }).get(sha256)).rejects.toThrow("is damaged");
   });
 
-  it("passes on the errors of the store it does not know", async () => {
-    const failing = {
-      putObject: async () => {
-        throw Object.assign(new Error("Access Denied"), { $metadata: { httpStatusCode: 403 } });
-      },
-      headObject: async () => ({}),
-      getObject: async () => ({}),
-      deleteObject: async () => ({}),
+  const order = new TextEncoder().encode("UNB+UNOA:3+SENDER+RECIPIENT'UNZ+0+1'".repeat(100));
+  const s3Error = (name: string, httpStatusCode: number) =>
+    Object.assign(new Error(name), { name, $metadata: { httpStatusCode } });
+
+  it("says UNAVAILABLE, with the error of the store, when the store fails", async () => {
+    const fake = new FakeS3();
+    const archive = new S3Archive(fake, { bucket: "archive" });
+    const { sha256 } = await archive.put(order);
+    const denied = s3Error("Access Denied", 403);
+    fake.before = () => {
+      throw denied;
     };
-    await expect(new S3Archive(failing, { bucket: "b" }).put(new Uint8Array([1]))).rejects.toThrow(
-      "Access Denied",
-    );
+    for (const call of [
+      () => archive.put(order),
+      () => archive.get(sha256),
+      () => archive.stat(sha256),
+      () => archive.has(sha256),
+      () => archive.remove(sha256),
+    ]) {
+      const error = await call().catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(ArchiveError);
+      expect(error).toMatchObject({ code: "UNAVAILABLE", address: sha256, cause: denied });
+      expect((error as Error).message).toContain("Access Denied");
+    }
+  });
+
+  it("does not take a bucket that is not there for a missing object", async () => {
+    // A name that is wrong in the configuration: every object would look lost, and retention would
+    // note as removed files that are still in the right bucket.
+    const fake = new FakeS3();
+    fake.before = (call) => {
+      // HEAD has no body: S3 says "NotFound" for the bucket as for the key.
+      throw call.startsWith("headObject") ? s3Error("NotFound", 404) : s3Error("NoSuchBucket", 404);
+    };
+    const archive = new S3Archive(fake, { bucket: "misspelt" });
+    const sha256 = sha256Of(order);
+    await expect(archive.get(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(archive.put(order)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(archive.remove(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  it("tells an answer that was cut from a damaged object", async () => {
+    const fake = new FakeS3();
+    const archive = new S3Archive(fake, { bucket: "archive" });
+    const { sha256 } = await archive.put(order);
+    for (const cutAfter of [0, 1, 1000, order.length - 1]) {
+      fake.cutAfter = cutAfter;
+      await expect(archive.get(sha256), `cut after ${cutAfter}`).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+      });
+    }
+    fake.cutAfter = Number.POSITIVE_INFINITY;
+    expect(await archive.get(sha256)).toEqual(order);
+    fake.objects.set(archive.keyOf(sha256), order.slice(0, 1000));
+    await expect(archive.get(sha256)).rejects.toMatchObject({ code: "CORRUPTED" });
+  });
+
+  it("does not write again over an object it could not check", async () => {
+    const fake = new FakeS3();
+    const archive = new S3Archive(fake, { bucket: "archive" });
+    const { sha256 } = await archive.put(order);
+    fake.before = (call) => {
+      if (call.startsWith("getObject")) throw s3Error("SlowDown", 503);
+    };
+    fake.calls.length = 0;
+    await expect(archive.put(order)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(fake.calls.filter((call) => call.startsWith("putObject"))).toEqual([
+      `putObject ${archive.keyOf(sha256)} if-none-match`,
+    ]);
+  });
+
+  it("does not make up the size of an object", async () => {
+    const silent = { ...new FakeS3(), headObject: async () => ({}) } as unknown as FakeS3;
+    await expect(
+      new S3Archive(silent, { bucket: "archive" }).stat(sha256Of(order)),
+    ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  it("frees the connection when a reader stops before the end", async () => {
+    const closed: string[] = [];
+    const web = new ReadableStream<Uint8Array>({
+      pull: (controller) => controller.enqueue(new Uint8Array(1000)),
+      cancel: () => void closed.push("web stream"),
+    });
+    async function* node() {
+      try {
+        for (;;) yield new Uint8Array(1000);
+      } finally {
+        closed.push("Node.js stream");
+      }
+    }
+    for (const Body of [web, node()]) {
+      const client = { ...new FakeS3(), getObject: async () => ({ Body }) } as unknown as FakeS3;
+      for await (const _ of new S3Archive(client, { bucket: "archive" }).read(sha256Of(order))) {
+        break;
+      }
+    }
+    expect(closed).toEqual(["web stream", "Node.js stream"]);
   });
 });
 
