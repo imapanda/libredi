@@ -73,12 +73,13 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
-  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
-  you upgrade: one without it stays off after the start, with `endpoint disabled` and
+  `authServId` of that server. Give it to every mailbox in the connectors' configuration before you
+  upgrade: one without it stays off after the start, with `endpoint disabled` and
   `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
   ([connectors](connectors.md#files-in)). Check too that the server removes the
   `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
-  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on
+  both.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
@@ -88,6 +89,13 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
+  more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
+  the settings of its flows before you upgrade
+  ([flow](../contracts/flow/README.md#in-the-database)).
+- **Interchanges sent twice** (#847) are now recognised for a partner whose identifier has no
+  qualifier too. Those received before the upgrade were not recorded, so a copy of one is still
+  processed.
 - **What goes to partners** (#604, #608): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow

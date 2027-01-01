@@ -134,6 +134,16 @@ function checkFileNames(
   );
 }
 
+/** Refuses an `acceptTests` that is not a boolean: the worker would read it as false (#848). */
+function checkAcceptTests(settings: Readonly<Record<string, unknown>> | undefined): void {
+  const value = settings?.["acceptTests"];
+  if (value === undefined || typeof value === "boolean") return;
+  throw new ConfigurationError(
+    400,
+    "settings.acceptTests is true or false: whether production takes the interchanges marked as a test (UNB 0035) as real ones.",
+  );
+}
+
 /** Most documents of overrides of a flow: a partner's, and one of the flow, with room to split. */
 const MOST_OVERRIDES = 8;
 
@@ -627,6 +637,7 @@ export class ConfigurationService {
   async createFlow(environment: string, input: NewFlowInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
     checkFileNames(input.direction, input.settings);
     checkOverrides(input);
     return this.#repository.transaction(async () => {
@@ -660,6 +671,7 @@ export class ConfigurationService {
   async updateFlow(environment: string, id: string, input: FlowUpdateInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");

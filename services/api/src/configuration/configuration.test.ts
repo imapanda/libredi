@@ -414,6 +414,20 @@ export function describeConfigurationService(
       expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual({ overrides });
     });
 
+    it("takes the setting that lets test files into production, as true or false only (#848)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const settings = { acceptTests: true };
+      await service.updateFlow("test", flow.id, { settings });
+      expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual(settings);
+      await expect(
+        service.updateFlow("test", flow.id, { settings: { acceptTests: "yes" } }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining("settings.acceptTests is true or false"),
+      });
+    });
+
     it("refuses a way to name files that the worker does not know (#608)", async () => {
       const service = await makeService();
       const { flow } = await testFlow(service); // inbound

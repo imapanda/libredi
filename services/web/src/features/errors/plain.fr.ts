@@ -21,6 +21,7 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   CONTRL_SENDER_AMBIGUOUS:
     "L’expéditeur de l’accusé de réception (CONTRL) pourrait être plus d’un partenaire",
   INTERCHANGE_RECEIVED_ALREADY: "Des interchanges du fichier ont déjà été reçus",
+  TEST_IN_PRODUCTION: "Un interchange de test, envoyé en production",
   MESSAGE_NOT_READ: "Le message contient ce que son répertoire ne prévoit pas",
   CONTRL_NOT_UNDERSTOOD: "Un accusé de réception (CONTRL) dont la réponse n’est pas claire",
   CONTRL_MIXED: "Le fichier mélange des accusés de réception (CONTRL) et d’autres messages",

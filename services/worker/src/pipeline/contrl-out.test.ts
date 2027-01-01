@@ -52,6 +52,8 @@ async function flow(acknowledgements: boolean, release = "01B"): Promise<Inbound
     ) as InboundFlow["format"],
     outputName: "orders.csv",
     endpoint: "erp-orders",
+    // The sample is marked as a test (UNB 0035), and most of these tests are about production.
+    acceptTests: true,
     ...(acknowledgements ? { acknowledgements: { endpoint: "distributor-sftp" } } : {}),
   };
 }
@@ -224,6 +226,55 @@ describe("the CONTRL the worker sends back", () => {
       );
     },
   );
+
+  it("refuses a test interchange in production, and says so to the partner (#848)", async () => {
+    // ASKS is marked as a test (UNB 0035).
+    const text = (await read(ASKS)).toString("latin1");
+    const real = text.replace("+LBRTEST+1'", "+LBRTEST'").replaceAll("IC000112", "IC000113");
+    const bare = (file: string) => file.slice(file.indexOf("UNB+"));
+    const last = (id: string) => store.transitions.get(id)?.at(-1);
+    const encode = (file: string) => new TextEncoder().encode(file);
+    const plain = { acceptTests: false };
+
+    const test = await receive(encode(text), true, "01B", "production", plain);
+    expect([last(test)?.from, last(test)?.to, last(test)?.error?.code]).toEqual([
+      "parsed",
+      "failed",
+      "TEST_IN_PRODUCTION",
+    ]);
+    expect(last(test)?.error?.message).toContain("Interchange 1 of the file is marked as a test");
+    // With a real one: the file is processed whole or not at all, and claims neither.
+    const mixed = await receive(encode(real + bare(text)), true, "01B", "production", plain);
+    expect(last(mixed)?.error?.message).toContain("Interchange 2 of the file");
+    const alone = await receive(encode(real), true, "01B", "production", plain);
+    expect(store.transitions.get(alone)?.some((move) => move.to === "validated")).toBe(true);
+    // A flow that takes them, and the test environment, which takes both.
+    for (const [environment, overrides] of [
+      ["production", { acceptTests: true }],
+      ["test", plain],
+    ] as const) {
+      const id = await receive(
+        encode(text.replaceAll("IC000112", `IC-${environment.toUpperCase()}`)),
+        true,
+        "01B",
+        environment,
+        overrides,
+      );
+      expect(
+        store.transitions.get(id)?.some((move) => move.to === "validated"),
+        environment,
+      ).toBe(true);
+    }
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.outcome])).toEqual([
+      ["IC000112", "rejected"],
+      ["IC000113", "rejected"],
+      ["IC000112", "rejected"],
+      ["IC000113", "accepted"],
+      ["IC-PRODUCTION", "accepted"],
+      ["IC-TEST", "accepted"],
+    ]);
+  });
 
   it("checks a partner's file, and answers it, with the rules of the partner (#711)", async () => {
     const directory = { agency: "UN", version: "D", release: "01B" };

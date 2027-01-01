@@ -500,6 +500,24 @@ What to do: In *Partners*, find the partners with an identifier of that value: g
 qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
 the message.
 
+### `TEST_IN_PRODUCTION`
+
+**The partner marked the interchange as a test, and sent it to production.** Severity: error.
+
+The test indicator (UNB 0035 = 1) says that an interchange is a test. Its orders are not real, so
+production does not process the file: nothing goes to the ERP, and its CONTRL rejects it. A file is
+processed whole or not at all, so a test among real interchanges stops them too. The test
+environment takes every file, marked or not.
+
+Message: Interchange 1 of the file is marked as a test (UNB 0035), and this is production: the file
+is not processed. Ask the partner to send its tests to the test environment. If it leaves the
+indicator on by mistake, set acceptTests in the settings of the flow, and replay the message.
+
+What to do: Ask the partner whether it is a test. If it is, nothing else is needed, but to send the
+next ones to the test environment. If the partner leaves the indicator on, which happens after a
+go-live, ask for it to be taken off; meanwhile, `acceptTests: true` in the settings of the flow
+takes its files as real ones. Set it in test, promote the flow, then replay the message.
+
 ### `MESSAGE_NOT_READ`
 
 **A message has what the directory gives no place to.** Severity: error.

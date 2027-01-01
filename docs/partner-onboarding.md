@@ -241,7 +241,9 @@ The worker runs the flows the api stores, in each environment, never files (#452
 
 **What is a test** is not in the flow: every interchange and CONTRL of the test environment is
 marked as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is. A partner
-with one inbox for both tells them apart by it: check in test that it does, before you promote.
+with one inbox for both tells them apart by it: check in test that it does, before you promote. The
+other way round, a test interchange that the partner sends to production is refused
+(`TEST_IN_PRODUCTION`), unless the flow takes them (`acceptTests`).
 
 **Optional: check the parties of a message against the flow's expected parties.** When a partner's
 messages must always name the same buyer, supplier or delivery party (NAD segments), list them in
