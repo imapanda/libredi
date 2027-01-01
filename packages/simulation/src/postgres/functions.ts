@@ -162,6 +162,20 @@ const sentRow = (tx: Transaction, [message, sent]: [MessageRow, InterchangeRow])
   control_reference: sent.reference,
 });
 
+/** How many partners of an environment could own a sender. */
+const sendersOf = (tx: Transaction, environment: unknown, value: unknown, qualifier: unknown) =>
+  new Set(
+    tx
+      .all(identifiers)
+      .filter(
+        (row) =>
+          row.environment === environment &&
+          row.value === value &&
+          (row.qualifier === "" || row.qualifier === qualifier),
+      )
+      .map((row) => row.partnerId),
+  ).size;
+
 export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
   // 0009
   async worker_message(tx, [id]) {
@@ -458,16 +472,14 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
 
   // 0034
   async worker_sender_partners(tx, [environment, value, qualifier]) {
-    const owners = tx
-      .all(identifiers)
-      .filter(
-        (row) =>
-          row.environment === environment &&
-          row.value === value &&
-          (row.qualifier === "" || row.qualifier === qualifier),
-      )
-      .map((row) => row.partnerId);
-    return { value: new Set(owners).size };
+    if (Array.isArray(value)) {
+      // Asked for several senders in one statement (#719): one row each, in their order.
+      const counts = value.map((one, i) =>
+        sendersOf(tx, environment, one, (qualifier as string[])[i]),
+      );
+      return counts.map((count) => ({ count }));
+    }
+    return { value: sendersOf(tx, environment, value, qualifier) };
   },
 };
 
