@@ -418,7 +418,9 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
   transaction, and skips the row when another sender is committing with it. So a job whose
   transaction lasted is notified when it commits, not when it was sent. The table is `UNLOGGED`, and
   a crash empties it: the trigger puts back the row of its queue, without which pgmq's notified no
-  one again (#699).
+  one again (#699). A sender uses READ
+  COMMITTED, the default: at a stricter level, a row updated since its snapshot fails its commit, as
+  it failed the send before.
 
 ## What the load test of PR #201 changed
 

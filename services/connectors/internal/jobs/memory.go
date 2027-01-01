@@ -205,7 +205,7 @@ func (m *Memory) DeadLetter(_ context.Context, c Claim, reason string, then ...O
 		return false, nil
 	}
 	q.entries = slices.DeleteFunc(q.entries, func(x *memEntry) bool { return x == e })
-	q.dead = append(q.dead, DeadLetter{ID: e.id, Message: e.message, Reason: reason, Attempts: e.attempts})
+	q.dead = append(q.dead, DeadLetter{ID: e.id, Message: e.message, Reason: storable(reason), Attempts: e.attempts})
 	m.sendLocked(then)
 	return true, nil
 }

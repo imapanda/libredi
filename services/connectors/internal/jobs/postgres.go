@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,7 +28,7 @@ type Postgres struct {
 	Pool *pgxpool.Pool
 
 	mu      sync.Mutex
-	cursors map[string]*cursor // by queue
+	cursors map[string]*queueCursor // by queue
 }
 
 func tables(queue string) (q, a string, err error) {
@@ -172,8 +173,8 @@ func checkOutgoing(out []Outgoing) error {
 		if err := CheckQueue(o.Queue); err != nil {
 			return err
 		}
-		if len(o.Group) > maxGroup {
-			return fmt.Errorf("jobs: the group of a message has %d characters at most", maxGroup)
+		if len(o.Group) > maxGroup || strings.ContainsRune(o.Group, 0) || !utf8.ValidString(o.Group) {
+			return fmt.Errorf("jobs: the group of a message is an identifier of %d bytes at most", maxGroup)
 		}
 	}
 	return nil
@@ -240,10 +241,7 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then 
 		if err != nil || !ok {
 			return err
 		}
-		// jsonb refuses U+0000, which the text of an error can quote from a file or a server; what is
-		// not UTF-8, json.Marshal replaces.
-		reason = strings.ReplaceAll(reason, "\x00", "\uFFFD")
-		dead, err := json.Marshal(DeadLetter{ID: c.ID, Message: msg, Reason: reason, Attempts: c.Attempt})
+		dead, err := json.Marshal(DeadLetter{ID: c.ID, Message: msg, Reason: storable(reason), Attempts: c.Attempt})
 		if err != nil {
 			return err
 		}

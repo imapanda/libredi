@@ -214,7 +214,7 @@ func contractRelease(t *testing.T, h harness) {
 		t.Fatalf("stats after dead-letter: %+v", s)
 	}
 	dead := h.dead(t)
-	if len(dead) != 1 || !strings.HasPrefix(dead[0].Reason, "invalid message") || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
+	if len(dead) != 1 || dead[0].Reason != "invalid message \uFFFD \uFFFD" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
 		t.Fatalf("dead letters %+v", dead)
 	}
 	if h.archived != nil && h.archived(t) != 0 {
@@ -346,6 +346,84 @@ func contractTurns(t *testing.T, h harness) {
 	}
 	if want := []int{2, 1, 2, 1, 2, 1}; !slices.Equal(attempts, want) {
 		t.Fatalf("attempts %v, want %v", attempts, want)
+	}
+}
+
+// A group no index or jsonb would take is refused before the job ends, which then runs again.
+func TestPostgresRefusesAGroupItCannotKeep(t *testing.T) {
+	h := postgresHarness(t)
+	sendGroups(t, h, "a")
+	j := claimOne(t, h)
+	for _, group := range []string{strings.Repeat("x", 201), "a\x00b", "a\xffb"} {
+		if ok, err := h.q.Complete(t.Context(), j.Claim, Outgoing{Queue: h.queue, Message: json.RawMessage(`{}`), Group: group}); ok || err == nil {
+			t.Errorf("complete with the group %q: %v, %v", group, ok, err)
+		}
+	}
+	if ok, err := h.q.DeadLetter(t.Context(), j.Claim, "refused"); !ok || err != nil {
+		t.Fatalf("dead-letter: %v, %v", ok, err)
+	}
+	// The letter keeps the group, for a redrive to put the job back in it.
+	letters, err := h.q.Claim(t.Context(), h.queue+DeadLetterSuffix, 1, time.Minute)
+	if err != nil || len(letters) != 1 || letters[0].Group != "a" {
+		t.Fatalf("letters %+v, %v", letters, err)
+	}
+}
+
+// After a slow claim, the next ones start where the jobs begin, for a while: a job that appears
+// before that, its sender late to commit, is taken once the claims look at all of them again.
+func TestPostgresClaimsStartWhereTheJobsBegin(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	sendGroups(t, h, "a", "a", "a")
+	c, err := p.cursorOf(h.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := p.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.at.look(t.Context(), conn, time.Now().Add(-time.Minute)) // a claim of a minute
+	conn.Release()
+	if wait := time.Until(c.at.boundedUntil); wait > longestBound || wait < longestBound/2 || c.at.freshAbove == unbounded {
+		t.Fatalf("bounded for %v above %s", wait, c.at.freshAbove)
+	}
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+c.at.table+` (vt, headers, message)
+		values (now() - interval '1 hour', '{"x-pgmq-group": "late"}', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	groups := func() (out []string) {
+		jobs, err := h.q.Claim(t.Context(), h.queue, 2, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			out = append(out, j.Group)
+		}
+		return out
+	}
+	c.at.boundedUntil = time.Now().Add(time.Hour) // whatever the machine takes
+	if got := groups(); !slices.Equal(got, []string{"a", "a"}) {
+		t.Fatalf("while bounded: %v", got)
+	}
+	c.at.boundedUntil = time.Time{}
+	if got := groups(); !slices.Equal(got, []string{"late", "a"}) {
+		t.Fatalf("once it looks at all of them: %v", got)
+	}
+}
+
+// A claim waits for the one under way no longer than it may.
+func TestPostgresClaimWaitsNoLongerThanItsContext(t *testing.T) {
+	h := postgresHarness(t)
+	c, err := h.q.(*Postgres).cursorOf(h.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.turn <- struct{}{} // a claim under way, its database silent
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := h.q.Claim(ctx, h.queue, 1, time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
 	}
 }
 

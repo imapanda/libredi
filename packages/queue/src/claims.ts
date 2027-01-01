@@ -125,6 +125,9 @@ const SLOW_CLAIM_MS = 25;
 /** A slow claim is made once in this many times what it took: a twentieth of the consumer's time. */
 const SLOW_CLAIM_SHARE = 20;
 
+/** Longest time the claims start where the jobs began, in milliseconds: a job before that waits for it. */
+const LONGEST_BOUND_MS = 10_000;
+
 /**
  * Where a consumer is in its queue: the group it served last, and which kind of job comes first at
  * its next claim. One per consumer, kept from a claim to the next; a new one starts at the first
@@ -133,8 +136,9 @@ const SLOW_CLAIM_SHARE = 20;
  * It also keeps the claims fast while PostgreSQL cannot remove what is gone: as long as an old
  * transaction runs (the dump of a backup, for half an hour), the index entries of every job done
  * since it began stay, at the front of their group. A claim that took long is followed by a look at
- * where the jobs begin, and the next ones start there. A job whose sender commits late, with a `vt`
- * before that, is found by the next claim with no bound, a few seconds later at most.
+ * where the jobs begin, and the next ones start there, for 20 times what it took and ten seconds at
+ * most. A job that appears before that place meanwhile (its sender sent it long before it committed,
+ * or a replica that stops hands it back) waits until then, or for another consumer.
  */
 export class Claims {
   readonly #clock: () => number;
@@ -143,6 +147,7 @@ export class Claims {
   #readAbove = "-infinity";
   #freshAbove = "-infinity";
   #boundedUntil = Number.NEGATIVE_INFINITY;
+  #lookAgainAt = Number.NEGATIVE_INFINITY;
   #lookedForReadAt = Number.NEGATIVE_INFINITY;
   #foundRead = false;
   #readCameFirst = false;
@@ -199,21 +204,23 @@ export class Claims {
     if (readFirst) this.#lookedForReadAt = started;
     if (readFirst || wasRead) this.#foundRead = wasRead;
     this.#readCameFirst = readFirst;
-    if (!bounded && took > SLOW_CLAIM_MS) {
-      // The jobs are taken: a look that fails must not lose them to their lease. What made it fail
-      // shows at the next statement.
-      await this.#bound(client, queue, started).catch(() => undefined);
+    if (!bounded && took > SLOW_CLAIM_MS && started >= this.#lookAgainAt) {
+      // The jobs are taken: a look that fails must not lose them to their lease. The claims go on
+      // as slow as they were, and the look is not tried again before its time.
+      const found = await this.#bound(client, queue).catch(() => false);
+      const now = this.#clock();
+      this.#lookAgainAt = now + Math.min(SLOW_CLAIM_SHARE * (now - started), LONGEST_BOUND_MS);
+      if (found) this.#boundedUntil = this.#lookAgainAt;
     }
     return jobs;
   }
 
-  async #bound(client: SqlClient, queue: string, started: number): Promise<void> {
+  async #bound(client: SqlClient, queue: string): Promise<boolean> {
     const { rows } = await client.query<{ read: string; fresh: string }>(boundsStatement(queue));
     const bounds = rows[0];
-    if (bounds === undefined) return;
+    if (bounds === undefined) return false;
     this.#readAbove = bounds.read;
     this.#freshAbove = bounds.fresh;
-    const now = this.#clock();
-    this.#boundedUntil = now + SLOW_CLAIM_SHARE * (now - started);
+    return true;
   }
 }

@@ -54,9 +54,10 @@ export function outcomeEntries(queue: string, outcome: Outcome): LogEntry[] {
           msg: "a job given up is not recorded on its message",
           queue,
           msgId,
+          ...("messageId" in kind ? { messageId: kind.messageId } : {}),
           ...why,
         },
-        { level: "debug", msg: "job error", queue, msgId, error: text },
+        { level: "debug", msg: "dead-letter hook error", queue, msgId, error: text },
       );
     }
     return entries;

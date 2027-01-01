@@ -7,6 +7,7 @@ import {
   consume,
   createQueue,
   JobTimeoutError,
+  PermanentError,
   processJobs,
   type SqlClient,
   sendJob,
@@ -91,6 +92,48 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL", () => {
     );
     expect(again).toMatchObject([{ result: "done" }]);
   }, 30_000);
+});
+
+describe.skipIf(URL_ === "")("a dead letter on PostgreSQL", () => {
+  it("is written although its hook waits for a lock nobody gives back", async () => {
+    const queue = `hook_${randomBytes(4).toString("hex")}`;
+    const worker = new pg.Client({ connectionString: URL_ });
+    const holder = new pg.Client({ connectionString: URL_ });
+    await Promise.all([worker.connect(), holder.connect()]);
+    try {
+      await createQueue(worker as unknown as SqlClient, queue);
+      await worker.query(`CREATE TABLE ${queue}_messages (id int)`);
+      await worker.query(`INSERT INTO ${queue}_messages VALUES (1)`);
+      await holder.query("BEGIN");
+      await holder.query(`SELECT FROM ${queue}_messages FOR UPDATE`);
+      await sendJob(worker as unknown as SqlClient, types, queue, job);
+      const outcomes = await processJobs(
+        worker as unknown as SqlClient,
+        types,
+        queue,
+        async () => {
+          throw new PermanentError("refused");
+        },
+        {
+          timeoutMs: 500,
+          onDeadLetter: async (client) => {
+            await client.query(`UPDATE ${queue}_messages SET id = 2`);
+          },
+        },
+      );
+      expect(outcomes).toMatchObject([
+        { result: "dead", messageId: job.messageId, hookFailed: { errorCode: "57014" } },
+      ]);
+      const letters = await worker.query(`SELECT count(*)::int AS n FROM pgmq.q_${queue}_dlq`);
+      expect(letters.rows).toEqual([{ n: 1 }]);
+    } finally {
+      await holder.end();
+      await worker.query("SELECT pgmq.drop_queue($1)", [queue]).catch(() => undefined);
+      await worker.query("SELECT pgmq.drop_queue($1)", [`${queue}_dlq`]).catch(() => undefined);
+      await worker.query(`DROP TABLE IF EXISTS ${queue}_messages`);
+      await worker.end();
+    }
+  }, 20_000);
 });
 
 describe.skipIf(URL_ === "")("the queue on PostgreSQL, at volume", () => {

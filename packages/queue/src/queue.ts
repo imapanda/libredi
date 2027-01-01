@@ -105,14 +105,14 @@ export interface SendOptions {
   readonly delaySeconds?: number;
   /**
    * Whose job it is (a partner, an endpoint): the groups of a queue are served in turn, so that one
-   * with 100,000 jobs waiting does not hold back one with 3. An identifier, of 200 characters at
-   * most. Default: the jobs of no group, which make one together.
+   * with 100,000 jobs waiting does not hold back one with 3. An identifier, of 200 bytes of UTF-8
+   * at most. Default: the jobs of no group, which make one together.
    */
   readonly group?: string;
 }
 
-/** The longest name of a group: an index holds it. */
-const MAX_GROUP_LENGTH = 200;
+/** The longest name of a group, in bytes of UTF-8, as in the connectors: an index holds it. */
+const MAX_GROUP_BYTES = 200;
 
 /** The headers of a job of this group; null when it has none. */
 const groupHeaders = (group: string): string | null =>
@@ -132,8 +132,10 @@ export async function sendJob(
   checkName(queue);
   types.check(job);
   const group = options.group ?? "";
-  if (group.length > MAX_GROUP_LENGTH) {
-    throw new Error(`the group of a job has ${MAX_GROUP_LENGTH} characters at most`);
+  if (Buffer.byteLength(group, "utf8") > MAX_GROUP_BYTES || group !== storable(group)) {
+    throw new InvalidJobError(
+      `the group of a job is an identifier of ${MAX_GROUP_BYTES} bytes at most`,
+    );
   }
   const { rows } = await client.query<{ id: string | number }>(
     "SELECT pgmq.send($1, $2::jsonb, $3::jsonb, $4::integer)::text AS id",
@@ -169,10 +171,13 @@ export class LeaseLostError extends Error {
  * A handler went past the time limit of a job. The connection it was given may still be in use by
  * the handler, so it must not be used again: `processJobs` throws this without another query on it,
  * and the service exits. The job is ready again at once, and given up after {@link MAX_TIMEOUTS}
- * such runs; without a `heartbeat` connection to say so, it comes back when its lease ends.
+ * such runs; without a `heartbeat` connection to say so, it comes back when its lease ends. Its
+ * `code` is `JOB_TIMEOUT_NOT_COUNTED` when the run could not be counted: the job may end as many
+ * replicas as it has attempts.
  */
 export class JobTimeoutError extends Error {
   override readonly name = "JobTimeoutError";
+  code: "JOB_TIMEOUT" | "JOB_TIMEOUT_NOT_COUNTED" = "JOB_TIMEOUT";
 }
 
 /**
@@ -204,6 +209,8 @@ export type Outcome =
   | ({
       readonly msgId: string;
       readonly result: "dead";
+      /** The message the job was about, when its envelope names one. */
+      readonly messageId?: string;
       /** Why `onDeadLetter` failed, when it did: the letter is sent, what the hook records is not. */
       readonly hookFailed?: OutcomeError;
     } & OutcomeError)
@@ -262,10 +269,13 @@ export interface ProcessOptions {
    * poison job), in the transaction that sends the letter and removes the job, before the letter
    * is sent: what it records commits with them, or not at all. It runs in a savepoint: when it
    * throws, its writes are rolled back to the savepoint and the job is dead-lettered all the same
-   * (the hook never leaves a job in the queue), and its outcome says so (`hookFailed`). Use it to tell the owner of the job that it was
+   * (the hook never leaves a job in the queue), and its outcome says so (`hookFailed`); so does a
+   * statement of it that waits for longer than 30 s, or than `timeoutMs`. Use it to tell the owner of the job that it was
    * given up, for example to fail the message the job was about.
    */
   readonly onDeadLetter?: (client: SqlClient, letter: DeadLetter) => Promise<void>;
+  /** Told what became of each job as soon as it has ended, for logs and metrics. */
+  readonly onOutcome?: (outcome: Outcome) => void;
 }
 
 /**
@@ -276,10 +286,16 @@ export interface ProcessOptions {
 const storable = (text: string): string =>
   text.slice(0, 2000).replaceAll("\u0000", "\ufffd").toWellFormed();
 
-const message = (error: unknown): { name: string; message: string } =>
-  error instanceof Error
-    ? { name: storable(error.name), message: storable(error.message) }
-    : { name: "Error", message: storable(String(error)) };
+function message(error: unknown): { name: string; message: string } {
+  try {
+    return error instanceof Error
+      ? { name: storable(error.name), message: storable(error.message) }
+      : { name: "Error", message: storable(String(error)) };
+  } catch {
+    // What was thrown cannot be read as text (an object of no prototype): it still failed the job.
+    return { name: "Error", message: "something that is not an error was thrown" };
+  }
+}
 
 async function inTransaction(client: SqlClient, work: () => Promise<void>): Promise<void> {
   await client.query("BEGIN");
@@ -348,8 +364,9 @@ async function fencedDelay(
 /**
  * Hands back a job that was read and never started, as if it had not been: the attempt is not
  * counted, and it takes its place in its group again. The next reader gets the same attempt number,
- * so this worker must be done with it. An older holder, whose lease had ended before this read,
- * holds a lower number: it still changes nothing while another worker holds the job.
+ * so this worker must be done with it. An older holder, whose lease had ended before this read, had
+ * that number too: until someone reads the job again, it holds it once more, as it would had nobody
+ * read it in between, and its heartbeat or its removal says so in one statement.
  */
 async function fencedRelease(client: SqlClient, queue: string, row: Row): Promise<boolean> {
   const { rows } = await client.query(
@@ -386,6 +403,11 @@ async function withRemoval(
   });
 }
 
+/** Longest statement of the hook of a dead letter, in milliseconds. */
+const HOOK_STATEMENT_MS = 30_000;
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /**
  * Moves a job to the dead-letter queue: the letter is sent and the job deleted in one transaction,
  * if this worker still holds it. The letter keeps the job: archiving it as well would write it
@@ -396,8 +418,9 @@ async function deadLetter(
   queue: string,
   row: Row,
   why: OutcomeError,
-  hook?: ProcessOptions["onDeadLetter"],
+  options: Pick<ProcessOptions, "onDeadLetter" | "timeoutMs">,
 ): Promise<Outcome> {
+  const hook = options.onDeadLetter;
   const letter: DeadLetter = {
     id: String(row.msg_id),
     message: row.message,
@@ -410,6 +433,9 @@ async function deadLetter(
       if (hook !== undefined) {
         await client.query("SAVEPOINT dead_letter_hook");
         try {
+          // A lock nobody gives back (the row of the message) must not hold the consumer for ever.
+          const most = Math.min(HOOK_STATEMENT_MS, options.timeoutMs ?? HOOK_STATEMENT_MS);
+          await client.query("SELECT set_config('statement_timeout', $1, true)", [String(most)]);
           await hook(client, letter);
           await client.query("RELEASE SAVEPOINT dead_letter_hook");
         } catch (error) {
@@ -428,9 +454,12 @@ async function deadLetter(
     if (error instanceof LeaseLostError) return { msgId: row.msg_id, result: "lost" };
     throw error;
   }
+  const messageId = (row.message as { messageId?: unknown } | null)?.messageId;
   return {
     msgId: row.msg_id,
     result: "dead",
+    // An identifier, and nothing else a job that is not valid may hold there: a log line has it.
+    ...(typeof messageId === "string" && UUID.test(messageId) ? { messageId } : {}),
     ...why,
     ...(hookFailed === undefined ? {} : { hookFailed }),
   };
@@ -456,25 +485,55 @@ function limited(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller.abort(new JobTimeoutError(`the job took longer than ${timeoutMs} ms`));
-      reject(controller.signal.reason);
+      // Its own error even when the lease was lost before: the connection is still in use.
+      const late = new JobTimeoutError(`the job took longer than ${timeoutMs} ms`);
+      controller.abort(late);
+      reject(late);
     }, timeoutMs);
   });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** How long a timed out job may take to be counted, in milliseconds: the replica is to exit. */
-const COUNT_TIMEOUT_WITHIN_MS = 5000;
+/** How long a statement on the other connection may hold up what comes next, in milliseconds. */
+const WITHIN_MS = 5000;
 
-/** Counts the run past its time limit on the other connection; never fails, never lasts. */
-async function countTimeout(
+/** Whether the work succeeded within WITHIN_MS; never fails, never lasts. */
+const inTime = (work: Promise<unknown>): Promise<boolean> =>
+  Promise.race([
+    work.then(
+      () => true,
+      () => false,
+    ),
+    sleep(WITHIN_MS, false, { ref: false }),
+  ]);
+
+/**
+ * What is left to do for the jobs of a batch when one used up its time, on the other connection, as
+ * the first cannot be used any more and the service is to exit: counts the run, and hands back the
+ * jobs that were not started, rather than leave them to their leases with an attempt less.
+ */
+async function leaveAfterTimeout(
   heartbeat: SqlClient | undefined,
   queue: string,
-  row: Row,
-): Promise<void> {
-  if (heartbeat === undefined) return;
-  const counted = fencedTimeout(heartbeat, queue, row).catch(() => undefined);
-  await Promise.race([counted, sleep(COUNT_TIMEOUT_WITHIN_MS, undefined, { ref: false })]);
+  late: Row,
+  waiting: readonly Row[],
+  error: JobTimeoutError,
+): Promise<Outcome[]> {
+  if (heartbeat === undefined) return [];
+  if (!(await inTime(fencedTimeout(heartbeat, queue, late)))) {
+    error.code = "JOB_TIMEOUT_NOT_COUNTED";
+    return [];
+  }
+  const released: Outcome[] = [];
+  await inTime(
+    (async () => {
+      for (const row of waiting) {
+        const held = await fencedRelease(heartbeat, queue, row);
+        released.push({ msgId: row.msg_id, result: held ? "released" : "lost" });
+      }
+    })(),
+  );
+  return released;
 }
 
 /**
@@ -508,11 +567,15 @@ export async function processJobs(
   const claimedAt = performance.now();
   const rows = await claims.take(client, queue, visibilitySeconds, options.batch ?? 1);
   const outcomes: Outcome[] = [];
-  for (const row of rows) {
+  const ended = (outcome: Outcome) => {
+    outcomes.push(outcome);
+    options.onOutcome?.(outcome);
+  };
+  for (const [index, row] of rows.entries()) {
     if (options.signal?.aborted) {
       // Stopping: another worker takes it now rather than when the lease ends.
       const held = await fencedRelease(client, queue, row);
-      outcomes.push({ msgId: row.msg_id, result: held ? "released" : "lost" });
+      ended({ msgId: row.msg_id, result: held ? "released" : "lost" });
       continue;
     }
     // It waited for the jobs before it, with no heartbeat: a whole lease for its own run, or none
@@ -521,11 +584,11 @@ export async function processJobs(
       performance.now() - claimedAt > (visibilitySeconds * 1000) / 3 &&
       !(await fencedDelay(client, queue, row, visibilitySeconds))
     ) {
-      outcomes.push({ msgId: row.msg_id, result: "lost" });
+      ended({ msgId: row.msg_id, result: "lost" });
       continue;
     }
     if (row.timeouts >= MAX_TIMEOUTS) {
-      outcomes.push(
+      ended(
         await deadLetter(
           client,
           queue,
@@ -534,13 +597,13 @@ export async function processJobs(
             errorName: "JobTimeoutError",
             error: `timeout: ${row.timeouts} runs used up their time, as many as a job may`,
           },
-          options.onDeadLetter,
+          options,
         ),
       );
       continue;
     }
     if (row.read_ct > policy.maxAttempts) {
-      outcomes.push(
+      ended(
         await deadLetter(
           client,
           queue,
@@ -549,7 +612,7 @@ export async function processJobs(
             errorName: "PoisonJob",
             error: `poison: read ${row.read_ct} times without finishing, more than the ${policy.maxAttempts} attempts allowed`,
           },
-          options.onDeadLetter,
+          options,
         ),
       );
       continue;
@@ -559,7 +622,7 @@ export async function processJobs(
       job = types.check(row.message);
     } catch (error) {
       // A job that is not valid now will not be valid later.
-      outcomes.push(await deadLetter(client, queue, row, reasonOf(error), options.onDeadLetter));
+      ended(await deadLetter(client, queue, row, reasonOf(error), options));
       continue;
     }
     const controller = new AbortController();
@@ -582,15 +645,17 @@ export async function processJobs(
           ),
       );
       await lease.stop();
-      outcomes.push({ msgId: row.msg_id, result: "done" });
+      ended({ msgId: row.msg_id, result: "done" });
     } catch (error) {
       await lease.stop();
       if (error instanceof JobTimeoutError) {
-        await countTimeout(options.heartbeat, queue, row);
+        const waiting = rows.slice(index + 1);
+        const released = await leaveAfterTimeout(options.heartbeat, queue, row, waiting, error);
+        for (const outcome of released) ended(outcome);
         throw error;
       }
       if (error instanceof LeaseLostError || lease.lost()) {
-        outcomes.push({ msgId: row.msg_id, result: "lost" });
+        ended({ msgId: row.msg_id, result: "lost" });
         continue;
       }
       if (
@@ -598,15 +663,15 @@ export async function processJobs(
         error instanceof InvalidJobError ||
         row.read_ct >= policy.maxAttempts
       ) {
-        outcomes.push(await deadLetter(client, queue, row, reasonOf(error), options.onDeadLetter));
+        ended(await deadLetter(client, queue, row, reasonOf(error), options));
         continue;
       }
       const delaySeconds = retryDelaySeconds(row.read_ct, policy, options.random);
       if (!(await fencedDelay(client, queue, row, delaySeconds))) {
-        outcomes.push({ msgId: row.msg_id, result: "lost" });
+        ended({ msgId: row.msg_id, result: "lost" });
         continue;
       }
-      outcomes.push({ msgId: row.msg_id, result: "retry", delaySeconds, ...reasonOf(error) });
+      ended({ msgId: row.msg_id, result: "retry", delaySeconds, ...reasonOf(error) });
     }
   }
   return outcomes;
@@ -630,41 +695,48 @@ function keepLease(
   controller: AbortController,
 ): { stop: () => Promise<void>; lost: () => boolean } {
   if (heartbeat === undefined) return { stop: async () => {}, lost: () => false };
-  let pushing: Promise<unknown> = Promise.resolve();
+  let pushing: Promise<unknown> | undefined;
   let failures = 0;
   let lost = false;
+  const failed = () => {
+    failures++;
+    if (failures < HEARTBEAT_TRIES || lost) return;
+    lost = true;
+    controller.abort(
+      new LeaseLostError(
+        `the lease of job ${row.msg_id} of ${queue} could not be kept: ${HEARTBEAT_TRIES} heartbeats failed`,
+      ),
+    );
+  };
   const timer = setInterval(
     () => {
       if (lost) return;
-      pushing = fencedDelay(heartbeat, queue, row, visibilitySeconds).then(
-        (held) => {
+      // One at a time: a push that has no answer yet has failed, and another would only land later.
+      if (pushing !== undefined) {
+        failed();
+        return;
+      }
+      pushing = fencedDelay(heartbeat, queue, row, visibilitySeconds)
+        .then((held) => {
           failures = 0;
-          if (!held) {
-            lost = true;
-            controller.abort(
-              new LeaseLostError(`job ${row.msg_id} of ${queue} was read again by another worker`),
-            );
-          }
-        },
-        () => {
-          failures++;
-          if (failures >= HEARTBEAT_TRIES) {
-            lost = true;
-            controller.abort(
-              new LeaseLostError(
-                `the lease of job ${row.msg_id} of ${queue} could not be kept: ${HEARTBEAT_TRIES} heartbeats failed`,
-              ),
-            );
-          }
-        },
-      );
+          if (held) return;
+          lost = true;
+          controller.abort(
+            new LeaseLostError(`job ${row.msg_id} of ${queue} was read again by another worker`),
+          );
+        }, failed)
+        .finally(() => {
+          pushing = undefined;
+        });
     },
     Math.max(1, visibilitySeconds / 3) * 1000,
   );
   return {
+    // The push under way is waited for, so that it does not hide the job again after its end, but
+    // not for ever: a database that does not answer must not keep the service from exiting.
     stop: async () => {
       clearInterval(timer);
-      await pushing;
+      if (pushing !== undefined) await inTime(pushing);
     },
     lost: () => lost,
   };
@@ -680,8 +752,6 @@ export interface ConsumeOptions extends ProcessOptions {
    * sent (a LISTEN on the queue's notifications), and must end when `signal` is aborted.
    */
   readonly wait?: (idleMs: number, signal: AbortSignal) => Promise<void>;
-  /** Told what became of each job, for logs and metrics. */
-  readonly onOutcome?: (outcome: Outcome) => void;
 }
 
 /**
@@ -702,7 +772,6 @@ export async function consume(
   const turn = { ...options, claims: options.claims ?? new Claims() };
   while (!signal.aborted) {
     const outcomes = await processJobs(client, types, queue, handler, turn);
-    for (const outcome of outcomes) options.onOutcome?.(outcome);
     if (outcomes.length === 0) {
       const idleMs = options.idleMs ?? 1000;
       if (options.wait === undefined) await sleep(idleMs, undefined, { signal }).catch(() => {});

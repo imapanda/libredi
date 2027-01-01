@@ -53,15 +53,22 @@ type Outgoing struct {
 	Group string
 }
 
-// maxGroup is the longest Group, as in @libredi/queue: an index holds it.
+// maxGroup is the longest Group in bytes, as in @libredi/queue: an index holds it.
 const maxGroup = 200
+
+// storable is the reason of a dead letter as jsonb takes it: the text of an error can quote what a
+// file or a server holds, and jsonb refuses U+0000 and what is not UTF-8.
+func storable(reason string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
+}
 
 // Queue is the port the consumer takes jobs through. Extend, Complete, Release, Defer and
 // DeadLetter report false when the claim is no longer the current one.
 type Queue interface {
 	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
 	// Claim takes up to limit jobs, in turn between their groups, and by turns those claimed
-	// before (a retry that is due, a job whose worker died) and the others.
+	// before (a retry that is due, a job whose worker died) and the others. Jobs returned with an
+	// error are taken all the same: they are the caller's to run.
 	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)

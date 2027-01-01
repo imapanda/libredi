@@ -1,7 +1,7 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Claims } from "./claims.ts";
-import { type Job, JobTypes } from "./jobs.ts";
+import { InvalidJobError, type Job, JobTypes } from "./jobs.ts";
 import {
   createQueue,
   type DeadLetter,
@@ -19,6 +19,9 @@ const types = new JobTypes([
   { type: "message.parse", version: 1, payloadSchema: { type: "object" } },
 ]);
 const QUEUE = "parse";
+
+/** A consumer whose claims are never slow, whatever the machine does. */
+const consumer = () => new Claims(() => 0);
 
 const job = (n: number): Job => ({
   type: "message.parse",
@@ -63,14 +66,14 @@ describe("taking jobs", () => {
     await sendJob(db, types, QUEUE, job(1), { group: "up" });
     await db.query(`ANALYZE pgmq.q_${QUEUE}`);
     expect(await buffersOfClaim(db, QUEUE)).toBeLessThan(150);
-    expect((await new Claims().take(db, QUEUE, 60, 1))[0]?.group).toBe("up");
+    expect((await consumer().take(db, QUEUE, 60, 1))[0]?.group).toBe("up");
   });
 
   it("serves the groups in turn: 3 jobs of one do not wait for the 2,000 of another", async () => {
     await fill("big", 2000);
     await fill("small", 3);
     await sendJob(db, types, QUEUE, job(1)); // of no group
-    expect(await groupsOf(new Claims(), 8)).toEqual([
+    expect(await groupsOf(consumer(), 8)).toEqual([
       "big",
       "small",
       "",
@@ -84,7 +87,7 @@ describe("taking jobs", () => {
 
   it("takes the jobs of a group in the order they became ready", async () => {
     for (const n of [1, 2, 3]) await sendJob(db, types, QUEUE, job(n), { group: "a" });
-    const ids = (await new Claims().take(db, QUEUE, 60, 3)).map((row) => row.msg_id);
+    const ids = (await consumer().take(db, QUEUE, 60, 3)).map((row) => row.msg_id);
     expect(ids).toEqual(["1", "2", "3"]);
   });
 
@@ -92,7 +95,7 @@ describe("taking jobs", () => {
     await fill("a", 5, { reads: 1 });
     await fill("a", 5);
     const reads: number[] = [];
-    const claims = new Claims();
+    const claims = consumer();
     for (let i = 0; i < 8; i++) {
       reads.push((await claims.take(db, QUEUE, 60, 1))[0]?.read_ct ?? 0);
     }
@@ -135,14 +138,18 @@ describe("taking jobs", () => {
   });
 
   it("hands back a job it never started as if it had not read it: same attempt, same place", async () => {
-    for (const n of [1, 2, 3]) await sendJob(db, types, QUEUE, job(n));
+    for (const n of [1, 2, 3, 4]) await sendJob(db, types, QUEUE, job(n));
+    // Sent a second apart: this PostgreSQL's clock counts milliseconds.
+    await db.query(
+      `UPDATE pgmq.q_${QUEUE} SET enqueued_at = now() - make_interval(secs => 10 - msg_id),
+        vt = now() - make_interval(secs => 10 - msg_id)`,
+    );
     const stop = new AbortController();
     const outcomes = await processJobs(db, types, QUEUE, async () => stop.abort(), {
       batch: 3,
       signal: stop.signal,
     });
     expect(outcomes.map((o) => o.result)).toEqual(["done", "released", "released"]);
-    await sendJob(db, types, QUEUE, job(4));
     // As many restarts as it takes: a job nobody ran does not run out of attempts, nor lose its turn.
     const attempts: [string | undefined, number][] = [];
     const handler = async (j: Job, _client: SqlClient, delivery: { attempt: number }) => {
@@ -206,19 +213,68 @@ describe("taking jobs", () => {
     expect(runs).toBe(MAX_TIMEOUTS);
   });
 
+  it("hands back the jobs of a batch that were not started when one uses up its time, and tells what became of each", async () => {
+    for (const n of [1, 2, 3, 4]) await sendJob(db, types, QUEUE, job(n));
+    const told: string[] = [];
+    const late = processJobs(
+      db,
+      types,
+      QUEUE,
+      (j) => (j.messageId === job(2).messageId ? new Promise(() => {}) : Promise.resolve()),
+      {
+        batch: 4,
+        timeoutMs: 50,
+        onOutcome: (o) => told.push(`${o.msgId} ${o.result}`),
+        heartbeat: {
+          query: async (text, values) => {
+            if (told.length === 1) await db.query("ROLLBACK").catch(() => undefined);
+            return db.query(text, values as unknown[]) as never;
+          },
+        },
+      },
+    );
+    await expect(late).rejects.toMatchObject({ name: "JobTimeoutError", code: "JOB_TIMEOUT" });
+    expect(told).toEqual(["1 done", "3 released", "4 released"]);
+    const left = await db.query(`SELECT msg_id::int, read_ct FROM pgmq.q_${QUEUE} ORDER BY 1`);
+    expect(left.rows).toEqual([
+      { msg_id: 2, read_ct: 1 },
+      { msg_id: 3, read_ct: 0 },
+      { msg_id: 4, read_ct: 0 },
+    ]);
+  });
+
+  it("says when a run that used up its time could not be counted", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    const late = processJobs(db, types, QUEUE, () => new Promise(() => {}), {
+      timeoutMs: 50,
+      heartbeat: {
+        query: async () => {
+          throw new Error("connection reset");
+        },
+      },
+    });
+    await expect(late).rejects.toMatchObject({
+      name: "JobTimeoutError",
+      code: "JOB_TIMEOUT_NOT_COUNTED",
+    });
+    await db.query("ROLLBACK");
+  });
+
   it("keeps the group of a job in its dead letter, and gives it back when it is redriven", async () => {
     await sendJob(db, types, QUEUE, job(1), { group: "partner-7" });
     await processJobs(db, types, QUEUE, async () => {
       throw new PermanentError("refused");
     });
     expect(await redrive(db, QUEUE)).toBe(1);
-    expect((await new Claims().take(db, QUEUE, 60, 1))[0]?.group).toBe("partner-7");
+    expect((await consumer().take(db, QUEUE, 60, 1))[0]?.group).toBe("partner-7");
   });
 
-  it("refuses a group longer than the index holds, before it reaches the queue", async () => {
-    await expect(sendJob(db, types, QUEUE, job(1), { group: "x".repeat(201) })).rejects.toThrow(
-      "200 characters at most",
-    );
+  it.each([
+    ["longer than the index holds", "x".repeat(201)],
+    ["of fewer characters, and more bytes", "\u{1f4e6}".repeat(60)],
+    ["with a character jsonb refuses", "partner\u00007"],
+  ])("refuses a group %s, before it reaches the queue", async (_what, group) => {
+    await expect(sendJob(db, types, QUEUE, job(1), { group })).rejects.toThrow(InvalidJobError);
   });
 
   describe("when a claim is slow (rows gone that an old transaction keeps)", () => {
@@ -268,19 +324,35 @@ describe("taking jobs", () => {
       return taken;
     };
 
-    it("keeps the job it took when the look at where the jobs begin fails", async () => {
-      await fill("a", 1);
+    it("starts there for ten seconds at most, however long the claim took", async () => {
+      await fill("a", 3);
+      const { client, clock, pass, texts } = slow({ ms: 2000 });
+      const claims = new Claims(clock);
+      await claims.take(client, QUEUE, 60, 1); // and the look: 4 s in all
+      pass(9_999);
+      await claims.take(client, QUEUE, 60, 1);
+      expect(texts[2]?.[4]).not.toBe("-infinity");
+      await claims.take(client, QUEUE, 60, 1);
+      expect(texts[3]?.[4]).toBe("-infinity");
+    });
+
+    it("keeps the job it took when the look at where the jobs begin fails, and does not look again at once", async () => {
+      await fill("a", 3);
       let now = 0;
       let statements = 0;
       const client: SqlClient = {
         query: async (text, values) => {
           now += 40;
-          if (++statements > 1) throw new Error("connection reset");
+          statements++;
+          if (!text.includes("UPDATE")) throw new Error("statement timeout");
           return db.query(text, values as unknown[]) as never;
         },
       };
-      expect(await new Claims(() => now).take(client, QUEUE, 60, 1)).toHaveLength(1);
+      const claims = new Claims(() => now);
+      expect(await claims.take(client, QUEUE, 60, 1)).toHaveLength(1);
       expect(statements).toBe(2);
+      expect(await claims.take(client, QUEUE, 60, 1)).toHaveLength(1);
+      expect(statements).toBe(3);
     });
   });
 });

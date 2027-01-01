@@ -142,6 +142,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the queues of the migrations", () => 
     }
   });
 
+  it("looks once per transaction at whether to wake them, however many jobs it sent", async () => {
+    await interval("messages", 0); // each look would notify
+    const sender = await begin("libredi_api");
+    await sender.query("SELECT pgmq.send('messages', '{}'::jsonb) FROM generate_series(1, 2000)");
+    await sender.query("SET CONSTRAINTS ALL IMMEDIATE"); // as the commit does
+    const { rows } = await sender.query(
+      "SELECT pg_stat_get_xact_tuples_updated('pgmq.notify_insert_throttle'::regclass)::int AS n",
+    );
+    await sender.end("COMMIT");
+    expect(rows).toEqual([{ n: 1 }]);
+  });
+
   it("still wakes them after a crash, which empties pgmq's table of notifications", async () => {
     await pool.query("TRUNCATE pgmq.notify_insert_throttle");
     const count = await notified("messages", async () => {

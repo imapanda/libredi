@@ -17,7 +17,9 @@
 --   jobs that took this row and another lock in a different order could end in a deadlock (#699).
 --   The trigger below does it at the end of the transaction, and never waits: when the row is
 --   locked, the transaction that holds it is committing its own notification, and the consumers
---   read the queue once more 100 ms after it (Wakeup in the worker).
+--   read the queue once more 100 ms after it (Wakeup in the worker). A job whose transaction takes
+--   longer than that to commit waits for their next poll, 10 s at most, as a job sent within the
+--   100 ms of a notification did before.
 -- - That table is UNLOGGED: a crash of PostgreSQL empties it, and pgmq then notified no one, ever
 --   (#699). The trigger puts the row of its queue back.
 
@@ -63,7 +65,14 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  done text := 'libredi.told_' || TG_ARGV[0];
 BEGIN
+  -- Once per transaction, however many jobs it sent: this runs for each of them.
+  IF current_setting(done, true) = 'yes' THEN
+    RETURN NULL;
+  END IF;
+  PERFORM set_config(done, 'yes', true);
   PERFORM FROM pgmq.notify_insert_throttle
     WHERE queue_name = TG_ARGV[0]
       AND clock_timestamp() - last_notified_at >= throttle_interval_ms * interval '1 millisecond'
@@ -73,6 +82,8 @@ BEGIN
       WHERE queue_name = TG_ARGV[0];
   ELSIF EXISTS (SELECT FROM pgmq.notify_insert_throttle WHERE queue_name = TG_ARGV[0]) THEN
     RETURN NULL;
+  ELSIF NOT pg_try_advisory_xact_lock(hashtextextended('api.notify_queue_listeners ' || TG_ARGV[0], 0)) THEN
+    RETURN NULL; -- another transaction is putting the row back, and notifies
   ELSE
     INSERT INTO pgmq.notify_insert_throttle (queue_name, throttle_interval_ms, last_notified_at)
       VALUES (TG_ARGV[0], TG_ARGV[1]::integer, clock_timestamp())
@@ -91,7 +102,7 @@ DECLARE
   queue text;
 BEGIN
   FOREACH queue IN ARRAY ARRAY['messages', 'worker_events', 'connectors_deliver'] LOOP
-    EXECUTE format('DROP TRIGGER trigger_notify_queue_insert_listeners ON pgmq.%I', 'q_' || queue);
+    EXECUTE format('DROP TRIGGER IF EXISTS trigger_notify_queue_insert_listeners ON pgmq.%I', 'q_' || queue);
     EXECUTE format('CREATE CONSTRAINT TRIGGER trigger_notify_queue_insert_listeners
       AFTER INSERT ON pgmq.%I DEFERRABLE INITIALLY DEFERRED
       FOR EACH ROW EXECUTE FUNCTION api.notify_queue_listeners(%L, 100)', 'q_' || queue, queue);
