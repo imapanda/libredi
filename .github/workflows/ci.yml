@@ -290,13 +290,13 @@ jobs:
               - *self
               - *image
               - 'services/connectors/**'
-              - 'contracts/jobs/**'
-              - 'contracts/openapi/**'
-              - 'contracts/secrets/**'
+              - 'contracts/**'
               - 'scripts/generate-go.sh'
               - 'tools/codegen/**'
-              # The PostgreSQL and the SFTPGo its tests run on, and the tables they create.
+              # The PostgreSQL and the SFTPGo its tests run on, the tables they create, and the
+              # configuration of the end-to-end test, which one of them loads.
               - 'compose.yaml'
+              - 'e2e/connectors.json'
               - 'infra/postgres/**'
               - 'packages/db/migrations/**'
             as2-partner:
@@ -307,6 +307,7 @@ jobs:
               - *pnpm
               - 'packages/queue/**'
               - 'packages/service-kit/**'
+              - 'contracts/jobs/**'
               - 'infra/postgres/**'
               - 'scripts/chaos-queue.sh'
             # The archive against a real S3-compatible server.
@@ -359,7 +360,9 @@ jobs:
               - 'scripts/check-observability.sh'
               - 'compose.yaml'
               - 'compose.monitoring.yaml'
+              # It prepares the folders that the Compose files mount.
               - 'scripts/init-env.sh'
+              - 'services/connectors/connectors.compose.json'
             # The whole stack, so every image: the packages and the schemas they are built from too.
             compose:
               - *pnpm
