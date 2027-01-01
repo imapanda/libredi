@@ -412,7 +412,7 @@ else
   [ -z "$(setting SFTPGO_ADMIN_PASSWORD)" ] ||
     note "SFTPGO_ADMIN_PASSWORD is still in .env: close the gateway's admin when you are done (docs/install.md#first-partner-over-sftp)"
   # A user with a password logs in with it over SSH unless it denies keyboard-interactive as well
-  # as password or password-over-SSH: keyboard-interactive asks for the same password (SFTPGo 2.7).
+  # as password or password-over-SSH: keyboard-interactive asks for the same password (checked on SFTPGo v2.7.6).
   if [ -z "$database" ]; then
     note "PostgreSQL does not answer (section 1): the gateway's users are not checked"
   elif users=$(query sftpgo <<'SQL'
@@ -424,8 +424,8 @@ SELECT username,
   CASE WHEN jsonb_typeof(f -> 'allowed_ip') = 'array' THEN jsonb_array_length(f -> 'allowed_ip') ELSE 0 END,
   (coalesce(f -> 'allow_api_key_auth', 'false'::jsonb) = 'true'::jsonb)::int,
   coalesce(f -> 'denied_login_methods' ? 'password', false)::int,
-  array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'rename', 'create_dirs']) AS need
-    WHERE NOT (coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| CASE need WHEN 'rename'
+  array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'rename_files', 'create_dirs']) AS need
+    WHERE NOT (coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| CASE need WHEN 'rename_files'
       THEN ARRAY['rename', 'rename_files', '*'] ELSE ARRAY[need, '*'] END)), ','),
   array_to_string(ARRAY(SELECT DISTINCT perm FROM jsonb_each(CASE WHEN jsonb_typeof(p) = 'object'
       THEN p ELSE '{}'::jsonb END) AS e (path, perms),

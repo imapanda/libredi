@@ -563,11 +563,11 @@ describe("scripts/check-go-live.sh", () => {
       mode: 0o600,
     });
     const denied = check({
-      STUB_SFTP_USERS: "retail|0|1|2|1|1|1|\nwholesale|0|1|2|1|1|0|download,rename\n",
+      STUB_SFTP_USERS: "retail|0|1|2|1|1|1|\nwholesale|0|1|2|1|1|0|download,rename_files\n",
     });
     expect(problems(denied.out)).toEqual([
       "retail denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH and keyboard-interactive instead (docs/sftp-gateway.md#files-left-in-in)",
-      "wholesale lacks download,rename on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)",
+      "wholesale lacks download,rename_files on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)",
     ]);
 
     const gone = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\n" });

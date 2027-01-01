@@ -163,7 +163,7 @@ database, read-only):
   a key cannot; partners log in with their public key
   ([first partner over SFTP](install.md#first-partner-over-sftp)). A user with a password logs in
   with it over SFTP unless `filters.denied_login_methods` denies `keyboard-interactive`, which asks
-  for the same password, as well as `password-over-SSH` (or `password`): checked on SFTPGo 2.7.6. A
+  for the same password, as well as `password-over-SSH` (or `password`): checked on SFTPGo v2.7.6. A
   partner that truly cannot stays a problem here: write the exception and its reason in the
   record of the go-live.
 - **A session limit**: `max_sessions` of each user (2 is enough for most partners); none is a
@@ -176,7 +176,7 @@ database, read-only):
   partner believes it delivered. Missing is a problem, as are its API key missing from
   `config/secrets/` and a user it looks at that does not let it in: without
   `filters.allow_api_key_auth`, denying the login method `password` (which SFTPGo applies to API
-  keys too), or without `list`, `download`, `rename` and `create_dirs` on `/in`
+  keys too), or without `list`, `download`, `rename_files` (or `rename`) and `create_dirs` on `/in`
   ([files left in in](sftp-gateway.md#files-left-in-in)). It looks at the users of
   `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`.
 - **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem, checked even when
