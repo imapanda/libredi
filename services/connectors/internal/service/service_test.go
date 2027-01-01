@@ -654,8 +654,8 @@ func TestTheE2EConfigurationIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"erp", "globex", "retail"}) {
-		t.Fatalf("sftpGateway %+v: want a sweep of the users erp, globex and retail", cfg.SFTPGateway)
+	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"erp", "globex", "retail", "zenith"}) {
+		t.Fatalf("sftpGateway %+v: want a sweep of the users erp, globex and retail, and of zenith, which the gateway does not have (#646)", cfg.SFTPGateway)
 	}
 	if e := cfg.SFTPGateway.Endpoints; e["retail"] == e["globex"] || e["globex"] == e["erp"] || e["retail"] == e["erp"] {
 		t.Fatalf("endpoints %v: two users share one", e)

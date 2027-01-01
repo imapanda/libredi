@@ -50,8 +50,13 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	key := r.Header.Get("X-SFTPGO-API-KEY")
 	user, ok := strings.CutPrefix(key, f.key+".")
-	if !ok || f.files[user] == nil {
+	if !ok || f.files[user] == nil { // as v2.8.0 answers
 		w.WriteHeader(http.StatusUnauthorized)
+		text := "the user associated with the provided api key cannot be authenticated"
+		if !ok {
+			text = "the provided api key cannot be authenticated"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": text, "message": ""})
 		return
 	}
 	files := f.files[user]
@@ -138,6 +143,35 @@ type recordingIntake struct {
 	refuse   map[string]bool
 	down     bool
 	wait     time.Duration // asks to wait this long (429) when set
+	// before are the messages the api has already, for Recorded; lost makes Recorded fail.
+	before []recordedBefore
+	lost   error
+	asked  []time.Time        // since when it was asked
+	after  func(received int) // told of each file received
+}
+
+// recordedBefore is a message the api has: the file it was made of, and when it was received.
+type recordedBefore struct {
+	id, user, path, content string
+	at                      time.Time
+}
+
+func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, since)
+	if r.lost != nil {
+		return "", r.lost
+	}
+	if r.down {
+		return "", errors.New("api unavailable")
+	}
+	for _, m := range r.before {
+		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) {
+			return m.id, nil
+		}
+	}
+	return "", nil
 }
 
 func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
@@ -153,6 +187,9 @@ func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
 		return "", ErrRejected
 	}
 	r.received = append(r.received, u)
+	if r.after != nil {
+		r.after(len(r.received))
+	}
 	return "msg-" + u.FileName, nil
 }
 
@@ -206,7 +243,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 	}
 	got := in.received[0]
 	if got.User != "retail" || got.Path != "/in/po-0100.edi" || got.FileName != "po-0100.edi" ||
-		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", sha256Hex("UNB+UNOA:3+RETAIL'")) ||
+		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", sha256Hex("UNB+UNOA:3+RETAIL'"), leftSince(now.Add(-time.Hour))) ||
 		got.Size != int64(len("UNB+UNOA:3+RETAIL'")) || !got.Ref.Valid() {
 		t.Fatalf("intake got %+v", got)
 	}

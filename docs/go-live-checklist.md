@@ -149,7 +149,8 @@ own.
 - **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
   must be `production`, or the partners' files are recorded in test, and never reach the ERP.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note
-  (the connectors' intake token stops the intake when it expires); so is an admin token that lasts
+  (when the connectors' intake token expires, the files wait at their source, and
+  `LibrediIntakeRefused` fires); so is an admin token that lasts
   more than 90 days, or never expires, since the console and the MCP server are reachable on the
   domain: admin tokens for people are better short; and so is the first admin token of
   `install.sh` while it is active.
