@@ -212,7 +212,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		swept:         r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 		intakeRefused: r.Gauge("libredi_connector_intake_refused", "1 while the api refuses the connectors rather than the files of an endpoint: their token, or what the configuration says", "endpoint", "environment"),
 		mailsRefused:  r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
-		unswept:       r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it: an upload left in their in folder stays there"),
+		unswept:       r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
 		tooLarge:      r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined:   r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
 		disabled:      r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
@@ -1044,12 +1044,15 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Client: client},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: client},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
 		Archive: s.archive,
 		Log:     s.log.With("component", "sftp-gateway-sweep"),
+	}
+	if sw.Account == "" {
+		s.log.Warn("the sweeper of the SFTP gateway has no account of its own (sftpGateway.sweep.account), so it acts as each user: the addresses, the sessions and the logins a partner is allowed apply to it too, and can keep it from a file whose hook call failed; see docs/sftp-gateway.md, \"The sweeper's account\"")
 	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {

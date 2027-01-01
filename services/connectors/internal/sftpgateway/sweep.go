@@ -132,7 +132,8 @@ type SweepReport struct {
 
 // Sweep looks at the in folder of every user once. The error joins what failed; the files
 // that did not fail are handled whatever happened to the others. A user SFTPGo refuses is
-// logged once and counted in the report, not an error.
+// logged once and counted in the report, not an error; neither is a user the intake asked to
+// wait, whose files wait for the time it gave.
 func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 	var report SweepReport
 	var errs []error
@@ -474,8 +475,11 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 			report.Failed++
 			t.failed++ // logged as a warning from now on
 			failures[f.id] = t
-			errs = append(errs, err)
-			if later > 0 {
+			if later == 0 {
+				errs = append(errs, err)
+			} else {
+				// This user's wait, kept and logged here: in the sweep's error, it would be taken for
+				// the wait of every user.
 				s.mu.Lock()
 				if s.waits == nil {
 					s.waits = map[string]time.Time{}

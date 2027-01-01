@@ -2,6 +2,8 @@ package sftpgateway
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // waiting puts a file in /in/.waiting of retail, as SFTPGo's rule does when its hook call failed.
@@ -329,6 +332,58 @@ func TestAPIWithAnAccountRefusesANameThatIsAPath(t *testing.T) {
 	if called {
 		t.Error("SFTPGo was called")
 	}
+}
+
+// The wait the intake asks for is kept for its user: a sweep's error carries none, which its caller
+// would take for the wait of every user.
+func TestSweepWaitsForTheUserTheIntakeAskedToWait(t *testing.T) {
+	_, _, s, _, _ := accountSetup(t, "globex", "retail")
+	d, in := s.API, &quotaOf{user: "globex", wait: 12 * time.Hour}
+	s.Intake = in
+	clock := now
+	s.Now = func() time.Time { return clock }
+	putIn := func(user, name string) {
+		t.Helper()
+		in.fake.mu.Lock()
+		defer in.fake.mu.Unlock()
+		files := in.fake.files[d.Account]
+		files["/"+user], files["/"+user+"/in"] = fakeFile{dir: true}, fakeFile{dir: true}
+		files["/"+user+"/in/"+name] = fakeFile{body: "UNB+" + name, modified: clock.Add(-time.Hour)}
+	}
+	in.fake = &fakeSFTPGo{key: "apikeyid.apikeysecret", files: map[string]map[string]fakeFile{d.Account: {}}}
+	d.URL = serve(t, in.fake.ServeHTTP)
+	putIn("globex", "a.edi")
+	for i := range 3 {
+		putIn("retail", fmt.Sprintf("po-%d.edi", i))
+		report, err := s.Sweep(t.Context())
+		if wait := retry.Wait(err, time.Second); wait != time.Second {
+			t.Fatalf("sweep %d: its error asks every user to wait %v: %v", i, wait, err)
+		}
+		if report.Recorded != 1 {
+			t.Fatalf("sweep %d: %+v, %v; want retail's file recorded", i, report, err)
+		}
+		clock = clock.Add(5 * time.Minute)
+	}
+	if in.asked != 1 {
+		t.Errorf("globex's file was sent %d times while it had to wait", in.asked)
+	}
+}
+
+// quotaOf is an intake at the quota of one user (429), which takes the files of the others.
+type quotaOf struct {
+	recordingIntake
+	fake  *fakeSFTPGo
+	user  string
+	wait  time.Duration
+	asked int
+}
+
+func (q *quotaOf) Receive(ctx context.Context, u Upload) (string, error) {
+	if u.User == q.user {
+		q.asked++
+		return "", retry.After(errors.New("intake answered 429"), q.wait)
+	}
+	return q.recordingIntake.Receive(ctx, u)
 }
 
 // Two replicas that sweep at once (a lease lost in the middle of a sweep) make one message of each

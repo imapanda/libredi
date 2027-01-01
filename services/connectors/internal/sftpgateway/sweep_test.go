@@ -462,12 +462,13 @@ func TestSweepGivesNothingUpWhileTheIntakeIsDown(t *testing.T) {
 // When the intake asks to wait (429: the partner's quota), the sweep of that user stops, and
 // its files are not downloaded again before the time the intake gave.
 func TestSweepWaitsAsTheIntakeAsks(t *testing.T) {
-	fake, in, s, _ := sweepSetup(t)
+	fake, in, s, logs := sweepSetup(t)
 	in.wait = time.Hour
-	if report, err := s.Sweep(t.Context()); report.Failed != 1 {
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Failed: 1}) {
 		t.Fatalf("first sweep: %+v, %v; want the first file only", report, err)
-	} else if wait, ok := retry.AfterOf(err); !ok || wait != time.Hour {
-		t.Fatalf("first sweep: %v; want the wait", err)
+	}
+	if !strings.Contains(logs.String(), `"waitSeconds":3600`) {
+		t.Fatalf("the log does not say the wait:\n%s", logs)
 	}
 	downloads := func() int {
 		fake.mu.Lock()
@@ -518,8 +519,8 @@ func TestSweepKeepsWhatItGaveUpWhenItStops(t *testing.T) {
 	}
 	fake.files["retail"]["/in/po-0200.edi"] = fakeFile{body: "UNB+UNOA:3+NEW'", modified: now.Add(-time.Hour)}
 	in.wait = time.Hour
-	if _, err := s.Sweep(t.Context()); err == nil {
-		t.Fatal("the sweep did not stop at the intake's 429")
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Failed: 1}) {
+		t.Fatalf("the sweep did not stop at the intake's 429: %+v, %v", report, err)
 	}
 	in.wait = 0
 	s.Now = func() time.Time { return now.Add(2 * time.Hour) }
