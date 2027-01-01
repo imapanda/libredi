@@ -17,8 +17,9 @@ Authorization: Bearer libredi_<id>_<secret>
 
 Create a token for the assistant with the least role it needs (`viewer` for the tools that read,
 `operator` of the test environment for `validate_sample` and `run_mapping`, whose dry runs say so
-too), and an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the assistant
-no longer needs it.
+too: the [permissions](permissions.md) of each tool), for test only unless it must read production,
+and with an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the
+assistant no longer needs it.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
   `WWW-Authenticate: Bearer`. The service checks the token before it reads the request.

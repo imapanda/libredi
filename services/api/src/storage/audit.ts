@@ -7,6 +7,7 @@ import {
   type AuditPage,
   type AuditQuery,
   type NewAuditEntry,
+  TOKEN_ACTIONS,
   UnknownAuditCursor,
 } from "../audit/log.ts";
 import { TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
@@ -47,8 +48,6 @@ interface Row {
 /** The largest details kept, in bytes of JSON: past it, the details are replaced by a mark. */
 export const MAX_DETAILS_BYTES = 16_384;
 const CURSOR = /^[1-9][0-9]{0,17}$/;
-/** The actions whose details name the environments of a token, which say who may read them. */
-const TOKEN_ACTIONS = ["token.create", "token.revoke", "token.rotate"];
 
 /**
  * Text PostgreSQL keeps as it is: a NUL and a lone surrogate, which jsonb and text refuse, become
@@ -214,7 +213,7 @@ export class PgAuditLog implements AuditLog {
         visible === undefined ? null : [...visible],
         everyEnvironment,
         query.limit + 1,
-        TOKEN_ACTIONS,
+        [...TOKEN_ACTIONS],
       ],
     );
     const items = rows.slice(0, query.limit).map(entryOf);
