@@ -30,6 +30,8 @@ interface Operation {
   readonly parameters?: readonly Parameter[];
   readonly "x-libredi-role"?: string;
   readonly "x-libredi-role-in-production"?: string;
+  /** The same rule where it is checked before the handler (sending a file as a partner). */
+  readonly "x-libredi-production-role"?: string;
   readonly "x-libredi-environments"?: readonly string[];
   readonly "x-libredi-environment-filter"?: boolean;
   readonly "x-libredi-environment-scope"?: string;
@@ -77,7 +79,10 @@ function role(operation: Operation): string {
   if (isPublic(operation)) return "None";
   const base = operation["x-libredi-role"] ?? "undeclared";
   const production = operation["x-libredi-role-in-production"];
-  return production === undefined ? base : `${base}; ${production} in production`;
+  if (production !== undefined) return `${base}; ${production} in production`;
+  // Checked before the handler, for a file sent as a partner, without an endpoint.
+  const asPartner = operation["x-libredi-production-role"];
+  return asPartner === undefined ? base : `${base}; ${asPartner} in production as a partner`;
 }
 
 /** The table of the api's operations, as docs/permissions.md has it. */
@@ -112,7 +117,8 @@ describe("the permission matrix of the api (#149)", () => {
         environments(operation),
         "an environment in the path or the query, or x-libredi-environment-scope",
       ).toBeDefined();
-      const production = operation["x-libredi-role-in-production"];
+      const production =
+        operation["x-libredi-role-in-production"] ?? operation["x-libredi-production-role"];
       if (production !== undefined) expect(production).toMatch(/^(operator|admin)$/);
     },
   );

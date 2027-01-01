@@ -88,8 +88,8 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`. |
-| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`) and the promotion of a flow to production (`promotion.sh`, run every time). |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`. |
+| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand) and the promotion of a flow to production (`promotion.sh`, run every time). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -125,15 +125,17 @@ are lost when the api restarts, and the bootstrap token of `.env` is registered 
 its own tokens: run one api replica until then. The schema already has the column:
 `api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
 bootstrap token and the tokens created before it.
-`POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
-is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
-then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
+`POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of that
+partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
+per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
+the bytes, records the message, then answers 201; a retry with the same `Idempotency-Key` answers
+200 with the same message, and
 a file received again is recorded as a `duplicate` of the original. A connector that has written
 the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
 `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
-DESADV; without an endpoint, inbound. Archive, duplicate keys and
+DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
@@ -163,7 +165,8 @@ the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI
 (both optional, checked at start-up), in a worker thread limited to 5 seconds and 384 MiB per
 sample, 10 samples a minute per token. `POST /environments/test/mappings/{id}/versions/{version}/run`
 runs a mapping version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the
-translator does not run single inputs yet, and this route answers 503). Both refuse production
+translator does not run single inputs yet, and this route answers 503), 10 runs a minute per token,
+and leaves one place of the pool to the fixtures of a promotion (503 beyond). Both refuse production
 (409), store nothing, and leave the outcome, not the content, in the audit log.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
 endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
@@ -178,6 +181,28 @@ only, in memory until the M3 schema has a table.
 The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
 ([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
 only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+
+### Who may send a file as a partner
+
+A partner's files come through its endpoints, which name it. A token that names the partner itself
+(`partnerId` of `POST /messages`, or of `POST /messages/archived` without `endpointId`) sends a file
+as that partner: it counts against what the partner may send, and the worker checks its sender
+against the partner's identifiers. So (#480):
+
+- the partner must be one of the environment (422), and a file names one: `POST /messages` without
+  `partnerId` is 400, and `POST /messages/archived` without an endpoint or a partner is 422;
+- in a test environment, an operator may, to try flows; in production, only an administrator
+  (403 otherwise, before the file is read), as the contract says with
+  `x-libredi-production-role`;
+- every file is in the audit log, action `message.receive` (#460), with the token, the partner it
+  counts for, its hash and size. The entry is written once the file is recorded; one that cannot
+  be written is in the api's log;
+- `POST /messages/archived`, where an endpoint names the partner, is the route of the services of
+  the deployment (the connectors, the SFTP gateway's hook): they call the api on the private
+  network. The api refuses it through the reverse proxy, which always says the client's address
+  (`X-Forwarded-For`), and from outside the private networks (403). There an operator token may
+  name any endpoint of its environments, production's too: the route trusts the services that hold
+  one. A `receivedAt` still to come is recorded as the time the api received the file.
 
 ## Commands
 
@@ -230,6 +255,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, and the example configuration of Alertmanager with `amtool`, which it downloads at pinned versions; nothing is started ([Health dashboards](health-dashboards.md), [monitoring](monitoring.md)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
+| `scripts/test-connectors-resilience.sh` | Cut and slow the network in front of a real SFTP server (OpenSSH behind Toxiproxy, in containers), and check that the connectors end their polls and pushes in time, stop on a changed host key and take a folder of 10,000 files in bounded polls (needs `docker`): see [When a partner's server misbehaves](connectors.md#when-a-partners-server-misbehaves). |
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 
 Go, from `services/connectors`:
@@ -243,6 +269,15 @@ Without a local Go installation, from the repository root:
 ```bash
 docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.5 go test -race ./...
 ```
+
+Some tests need servers, and are skipped without them: PostgreSQL with pgmq
+(`LIBREDI_TEST_DATABASE_URL`, the image of `infra/postgres`) for the leases and the jobs, and an
+SFTP and FTP server for the replicas that poll them under leases (#109):
+`LIBREDI_TEST_SFTP_ADDR`, `LIBREDI_TEST_FTP_ADDR` (plain FTP), `LIBREDI_TEST_SERVER_USER` and
+`LIBREDI_TEST_SERVER_PASSWORD`, a user of both. The Go job of the CI starts SFTPGo, the image
+of `compose.yaml` (in memory, with one fictitious user), for them. The test of a replica that
+dies ends its PostgreSQL session with `pg_terminate_backend`, which needs a superuser or
+`pg_signal_backend`: point it at a test database, never a production one.
 
 ## TypeScript conventions
 

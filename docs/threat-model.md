@@ -119,7 +119,10 @@ On `main`:
   linked to the original (#370): an operator replays in test, an admin of production there.
 - **The sender of an inbound interchange** (#485): before anything else reads a file, the sender of
   each of its interchanges must be one of the identifiers of the partner the file came through;
-  otherwise the message fails with `SENDER_NOT_PARTNER`, refused before any translation.
+  otherwise the message fails with `SENDER_NOT_PARTNER`, refused before any translation. One
+  partner only of an environment may own a sender: the api refuses identifiers that one sender
+  could carry for two partners, one registration at a time, and a sender that older identifiers
+  name for two fails with `SENDER_AMBIGUOUS`, whichever of them the file came from (0034).
 - **The database** (#237, #327, #379, #380, #430): tokens, configuration and messages on
   PostgreSQL; one schema and one group role per service (the worker cannot read the api's tables,
   the api cannot change a message's state); each service logs in with its own role, created by the
@@ -225,6 +228,7 @@ In review (open pull requests, 12 December 2026):
 | #489 | **Mailbox intake checks the sender by default**: a DKIM or DMARC pass is required unless turned off |
 | #491 | **The MCP traffic limited per client and per token** by the api, after authentication |
 | #498 | **The alerts checked**: a dead man's switch for the alerts, and the in-app alerts' health |
+| #143 | **A partner's specification and samples on an instance**, to draft a flow: kept as given, in a test environment only (the api's routes, and a trigger of the table behind them), read by the operators of that environment only, every read in the audit log without the content, deleted for good on request. Not sealed: since #509 the api can open nothing it seals, and they are read back through it. They are protected as the partner's messages and files are: the roles of the api and of the database, encrypted volumes and backups |
 
 ## Threats by service
 
@@ -246,18 +250,18 @@ gap with the issue that tracks it. A row without a gap has none known today.
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292); mail only with an aligned DKIM or DMARC pass of the receiving server (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
+| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292), keys only by default, an address banned after 10 refused keys, 4 unknown user names or 10 refused connections in 10 minutes (#464); mail only with an aligned DKIM or DMARC pass of the receiving server (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
 | S | A partner's certificate expires or its SFTP host key changes unnoticed | Alerts before expiry and on a changed host key (#329) | |
 | T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, after v1.0); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |
 | R | A partner denies sending, or we cannot prove we delivered | Archive of raw files, signed MDN, CONTRL; an append-only audit log in the database (#344, #468) | |
 | I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289); a test in CI tries every way in, through `..`, absolute paths, links, another account and SSH commands ([SFTP gateway](sftp-gateway.md#partners-kept-apart), #399) | |
-| I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); partners per environment (#389, in review) | |
+| I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); a file sent to the api names a partner of its environment, only an administrator may in production, and each such file is in the audit log; the route where an endpoint names the partner is for the services on the private network only (#480); partners per environment (#389, in review) | On that route an operator token used from the private network may name any endpoint of its environments |
 | I | Secrets of an endpoint leak from the database or a backup | Stored sealed, opened by the connectors only (#301, #397); the connection test passes secrets by reference, never reads the service's own variables (#349), and sends a stored secret only to the destination of the connectors' configuration, with its user, TLS mode and host key | A changed secret reaches the connectors when they restart |
-| D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
+| D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306); per partner at the intake, whatever the transport: file size (per endpoint too), files per minute, files and bytes per day, refusals in the audit log (#398); a remote file refused for good no longer stops its poller; on the SFTP gateway, 20 connections at once per address, 200 in all, 10 new ones a second, idle sessions closed after 5 minutes and within 8 (#464) | A partner's own limits and an alert when one is reached (#398 follow-ups); the same for a mailbox's poller (#477); quarantine of poison files (#275); connections that never log in hold the total cap for up to 2 minutes each, so a wide attack can fill it: the answer is a front with its own limits |
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2 MDNs only to the configured URL (#342, ADR 13) | |
 | T, I | A test delivery reaches a production partner, or a production file is recorded in test | Flows, partners and tokens of an environment never name another's (#361, #389); each endpoint of the connectors has an environment, a delivery goes only through an endpoint of its job's environment, and a received file is recorded in its endpoint's (#459) | |
-| S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485) | |
+| S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485). One partner only of an environment may own a sender: the api refuses two identifiers that one sender could carry (the same value, with the same qualifier or none on either side), one registration at a time, and a sender that identifiers recorded before could name for two partners fails with `SENDER_AMBIGUOUS`, for whichever of them the file came from | |
 
 ### `api`
 
@@ -271,7 +275,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one, lists and reports (usage included) of the token's environments only (#361, #149) | Scope archive references to an environment, as for the translator below |
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
 | I | The text of an error quotes partner data (a price, a GLN, a name) | Logs from `info` up, spans and alerts keep the name, code and position of an error; its text only in debug lines, the dead-letter row and the console (#277, #400, [ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); logs are customer data, rotated by size | |
-| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion or a mapping run) and per SQL statement (#396) | A timed-out route is answered, not cancelled |
+| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion or a mapping run) and per SQL statement (#396); uploads 60 a minute per token and 4 at once per replica, 2 of them per token, mapping runs 10 a minute per token with a place of the pool kept for promotions, ids that are no UUID answered without a query (#469) | A timed-out route is answered, not cancelled; a token that trickles its bodies holds its 2 places for as long as a request may last (30 s), and two such tokens hold a replica's |
 | I | A viewer of production reads the mapping drafts and fixtures made in test | Mappings are shared by the environments by design ([permissions](permissions.md)); fixtures are fictitious or anonymized samples | Limit drafts to tokens of test if fixtures ever hold real data |
 | E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361); every operation and MCP tool declares its role and environments, in a [matrix](permissions.md) the tests write (#149) | |
 
@@ -321,7 +325,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
-| I | A backup or a disk leaks | Endpoint secrets stored sealed, the private keys outside the database and its backups (#397); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
+| I | A backup or a disk leaks | Endpoint secrets stored sealed, the private keys outside the database and its backups (#397); the partner's files, and the specifications and samples kept to draft a flow (#143), are in clear inside them, hence what follows; backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
 | I | A flaw of the api reads the database, or its answers and logs show a secret | The api's role cannot read a sealed value, only which fields are set (#397); values are never answered, logged or audited | |
 | D | The database or the archive fills up | Container limits (#306), logs of every container capped at 100 MB, alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402); retention of messages and files on a schedule (#456), once applied | |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { buildApp } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { IntakeService } from "./messages/intake.ts";
+import type { EndpointDirectory } from "./messages/ports.ts";
 
 /*
  * The rules of docs/permissions.md that the 403 sweep of contract.test.ts does not reach, as it
@@ -54,13 +56,19 @@ const BODIES: Readonly<Record<string, (environment: string) => object>> = {
   }),
 };
 
+/** The partner p1 of each environment: a file sent to the api names its partner (#480). */
+const PARTNERS: EndpointDirectory = {
+  endpoint: async () => undefined,
+  partner: async (_environment, id) => id === "p1",
+};
+
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
   const token = async (
     role: "viewer" | "operator" | "admin",
     environments: ("test" | "production")[],
   ) => (await tokens.create({ name: `${role} ${environments}`, role, environments })).secret;
-  const app = buildApp({ tokens });
+  const app = buildApp({ tokens, intake: new IntakeService({ endpoints: PARTNERS }) });
   const call = (secret: string, method: string, url: string, payload?: object) =>
     app.inject({
       method: method as "GET",
@@ -87,6 +95,8 @@ describe("the rules of the permission matrix the 403 sweep cannot reach (#149)",
         path
           .replace("{environment}", environment)
           .replace("{incident}", "a".repeat(64))
+          // A message is named by a UUID: anything else is not found without a query (#469).
+          .replace("{id}", "0190a0b0-0000-7000-8000-000000000001")
           .replace(/\{\w+\}/g, "x");
       const needed = operation["x-libredi-role-in-production"] as "admin";
       const below = await token("operator", ["production"]);
@@ -148,9 +158,10 @@ describe("the rules of the permission matrix the 403 sweep cannot reach (#149)",
       const { token, app, call } = await setup();
       const sent = await app.inject({
         method: "POST",
-        url: "/messages?environment=production&fileName=order.edi",
+        url: "/messages?environment=production&fileName=order.edi&partnerId=p1",
         headers: {
-          authorization: `Bearer ${await token("operator", ["production"])}`,
+          // In production, only an administrator sends a file as a partner (#480).
+          authorization: `Bearer ${await token("admin", ["production"])}`,
           "content-type": "application/octet-stream",
         },
         payload: Buffer.from("UNA:+.? 'UNB+UNOC:3+A+B+261212:0100+1'"),

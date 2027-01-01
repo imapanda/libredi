@@ -93,7 +93,10 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
 
 It can run again: it keeps `.env`, the data and the token, and changes only the settings its options
 name. A run that failed is taken up where it stopped. Every `docker compose` command you run later
-in that folder uses the same images and profiles, from `.env`.
+in that folder uses the same images and profiles, from `.env`. A folder that holds only the `.env`
+and `config/` of an earlier installation (and its `compose.override.yaml` or `tls-extra.caddy`) is
+installed with them, without a new admin token: that is how a lost machine is rebuilt
+([disaster recovery](disaster-recovery.md)). Any other folder that is not empty is refused.
 
 | Option | What it does |
 | --- | --- |
@@ -240,8 +243,9 @@ head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-
 ```
 
 The intake token expires in a year: note the date, and rotate it before
-([operations](operations.md#api-tokens)). Production needs a token of its own, with
-`"environments":["production"]`, when the flow is promoted.
+([operations](operations.md#api-tokens)). The connectors record each file in the environment of
+its endpoint, with this one token: once endpoints serve production too, the token must be allowed
+both, `"environments":["test","production"]` (a new token, then the old one revoked).
 
 ```json
 {
@@ -259,9 +263,15 @@ The intake token expires in a year: note the date, and rotate it before
     "endpoints": { "retail": "sftp-gateway" },
     "partners": { "retail": "1" }
   },
-  "endpoints": [{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }]
+  "endpoints": [{ "name": "erp-orders", "environment": "test", "kind": "folder",
+                  "folder": { "dir": "/srv/erp/in" } }]
 }
 ```
+
+Each endpoint serves one environment, `test` or `production` (`intake.environment` when it names
+none, with a warning at start): a production endpoint is a second entry, with
+`"environment": "production"`, which may share the name of the test one
+([environments](connectors.md#environments)).
 
 `endpoints` maps the SFTPGo user (`retail`) to the api endpoint its uploads are recorded through,
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
@@ -301,7 +311,8 @@ token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .e
 (umask 077 && printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth)
 call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
 jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
-  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"]}}' | call users
+  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"]},
+  filters: {denied_login_methods: ["password", "keyboard-interactive"]}}' | call users
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
   '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
   infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
@@ -309,9 +320,11 @@ jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
 ```
 
 `retail.pub` is the partner's public SSH key, which it sends you. The partner logs in as `retail`
-with its key, creates `in/` once, and uploads into it; it may list and upload, nothing else. To
-limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses) and
-`max_sessions`.
+with its key only, creates `in/` once, and uploads into it; it may list and upload, nothing else.
+To limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses) and
+`max_sessions`. The gateway takes keys only, bans an address whose logins fail, and caps
+connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to
+name its key (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
@@ -366,7 +379,8 @@ post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' |
 ```
 
 Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
-has three to start from) into test with the command line, on a workstation with Node.js and a
+has seven to start from, listed in [starting flows](starting-flows.md)) into test with the
+command line, on a workstation with Node.js and a
 checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
 versions, and the flow of the partner, with the endpoint its files come through and the one it
 delivers to ([partner onboarding](partner-onboarding.md), step 7):

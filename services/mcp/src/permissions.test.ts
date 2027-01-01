@@ -23,6 +23,7 @@ interface Operation {
   readonly parameters?: readonly { name: string; in: string }[];
   readonly "x-libredi-role"?: (typeof ROLES)[number];
   readonly "x-libredi-role-in-production"?: (typeof ROLES)[number];
+  readonly "x-libredi-production-role"?: (typeof ROLES)[number];
 }
 
 const byId = new Map<string, Operation & { method: string }>(
@@ -37,6 +38,11 @@ const byId = new Map<string, Operation & { method: string }>(
 
 /** The code of tools.ts without its comments, which may name the api freely. */
 const CODE = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+/** The code with the text of its plain strings blanked: "the api" in a description is no use. */
+const PROSE_FREE = CODE.replace(
+  /"(?:[^"\\\n]|\\.)*"/g,
+  (text) => `"${" ".repeat(text.length - 2)}"`,
+);
 
 /** Each `api.<operation>(` of some code. */
 const apiCalls = (code: string) =>
@@ -89,12 +95,28 @@ function roleOf(operations: readonly string[]): string {
       .reduce<string | undefined>((a, b) => (rank(b) > rank(a) ? b : a), undefined);
   const base = highest((operation) => operation["x-libredi-role"]) ?? "undeclared";
   const production = highest(
-    (operation) => operation["x-libredi-role-in-production"] ?? operation["x-libredi-role"],
+    (operation) =>
+      operation["x-libredi-role-in-production"] ??
+      operation["x-libredi-production-role"] ??
+      operation["x-libredi-role"],
   );
   return production === undefined || production === base
     ? base
     : `${base}; ${production} in production`;
 }
+
+/** What each tool that calls a writing operation leaves behind, as the Writes column says. */
+const WRITES: Readonly<Record<string, string>> = {
+  validate_sample: "Nothing kept: a try in a test environment",
+  run_mapping: "Nothing kept: a try in a test environment",
+  ingest_specification: "Keeps a specification or sample, in a test environment only",
+  delete_specification: "Deletes a kept specification or sample, in a test environment only",
+};
+
+const writing = () =>
+  Object.entries(TOOL_OPERATIONS)
+    .filter(([, operations]) => operations.some((id) => byId.get(id)?.method !== "get"))
+    .map(([tool]) => tool);
 
 /** The table of the tools, as docs/permissions.md has it. */
 function mcpMatrix(): string {
@@ -109,19 +131,23 @@ function mcpMatrix(): string {
       return `| \`${tool}\` | ${operations.map((id) => `\`${id}\``).join(", ")} | ${roleOf(
         operations,
       )} | ${named ? "The one the call names" : "Those of the messages read"} | ${
-        writes ? "Nothing kept: a try in a test environment" : "No"
+        writes ? (WRITES[tool] ?? "undeclared") : "No"
       } |`;
     }),
   ].join("\n");
 }
 
 describe("the permissions of the remote MCP tools (#149)", () => {
+  it("says what each tool that writes leaves behind", () => {
+    expect(writing().sort()).toEqual(Object.keys(WRITES).sort());
+  });
+
   it("declares every tool registered, and no other", () => {
     expect([...registered().keys()].sort()).toEqual(Object.keys(TOOL_OPERATIONS).sort());
   });
 
   it("sees every call of the API: tools.ts uses the client only as api.<operation>(...)", () => {
-    const uses = [...CODE.matchAll(/(?<![-@/])\bapi\b(?!-)/g)].map((m) => ({
+    const uses = [...PROSE_FREE.matchAll(/(?<![-@/])\bapi\b(?!-)/g)].map((m) => ({
       use: CODE.slice(m.index, m.index + 40),
       handed: CODE.startsWith(HANDED, m.index - HANDED.indexOf("api")),
     }));

@@ -16,7 +16,8 @@ LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions
 - **A role** per API token, each allowing what the one before allows: `viewer` reads, `operator`
   also brings files in, replays, tests endpoints, validates samples and runs mappings in test,
   `admin` also changes the configuration, promotes to production, reads the audit log and the
-  usage, and manages API tokens. In production, a replay needs `admin`.
+  usage, and manages API tokens. In production, a replay, acknowledging an alert and sending a
+  file as a partner (without an endpoint) need `admin`.
 - **Environments** per API token: `test`, `production` or both. **A token is for test only unless
   made for production too**, and only by an admin whose own token has production (4 December 2026).
   A request that names an environment the token does not have is refused (403); a record asked by
@@ -26,12 +27,15 @@ LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions
 - **The audit log** shows an admin the entries of its environments, those of the tokens it could
   list, and those of no environment (mappings); an MCP call that names no environment (a message
   read by its id, the token read by `run_mapping`), only to an admin of every environment.
-- **Alert settings**: anyone signed in reads them, without the secrets of the webhooks; only an
-  admin reads the whole address of a webhook, others where it goes (`https://host/…`).
+- **Alert settings**: anyone signed in reads them, without a secret (each channel names the
+  endpoint that holds it); only an admin reads the whole address of a webhook, others where it
+  goes (`https://host/…`), and only an admin saves them or sends a test.
 - **The archive** is shared by the environments (a file is stored once, by its hash). Its content
   is read through a message of the token's environments; recording a file by its hash does not
-  say the size of one it does not find. Its references are not scoped to an environment yet: see
-  the [threat model](threat-model.md).
+  say the size of one it does not find. That route, `POST /messages/archived`, is for the services
+  of the deployment on its private network: through the reverse proxy or from outside the private
+  networks it is 403, whatever the token (#480). Archive references are not scoped to an
+  environment yet: see the [threat model](threat-model.md).
 - **Denied by default.** A route of the api cannot be declared without a role (the api does not
   start); every route is an operation of the contract with the same role
   (`services/api/src/contract.test.ts`); for each operation, every role with every set of
@@ -76,6 +80,10 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `testEndpoint` | `POST /environments/{environment}/endpoints/{id}/test` | operator | The one of the path |
 | `getSampleLibrary` | `GET /environments/{environment}/samples/library` | operator | The one of the path |
 | `validateSample` | `POST /environments/{environment}/samples/validate` | operator | The one of the path |
+| `listSpecifications` | `GET /environments/{environment}/specifications` | operator | The one of the path |
+| `ingestSpecification` | `POST /environments/{environment}/specifications` | operator | The one of the path |
+| `getSpecification` | `GET /environments/{environment}/specifications/{id}` | operator | The one of the path |
+| `deleteSpecification` | `DELETE /environments/{environment}/specifications/{id}` | operator | The one of the path |
 | `runMappingVersion` | `POST /environments/{environment}/mappings/{id}/versions/{version}/run` | operator | The one of the path |
 | `listMappings` | `GET /mappings` | viewer | None: mappings are shared by the environments, and reach production by promotion |
 | `createMapping` | `POST /mappings` | admin | None: mappings are shared by the environments, and reach production by promotion |
@@ -90,8 +98,8 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path |
 | `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path |
 | `listMessages` | `GET /messages` | viewer | The one of the query |
-| `receiveMessage` | `POST /messages` | operator | The one of the query |
-| `receiveArchivedMessage` | `POST /messages/archived` | operator | The one of the body (403 when the token does not have it) |
+| `receiveMessage` | `POST /messages` | operator; admin in production as a partner | The one of the query |
+| `receiveArchivedMessage` | `POST /messages/archived` | operator; admin in production as a partner | The one of the body (403 when the token does not have it) |
 | `getMessage` | `GET /messages/{id}` | viewer | The message's: 404 when the token does not have it |
 | `getMessageContent` | `GET /messages/{id}/content` | viewer | The message's: 404 when the token does not have it |
 | `getMessageCounts` | `GET /messages/counts` | viewer | The one of the query |
@@ -129,6 +137,10 @@ calls an operation it does not declare.
 | `message_statistics` | `listMessages` | viewer | The one the call names | No |
 | `validate_sample` | `getSampleLibrary`, `validateSample` | operator | The one the call names | Nothing kept: a try in a test environment |
 | `run_mapping` | `listEnvironments`, `getCurrentToken`, `getMappingVersion`, `runMappingVersion` | operator | The one the call names | Nothing kept: a try in a test environment |
+| `ingest_specification` | `listEnvironments`, `ingestSpecification` | operator | The one the call names | Keeps a specification or sample, in a test environment only |
+| `list_specifications` | `listSpecifications` | operator | The one the call names | No |
+| `read_specification` | `getSpecification` | operator | The one the call names | No |
+| `delete_specification` | `listSpecifications`, `deleteSpecification` | operator | The one the call names | Deletes a kept specification or sample, in a test environment only |
 
 <!-- mcp-matrix end -->
 

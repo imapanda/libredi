@@ -157,9 +157,10 @@ export class PgAuditLog implements AuditLog {
   /**
    * Newest first, a page at a time by the primary key. Who sees what (#274, #149): an entry of an
    * environment, a reader that has it; an entry of a token, one that has every environment of that
-   * token, as the list of tokens does; an MCP call that named no environment (a message read by
-   * its id), one that has every environment; the others (partners, mappings: none or their own
-   * environment), every admin.
+   * token, as the list of tokens does; an MCP call recorded under no environment (one that named
+   * none, or one the token does not have, by a token of several environments: audit/mcp.ts), one
+   * that has every environment; the others (partners, mappings: none or their own environment),
+   * every admin.
    */
   async list(query: AuditQuery): Promise<AuditPage> {
     if (query.cursor !== undefined) {

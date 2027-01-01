@@ -17,6 +17,10 @@ export const TOOL_OPERATIONS = {
   message_statistics: ["listMessages"],
   validate_sample: ["getSampleLibrary", "validateSample"],
   run_mapping: ["listEnvironments", "getCurrentToken", "getMappingVersion", "runMappingVersion"],
+  ingest_specification: ["listEnvironments", "ingestSpecification"],
+  list_specifications: ["listSpecifications"],
+  read_specification: ["getSpecification"],
+  delete_specification: ["listSpecifications", "deleteSpecification"],
 } as const satisfies Record<string, readonly (keyof LibrediApi)[]>;
 
 export type ToolName = keyof typeof TOOL_OPERATIONS;

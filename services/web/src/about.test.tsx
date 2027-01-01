@@ -6,7 +6,7 @@ import { App } from "./App.tsx";
 import { LIBREDI_SOURCE, SFTPGO_SOURCE } from "./licences.ts";
 import { fakeApi } from "./test-api.ts";
 
-const SFTPGO_LINK = "Source code of SFTPGo v2.7.6";
+const SFTPGO_LINK = "Source code of SFTPGo v2.8.0";
 
 describe("the licences (SFTPGo's additional terms, Libredi's AGPL)", () => {
   it("show SFTPGo's attribution and both sources on the sign-in page, before any token", () => {
