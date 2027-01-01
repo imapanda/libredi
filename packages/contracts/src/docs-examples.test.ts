@@ -60,7 +60,8 @@ it("has blocks to check", () => {
   expect(blocks.filter(({ language }) => language === "json").length).toBeGreaterThan(15);
 });
 
-it("has shell blocks that a shell reads", () => {
+// One shell for each block: a second on an idle machine, more on a busy one.
+it("has shell blocks that a shell reads", { timeout: 60_000 }, () => {
   const wrong = shell.flatMap(({ at, text }) => {
     const { status, stderr } = spawnSync("bash", ["-n"], { input: filled(text), encoding: "utf8" });
     return status === 0 ? [] : [`${at}: ${stderr.split("\n")[0]}`];
@@ -98,6 +99,25 @@ describe("the bodies that the pages send to the api", () => {
       `https://libredi.test/api#/paths/${pointer(route)}/${method.toLowerCase()}/requestBody/content/application~1json/schema`,
     );
   }
+
+  it("are those of the alert settings, in the example of alerts.json too", () => {
+    // The worker refuses in its file what the api refuses (docs/operations.md, "Alerts").
+    const files = blocks
+      .filter(({ page, language }) => page === "docs/operations.md" && language === "json")
+      .map(({ text }) => JSON.parse(text) as { consoleUrl: string; environments: object });
+    const validate = ajv.getSchema(
+      "https://libredi.test/api#/components/schemas/AlertSettingsUpdate",
+    );
+    expect(files).toHaveLength(1);
+    const settings = files.flatMap(({ consoleUrl, environments }) =>
+      Object.values(environments).map((environment) => ({ consoleUrl, ...environment })),
+    );
+    expect(settings.length).toBeGreaterThan(0);
+    for (const one of settings) {
+      validate?.(one);
+      expect(validate?.errors ?? []).toEqual([]);
+    }
+  });
 
   const calls = shell.flatMap(({ at, text }) => {
     const joined = filled(text).replace(/\\\n\s*/g, " ");

@@ -255,6 +255,11 @@ jobs:
               - 'services/connectors/**'
               - 'infra/postgres/**'
               - 'tools/codegen/**'
+              # The pages with examples of connectors.json, which a test loads.
+              - 'docs/connectors.md'
+              - 'docs/install.md'
+              - 'docs/pilot.md'
+              - 'docs/sftp-gateway.md'
             as2-partner:
               - '.github/workflows/ci.yml'
               - 'tools/as2-partner/**'
