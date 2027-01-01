@@ -237,6 +237,7 @@ rest of the editor.
 - Write the mapping of your own partner: start from a reference flow of
   [`examples/flows`](../examples/flows) that reads the same message, and follow
   [partner onboarding](partner-onboarding.md).
+- Describe the files of your own ERP, from a sample: [describing an ERP file](erp-files.md).
 - A partner that bends the standard (a longer reference, its own codes) is described by
   [partner overrides](partner-overrides.md), not by changing the registry.
 - Use the same commands from an AI assistant with the [local MCP server](mcp-local.md).
