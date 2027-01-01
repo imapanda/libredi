@@ -111,7 +111,7 @@ const MAX_INPUT_LENGTH = 0x7fff_ffff;
 const LF = 0x0a;
 const CR = 0x0d;
 
-/** What may follow the last interchange up to the end: spaces, tabs, NUL, and the 0x1A of DOS tools. */
+/** What may follow the last segment up to the end: spaces, tabs, NUL, and the 0x1A of DOS tools. */
 function isPadding(byte: number): boolean {
   return (
     byte === 0x20 || byte === 0x09 || byte === 0x00 || byte === 0x1a || byte === LF || byte === CR
@@ -380,8 +380,8 @@ function checkInput(bytes: Uint8Array): void {
  *
  * - reads the delimiters of each interchange from its ISA, so that a file may hold several
  *   interchanges that do not use the same ones;
- * - skips CR and LF between segments, a UTF-8 byte order mark at the start, and, after the last IEA,
- *   padding up to the end of the file: spaces, tabs, NUL bytes and 0x1A;
+ * - skips CR and LF between segments, a UTF-8 byte order mark at the start, and, after the last
+ *   segment, padding up to the end of the file: spaces, tabs, NUL bytes and 0x1A;
  * - takes an ISA for the start of an interchange even when the one before it has no IEA;
  * - stops with an {@link X12ReadError} when it cannot go on. Every segment before the error has been
  *   delivered by then: a loop that stops early never sees it.
@@ -432,7 +432,7 @@ class Reader {
       if (this.#pos >= bytes.length && this.#interchange !== null) {
         return;
       }
-      if (this.#closed && this.#interchange !== null && this.#onlyPaddingLeft()) {
+      if (this.#interchange !== null && this.#paddingEnd() === bytes.length) {
         return;
       }
       const segment = this.#startsInterchange() ? this.#isa() : this.#segment();
@@ -443,13 +443,14 @@ class Reader {
     }
   }
 
-  #onlyPaddingLeft(): boolean {
-    for (let i = this.#pos; i < this.#bytes.length; i++) {
-      if (!isPadding(this.#bytes[i] as number)) {
-        return false;
-      }
+  /** Where the padding that starts here ends; the position itself when there is none. */
+  #paddingEnd(): number {
+    const bytes = this.#bytes;
+    let at = this.#pos;
+    while (at < bytes.length && isPadding(bytes[at] as number)) {
+      at++;
     }
-    return true;
+    return at;
   }
 
   /** Whether ISA is next. Where nothing else can stand, anything else stops the reader. */
@@ -486,8 +487,8 @@ class Reader {
       X12ReadErrorCode.MissingIsa,
       this.#interchange === null
         ? `The file does not start with an ISA segment, but with ${describeByte(bytes[at] as number)}`
-        : `After the IEA segment of interchange ${this.#interchange.index + 1} the file goes on with ${describeByte(bytes[at] as number)}, where only the ISA segment of another interchange can be`,
-      at,
+        : `After the IEA segment of interchange ${this.#interchange.index + 1} the file goes on with ${describeByte(bytes[this.#paddingEnd()] as number)}, where only the ISA segment of another interchange can be`,
+      this.#interchange === null ? at : this.#paddingEnd(),
       1,
     );
   }
@@ -583,9 +584,12 @@ class Reader {
     tag: string | null = null,
     element: number | null = null,
   ): X12ReadError {
+    // Where an ISA must come, or has come, the problem is in the interchange it opens.
+    const opens = this.#closed || tag === "ISA";
     return new X12ReadError(code, detail, {
       offset,
       ...this.#lines.locate(offset),
+      interchange: (this.#interchange?.index ?? -1) + (opens ? 1 : 0),
       segment,
       tag,
       element,

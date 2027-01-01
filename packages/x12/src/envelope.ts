@@ -142,11 +142,11 @@ export class EnvelopeChecker {
   }
 
   /**
-   * The end of the file. `complete` is false when the reader stopped on an error: what is missing then
-   * is a consequence of that error, which has been reported, not a second problem.
+   * The end of the file. With `cut`, the reader stopped on an error in the open interchange: what is missing
+   * then is a consequence of that error, which has been reported, not a second problem.
    */
-  finish(complete: boolean): void {
-    if (complete) {
+  finish(cut: boolean): void {
+    if (!cut) {
       this.#endOfInterchange();
     }
     this.#state = null;
@@ -334,16 +334,17 @@ export class EnvelopeChecker {
   /**
    * The control number in the second element of a closing segment is the one of the opening segment,
    * its element `from`. Those of groups and interchanges are numbers, and 1 is 01; the one of a
-   * transaction set is text.
+   * transaction set is text. One that is missing, or is not a number where it must be, is not compared: it
+   * has been reported with the fields.
    */
   #controlNumber(closing: Segment, opening: Segment | null, from: number, code: IssueCode): void {
     const expected = opening?.element(from)?.text() ?? "";
     const found = closing.element(2)?.text() ?? "";
-    if (expected.trim() === "" || found.trim() === "") {
-      return; // missing: reported with the fields
+    const isText = closing.tag === "SE";
+    if (isText ? expected.trim() === "" || found.trim() === "" : !areNumbers(expected, found)) {
+      return;
     }
-    const numbers = closing.tag !== "SE" && WHOLE_NUMBER.test(expected) && WHOLE_NUMBER.test(found);
-    if (numbers ? withoutZeros(expected) === withoutZeros(found) : expected === found) {
+    if (isText ? expected === found : withoutZeros(expected) === withoutZeros(found)) {
       return;
     }
     this.#add(
@@ -425,5 +426,7 @@ export class EnvelopeChecker {
     );
   }
 }
+
+const areNumbers = (...texts: string[]): boolean => texts.every((text) => WHOLE_NUMBER.test(text));
 
 const withoutZeros = (digits: string): string => digits.replace(/^0+(?=[0-9])/, "");

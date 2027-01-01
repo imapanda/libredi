@@ -111,10 +111,18 @@ describe("where an interchange starts and ends", () => {
     expect([...readSegments(bytes)].map((segment) => segment.tag)).toEqual(["ISA", "IEA"]);
   });
 
-  it("skips padding after the last IEA, and only there", () => {
+  it("skips padding after the last segment, and only there", () => {
     const padding = " \t\0\x1a\r\n";
     expect(read(`${interchange([], 0)}${padding}`)).toHaveLength(2);
-    expect(failure(`${interchange([], 0)}${padding}X`)).toMatchObject({ code: "MISSING_ISA" });
+    // The padding is not at fault: what comes after it is.
+    const error = failure(`${interchange([], 0)}${padding}X`);
+    expect(error).toMatchObject({
+      code: "MISSING_ISA",
+      interchange: 1,
+      offset: interchange([], 0).length + padding.length,
+    });
+    expect(error.detail).toContain('goes on with "X"');
+    expect(read(`${isa()}~${GS}~${padding}`)).toHaveLength(2);
     expect(failure(`${isa()}~ GS~`)).toMatchObject({ code: "INVALID_SEGMENT_TAG", segment: 2 });
   });
 

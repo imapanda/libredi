@@ -50,11 +50,13 @@ for (const segment of readSegments(bytes)) {
   for.
 - **The elements of ISA are never cut**, as two of them hold a separator.
 - **Skipped**: CR and LF between segments, a UTF-8 byte order mark at the start and, after the last
-  IEA, spaces, tabs, NUL bytes and 0x1A up to the end of the file.
+  segment, spaces, tabs, NUL bytes and 0x1A up to the end of the file.
 - **The encoding** is not in the file, so it is an option: `utf-8` (default) or `iso-8859-1`. UTF-8
   is the default because it notices a mistake, where ISO 8859-1 gives wrong text without a word.
 - **The structure is not judged** here: a transaction set without SE ends at the next envelope
-  segment, one outside a group has no `gs`. The validator reports them.
+  segment, one outside a group has no `gs`, and **`readTransactionSets` passes over any segment that
+  is in no transaction set**. The validator reports all of these: validate a file before you take
+  its transaction sets for the whole of it.
 - **Positions**: segments count from 1 in their interchange (ISA is 1), elements and components from
   1; `start` and `end` are bytes of the input, and `interchange.locate(offset)` gives line and
   column.
@@ -104,7 +106,13 @@ step.
 
 - The control numbers of groups and interchanges are compared as numbers (`1` is `000000001`), those
   of transaction sets as written. One used twice in its group or interchange is a warning.
-- `maxIssues` (1,000) is how many issues are kept; all are counted.
+- `valid` means that the file can be read and that its envelopes are well formed. Whether the
+  qualifiers, the versions and the flags of ISA and GS are the ones you expect is for you to check:
+  their codes belong to the standard.
+- `complete` is false when a problem stopped the check, and `stoppedBy` is that problem: one tag
+  that is not valid, and nothing after it has been checked.
+- `maxIssues` (1,000) is how many issues are kept; all are counted. An issue has the `interchange`
+  of the file it is in, from 0, and its `position` counts within that.
 
 ## Write
 

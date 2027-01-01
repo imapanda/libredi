@@ -27,6 +27,8 @@ export interface ReadErrorPosition {
   readonly line: number;
   /** Column, 1-based, counted in bytes. */
   readonly column: number;
+  /** Number of the interchange in the file, 0-based: the one that could not start, for a bad ISA. */
+  readonly interchange: number;
   /** Number of the segment in the interchange, 1-based (ISA is 1). */
   readonly segment: number;
   /** Tag of that segment, or null when the problem is that there is no valid tag. */
@@ -43,6 +45,7 @@ export class X12ReadError extends Error implements ReadErrorPosition {
   readonly offset: number;
   readonly line: number;
   readonly column: number;
+  readonly interchange: number;
   readonly segment: number;
   readonly tag: string | null;
   readonly element: number | null;
@@ -55,6 +58,7 @@ export class X12ReadError extends Error implements ReadErrorPosition {
     this.offset = position.offset;
     this.line = position.line;
     this.column = position.column;
+    this.interchange = position.interchange;
     this.segment = position.segment;
     this.tag = position.tag;
     this.element = position.element;

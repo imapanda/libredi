@@ -51,12 +51,14 @@ What the validator tells you when an ANSI X12 file is wrong, and how to read it.
 
 - **The codes are stable.** A program may switch on \`code\`; renaming one is a breaking change.
   Messages and hints are English text for people: they may be improved without notice.
-- **Positions** count from 1. \`segment\` is the number of the segment in its interchange (ISA is 1);
-  for a segment that is missing it is the first segment after the gap, or the one after the last when
-  the file ends. An empty element counts. A message names an element the way people who read X12 do:
+- **Positions** count from 1. \`segment\` is the number of the segment in its interchange (ISA is 1),
+  and \`interchange\`, a field of its own, the number of the interchange in the file, from 0. For a
+  segment that is missing it is the first segment after the gap, or the one after the last when the
+  file ends. An empty element counts. A message names an element the way people who read X12 do:
   GS06 is the sixth element of GS.
 - **One cause, one issue.** When a file stops being readable, the check ends there with that issue and
-  does not add its consequences; the report then says it is not \`complete\`.
+  does not add its consequences; the report then says it is not \`complete\`, and what it was
+  \`stoppedBy\`.
 - **The text of the file is quoted with care**: cut after 32 characters, control characters shown as
   \`?\`.
 - **No text, dictionary or code list of the X12 standard is reproduced here**: it is copyrighted
