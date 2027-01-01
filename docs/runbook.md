@@ -219,7 +219,7 @@ needs someone now, even at night; `warning` the same day.
 - **Do**: read the error on the message, and fix the endpoint the flow sends its acknowledgements to
   (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery again from the
   dead-letter queue `connectors_deliver_dlq`
-  ([the dead-letter queue](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
+  ([how](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
   Replaying the message does not send it again: a replay answers the partner nothing.
 - **Resolved when**: the CONTRL is delivered.
 

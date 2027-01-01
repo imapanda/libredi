@@ -237,8 +237,9 @@ CONTRL in the `message.parse` step, whatever its check found: written by
 [`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
 rejected with the syntax error codes), numbered by the `References` port (only interchanges that
 will be answered take a number), archived, and sent as `<reference>.contrl.edi`
-([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
-flow without that endpoint sends none.
+([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's
+`acknowledgements.endpoint`, in the transaction of the step. A flow without that endpoint sends
+none.
 
 A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
 delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at
@@ -263,7 +264,8 @@ answer (#606).
 A CONTRL that does not come: the worker records with each interchange it sends whether it asked for
 one (UNB 0031, `api.interchanges.acknowledgement_requested`, #653), and since when it is awaited
 (`acknowledgement_awaited_since`, while its message is `delivered`). One that did not ask waits for
-none. The alert sweep (`api.worker_alert_messages`) gives the delivered outbound messages as [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
+none. The alert sweep (`api.worker_alert_messages`) gives the delivered outbound messages as
+[`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
 `missing-acknowledgement` alerts once the delay of the environment has passed. An inbound message
 stays `delivered` once its file is written for the ERP: it waits for no acknowledgement (#499).
 
