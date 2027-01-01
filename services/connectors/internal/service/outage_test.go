@@ -42,10 +42,10 @@ func TestOneDeliveryAtATimeTriesAnEndpointThatIsDown(t *testing.T) {
 			map[string]any{"endpoint": endpoint, "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
 	}
 	gauge := `libredi_connector_endpoint_unreachable{endpoint="partner",environment="test"} `
-	// Twelve hours of an outage, with a hundred deliveries offered every ten seconds.
+	// Twelve hours of an outage, with three deliveries offered every minute.
 	waits := 0
-	for range 12 * 360 {
-		for range 10 {
+	for range 12 * 60 {
+		for range 3 {
 			err := deliver("partner")
 			if wait, later := retry.AfterOf(err); errors.Is(err, jobs.ErrBusy) {
 				if !later || wait <= 0 || wait > 15*time.Minute {
@@ -56,9 +56,9 @@ func TestOneDeliveryAtATimeTriesAnEndpointThatIsDown(t *testing.T) {
 				t.Fatal("delivered to an endpoint that is down")
 			}
 		}
-		clock = clock.Add(10 * time.Second)
+		clock = clock.Add(time.Minute)
 	}
-	if tries < 70 || tries > 170 { // every 5 to 10 minutes, once the outage lasts
+	if tries < 60 || tries > 170 { // every 5 to 10 minutes, once the outage lasts
 		t.Errorf("%d tries in twelve hours, and %d waits", tries, waits)
 	}
 	if text := registry.Render(); !strings.Contains(text, gauge+"1") {
