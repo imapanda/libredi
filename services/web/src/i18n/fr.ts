@@ -610,4 +610,96 @@ export const fr: Messages = {
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
   "error.back": "Retour au tableau de bord",
+  "firstRun.title": "Premiers pas",
+  "firstRun.intro":
+    "Cinq étapes mènent une installation vide d’un premier partenaire à un flux en production. Une étape est faite quand l’environnement de test a ce qu’il lui faut\u00A0: vous pouvez donc aussi la faire depuis sa propre page.",
+  "firstRun.show": "Afficher le guide de prise en main",
+  "firstRun.hide": "Masquer ce guide",
+  "firstRun.loading": "Chargement du guide…",
+  "firstRun.error": "Le guide n’a pas pu être chargé.",
+  "firstRun.allDone": "Toutes les étapes sont faites. Vous pouvez masquer ce guide.",
+  "firstRun.later": "Après l’étape précédente.",
+  "firstRun.status.done": "Fait",
+  "firstRun.status.current": "Étape suivante",
+  "firstRun.status.later": "Pas encore",
+  "firstRun.status.unavailable": "Indisponible",
+  "firstRun.partner.title": "Un partenaire",
+  "firstRun.partner.text":
+    "Un partenaire est une entreprise avec laquelle vous échangez des fichiers. Les partenaires appartiennent à un seul environnement\u00A0: celui de la production se crée à part de celui du test, avec son propre identifiant.",
+  "firstRun.partner.done": "L’environnement de test a {count} partenaire(s).",
+  "firstRun.partner.link": "Voir les partenaires",
+  "firstRun.partner.testIdentifier": "Identifiant en test",
+  "firstRun.partner.productionIdentifier": "Identifiant en production",
+  "firstRun.partner.alsoProduction": "Créer aussi le partenaire en production",
+  "firstRun.partner.create": "Créer le partenaire",
+  "firstRun.partner.createdTest": "Le partenaire {name} a été créé en test.",
+  "firstRun.partner.createdBoth": "Le partenaire {name} a été créé en test et en production.",
+  "firstRun.partner.otherIdentifiers":
+    "Un partenaire nommé {name} existe déjà en {environment} avec d’autres identifiants\u00A0: choisissez un autre nom, ou complétez ce partenaire sur la page Partenaires.",
+  "firstRun.endpoint.title": "Un point d’échange",
+  "firstRun.endpoint.sftpFolder":
+    "Un compte du partenaire sur la passerelle SFTP\u00A0: le partenaire dépose ses fichiers chez Libredi, ou récupère ceux que Libredi a préparés (type sftp-folder).",
+  "firstRun.endpoint.remote":
+    "Le serveur distant du partenaire\u00A0: les connecteurs de Libredi le consultent en SFTP ou en FTP (types sftp-remote et ftp-remote).",
+  "firstRun.endpoint.settings":
+    "Un point d’échange demande des réglages et des secrets que la page des points d’échange gère.",
+  "firstRun.endpoint.erp":
+    "Un point d’échange de l’ERP, sans partenaire\u00A0: le dossier où l’ERP lit les fichiers d’un flux entrant, ou écrit ceux d’un flux sortant.",
+  "firstRun.endpoint.done":
+    "L’environnement de test a un point d’échange d’un partenaire et un de l’ERP.",
+  "firstRun.endpoint.link": "Voir les points d’échange",
+  "firstRun.endpoint.add": "Ajouter un point d’échange",
+  "firstRun.flow.title": "Un flux depuis un exemple",
+  "firstRun.flow.text":
+    "Un flux dit quoi faire des fichiers d’un partenaire. Partez d’un exemple fourni\u00A0: Libredi ajoute ses mappings, puis le flux, en test.",
+  "firstRun.flow.done": "L’environnement de test a {count} flux.",
+  "firstRun.flow.link": "Voir les flux",
+  "firstRun.flow.example": "Exemple",
+  "firstRun.flow.partnerSource":
+    "Point d’échange du partenaire d’où viennent les fichiers (facultatif)",
+  "firstRun.flow.partnerDestination": "Point d’échange du partenaire où vont les fichiers",
+  "firstRun.flow.erpDestination": "Point d’échange de l’ERP où vont les fichiers",
+  "firstRun.flow.erpSource": "Point d’échange de l’ERP d’où viennent les fichiers",
+  "firstRun.flow.needsErp":
+    "Le flux livre à un point d’échange de l’ERP, et l’environnement de test n’en a pas encore.",
+  "firstRun.flow.needsErpSource":
+    "Un flux sortant prend les fichiers d’un point d’échange de l’ERP, et l’environnement de test n’en a pas encore.",
+  "firstRun.flow.needsPartnerEndpoint":
+    "Le flux livre à un point d’échange du partenaire, et ce partenaire n’en a pas encore.",
+  "firstRun.flow.settings":
+    "Le flux reprend le format de fichier ERP de l’exemple, et pour un flux sortant son enveloppe, comme libredi flow import\u00A0: le worker peut l’exécuter aussitôt.",
+  "firstRun.flow.create": "Créer le flux",
+  "firstRun.flow.created": "Le flux {name} a été créé en test.",
+  "firstRun.example.orders-to-csv": "Commandes (ORDERS D.96A) vers un fichier CSV, entrant",
+  "firstRun.example.orders-to-csv.text":
+    "Lit les commandes d’un distributeur fictif et écrit le fichier de commandes d’un ERP.",
+  "firstRun.example.csv-to-desadv": "Expéditions (CSV) vers DESADV D.96A, sortant",
+  "firstRun.example.csv-to-desadv.text":
+    "Transforme le fichier d’expéditions d’un ERP en avis d’expédition attendu par un distributeur.",
+  "firstRun.message.title": "Un message de test",
+  "firstRun.message.text":
+    "Envoyez le fichier d’exemple à la réception de l’environnement de test, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
+  "firstRun.message.textErp":
+    "Un fichier de l’ERP arrive comme en production : par le point d’échange de l’ERP qui est la source du flux. Déposez-y le fichier d’exemple, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
+  "firstRun.message.putInto": "Déposez {file} là où le point d’échange {endpoint} le lit.",
+  "firstRun.message.noSource":
+    "Le flux n’a pas de point d’échange de l’ERP comme source : sans lui, un fichier de l’ERP ne trouve aucun flux. Choisissez-en un dans le flux.",
+  "firstRun.message.download": "Télécharger {file}",
+  "firstRun.message.noExample":
+    "Ce flux n’a pas été créé à partir d’un exemple ici : envoyez-lui un fichier du partenaire par son point d’accès, ou créez un flux à partir d’un exemple ci-dessus.",
+  "firstRun.message.send": "Envoyer le fichier d’exemple {file}",
+  "firstRun.message.for": "Pour le partenaire {partner}.",
+  "firstRun.message.sent": "Le fichier {file} a été envoyé.",
+  "firstRun.message.link": "Ouvrir le message",
+  "firstRun.message.error": "Le fichier n’a pas pu être envoyé.",
+  "firstRun.message.failed": "Le dernier message de test a échoué.",
+  "firstRun.message.why": "Voir pourquoi",
+  "firstRun.promotion.title": "Passage en production",
+  "firstRun.promotion.text":
+    "La production a aussi besoin du partenaire et du point d’échange, et la promotion le vérifie avant de copier le flux.",
+  "firstRun.promotion.unavailable":
+    "La production est réservée à un administrateur de la production\u00A0: ce jeton n’y a pas accès.",
+  "firstRun.promotion.link": "Vérifier et promouvoir",
+  "firstRun.promotion.done": "La production a un flux.",
+  "firstRun.promotion.flows": "Voir les flux",
 };

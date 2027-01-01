@@ -277,15 +277,13 @@ export class IntakeService {
         ? { partnerId, endpointId: origin.endpointId, maxFileBytes }
         : undefined;
     if (limited !== undefined) await this.#limit(request.environment, limited, request.size);
+    // One answer whether the object is missing or of another size: the archive is shared by the
+    // environments, and a caller must not learn whether another environment holds a file, nor
+    // its size (#149).
     const stat = await this.#archive.stat(request.sha256);
-    if (stat === undefined) {
+    if (stat === undefined || stat.size !== request.size) {
       throw new ArchiveMismatch(
-        `The archive holds no object ${request.sha256}: write the file first.`,
-      );
-    }
-    if (stat.size !== request.size) {
-      throw new ArchiveMismatch(
-        `The archive object ${request.sha256} has ${stat.size} bytes, not ${request.size}.`,
+        `The archive holds no object ${request.sha256} of ${request.size} bytes: write the file first.`,
       );
     }
     // A time to come is the api's: a file cannot count in windows that have not started (#480).

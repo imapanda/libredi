@@ -565,6 +565,24 @@ compose() {
 # services that take files stop, and the backup, with the scripts of the new version, is the last
 # state of the old one. If it fails, those services start again and nothing is migrated.
 if [ -n "$previous" ] && [ -z "$backup_done" ]; then
+  # First the checks of the new version on the data of the running one (docs/upgrades.md, "Checks
+  # before an upgrade"): what it would refuse is fixed while the old version runs, before anything
+  # is built, pulled or stopped.
+  step "Checking the data of Libredi $previous against the $origin"
+  if [ -n "$dry" ]; then
+    echo "    would run the checks before an upgrade of the $origin (scripts/check-upgrade.sh) on the running stack"
+  elif [ -f "$dir/scripts/check-upgrade.sh" ]; then
+    checked=0
+    # On this installation's stack, whatever LIBREDI_STACK_DIR the caller's environment has.
+    (cd "$dir" && LIBREDI_STACK_DIR="$dir" sh scripts/check-upgrade.sh) || checked=$?
+    case "$checked" in
+      0) ;;
+      1) fail "the $origin would refuse what is listed above: fix it while Libredi $previous runs, then run this command again (nothing was migrated; docs/upgrades.md, \"Checks before an upgrade\")" ;;
+      *) fail "cannot run the checks before an upgrade on the database: is the stack running (docker compose ps)? Libredi $previous still runs, and nothing was migrated" ;;
+    esac
+  else
+    echo "    the $origin has no checks before an upgrade"
+  fi
   if [ -n "$build" ]; then
     step "Building the images of the new version, while Libredi $previous runs"
     compose build || fail "the images did not build: Libredi $previous still runs"
@@ -767,7 +785,9 @@ cat <<EOF
 Next:
   - sign in to the console with the token in $token_file, keep it in a password
     manager, then delete the file;
-  - keep a copy of $dir/.env: it holds the passwords of the database;
+  - keep a copy of $dir/.env apart from this machine and from its backups: it holds the
+    passwords of the database and the private sealing keys of the endpoints' secrets
+    (LIBREDI_SEAL_PRIVATE_KEYS), without which those secrets cannot be opened;
   - back up with scripts/backup.sh (docs/backup.md); upgrade with --upgrade (docs/upgrades.md);
 EOF
 if [ -n "$upgraded_backup" ]; then
@@ -777,5 +797,6 @@ if [ -n "$upgraded_backup" ]; then
 EOF
 fi
 cat <<EOF
-  - add a partner: docs/install.md, "First partner".
+  - add a partner: docs/install.md, "First partner over SFTP"; before real traffic,
+    docs/go-live-checklist.md and scripts/check-go-live.sh.
 EOF

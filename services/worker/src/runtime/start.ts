@@ -1,7 +1,7 @@
 import { FilesystemArchive } from "@libredi/archive";
 import { PgMessageStore, PgReferences } from "@libredi/db";
-import { consume, type Outcome, type RetryPolicy, type SqlClient } from "@libredi/queue";
-import { errorDetails, errorFields } from "@libredi/service-kit";
+import type { Outcome, RetryPolicy, SqlClient } from "@libredi/queue";
+import { errorDetails, errorFields, readMetricsPort } from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
 import {
@@ -23,6 +23,7 @@ import type { WorkerConfig } from "./config.ts";
 import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
+import { consumeCounted, watchQueues } from "./metrics.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
@@ -49,7 +50,10 @@ export interface RunningWorker {
   closed(): Promise<void>;
 }
 
-/** The pool of a replica for the heartbeats of its leases and the scheduler: short statements. */
+/**
+ * The pool of a replica for the heartbeats of its leases, the scheduler and, with metrics, the depth
+ * of its queues: short statements.
+ */
 export const SHARED_CONNECTIONS = 2;
 
 /**
@@ -67,8 +71,9 @@ export function connectionsOf(config: Pick<WorkerConfig, "concurrency" | "notify
  * `worker_retention` queues, each on its own connection, with the PostgreSQL stores of
  * packages/db; the scheduler, which sends the jobs of worker.schedules (the alert and retention
  * sweeps); and, every hour, the clean-up of what interrupted writes left in the archive. The
- * heartbeats of the leases and the scheduler share a pool of SHARED_CONNECTIONS. Without a
- * database it starts nothing and says why: the queues are in PostgreSQL.
+ * heartbeats of the leases, the scheduler and the queues' gauges share a pool of
+ * SHARED_CONNECTIONS. Without a database it starts nothing and says why: the queues are in
+ * PostgreSQL.
  */
 export async function startWorker(config: WorkerConfig, log: Log): Promise<RunningWorker> {
   if (config.databaseUrl === undefined) {
@@ -213,7 +218,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
       run(MESSAGES_QUEUE, (client) =>
-        consume(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
+        consumeCounted(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
           signal: stop.signal,
           batch: config.batch,
           visibilitySeconds: 60,
@@ -228,7 +233,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       ),
     ),
     run(EVENTS_QUEUE, (client) =>
-      consume(client, eventJobs, EVENTS_QUEUE, events, {
+      consumeCounted(client, eventJobs, EVENTS_QUEUE, events, {
         signal: stop.signal,
         batch: config.batch,
         heartbeat,
@@ -238,7 +243,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     ),
     // One job every minute per environment: polling is enough.
     run(SCHEDULES_QUEUE, (client) =>
-      consume(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
+      consumeCounted(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
         signal: stop.signal,
         batch: 1,
         heartbeat,
@@ -249,7 +254,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     // Retention on a queue of its own (#456), so that the alert sweeps never wait behind it: a job
     // an hour per environment, and its follow-ups.
     run(RETENTION_QUEUE, (client) =>
-      consume(client, retentionJobs, RETENTION_QUEUE, retention, {
+      consumeCounted(client, retentionJobs, RETENTION_QUEUE, retention, {
         signal: stop.signal,
         batch: 1,
         heartbeat,
@@ -264,6 +269,17 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     signal: stop.signal,
     intervalMs: config.schedulerSeconds * 1000,
   });
+  // The depth and age of the worker's queues, for LibrediQueueStuck: only when metrics are served.
+  const watching =
+    readMetricsPort() === undefined
+      ? Promise.resolve()
+      : watchQueues({
+          database: shared,
+          queues: [MESSAGES_QUEUE, EVENTS_QUEUE, SCHEDULES_QUEUE, RETENTION_QUEUE],
+          intervalMs: 30_000,
+          signal: stop.signal,
+          log,
+        });
   // A consumer that fails (the database went away) stops the service: the orchestrator restarts it.
   running.catch((error: unknown) => {
     // The kind of error at error level; its text, which a handler's error could take from a
@@ -282,6 +298,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     closed: async () => {
       await running.catch(() => undefined);
       await scheduler;
+      await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await configuration.close();
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));

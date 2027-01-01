@@ -85,6 +85,11 @@ are added through SFTPGo's REST API from the private network, and later from the
 `scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
 handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
+SFTPGo logs at `info` (`SFTPGO_LOG_LEVEL` in `compose.yaml`): at its default, `debug`, it logs every
+connection opened and closed, which fills the logs of a busy gateway (#454). To diagnose a
+partner's connection, set `SFTPGO_LOG_LEVEL: debug` for the `sftp-gateway` service in
+`compose.override.yaml` for a while.
+
 ## Users, folders and storage
 
 - **One SFTPGo user per partner, and one for the ERP**, each with an `in/` folder (files to
@@ -159,7 +164,8 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
 
   ```json
   "filters": {
-    "denied_login_methods": ["password", "keyboard-interactive"],
+    "denied_login_methods": ["password-over-SSH", "keyboard-interactive"],
+    "allow_api_key_auth": true,
     "allowed_ip": ["198.51.100.10/32"]
   }
   ```
@@ -303,8 +309,10 @@ API key of the user scope bound to no user:
 1. Create the key with an SFTPGo admin token: `POST /api/v2/apikeys` with
    `{"name": "libredi-sweep", "scope": 2}`. The answer is the only time SFTPGo shows the key:
    write it to `config/secrets/sftpgo-api-key`, mode 600.
-2. Give each user the sweeper looks at `"filters": {"allow_api_key_auth": true}`. Their names
-   must have no dot: the key acts as a user through `<key>.<user>`.
+2. Give each user the sweeper looks at `"filters": {"allow_api_key_auth": true}`, and `list`,
+   `download`, `rename` and `create_dirs` on `/in`, since the key acts as the user; and do not deny
+   it the login method `password` (deny `password-over-SSH`), which SFTPGo applies to API keys
+   too. Their names must have no dot: the key acts as a user through `<key>.<user>`.
 3. Add the sweep to the connectors' `sftpGateway`, then `docker compose restart connectors`:
 
    ```json
@@ -370,10 +378,16 @@ permissions, not `*`:
 ```
 
 No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. The
-sweeper acts as the partner's user through SFTPGo's API, which refuses it (403) what the user may
-not do: it needs `download` in `in/` to read a file a failed hook call left there, and
-`rename_files` to move it to `in/.processed/` or `in/.rejected/`. `rename_files`, not `rename`:
-a partner renames files, not folders such as `in/.processed`.
+[sweeper](#files-left-in-in) acts as the partner's user through SFTPGo's API, which refuses it
+(403) what the user may not do: it needs `download` in `in/` to read a file a failed hook call left
+there, and `rename_files` to move it to `in/.processed/` or `in/.rejected/`. `rename_files`, not
+`rename`: a partner renames files, not folders such as `in/.processed`. With `list` alone on `/`,
+the user cannot create `in/` (SFTPGo checks `create_dirs` on the parent): make it when you create
+the user, `docker compose exec sftp-gateway mkdir -p /srv/sftpgo/<user>/in`. Keys only: deny
+`password-over-SSH` and `keyboard-interactive` (`filters.denied_login_methods`):
+`keyboard-interactive` asks for the same password, so a user that denies only the first still logs
+in with its password. Denying `password` would also refuse the sweeper's API key. Both were
+checked on v2.7.6.
 
 ## Not decided yet
 

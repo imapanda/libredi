@@ -163,6 +163,29 @@ if [ ! -e "$config/alertmanager/alertmanager.yml" ]; then
 fi
 # Its secrets, beside it, stay the user's: the folder is closed to the others.
 chmod 700 "$config/alertmanager"
+# With compose.monitoring.yaml, a copy still as shipped sends to nobody: say so at each run.
+case ":$(setting COMPOSE_FILE):" in
+  *:compose.monitoring.yaml:*)
+    # Not the comments: the example's own say example.com.
+    if grep -v '^[[:space:]]*#' "$config/alertmanager/alertmanager.yml" | grep -q 'example\.com'; then
+      echo "Warning: $config/alertmanager/alertmanager.yml still sends to example.com: no alert reaches you until you set its receivers (docs/monitoring.md#receivers)." >&2
+    fi
+    # The heartbeat receiver with no integration (a list item, or a flow list that is not empty,
+    # under a *_configs key): the dead man's switch watches nothing. A heuristic on the shapes the
+    # example and its edits take, the same as scripts/check-stack.sh, not a YAML parser.
+    if ! awk '
+      /^[[:space:]]*-[[:space:]]*name:[[:space:]]*["'"'"']?heartbeat["'"'"']?[[:space:]]*(#.*)?$/ { inside = 1; next }
+      inside && (/^[[:space:]]*-[[:space:]]*name:/ || /^[a-z]/) { inside = 0 }
+      inside && /^[[:space:]]*[a-z_]+_configs:[[:space:]]*\[[[:space:]]*[^][:space:]]/ { found = 1 }
+      inside && /^[[:space:]]*[a-z_]+_configs:[[:space:]]*(#.*)?$/ { pending = 1; next }
+      inside && pending && /^[[:space:]]*#/ { next }
+      inside && pending && /^[[:space:]]*-[[:space:]]/ { found = 1 }
+      inside && pending && /^[[:space:]]*[a-z_]+:/ && !/^[[:space:]]*-/ { pending = 0 }
+      END { exit !found }' "$config/alertmanager/alertmanager.yml"; then
+      echo "Warning: the heartbeat receiver of $config/alertmanager/alertmanager.yml is empty: nothing outside this machine notices when it stops (docs/monitoring.md#the-dead-mans-switch)." >&2
+    fi
+    ;;
+esac
 if [ "$(id -u)" = 0 ]; then
   chown -R "$owner" "$alertmanager_data" "$config/alertmanager" "$metrics"
 fi

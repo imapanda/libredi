@@ -4,8 +4,9 @@ From a clean machine to an EDIFACT order turned into the CSV file of an ERP, wit
 and one of the reference flows, then how to read and check the mapping that does the work. About
 twenty minutes. Everything here is fictitious: the parties, the products and the ERP.
 
-Every command and every output below was checked on `main` on 4 December 2026, against the real
-D.96A directory. Nothing here needs Docker or a database: the command line works on files, and the
+Every command and every output of steps 1 to 5 below was checked again on `main` on 12 December
+2026, against the real D.96A directory; the console of step 6, on 4 December. Nothing here needs
+Docker or a database: the command line works on files, and the
 console runs from the clone with an api in memory.
 
 You will:
@@ -33,7 +34,7 @@ pnpm install
 pnpm --filter @libredi/cli libredi --help
 ```
 
-The last command lists the commands: `inspect`, `convert`, `compare`, `test` and
+The last command lists the commands: `inspect`, `convert`, `compare`, `test`, `flow import` and
 `registry build`. There is no package to install yet: the program runs from the clone, and every
 command below is run from its root folder.
 

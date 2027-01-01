@@ -47,31 +47,41 @@ export interface JobTracker {
 /** How long a job may wait in a queue is not how long it takes: seconds to minutes. */
 const WAIT_BUCKETS = [0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900];
 
+/**
+ * The metrics of jobs and queues, with the names, labels and buckets that every consumer uses, the
+ * Go connectors included (`services/connectors/internal/jobs`): the dashboards and the alerts of
+ * infra/observability add them up across services. Registered once per registry.
+ */
+export function jobMetrics(registry: Registry = defaultRegistry) {
+  return {
+    jobs: registry.counter(
+      "libredi_jobs_total",
+      "Jobs processed, by queue, job type and outcome (succeeded, retried or dead_lettered).",
+      ["queue", "type", "outcome"],
+    ),
+    duration: registry.histogram(
+      "libredi_job_duration_seconds",
+      "Time to process a job, by queue and job type.",
+      ["queue", "type"],
+    ),
+    wait: registry.histogram(
+      "libredi_job_wait_seconds",
+      "Time a job waited in its queue before it was taken, by queue and job type.",
+      ["queue", "type"],
+      WAIT_BUCKETS,
+    ),
+    depth: registry.gauge("libredi_queue_depth", "Messages waiting in a queue.", ["queue"]),
+    oldest: registry.gauge(
+      "libredi_queue_oldest_message_age_seconds",
+      "Age of the oldest message waiting in a queue.",
+      ["queue"],
+    ),
+  };
+}
+
 export function createJobTracker(options: JobTrackerOptions): JobTracker {
-  const registry = options.registry ?? defaultRegistry;
   const logger = options.logger ?? createLogger({ service: options.service });
-  const jobs = registry.counter(
-    "libredi_jobs_total",
-    "Jobs processed, by queue, job type and outcome (succeeded, retried or dead_lettered).",
-    ["queue", "type", "outcome"],
-  );
-  const duration = registry.histogram(
-    "libredi_job_duration_seconds",
-    "Time to process a job, by queue and job type.",
-    ["queue", "type"],
-  );
-  const wait = registry.histogram(
-    "libredi_job_wait_seconds",
-    "Time a job waited in its queue before it was taken, by queue and job type.",
-    ["queue", "type"],
-    WAIT_BUCKETS,
-  );
-  const depth = registry.gauge("libredi_queue_depth", "Messages waiting in a queue.", ["queue"]);
-  const oldest = registry.gauge(
-    "libredi_queue_oldest_message_age_seconds",
-    "Age of the oldest message waiting in a queue.",
-    ["queue"],
-  );
+  const { jobs, duration, wait, depth, oldest } = jobMetrics(options.registry);
 
   return {
     setQueueDepth: (queue, value) => depth.set({ queue }, value),

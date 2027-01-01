@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { saveBytes } from "../download.ts";
-import { checkFile } from "../features/errors/check.ts";
-import { plainError } from "../features/errors/plain.ts";
+import { checkFile, type UnbParty } from "../features/errors/check.ts";
+import { isFileProblem, plainError } from "../features/errors/plain.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
 import { FileProblem } from "../features/message-detail/FileProblem.tsx";
@@ -13,6 +13,7 @@ import { OutputsPanel } from "../features/message-detail/OutputsPanel.tsx";
 import { panelIdOf, Tabs } from "../features/message-detail/Tabs.tsx";
 import { TimelinePanel } from "../features/message-detail/TimelinePanel.tsx";
 import { workerCheck } from "../features/message-detail/timeline.ts";
+import { versionLabels } from "../features/message-detail/versions.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -31,18 +32,53 @@ const ErrorPanel = lazy(() =>
 /** Segments shown at most: a larger file is downloaded rather than displayed. */
 const SHOWN = 2000;
 
-/** Why the message failed, as the worker said it, above everything else. */
+/**
+ * Why the message failed, as the worker said it, above everything else, and what to do: fix, then
+ * replay, as the same file sent again is only a duplicate. A file refused for its sender also
+ * shows the sender its interchanges name, read from the file in this browser: the worker's
+ * sentence does not give it.
+ */
+/** Control and direction characters a partner could put in a UNB party to make it look like another. */
+const HIDDEN = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+/** A UNB party as the page shows it: without hidden characters, and at most 35 of them (UNB 0004). */
+export function shownParty(text: string): string {
+  const visible = text.replace(HIDDEN, "");
+  return visible.length <= 35 ? visible : `${visible.slice(0, 35)}…`;
+}
+
 function Failure({
   error,
+  partnered,
+  senders,
   onWhere,
 }: {
   error: NonNullable<History["error"]>;
+  /** The message came from a partner: only then can a sender be added to its identifiers. */
+  partnered: boolean;
+  /** The senders of the file's interchanges; "reading" while the check runs; "unread" without. */
+  senders: readonly UnbParty[] | "reading" | "unread";
   onWhere: () => void;
 }) {
   const dt = useDetailText();
   const { language } = useI18n();
   const id = useId();
   const plain = plainError(error, language);
+  const named =
+    typeof senders === "string"
+      ? []
+      : [
+          ...new Set(
+            senders.map((sender) =>
+              sender.qualifier === null
+                ? shownParty(sender.id)
+                : dt("detail.failure.party", {
+                    id: shownParty(sender.id),
+                    qualifier: shownParty(sender.qualifier),
+                  }),
+            ),
+          ),
+        ];
   return (
     <section aria-labelledby={`${id}-title`} className="failure">
       <h2 id={`${id}-title`}>{dt("detail.failure.title")}</h2>
@@ -55,9 +91,34 @@ function Failure({
       <p>
         {dt("detail.failure.code")} <code>{error.code}</code>
       </p>
-      {error.code === "PROCESSING_STOPPED" && (
-        <p className="hint">{dt("detail.failure.stopped")}</p>
+      {/* A file of no partner, or of a partner with no identifiers: the worker's sentence says
+          what to do; the senders help only to add one to the partner's identifiers. */}
+      {error.code === "SENDER_NOT_PARTNER" && partnered && (
+        // Polite: the sender comes once the file is checked, after the rest of the section.
+        <div aria-live="polite">
+          {senders === "reading" ? (
+            <p>{dt("detail.failure.sendersReading")}</p>
+          ) : named.length === 0 ? (
+            <p>{dt("detail.failure.sendersUnread")}</p>
+          ) : (
+            <>
+              <p>
+                {dt("detail.failure.senders", {
+                  senders: new Intl.ListFormat(language, { type: "conjunction" }).format(named),
+                })}
+              </p>
+              <p className="hint">{dt("detail.failure.sendersHint")}</p>
+            </>
+          )}
+        </div>
       )}
+      <p className="hint">
+        {error.code === "PROCESSING_STOPPED"
+          ? dt("detail.failure.stopped")
+          : isFileProblem(error.code)
+            ? dt("detail.failure.fileProblem")
+            : dt("detail.failure.fixThenReplay")}
+      </p>
       {error.issues.length > 0 && (
         <p>
           <button type="button" onClick={onWhere}>
@@ -158,6 +219,28 @@ function MessageDetail({ id }: { id: string }) {
   if (message.isError) return <ProblemMessage error={message.error} message="message.error" />;
   const m = message.data;
   const replays = history.data?.replays ?? [];
+  const processed = history.data?.processedWith;
+  // The flow and the versions of the move to mapped; nothing to say when it names neither.
+  const processedParts =
+    processed == null
+      ? []
+      : [
+          ...(processed.flow === null
+            ? []
+            : [
+                processed.flow.name === null || processed.flow.name === ""
+                  ? dt("detail.processed.flowId", { id: processed.flow.id })
+                  : dt("detail.processed.flow", { name: processed.flow.name }),
+              ]),
+          ...(processed.mappings.length === 0
+            ? []
+            : [
+                dt("detail.processed.versions", {
+                  versions: versionLabels(processed.mappings).join(", "),
+                }),
+              ]),
+        ];
+  const replayedWith = history.data?.replayedWith;
 
   const raw = (
     <>
@@ -243,6 +326,22 @@ function MessageDetail({ id }: { id: string }) {
         <dd>{m.partnerId ?? t("messages.noPartner")}</dd>
         <dt>{t("messages.column.state")}</dt>
         <dd>{t(`state.${m.state}`)}</dd>
+        {processedParts.length > 0 && (
+          <>
+            <dt>{dt("detail.processedWith")}</dt>
+            <dd>{processedParts.join(", ")}</dd>
+          </>
+        )}
+        {replayedWith != null && (
+          <>
+            <dt>{dt("detail.replayedWith")}</dt>
+            <dd>
+              {replayedWith.length === 0
+                ? dt("detail.replayedWith.none")
+                : versionLabels(replayedWith).join(", ")}
+            </dd>
+          </>
+        )}
         {m.duplicateOf !== null && (
           <>
             <dt>{t("message.duplicateOf")}</dt>
@@ -287,6 +386,16 @@ function MessageDetail({ id }: { id: string }) {
       {history.data !== undefined && history.data.error !== null && (
         <Failure
           error={history.data.error}
+          partnered={m.partnerId !== null}
+          senders={
+            check.data !== undefined
+              ? check.data.ok
+                ? (check.data.senders ?? "unread")
+                : "unread"
+              : content.isError || check.isError
+                ? "unread"
+                : "reading"
+          }
           onWhere={() => {
             setTab("raw");
             setFocusFile(true);

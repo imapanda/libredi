@@ -3,7 +3,6 @@
 How to go from a partner's specification to a flow in production, with the tools that exist today,
 by hand or with an AI assistant: check the samples, write the overrides and the mapping, review the
 mapping in the console, put it in test, promote it, and compare with the provider during the pilot.
-What is in review is marked with its pull request.
 
 You need the [command line](install.md#command-line), the console (an administrator
 token for steps 6 and 7) and, for the assistant, the [local MCP server](mcp-local.md).
@@ -168,7 +167,8 @@ every partner whose mappings produce the same canonical document.
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
 envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
 turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
-the validator on the EDIFACT side. The reference flows of `examples/flows` show three of them.
+the validator on the EDIFACT side. The reference flows of `examples/flows` show such chains, in
+both directions: orders, order responses, despatch advices and invoices.
 
 ## 7. Put it in test, and promote it
 
@@ -219,6 +219,14 @@ The worker runs the flows the api stores, in each environment, never files (#452
    its `mappings` (`[{"mappingId": "<id>", "version": <n>}]`).
 4. **Flows**, in the console: run test files through the flow. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
+
+   **A test file failed?** Fix the cause (an identifier of the partner, an endpoint, the flow or
+   its mapping), then **replay** the message from its page in the console (or
+   `POST /environments/test/messages/{id}/replay` with an `Idempotency-Key`): it runs again from
+   its file, as a new message, with the versions its flow runs now. Sending the same file again
+   does not: it is recorded as a `duplicate` of the failed message, and nothing runs. On a file
+   refused for its sender (`SENDER_NOT_PARTNER`), the message's page shows the sender its
+   interchanges name (UNB): add it to the partner's identifiers if it is theirs.
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and
    runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
    has low confidence; once it passes, its mapping versions are frozen and production runs them.
@@ -253,7 +261,7 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 ## Next
 
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
-  the connectors; AS2 is a prototype for the interop decision (#342), and the connection test of an
-  endpoint is in review (#349).
+  the connectors, and the console tests the connection to an endpoint (#349, #357); AS2 comes with
+  milestone 8, through OpenAS2 ([ADR 13](adr/0013-as2-gateway.md)).
 - **Drafting from a specification inside Libredi**, with the onboarding tools of the `mcp` service,
   comes with milestone 6 ([roadmap](roadmap.md)).

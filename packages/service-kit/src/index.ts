@@ -25,6 +25,7 @@ export {
   type JobInfo,
   type JobTracker,
   type JobTrackerOptions,
+  jobMetrics,
 } from "./jobs.ts";
 export {
   createLogger,
