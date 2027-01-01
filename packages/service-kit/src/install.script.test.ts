@@ -41,8 +41,7 @@ executable(
 case "$*" in
   "version --format {{.Server.Version}}") [ -n "\${STUB_NO_DOCKER:-}" ] && exit 1; echo "\${STUB_DOCKER:-29.1.3}" ;;
   "compose version --short") echo "\${STUB_COMPOSE:-2.40.3}" ;;
-  # No volume of an earlier installation, and a database of the first migration.
-  "volume inspect "*) exit 1 ;;
+  # A database of the first migration.
   *libredi_migrations.applied*) echo 1 ;;
 esac
 exit 0`,
@@ -94,7 +93,7 @@ function install(args: string[], env: Record<string, string> = {}, extraPath = "
 function changes(calls: string[]): string[] {
   return calls.filter(
     (call) =>
-      !/^docker (version|compose version|ps --all|volume inspect)|^curl .*api\.github/.test(call),
+      !/^docker (version|compose version|ps --all|volume ls)|^curl .*api\.github/.test(call),
   );
 }
 
@@ -470,6 +469,8 @@ describe("scripts/install.sh", () => {
     mkdirSync(join(source, "scripts"), { recursive: true });
     writeFileSync(join(source, "compose.yaml"), "services: {}\n");
     writeFileSync(join(source, "scripts/init-env.sh"), "exit 0\n");
+    mkdirSync(join(source, "packages/db/migrations"), { recursive: true });
+    writeFileSync(join(source, "packages/db/migrations/0001_step.sql"), "");
     writeFileSync(
       join(source, "scripts/check-upgrade.sh"),
       'echo "check $LIBREDI_STACK_DIR" >>"$CALLS"\nexit "$STUB_CHECK"\n',

@@ -226,7 +226,11 @@ fictitious data:
    the server's banner, which names its version); that the order that waited is delivered by the
    new worker; and that the queues end empty, with no dead letter more than before.
 
-It takes about 20 minutes (two versions are built). CI runs it every week and on every pull
+The way back is tried by `scripts/test-install.sh --upgrade-from v<earlier>`, on a fresh machine with
+the published images: it installs the earlier release, upgrades it, refuses to go back without a
+restore, then [rolls back](#rolling-back) as above and looks for what came before and after.
+
+The drill takes about 20 minutes (two versions are built). CI runs it every week and on every pull
 request that adds a migration ([CI](ci-cd.md#upgrade-drill)).
 
 ## Checks before an upgrade

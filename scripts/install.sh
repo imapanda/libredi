@@ -195,6 +195,9 @@ case "$dir" in
   /*) ;;
   *) dir=$(pwd)/$dir ;;
 esac
+# As Docker records it: without a slash at the end.
+while [ "$dir" != "${dir%/}" ]; do dir=${dir%/}; done
+[ -n "$dir" ] || fail "--dir must name a folder"
 
 # --- 1. Prerequisites (nothing is changed) --------------------------------------------------------
 
@@ -366,8 +369,9 @@ esac
 # The Compose project: one per installation, since its name is the one of the containers and of the
 # volumes. The name of .env, of --project, else the one of compose.yaml.
 kept_project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$dir/.env" 2>/dev/null | tail -n 1 | tr -d "\"'")
-if [ -n "$installed" ] && [ -n "$project" ] && [ "$project" != "${kept_project:-libredi}" ]; then
-  fail "the installation in $dir is the project ${kept_project:-libredi}, whose volumes hold its data: it cannot become $project"
+wanted_project=${project:-${COMPOSE_PROJECT_NAME:-${kept_project:-libredi}}}
+if [ -n "$installed" ] && [ "$wanted_project" != "${kept_project:-libredi}" ]; then
+  fail "the installation in $dir is the project ${kept_project:-libredi}, whose volumes hold its data, not $wanted_project (--project, or COMPOSE_PROJECT_NAME in the environment)"
 fi
 # As Compose reads it: the environment of this run first, then .env.
 if [ -n "$project" ]; then
@@ -376,14 +380,17 @@ if [ -n "$project" ]; then
 fi
 project_name=${COMPOSE_PROJECT_NAME:-${kept_project:-libredi}}
 if [ -z "$installed" ]; then
-  elsewhere=$(docker ps --all --filter "label=com.docker.compose.project=$project_name" \
-    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null |
-    grep -vxF -e "$dir" | sort -u | head -n 1) || elsewhere=""
+  folders=$(docker ps --all --filter "label=com.docker.compose.project=$project_name" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}') ||
+    fail "cannot list the containers of this machine, so cannot tell whether another installation has the project $project_name"
+  elsewhere=$(printf '%s\n' "$folders" | grep -v -e '^$' | grep -vxF -e "$dir" | sort -u | head -n 1)
   [ -z "$elsewhere" ] ||
     fail "the project $project_name already runs on this machine, from $elsewhere: this installation would take its containers and its data over. Give it a name of its own with --project, such as --project libredi-test, and another --port"
   # A database kept by an earlier installation has the passwords of its .env: a new .env would not
   # open it, and the services would never start.
-  if [ ! -f "$dir/.env" ] && docker volume inspect "${project_name}_postgres-data" >/dev/null 2>&1; then
+  volumes=$(docker volume ls --quiet --filter "name=${project_name}_postgres-data") ||
+    fail "cannot list the volumes of this machine, so cannot tell whether an earlier installation left its database"
+  if [ ! -f "$dir/.env" ] && printf '%s\n' "$volumes" | grep -qxF -e "${project_name}_postgres-data"; then
     fail "the volume ${project_name}_postgres-data holds the database of an earlier installation, whose passwords are in its .env: put that .env (and config/) in $dir to install with them (docs/disaster-recovery.md), give another --project, or, if nothing of it is needed, remove the volume yourself"
   fi
 fi
@@ -456,20 +463,26 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 chmod 700 "$work"
 
-# Before a version replaces another: refuses one whose files, in $1, do not know every migration of
-# the database. Its services would start on tables they do not know, and migrations never run
-# backwards: going back is the restore of a backup first (docs/upgrades.md, "Rolling back").
+# Before a version replaces another, or takes over from a run that stopped: refuses one whose
+# files, in $1, do not know every migration of the database. Its services would start on tables they
+# do not know, and migrations never run backwards: going back is the restore of a backup first
+# (docs/upgrades.md, "Rolling back").
 check_migrations() {
-  [ -n "$previous" ] && [ -z "$backup_done" ] || return 0
+  [ -n "$previous" ] || return 0
   newest=$(find "$1/packages/db/migrations" -name '[0-9]*_*.sql' 2>/dev/null |
     sed -n 's|^.*/0*\([1-9][0-9]*\)_[^/]*$|\1|p' | sort -n | tail -n 1)
-  [ -n "$newest" ] || return 0
+  [ -n "$newest" ] ||
+    fail "the $origin has no migrations (packages/db/migrations) to compare with the database's: is it whole? Nothing was changed"
   applied=$(cd "$dir" && docker compose exec -T postgres psql --username=libredi --dbname=libredi \
     --quiet --tuples-only --no-align \
     --command="SELECT coalesce(max(version), 0) FROM libredi_migrations.applied" </dev/null 2>/dev/null) ||
     applied=""
   case "$applied" in
-    '' | *[!0-9]*) fail "cannot read the migrations of the database: is PostgreSQL running (docker compose ps, in $dir)? Nothing was changed" ;;
+    '' | *[!0-9]*)
+      # The same version again, after its backup: a start that failed may have left PostgreSQL down.
+      [ -z "$same" ] || [ -z "$backup_done" ] || return 0
+      fail "cannot read the migrations of the database: is PostgreSQL running (docker compose ps, in $dir)? Nothing was changed"
+      ;;
   esac
   [ "$applied" -le "$newest" ] ||
     fail "the database has the migration $applied, and the $origin knows them up to $newest: restore a backup of that version first, with scripts/restore.sh (docs/upgrades.md, \"Rolling back\"). Nothing was changed"
@@ -529,6 +542,11 @@ install_files() {
     fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
   check_migrations "$work/bundle"
   mkdir -p "$dir"
+  # The checks before an upgrade are those of this version only: a newer one's, left there when going
+  # back, would run on tables it does not have.
+  for check in "$dir"/scripts/upgrade-checks/*.sql; do
+    [ ! -f "$check" ] || [ -f "$work/bundle/scripts/upgrade-checks/${check##*/}" ] || rm -f "$check"
+  done
   # tar makes new files in place of the old ones, where cp would write in them: a script that runs
   # meanwhile (the backup of the night) goes on with the one it has open.
   tar -C "$work/bundle" -cf - . | tar -C "$dir" -xf -
@@ -612,8 +630,11 @@ else
   fi
 fi
 [ -z "$port" ] || env_set LIBREDI_PORT "$port"
-# Written only when it is not the name of compose.yaml.
-[ -z "$project" ] || [ "$project" = "${kept_project:-libredi}" ] || env_set COMPOSE_PROJECT_NAME "$project"
+# The name this first run used, when it is not the one of compose.yaml: every later command, from cron
+# for example, must find the same containers and volumes.
+if [ -z "$installed" ] && [ "$project_name" != "${kept_project:-libredi}" ]; then
+  env_set COMPOSE_PROJECT_NAME "$project_name"
+fi
 
 profiles=$(env_get COMPOSE_PROFILES)
 add_profile() {
@@ -635,8 +656,16 @@ if [ -n "$email" ]; then
   env_set LIBREDI_TLS_EXTRA ./tls-extra.caddy
 fi
 # The HTTPS proxy reads it as root without any capability, so as anyone would: one that only its
-# owner may read (written under a strict umask, or kept from a lost machine) would stop its start.
-if [ -f "$dir/tls-extra.caddy" ]; then run chmod 644 "$dir/tls-extra.caddy"; fi
+# owner may read (written under a strict umask, or kept from a lost machine) stops its start. The
+# one written above holds an address and nothing else; one of your own may hold a secret, which is
+# yours to open.
+if [ -f "$dir/tls-extra.caddy" ]; then
+  if head -n 1 "$dir/tls-extra.caddy" | grep -q '^# Written by scripts/install.sh --email'; then
+    run chmod 644 "$dir/tls-extra.caddy"
+  elif [ -z "$(find "$dir/tls-extra.caddy" -perm -004)" ]; then
+    echo "install: the HTTPS proxy cannot read $dir/tls-extra.caddy, which only its owner may read: chmod 644 it, or the proxy does not start (any user of this machine can read it then)" >&2
+  fi
+fi
 [ -z "$sftp" ] || add_profile sftp
 [ -z "$profiles" ] || env_set COMPOSE_PROFILES "$profiles"
 
@@ -700,7 +729,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   # From here until the backup is taken, the end of the run (a failure, Ctrl-C) starts them again.
   [ -n "$dry" ] || [ -n "$downgrade" ] || stopped=$takers
   # shellcheck disable=SC2086 # $takers is a list of services
-  compose stop $takers || fail "cannot stop $takers: $again"
+  compose stop $takers || fail "cannot stop $takers (docker compose ps, in $dir, says which still run): nothing was migrated"
   if [ -n "$dry" ]; then
     echo "    would run: scripts/backup.sh $*, in $dir"
   else

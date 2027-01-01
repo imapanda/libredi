@@ -249,7 +249,7 @@ aside=$(psql_smoke --command="select datname from pg_database where datname ~ '^
   fail "the database in use before the restore was not set aside whole"
 # The stack starts on the restored database: its migrations, login roles and rights are those of
 # before.
-docker compose up --detach --scale "worker=$workers" --wait --wait-timeout 180 >/dev/null 2>&1 ||
+docker compose up --detach --scale "worker=$workers" --wait --wait-timeout 180 ||
   fail "the stack does not start on the restored database"
 code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
   --header "Authorization: Bearer $unknown_token" "$base/api/messages")

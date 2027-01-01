@@ -104,13 +104,19 @@ describe.skipIf(!tools)("restore.sh", () => {
 echo "docker $*" | tr '\\n' ' ' >>"$DOCKER_LOG"; echo >>"$DOCKER_LOG"
 case "$*" in
   *"config --images postgres"*) echo image ;;
-  *pg_stat_activity*--command*|*--command*pg_stat_activity*) echo "$STUB_CONNECTED" ;;
+  # Asked twice: before anything changes, and before the restored database takes its place.
+  *--command*pg_stat_activity*)
+    if grep -q pg_restore "$DOCKER_LOG"; then echo "$STUB_CONNECTED_LATER"; else echo "$STUB_CONNECTED"; fi ;;
+  *--command*libredi_before_*pg_tables*) ;;
+  *--command*datname*libredi_before_*) echo "\${STUB_RENAMED:-0}" ;;
   *pg_database_size*) echo "\${STUB_NEED:-1000}" ;;
-  *"df -Pk"*) printf 'Filesystem blocks used free\\n/dev/x 9 9 %s 1%% /\\n' "\${STUB_ROOM:-5000}" ;;
-  *pg_tables*) echo 12 ;;
+  *"df -Pk"*) printf 'Filesystem blocks used free\\n/dev/x 9 9 %s 1%% /\\n' "\${STUB_ROOM:-5000000}" ;;
+  *pg_tables*) echo "\${STUB_TABLES:-12}" ;;
+  *"SELECT environment_id ||"*|*"SELECT p.environment_id ||"*) [ -z "$STUB_LIST_FAILS" ] || exit 1 ;;
   *pg_restore*) cat >/dev/null; [ -z "$STUB_RESTORE_FAILS" ] || exit 1 ;;
   *--command*|*dropdb*) ;;
-  *psql*) sed 's/^/  sql: /' >>"$DOCKER_LOG" ;;
+  *psql*) sed 's/^/  sql: /' >"$DOCKER_LOG.sql"; cat "$DOCKER_LOG.sql" >>"$DOCKER_LOG"
+    [ -z "$STUB_RENAME_FAILS" ] || ! grep -q RENAME "$DOCKER_LOG.sql" || exit 1 ;;
 esac
 exit 0
 `,
@@ -137,7 +143,10 @@ exit 0
           PATH: `${stack}:${process.env["PATH"] ?? ""}`,
           DOCKER_LOG: log,
           STUB_CONNECTED: "",
+          STUB_CONNECTED_LATER: "",
           STUB_RESTORE_FAILS: "",
+          STUB_RENAME_FAILS: "",
+          STUB_LIST_FAILS: "",
           ...env,
         },
       },
@@ -175,8 +184,14 @@ exit 0
       STUB_ROOM: "1024000",
     });
     expect(result.status).toBe(1);
-    expect(result.err).toContain("has 1000 MiB left, and the restore needs about 2000");
+    expect(result.err).toContain("has 1000 MiB left, and the restore needs about 3024");
     expect(result.log).not.toMatch(changes);
+    // An estimate: the operator who knows better goes on.
+    const room = { STUB_NEED: "2048000", STUB_ROOM: "1024000" };
+    expect(restore(["--no-advance", "--skip-room-check", "--yes"], room).status).toBe(0);
+    // On a new machine, the database in use is empty: the dump and the journal count.
+    const empty = restore(["--no-advance", "--yes"], { STUB_NEED: "7000", STUB_ROOM: "1000000" });
+    expect(empty.err).toContain("the restore needs about 1030");
   });
 
   it("changes nothing without --yes", () => {
@@ -198,6 +213,49 @@ exit 0
     );
     expect(result.log).not.toMatch(/--dbname=libredi .*--clean/);
     expect(result.out).toContain(`dropdb --username=libredi ${aside.exec(result.log)?.[1]}`);
+  });
+
+  it("keeps no empty database: the one of a new installation", () => {
+    const result = restore(["--no-advance", "--yes"], { STUB_TABLES: "0" });
+    expect(result.status).toBe(0);
+    expect(result.log).toMatch(/DROP DATABASE libredi_before_\d{14}/);
+    expect(result.out).not.toContain("set aside");
+  });
+
+  it("does not take the place of a database that a service uses again", () => {
+    const later = { STUB_CONNECTED_LATER: "libredi_worker_login" };
+    const result = restore(["--no-advance", "--yes"], later);
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("the database is in use (libredi_worker_login)");
+    expect(result.err).toContain(
+      "a service was started meanwhile, and the databases are as they were",
+    );
+    expect(result.log).not.toContain("RENAME");
+  });
+
+  it("knows that it is done when only the answer of the renames was lost", () => {
+    const lost = { STUB_RENAME_FAILS: "1", STUB_RENAMED: "1" };
+    const result = restore(["--no-advance", "--yes"], lost);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.log).not.toContain("dropdb");
+  });
+
+  it("gives up after a few attempts to take the place of a database that stays in use", () => {
+    const result = restore(["--no-advance", "--yes"], { STUB_RENAME_FAILS: "1" });
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("cannot take the place of the one in use, which is as it was");
+    expect(result.log.split("BEGIN;").length - 1).toBe(5);
+    expect(result.log).toMatch(/dropdb .*--if-exists --force libredi_restoring/);
+  });
+
+  it("says when it cannot list the counters that need a person, rather than nothing", () => {
+    const listed = restore(["--advance-numbering", "100", "--yes"]);
+    expect([listed.status, listed.err]).toEqual([0, ""]);
+    const unlisted = restore(["--advance-numbering", "100", "--yes"], { STUB_LIST_FAILS: "1" });
+    expect(unlisted.err).toContain(
+      "will refuse to number until widened: (they could not be listed",
+    );
+    expect(unlisted.err).toContain("step 5): (they could not be listed");
   });
 
   it("leaves the database in use as it was when the restore fails", () => {

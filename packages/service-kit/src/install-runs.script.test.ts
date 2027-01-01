@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -51,8 +52,8 @@ case "$*" in
   "version --format {{.Server.Version}}") echo 29.1.3 ;;
   "compose version --short") echo 2.40.3 ;;
   "ps --all --filter label=com.docker.compose.project=\${STUB_PROJECT:-none} "*) echo "$STUB_PROJECT_DIR" ;;
-  "volume inspect \${STUB_VOLUME:-none}") exit 0 ;;
-  "volume inspect "*) exit 1 ;;
+  "volume ls "*) echo "$STUB_VOLUME"; exit "\${STUB_LIST_FAILS:-0}" ;;
+  "ps --all "*) exit "\${STUB_LIST_FAILS:-0}" ;;
   *libredi_migrations.applied*) echo "\${STUB_MIGRATION-2}" ;;
   "compose up "*) [ -z "\${STUB_UP_FAILS:-}" ] || exit 1 ;;
 esac
@@ -94,6 +95,8 @@ function files(path: string, newest: number, installer?: string): string {
     join(path, "scripts/backup.sh"),
     'echo "backup $*" >>"$CALLS"\n[ -z "${STUB_BACKUP_FAILS:-}" ] || exit 1\nwhile [ $# -gt 0 ]; do [ "$1" != --out ] || mkdir -p "$2"; shift; done\n',
   );
+  write(join(path, "scripts/upgrade-checks/senders.sql"), "");
+  if (newest > 2) write(join(path, `scripts/upgrade-checks/from-${newest}.sql`), "");
   write(join(path, "scripts/verify-backup.sh"), 'echo "verify $*" >>"$CALLS"\n');
   if (installer !== undefined) write(join(path, "scripts/install.sh"), installer);
   return path;
@@ -171,6 +174,10 @@ describe("a second installation on the same machine", () => {
     const renamed = install([...fromCheckout("edge"), "--project", "other"]);
     expect(renamed.status).toBe(1);
     expect(renamed.err).toContain("is the project libredi-test, whose volumes hold its data");
+    // Compose takes the one of the environment before the one of .env.
+    const exported = install(fromCheckout("edge"), { COMPOSE_PROJECT_NAME: "other" });
+    expect(exported.status).toBe(1);
+    expect(exported.err).toContain("not other (--project, or COMPOSE_PROJECT_NAME");
   });
 
   it.each(["Libredi", "-x", "a b", "a;id", "x".repeat(64)])("refuses the name %j", (project) => {
@@ -181,7 +188,8 @@ describe("a second installation on the same machine", () => {
   });
 
   it("refuses the name of an installation that is already there, from another folder", () => {
-    const there = { STUB_PROJECT: "libredi", STUB_PROJECT_DIR: "/srv/libredi" };
+    // The first line is a container that another tool made, without a folder.
+    const there = { STUB_PROJECT: "libredi", STUB_PROJECT_DIR: "\n/srv/libredi" };
     const refused = install(fromCheckout("edge"), there);
     expect(refused.status).toBe(1);
     expect(refused.err).toContain(
@@ -189,6 +197,18 @@ describe("a second installation on the same machine", () => {
     );
     expect(existsSync(dir)).toBe(false);
     expect(install([...fromCheckout("edge"), "--project", "libredi-test"], there).status).toBe(0);
+  });
+
+  it("does not go on when it cannot tell", () => {
+    const blind = install(fromCheckout("edge"), { STUB_LIST_FAILS: "1" });
+    expect(blind.status).toBe(1);
+    expect(blind.err).toContain("cannot list the containers of this machine");
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("keeps the name that the environment of its first run gave", () => {
+    expect(install(fromCheckout("edge"), { COMPOSE_PROJECT_NAME: "from-env" }).status).toBe(0);
+    expect(setting("COMPOSE_PROJECT_NAME")).toBe("from-env");
   });
 
   it("takes its own containers for its own", () => {
@@ -226,9 +246,21 @@ describe("tls-extra.caddy, which the HTTPS proxy reads as anyone would", () => {
 
   it("is made so when it was kept from a lost machine, for its owner only", () => {
     write(join(dir, ".env"), "POSTGRES_PASSWORD=x\nLIBREDI_TLS_EXTRA=./tls-extra.caddy\n", 0o600);
-    write(join(dir, "tls-extra.caddy"), "email ops@example.org\n", 0o600);
-    expect(install(fromCheckout("edge")).status).toBe(0);
+    const written =
+      "# Written by scripts/install.sh --email: the address...\nemail ops@example.org\n";
+    write(join(dir, "tls-extra.caddy"), written, 0o600);
+    const result = install(fromCheckout("edge"));
+    expect([result.status, result.err]).toEqual([0, ""]);
     expect(statSync(join(dir, "tls-extra.caddy")).mode & 0o777).toBe(0o644);
+  });
+
+  it("stays closed when it is the operator's own, which may hold a secret, and says what to do", () => {
+    write(join(dir, ".env"), "POSTGRES_PASSWORD=x\n", 0o600);
+    write(join(dir, "tls-extra.caddy"), "acme_dns example a-token\n", 0o600);
+    const result = install(fromCheckout("edge"));
+    expect(result.status).toBe(0);
+    expect(result.err).toContain("the HTTPS proxy cannot read");
+    expect(statSync(join(dir, "tls-extra.caddy")).mode & 0o777).toBe(0o600);
   });
 });
 
@@ -303,6 +335,28 @@ describe("install.sh run from the folder of the installation", () => {
     expect(readFileSync(own, "utf8")).toBe(other);
   });
 
+  it("has read itself whole before it runs: its file may change in place under it", () => {
+    const source = files(join(folder, `checkout-in-place-${n}`), 2);
+    write(
+      join(source, "scripts/init-env.sh"),
+      `cd "$(dirname "$0")/.."\nprintf 'POSTGRES_PASSWORD=x\\nLIBREDI_ADMIN_TOKEN=\\n' >.env\ncat "$OTHER" >"$SELF"\n`,
+    );
+    const self = join(folder, `self-${n}.sh`);
+    write(self, readFileSync(script, "utf8"));
+    const replacement = join(folder, `other-${n}.sh`);
+    write(replacement, other);
+    const inode = statSync(self).ino;
+    const result = install(
+      ["--source", source, "--images", "edge"],
+      { OTHER: replacement, SELF: self },
+      "022",
+      self,
+    );
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(marker()).toContain("state=complete\n");
+    expect([statSync(self).ino, readFileSync(self, "utf8")]).toEqual([inode, other]);
+  });
+
   it("leaves a script that runs meanwhile, such as the backup of the night, the file it has open", () => {
     publish("1.0.0", 2);
     expect(install(["--version", "v1.0.0"]).status).toBe(0);
@@ -338,9 +392,31 @@ describe("the way back to an older release", () => {
     expect(steps(refused.calls)).toEqual([]);
     expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(before);
     expect(marker()).toBe("version=v1.1.0\nfrom=release\nstate=complete\n");
+    // Files without migrations say nothing of what they know.
+    publish("0.9.0", 0);
+    const unknown = go("0.9.0", back, { STUB_MIGRATION: "3" });
+    expect(unknown.status).toBe(1);
+    expect(unknown.err).toContain("the release v0.9.0 has no migrations");
+    publish("1.0.0", 2);
     const unread = go("1.0.0", back, { STUB_MIGRATION: "" });
     expect(unread.status).toBe(1);
     expect(unread.err).toContain("cannot read the migrations of the database");
+  });
+
+  it("is refused too when a run towards the newer one stopped after it migrated the database", () => {
+    publish("1.0.0", 2);
+    expect(go("1.0.0").status).toBe(0);
+    publish("1.2.0", 4);
+    const stopped = go("1.2.0", ["--upgrade", "--backup-plaintext"], { STUB_UP_FAILS: "1" });
+    expect(stopped.status).toBe(1);
+    expect(marker()).toMatch(/previous=v1\.0\.0 \(release\)\nbackup=/);
+    publish("1.1.0", 3);
+    const refused = go("1.1.0", back, { STUB_MIGRATION: "4" });
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("the database has the migration 4");
+    // The same one again goes on, even with PostgreSQL down after the start that failed.
+    publish("1.2.0", 4);
+    expect(go("1.2.0", [], { STUB_MIGRATION: "" }).status).toBe(0);
   });
 
   it("starts the older one on a database restored to it", () => {
@@ -356,6 +432,8 @@ describe("the way back to an older release", () => {
       "up [1.0.0]",
     ]);
     expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toContain("# knows 2");
+    // The checks of the newer version went with it.
+    expect(readdirSync(join(dir, "scripts/upgrade-checks"))).toEqual(["senders.sql"]);
   });
 
   it("never starts the newer one again on it, when a step fails", () => {

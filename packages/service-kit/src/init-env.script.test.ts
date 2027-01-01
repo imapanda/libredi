@@ -112,6 +112,17 @@ describe.skipIf(process.getuid?.() === 0)("scripts/init-env.sh", () => {
     expect(env()["POSTGRES_PASSWORD"]?.length).toBe(48);
   });
 
+  it("makes no .env with a secret it could not make", () => {
+    const bin = join(folder, "no-od");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "od"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bin, "od"), 0o755);
+    const result = run(`${bin}:${process.env["PATH"] ?? ""}`);
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("Could not make POSTGRES_PASSWORD");
+    expect(readdirSync(dir).filter((name) => name.startsWith(".env"))).toEqual([".env.example"]);
+  });
+
   // `mv` puts each setting in place: a run is stopped at the first one, at the second... up to the
   // last, which gives the file its name.
   it("leaves no .env when it is stopped while it makes one, and the next run makes it whole", () => {

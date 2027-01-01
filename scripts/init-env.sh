@@ -35,8 +35,8 @@ umask 077
 # takes its name once it has every secret. A run stopped halfway leaves no .env, and the next one
 # starts again: a .env with half of its secrets would pass for the one of an installation.
 env=.env
-trap 'rm -f .env.new .env.making' EXIT
-trap 'rm -f .env.new .env.making; exit 130' INT TERM HUP
+trap 'rm -f .env.new ".env.making.$$"' EXIT
+trap 'rm -f .env.new ".env.making.$$"; exit 130' INT TERM HUP
 # A private sealing key of the endpoints' secrets, for the connectors: an X25519 private key, 32
 # random bytes in standard base64, named after the month (docs/operations.md, the sealing keys).
 seal_private_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
@@ -78,7 +78,7 @@ if [ ! -e .env ]; then
   token_id=$(hex 8)
   # 33 random bytes give 44 base64 characters without padding; the token keeps 43 (256 bits).
   token_secret=$(head -c 33 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | cut -c 1-43)
-  env=.env.making
+  env=.env.making.$$
   cp .env.example "$env"
   put POSTGRES_PASSWORD "$(hex 24)"
   put LIBREDI_API_DB_PASSWORD "$(hex 24)"
@@ -90,6 +90,16 @@ if [ ! -e .env ]; then
   put CONNECTORS_API_SECRET "$(hex 32)"
   put LIBREDI_SEAL_PRIVATE_KEYS "$seal_private"
   put LIBREDI_SEAL_PUBLIC_KEY "$seal_public"
+  # A command that failed inside a value leaves it empty: no .env then.
+  for name in POSTGRES_PASSWORD LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD \
+    LIBREDI_CONNECTORS_DB_PASSWORD LIBREDI_ADMIN_TOKEN CONNECTORS_API_SECRET LIBREDI_SEAL_PRIVATE_KEYS; do
+    grep -Eq "^$name=.{32,}$" "$env" || {
+      echo "Could not make $name (/dev/urandom, od, base64): no .env was created." >&2
+      exit 1
+    }
+  done
+  # Another run may have made one meanwhile, and a service started with its passwords.
+  [ ! -e .env ] || { echo ".env appeared while this was making one: kept. Run this again." >&2; exit 1; }
   mv "$env" .env
   env=.env
   echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a sealing key pair of the endpoints' secrets (LIBREDI_SEAL_PRIVATE_KEYS: keep a copy apart from the backups; LIBREDI_SEAL_PUBLIC_KEY), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."

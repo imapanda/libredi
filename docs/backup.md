@@ -217,8 +217,10 @@ its connectors would take partners' files into a database that the restore repla
 
 ### When the disk has no room for both
 
-The restore needs as much room as the databases in use, beside them, and stops before it changes
-anything when the disk of the database has less. Grow the volume, or drop a database set aside by an
+The restored databases are written beside those in use. The script stops before it changes anything
+when the disk has less room than it needs: an estimate, from the size of those in use and of the dumps
+(three times them, since they are compressed), and 1 GiB for the journal. `--skip-room-check` goes on
+all the same. Grow the volume, or drop a database set aside by an
 earlier restore. Failing that, once `verify-backup.sh` has shown that the backup restores, give up the
 database in use, for good, and restore into a new one:
 
