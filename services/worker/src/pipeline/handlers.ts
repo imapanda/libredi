@@ -168,7 +168,7 @@ const UNANSWERED: ReadonlySet<string> = new Set([
   "PROCESSING_STOPPED",
   "SENDER_AMBIGUOUS",
   "SENDER_NOT_PARTNER",
-  "TOO_MANY_ACKNOWLEDGEMENTS",
+  "TOO_MANY_INTERCHANGES",
   "TOO_MANY_MESSAGES",
   "TOO_MANY_SENDERS",
 ]);
@@ -898,7 +898,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       await moved(client, message.id, "received", "failed", {
         component,
         error: {
-          code: "TOO_MANY_ACKNOWLEDGEMENTS",
+          code: "TOO_MANY_INTERCHANGES",
           message: `${asked.length} interchanges of the file ask for an acknowledgement, and the worker writes at most ${MOST_ACKNOWLEDGEMENTS_PER_FILE} for one file: it is not processed, and gets none. Ask the partner to send its interchanges in several files.`,
         },
       });

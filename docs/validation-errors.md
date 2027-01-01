@@ -569,9 +569,9 @@ send them in several files.
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.
 
-### `TOO_MANY_ACKNOWLEDGEMENTS`
+### `TOO_MANY_INTERCHANGES`
 
-**The interchanges of the file ask for more acknowledgements than the worker writes for one file.**
+**More interchanges of the file ask for an acknowledgement than the worker answers for one file.**
 Severity: error.
 
 Each interchange that asks for an acknowledgement (UNB 0031 is 1) gets a CONTRL of its own: a number

@@ -37,8 +37,8 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     CONTRL_SENDER_AMBIGUOUS:
       "The sender of the acknowledgement (CONTRL) could be more than one partner",
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
-    TOO_MANY_ACKNOWLEDGEMENTS:
-      "The file asks for too many acknowledgements (CONTRL): ask the partner to split it",
+    TOO_MANY_INTERCHANGES:
+      "The file holds too many interchanges to answer (CONTRL): ask the partner to split it",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
     CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
@@ -77,7 +77,7 @@ export function isFileProblem(code: string): boolean {
     isIssue(code) ||
     code === "INVALID" ||
     code === "TOO_MANY_MESSAGES" ||
-    code === "TOO_MANY_ACKNOWLEDGEMENTS" ||
+    code === "TOO_MANY_INTERCHANGES" ||
     code === "TOO_MANY_SENDERS" ||
     code === "CONTRL_MIXED" ||
     code === "CONTRL_NOT_UNDERSTOOD"

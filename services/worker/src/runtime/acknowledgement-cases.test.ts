@@ -597,7 +597,7 @@ describe.skipIf(TEST_DATABASE_URL === "")(
       const over = await receive(of(MOST_ACKNOWLEDGEMENTS_PER_FILE + 1, 10_000));
       expect(await pipeline.message(over)).toMatchObject({
         state: "failed",
-        code: "TOO_MANY_ACKNOWLEDGEMENTS",
+        code: "TOO_MANY_INTERCHANGES",
         text: expect.stringContaining("501 interchanges of the file ask"),
       });
       expect(await pipeline.contrls(over)).toEqual([]);
