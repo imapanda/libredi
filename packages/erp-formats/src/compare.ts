@@ -119,7 +119,7 @@ export function compareFiles(
   }
   const a = sides.ours as Line[];
   const b = sides.theirs as Line[];
-  const script = align(
+  const script = alignSequences(
     a.map((line) => line.signature),
     b.map((line) => line.signature),
   );
@@ -317,7 +317,7 @@ type Step =
  * The shortest edit script from `a` to `b` (Myers, 1986), as the records both have and those
  * only one has; undefined when it needs more than MAX_EDITS edits.
  */
-function align(a: readonly string[], b: readonly string[]): Step[] | undefined {
+export function alignSequences(a: readonly string[], b: readonly string[]): Step[] | undefined {
   let prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
   let suffix = 0;

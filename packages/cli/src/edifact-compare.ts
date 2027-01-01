@@ -1,0 +1,578 @@
+import type { Message, Segment, Separators } from "@libredi/edifact";
+import { alignSequences } from "@libredi/erp-formats";
+import {
+  canonicalNumber,
+  isDay,
+  isDayFormat,
+  isPreparationTime,
+  isReference,
+  NUMBERS,
+  ORDERED_BY_QUALIFIER,
+  QUALIFIED,
+  type RuleName,
+  type Rules,
+} from "./edifact-rules.ts";
+
+/*
+ * Compares an EDIFACT message that Libredi wrote with the one another tool wrote for the same
+ * document: segment by segment, element by element, the envelope included. What legitimately
+ * differs between two tools is not a difference, by rules that each have a name, a reason and a
+ * switch (edifact-rules.ts), and never in silence: every pair of values that a rule takes as equal
+ * is in `absorbed`, with the name of the rule, so that a person can check what was let through.
+ */
+
+/** An `ignore` of the comparison, as written after the name of the rule. */
+type IgnoreName = `ignore ${string}`;
+
+/** A value of a segment: its place, as written, and as compared. */
+interface Cell {
+  readonly element: number;
+  readonly repetition: number;
+  readonly component: number;
+  readonly raw: string;
+  /** What is compared: two cells are equal when their values are. Empty for an ignored one. */
+  readonly value: string;
+  /** The rule that made `value` something else than `raw`. */
+  readonly rule?: RuleName | IgnoreName;
+  /** Why the value was not read as a number, when it looks like one. */
+  readonly reason?: string;
+}
+
+interface Line {
+  readonly tag: string;
+  readonly qualifier: string | undefined;
+  /** The place of the segment in its message, UNH being 1; 0 for UNB and UNG. */
+  readonly number: number;
+  /** The line of the document the segment is under, such as `LIN 3`. */
+  readonly within: string | undefined;
+  readonly cells: ReadonlyMap<string, Cell>;
+  /** The whole segment is left out of the comparison, by this rule. */
+  readonly ignored: IgnoreName | undefined;
+  readonly signature: string;
+  readonly text: string;
+  /** How many separators it has for what is empty at its end, or at the end of a composite. */
+  readonly trailing: number;
+}
+
+/** What to leave out: a segment, one of its elements or one component, as `DTM+137.1.2`. */
+export interface Target {
+  readonly text: string;
+  readonly tag: string;
+  readonly qualifier: string | undefined;
+  readonly element: number | undefined;
+  readonly component: number | undefined;
+}
+
+export class TargetError extends Error {}
+
+/** Reads `TAG[+qualifier][.element[.component]]`. */
+export function parseTarget(text: string): Target {
+  const match = /^([A-Z]{3})(?:\+([^.+]{1,35}))?(?:\.([1-9][0-9]?)(?:\.([1-9][0-9]?))?)?$/.exec(
+    text,
+  );
+  if (!match) {
+    throw new TargetError(
+      `${text} is not a segment, an element or a component, such as FTX, UNB.7 or DTM+137.1.2`,
+    );
+  }
+  const number = (part: string | undefined) => (part === undefined ? undefined : Number(part));
+  return {
+    text,
+    tag: match[1] as string,
+    qualifier: match[2],
+    element: number(match[3]),
+    component: number(match[4]),
+  };
+}
+
+/** Where a segment is, for a person and for a report. */
+interface Place {
+  readonly segment: string;
+  readonly qualifier?: string;
+  readonly within?: string;
+}
+
+/** A value and the segment it is in, by its place in the message (UNH is 1, UNB is 0). */
+interface Found {
+  readonly number: number;
+  readonly value: string;
+}
+
+export type EdifactDifference =
+  | (Place & {
+      readonly kind: "element";
+      readonly element: number;
+      readonly component: number;
+      /** From 2: the repetition of the element, in syntax 4. */
+      readonly repetition?: number;
+      readonly ours: Found;
+      readonly theirs: Found;
+      readonly reason?: string;
+    })
+  | (Place & {
+      readonly kind: "onlyOurs" | "onlyTheirs";
+      readonly number: number;
+      readonly text: string;
+    })
+  /** The same segment in both, at places that are not the same. */
+  | (Place & {
+      readonly kind: "moved";
+      readonly ours: { readonly number: number };
+      readonly theirs: { readonly number: number };
+      readonly text: string;
+    })
+  /** The file of one side does not hold together: a wrong count, a reference that does not match. */
+  | {
+      readonly kind: "envelope";
+      readonly side: "ours" | "theirs";
+      readonly code: string;
+      readonly message: string;
+    }
+  /** How it is written, with the rule that takes it as equal turned off. */
+  | {
+      readonly kind: "writing";
+      readonly what: string;
+      readonly ours: string;
+      readonly theirs: string;
+    };
+
+/** Two values, places or ways of writing that a rule took as equal. */
+export interface Absorbed extends Partial<Place> {
+  readonly rule: RuleName | IgnoreName;
+  /** What they are, when they are not the values of an element. */
+  readonly what?: string;
+  readonly element?: number;
+  readonly component?: number;
+  readonly ours: string;
+  readonly theirs: string;
+}
+
+export interface EdifactOptions {
+  readonly rules: Rules;
+  readonly ignore: readonly Target[];
+}
+
+/** A message, and what is compared around it. */
+export interface MessageSide {
+  readonly message: Message;
+  /** How many messages its interchange holds. */
+  readonly messagesInInterchange: number;
+  /** What is between its segments: none, CRLF, LF... */
+  readonly lineBreak: string;
+  /** What is wrong with its envelope. */
+  readonly problems: readonly { readonly code: string; readonly message: string }[];
+}
+
+export interface MessageComparison {
+  readonly result: "identical" | "different";
+  /** The segments of each message, UNH and UNT included. */
+  readonly segments: { readonly ours: number; readonly theirs: number };
+  readonly differences: readonly EdifactDifference[];
+  readonly absorbed: readonly Absorbed[];
+  /** False when the messages differ too much to be aligned: paired by what the segments are. */
+  readonly aligned: boolean;
+}
+
+/** Before what stands for any value a rule takes as equal: no value of a file starts so. */
+const MARK = "\u0000";
+
+const matches = (target: Target, tag: string, qualifier: string | undefined) =>
+  target.tag === tag && (target.qualifier === undefined || target.qualifier === qualifier);
+
+/**
+ * A segment as a person writes it, with the default service characters, without the separators of
+ * what is empty at the end of it and of its composites; and how many of those the file has.
+ */
+function textOf(segment: Segment): { text: string; trailing: number } {
+  let trailing = 0;
+  const join = (parts: string[], separator: string) => {
+    let count = parts.length;
+    while (count > 0 && parts[count - 1] === "") count--;
+    // One part, empty, is a value that is not there: no separator was written for it.
+    trailing += Math.min(parts.length - count, parts.length - 1);
+    return parts.slice(0, count).join(separator);
+  };
+  const elements = segment.elements.map(({ repetitions }) =>
+    repetitions
+      .map((repetition) =>
+        join(
+          repetition.map((component) => component.text().replaceAll(/[?'+:]/g, "?$&")),
+          ":",
+        ),
+      )
+      .join("*"),
+  );
+  return { text: join([segment.tag, ...elements], "+"), trailing };
+}
+
+/** What the rules need to know of a cell besides its text. */
+interface Context {
+  readonly tag: string;
+  readonly qualifier: string | undefined;
+  readonly decimalMark: string;
+  /** The format of the date, of a DTM. */
+  readonly dateFormat: string | undefined;
+}
+
+/** The value of a cell under the rules. */
+function compared(
+  { tag, qualifier, decimalMark, dateFormat }: Context,
+  element: number,
+  component: number,
+  raw: string,
+  { rules, ignore }: EdifactOptions,
+): Pick<Cell, "value" | "rule" | "reason"> {
+  const ignored = ignore.find(
+    (target) =>
+      target.element === element &&
+      (target.component === undefined || target.component === component) &&
+      matches(target, tag, qualifier),
+  );
+  if (ignored !== undefined) return { value: "", rule: `ignore ${ignored.text}` };
+  const place = `${tag}.${element}.${component}`;
+  // What each side gives on its own is taken as equal only where it is what it must be: a
+  // reference that is too long, or a time that is none, still shows. So does one that is missing.
+  if (place === "UNB.5.1" || place === "UNG.5.1") {
+    return rules["interchange-reference"] && isReference(raw)
+      ? { value: `${MARK}reference`, rule: "interchange-reference" }
+      : { value: raw };
+  }
+  if (place === "UNH.1.1" || place === "UNT.2.1") {
+    return rules["message-reference"] && isReference(raw)
+      ? { value: `${MARK}reference`, rule: "message-reference" }
+      : { value: raw };
+  }
+  if ((tag === "UNB" || tag === "UNG") && element === 4) {
+    return rules["preparation-time"] && isPreparationTime(component, raw)
+      ? { value: `${MARK}time`, rule: "preparation-time" }
+      : { value: raw };
+  }
+  if (rules["document-time"] && tag === "DTM" && qualifier === "137" && element === 1) {
+    if (component === 2 && isDay(raw, dateFormat)) {
+      return { value: raw.slice(0, 8), rule: "document-time" };
+    }
+    if (component === 3 && isDayFormat(raw)) {
+      return { value: `${MARK}day`, rule: "document-time" };
+    }
+  }
+  if (rules.numbers && NUMBERS.has(place)) {
+    const number = canonicalNumber(raw, decimalMark);
+    if (number.reason !== undefined) return { value: `${MARK}${raw}`, reason: number.reason };
+    return number.value === raw ? { value: raw } : { value: number.value, rule: "numbers" };
+  }
+  return { value: raw };
+}
+
+/** The segments of a message with its envelope, as compared. */
+function linesOf({ message }: MessageSide, options: EdifactOptions): Line[] {
+  const { interchange, ung } = message;
+  const decimalMark = String.fromCharCode(interchange.separators.decimalMark);
+  let within: string | undefined;
+  const line = (segment: Segment, number: number): Line => {
+    const { tag } = segment;
+    const qualifier = QUALIFIED.has(tag) ? segment.text(1, 1) || undefined : undefined;
+    const opens = tag === "LIN" || tag === "UCM";
+    if (opens) within = `${tag} ${segment.text(1, 1) ?? ""}`.trim();
+    else if (tag === "UNS" || tag === "UNT") within = undefined;
+    const context = {
+      tag,
+      qualifier,
+      decimalMark,
+      dateFormat: tag === "DTM" ? segment.text(1, 3) : undefined,
+    };
+    const cells = new Map<string, Cell>();
+    for (const [e, { repetitions }] of segment.elements.entries()) {
+      for (const [r, repetition] of repetitions.entries()) {
+        for (const [c, component] of repetition.entries()) {
+          const raw = component.text();
+          // The count of UNT is checked with the message of its own side (MessageSide.problems):
+          // a segment more or less is a difference already.
+          if (raw === "" || (tag === "UNT" && e === 0)) continue;
+          const place = { element: e + 1, repetition: r + 1, component: c + 1 };
+          cells.set(`${e + 1}.${r + 1}.${c + 1}`, {
+            ...place,
+            raw,
+            ...compared(context, place.element, place.component, raw, options),
+          });
+        }
+      }
+    }
+    const ignored = options.ignore.find(
+      (target) => target.element === undefined && matches(target, tag, qualifier),
+    );
+    return {
+      tag,
+      qualifier,
+      number,
+      within: opens ? undefined : within,
+      cells,
+      ignored: ignored === undefined ? undefined : `ignore ${ignored.text}`,
+      signature: JSON.stringify([
+        tag,
+        ...[...cells]
+          .filter(([, cell]) => cell.value !== "")
+          .map(([key, cell]) => [key, cell.value]),
+      ]),
+      ...textOf(segment),
+    };
+  };
+  return [
+    ...(interchange.unb === null ? [] : [line(interchange.unb, 0)]),
+    ...(ung === null ? [] : [line(ung, 0)]),
+    ...message.segments.map((segment, i) => line(segment, i + 1)),
+  ];
+}
+
+/** Segments of one tag that follow each other directly, sorted by their qualifier. */
+interface Run {
+  readonly tag: string;
+  readonly within: string | undefined;
+  /** Their qualifiers, as the file has them and sorted. */
+  readonly written: string;
+  readonly sorted: string;
+}
+
+/**
+ * With the rule `qualified-order`: sorts the segments of one tag that follow each other directly by
+ * their qualifier, keeping those of one qualifier in their order. Never across another segment: a
+ * date moved to another line stays moved.
+ */
+function sortRuns(lines: Line[], on: boolean): { lines: Line[]; runs: Run[] } {
+  const runs: Run[] = [];
+  if (!on) return { lines, runs };
+  const result: Line[] = [];
+  for (let start = 0; start < lines.length; ) {
+    const first = lines[start] as Line;
+    let end = start + 1;
+    while (end < lines.length && (lines[end] as Line).tag === first.tag) end++;
+    const run = lines.slice(start, end);
+    start = end;
+    if (run.length > 1 && ORDERED_BY_QUALIFIER.has(first.tag)) {
+      const names = () => run.map((line) => line.qualifier ?? "").join(", ");
+      const written = names();
+      run.sort((a, b) => {
+        const [x, y] = [a.qualifier ?? "", b.qualifier ?? ""];
+        return x < y ? -1 : x > y ? 1 : 0;
+      });
+      runs.push({ tag: first.tag, within: first.within, written, sorted: names() });
+    }
+    result.push(...run);
+  }
+  return { lines: result, runs };
+}
+
+const placeOf = (line: Pick<Line, "tag" | "within"> & { qualifier?: string | undefined }) => ({
+  segment: line.tag,
+  ...(line.qualifier === undefined ? {} : { qualifier: line.qualifier }),
+  ...(line.within === undefined ? {} : { within: line.within }),
+});
+
+/**
+ * Between two segments that both messages have: pairs those that stand for each other, so that a
+ * changed value shows as one element and not as a segment removed and another added. First the
+ * same tag, qualifier and line of the document, then the same tag and line.
+ */
+function pairUp(ours: Line[], theirs: Line[]) {
+  const pairs: [Line, Line][] = [];
+  let left = ours;
+  let right = theirs;
+  for (const key of [
+    (line: Line) =>
+      JSON.stringify([
+        line.tag,
+        line.tag === "LIN" ? line.cells.get("1.1.1")?.raw : line.qualifier,
+        line.within,
+      ]),
+    (line: Line) => JSON.stringify([line.tag, line.within]),
+  ]) {
+    const waiting = new Map<string, Line[]>();
+    for (const line of right) {
+      const of = key(line);
+      const queue = waiting.get(of);
+      if (queue === undefined) waiting.set(of, [line]);
+      else queue.push(line);
+    }
+    const alone: Line[] = [];
+    const taken = new Set<Line>();
+    for (const line of left) {
+      const other = waiting.get(key(line))?.shift();
+      if (other === undefined) alone.push(line);
+      else {
+        pairs.push([line, other]);
+        taken.add(other);
+      }
+    }
+    left = alone;
+    right = right.filter((line) => !taken.has(line));
+  }
+  return { pairs, ours: left, theirs: right };
+}
+
+const serviceCharacters = (separators: Separators) =>
+  [
+    separators.component,
+    separators.element,
+    separators.decimalMark,
+    separators.release,
+    separators.repetition ?? 0x20,
+    separators.terminator,
+  ]
+    .map((code) => String.fromCharCode(code))
+    .join("");
+
+/** Compares two messages that stand for the same document. */
+export function compareMessages(
+  ours: MessageSide,
+  theirs: MessageSide,
+  options: EdifactOptions,
+): MessageComparison {
+  const { rules } = options;
+  const around: EdifactDifference[] = [];
+  const inside: EdifactDifference[] = [];
+  const absorbed: Absorbed[] = [];
+
+  for (const [side, problems] of [
+    ["ours", ours.problems],
+    ["theirs", theirs.problems],
+  ] as const) {
+    for (const problem of problems) around.push({ kind: "envelope", side, ...problem });
+  }
+  /** Two ways of writing the same, which a rule takes as equal unless it is off. */
+  const writing = (rule: RuleName, what: string, a: string, b: string, place: object = {}) => {
+    if (a === b) return;
+    if (rules[rule]) absorbed.push({ rule, ...place, what, ours: a, theirs: b });
+    else around.push({ kind: "writing", what, ours: a, theirs: b });
+  };
+  writing(
+    "separators",
+    "service characters",
+    serviceCharacters(ours.message.interchange.separators),
+    serviceCharacters(theirs.message.interchange.separators),
+  );
+  writing("separators", "between segments", ours.lineBreak, theirs.lineBreak);
+  writing(
+    "batching",
+    "messages in the interchange",
+    String(ours.messagesInInterchange),
+    String(theirs.messagesInInterchange),
+  );
+
+  const a = sortRuns(linesOf(ours, options), rules["qualified-order"]);
+  const b = sortRuns(linesOf(theirs, options), rules["qualified-order"]);
+  const compareLines = (lines: Line[], side: "ours" | "theirs") =>
+    lines.filter((line) => {
+      if (line.ignored === undefined) return true;
+      const text = { ours: "", theirs: "", [side]: line.text };
+      absorbed.push({ rule: line.ignored, ...placeOf(line), what: "segment", ...text });
+      return false;
+    });
+  const left = compareLines(a.lines, "ours");
+  const right = compareLines(b.lines, "theirs");
+
+  /** Two segments that stand for each other: what differs, and what a rule took as equal. */
+  const pair = (x: Line, y: Line) => {
+    const cells = new Map<string, Cell>([...y.cells, ...x.cells]);
+    const inOrder = [...cells].sort(
+      ([, p], [, q]) =>
+        p.element - q.element || p.repetition - q.repetition || p.component - q.component,
+    );
+    for (const [key, at] of inOrder) {
+      const [mine, other] = [x.cells.get(key), y.cells.get(key)];
+      const [raw, otherRaw] = [mine?.raw ?? "", other?.raw ?? ""];
+      if (raw === otherRaw && mine?.value === other?.value) continue;
+      const where = { ...placeOf(x), element: at.element, component: at.component };
+      if ((mine?.value ?? "") === (other?.value ?? "")) {
+        // Equal and not the same text: a rule of one of the two made it so.
+        const rule = (mine?.rule ?? other?.rule) as RuleName | IgnoreName;
+        absorbed.push({ rule, ...where, ours: raw, theirs: otherRaw });
+        continue;
+      }
+      const reason = mine?.reason ?? other?.reason;
+      inside.push({
+        kind: "element",
+        ...where,
+        ...(at.repetition === 1 ? {} : { repetition: at.repetition }),
+        ours: { number: x.number, value: raw },
+        theirs: { number: y.number, value: otherRaw },
+        ...(reason === undefined ? {} : { reason }),
+      });
+    }
+    writing(
+      "trailing-separators",
+      `separators for what is empty at the end of segment ${x.number} of ours, ${x.tag}`,
+      String(x.trailing),
+      String(y.trailing),
+      placeOf(x),
+    );
+  };
+
+  const script = alignSequences(
+    left.map((line) => line.signature),
+    right.map((line) => line.signature),
+  );
+  let gap: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
+  const alone: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
+  const flush = () => {
+    const found = pairUp(gap.ours, gap.theirs);
+    for (const [x, y] of found.pairs) pair(x, y);
+    alone.ours.push(...found.ours);
+    alone.theirs.push(...found.theirs);
+    gap = { ours: [], theirs: [] };
+  };
+  if (script === undefined) gap = { ours: left, theirs: right };
+  for (const step of script ?? []) {
+    if (step.kind === "same") {
+      flush();
+      pair(left[step.ours] as Line, right[step.theirs] as Line);
+    } else if (step.kind === "ours") gap.ours.push(left[step.index] as Line);
+    else if (step.kind === "theirs") gap.theirs.push(right[step.index] as Line);
+  }
+  flush();
+  // The same segment alone on both sides is one that moved, not one lost and another made up.
+  for (const line of alone.ours) {
+    const at = alone.theirs.findIndex((other) => other.signature === line.signature);
+    if (at < 0) {
+      inside.push({ kind: "onlyOurs", ...placeOf(line), number: line.number, text: line.text });
+      continue;
+    }
+    const [other] = alone.theirs.splice(at, 1) as [Line];
+    inside.push({
+      kind: "moved",
+      ...placeOf(line),
+      ours: { number: line.number },
+      theirs: { number: other.number },
+      text: line.text,
+    });
+  }
+  for (const line of alone.theirs) {
+    inside.push({ kind: "onlyTheirs", ...placeOf(line), number: line.number, text: line.text });
+  }
+
+  const others = [...b.runs];
+  for (const run of a.runs) {
+    const at = others.findIndex((other) => other.tag === run.tag && other.sorted === run.sorted);
+    const [other] = at < 0 ? [] : others.splice(at, 1);
+    if (other !== undefined && other.written !== run.written) {
+      const place = placeOf({ tag: run.tag, within: run.within });
+      const order = { what: "order", ours: run.written, theirs: other.written };
+      absorbed.push({ rule: "qualified-order", ...place, ...order });
+    }
+  }
+  const numberOf = (difference: EdifactDifference) =>
+    "number" in difference
+      ? difference.number
+      : difference.kind === "element" || difference.kind === "moved"
+        ? difference.ours.number
+        : 0;
+  const differences = [...around, ...inside.sort((x, y) => numberOf(x) - numberOf(y))];
+  return {
+    result: differences.length === 0 ? "identical" : "different",
+    segments: {
+      ours: ours.message.segments.length,
+      theirs: theirs.message.segments.length,
+    },
+    differences,
+    absorbed,
+    aligned: script !== undefined,
+  };
+}
