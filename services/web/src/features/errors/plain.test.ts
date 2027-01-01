@@ -10,7 +10,7 @@ const workerDir = join(process.cwd(), "../worker/src/");
 const recorded = [
   ...new Set(
     readdirSync(workerDir, { recursive: true, encoding: "utf8" })
-      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+      .filter((file) => file.endsWith(".ts") && !/(\.test|testing)\.ts$/.test(file))
       .flatMap((file) => [
         // `code: "X"` in an error, `code = "X"` of an error class, `fail("X", ...)` of a handler.
         ...readFileSync(join(workerDir, file), "utf8").matchAll(

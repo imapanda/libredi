@@ -153,7 +153,8 @@ describe("the incidents of an environment", () => {
       { kind: "failed", messageId: order.snapshot.id },
     ]);
     // Someone says they are on it, as for any other.
-    const taken = await call("POST", `/environments/test/alerts/${items[0].incident}/acknowledge`);
+    const url = `/environments/test/alerts/${items[0].incident}/acknowledge`;
+    const taken = await call("POST", url, "operator", {});
     expect(taken.statusCode).toBe(201);
   });
 

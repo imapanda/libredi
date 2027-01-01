@@ -71,7 +71,12 @@ export function plainError(
  * the same bytes and fails the same way, so the partner has to send a corrected file.
  */
 export function isFileProblem(code: string): boolean {
-  return isIssue(code) || code === "INVALID" || code === "TOO_MANY_MESSAGES";
+  return (
+    isIssue(code) ||
+    code === "INVALID" ||
+    code === "TOO_MANY_MESSAGES" ||
+    code === "TOO_MANY_ACKNOWLEDGEMENTS"
+  );
 }
 
 /** The worker's codes the console has words for, for the tests of both languages. */
