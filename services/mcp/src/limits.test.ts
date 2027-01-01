@@ -493,9 +493,10 @@ describe("a client that is slow on purpose", () => {
         Array.from({ length: AT_ONCE_PER_TOKEN }, () => open(base)),
       );
       const said = Promise.all(sockets.map((socket) => once(socket, "data")));
+      const closed = Promise.all(sockets.map(gone));
       for (const socket of sockets) socket.write(`${head(1_000_000)}{`);
       for (const [answer] of await said) expect(String(answer)).toMatch(/^HTTP\/1\.1 408 /);
-      await Promise.all(sockets.map(gone));
+      await closed;
       expect((await post(GOOD)).status).toBe(200);
       expect(errors).toEqual([]);
     } finally {
