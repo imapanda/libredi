@@ -67,14 +67,15 @@ Since 1.0.0-rc.1, four changes ask something of an upgrade:
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
 - **ERP formats** (#741, #742): the `erp-formats` check
   ([`scripts/upgrade-checks/erp-formats.sql`](../scripts/upgrade-checks/erp-formats.sql)) lists the
-  flows whose format the new version refuses, because it changed data without a word. Some files and
-  documents that rc.1 took are now an error of their message, with the position: a file read as
-  `iso-8859-1` with a byte 0x80 to 0x9F (it is in `windows-1252`, where 0x80 is the euro sign: say so
-  in the format), a file with a NUL character, of more than 200,000 records or with a CSV line of
-  more than 10,000 values, a fixed-width number with its sign among the zeros of its padding, and a fixed-width value that holds a line break (a
-  mapping replaces it with a space). A CSV value that holds `=`, `+`, `-` or `@` after a comma, a
-  semicolon, a bar, a tab or a line break now gets an apostrophe there, as it did at its start
-  ([formulas in cells](../contracts/erp-formats/README.md#csv)).
+  flows whose format the new version refuses, because it changed data without a word. Some files
+  and documents that rc.1 took are now an error of their message, with the position: a file read as
+  `iso-8859-1` with a byte 0x80 to 0x9F (it is in `windows-1252`, where 0x80 is the euro sign: say
+  so in the format), a file with a NUL character, of more than 200,000 records or with a CSV line
+  of more than 10,000 values, a fixed-width number with its sign among the zeros of its padding,
+  and a fixed-width value that holds a line break (a mapping replaces it with a space). A CSV value
+  that holds `=`, `+`, `-` or `@` after a comma, a semicolon, a bar, a tab or a line break now gets
+  an apostrophe there, as it did at its start ([formulas in
+  cells](../contracts/erp-formats/README.md#csv)).
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 
