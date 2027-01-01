@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 // What one poll reads of a partner's server at most, besides the files themselves: the listing of
@@ -18,6 +19,11 @@ const (
 	// maxListingBytes is the size of a listing as the server sends it: room for MaxListedFiles
 	// names of 200 characters over SFTP, which sends each name twice, some 500 bytes in all.
 	maxListingBytes = 64 << 20
+	// maxListingsBytes is what the listings of every poll hold together, as a replica polls many
+	// folders at once in a container of 256 MiB. A listing of fairListingBytes, some thousands of
+	// files, is never refused for what the others hold.
+	maxListingsBytes = 64 << 20
+	fairListingBytes = 1 << 20
 	// maxAnswerBytes is the size of an FTP server's answer to one command.
 	maxAnswerBytes = 1 << 20
 )
@@ -35,45 +41,76 @@ var (
 	ErrListingTooLarge error = &limitError{"LISTING_TOO_LARGE",
 		fmt.Sprintf("the folder has more than %d entries, or its listing more than %d MiB: archive or remove the files that stay there",
 			MaxListedFiles, maxListingBytes>>20)}
+	// ErrListingsTooLarge is a large folder listed while others are: the next poll lists it again.
+	ErrListingsTooLarge error = &limitError{"LISTINGS_TOO_LARGE",
+		fmt.Sprintf("the folders listed at this moment hold more than %d MiB together: this one is listed again at the next poll",
+			maxListingsBytes>>20)}
 	errTooManyAnswers error = &limitError{"ANSWER_TOO_LARGE",
 		fmt.Sprintf("the server answered a command with more than %d MiB", maxAnswerBytes>>20)}
 )
 
-// listingBound counts what comes in of a listing.
+// listed is the bytes of the last listing of every open session.
+var listed atomic.Int64
+
+// listingBound counts what comes in of a listing. The session holds its entries until it ends, or
+// lists again.
 type listingBound struct {
 	mu      sync.Mutex
 	on      bool
+	ended   bool // with the session
 	entries int64
 	bytes   int64
+	err     error // the bound passed
 }
 
 // start counts from zero what comes from now on.
 func (b *listingBound) start() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.on, b.entries, b.bytes = true, 0, 0
+	b.reset()
+	b.on = !b.ended
 }
 
-// stop stops counting, and reports whether the listing passed a bound.
-func (b *listingBound) stop() bool {
+func (b *listingBound) reset() {
+	listed.Add(-b.bytes)
+	b.on, b.entries, b.bytes, b.err = false, 0, 0, nil
+}
+
+// stop stops counting, and returns the bound the listing passed.
+func (b *listingBound) stop() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.on = false
-	return b.passed()
+	return b.err
 }
 
-func (b *listingBound) passed() bool { return b.entries > MaxListedFiles || b.bytes > maxListingBytes }
+// end is the end of the session.
+func (b *listingBound) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	err := b.err
+	b.reset()
+	b.ended, b.err = true, err // List may still have to say why it stopped
+}
 
-// add counts entries and bytes, and reports whether the listing being read passed a bound.
-func (b *listingBound) add(entries, n int64) bool {
+// add counts entries and bytes, and returns the bound the listing being read passed.
+func (b *listingBound) add(entries, n int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.on {
-		return false
+		return nil
 	}
 	b.entries += entries
 	b.bytes += n
-	return b.passed()
+	together := listed.Add(n)
+	switch {
+	case b.err != nil:
+	case b.entries > MaxListedFiles || b.bytes > maxListingBytes:
+		b.err = ErrListingTooLarge
+	case b.bytes > fairListingBytes && together > maxListingsBytes:
+		b.err = ErrListingsTooLarge
+	}
+	return b.err
 }
 
 // packetName is SSH_FXP_NAME, the answer to SSH_FXP_READDIR.
@@ -91,8 +128,8 @@ type listingPackets struct {
 
 func (r *listingPackets) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
-	if r.bound.add(r.entries(p[:n]), int64(n)) {
-		return 0, ErrListingTooLarge
+	if err := r.bound.add(r.entries(p[:n]), int64(n)); err != nil {
+		return 0, err
 	}
 	return n, err
 }
@@ -133,9 +170,9 @@ type listingConn struct {
 
 func (c listingConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	if c.bound.add(int64(bytes.Count(p[:n], []byte{'\n'})), int64(n)) {
+	if err := c.bound.add(int64(bytes.Count(p[:n], []byte{'\n'})), int64(n)); err != nil {
 		_ = c.Close() // the server stops sending, and answers on the control connection
-		return 0, ErrListingTooLarge
+		return 0, err
 	}
 	return n, err
 }

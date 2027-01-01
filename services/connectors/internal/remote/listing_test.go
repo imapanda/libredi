@@ -203,6 +203,45 @@ func TestPollBoundsTheListingItReads(t *testing.T) {
 	}
 }
 
+// The folders listed at one moment hold no more together than one may: the service polls many at
+// once. A folder of some thousands of files is listed all the same.
+func TestListingsShareABound(t *testing.T) {
+	if n := listed.Load(); n != 0 {
+		t.Fatalf("%d bytes still counted from sessions that ended", n)
+	}
+	var large, other, small listingBound
+	for _, b := range []*listingBound{&large, &other, &small} {
+		b.start()
+	}
+	if err := large.add(50_000, maxListingsBytes-fairListingBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(large.stop(), small.add(5000, fairListingBytes)); err != nil {
+		t.Errorf("a folder of some thousands of files next to a large one: %v", err)
+	}
+	if err := other.add(10_000, 2*fairListingBytes); err != ErrListingsTooLarge || other.stop() != err {
+		t.Errorf("a second large folder: %v", err)
+	}
+	other.end()
+	// The first poll ends: there is room again, for a new session only.
+	large.end()
+	large.start()
+	if err := large.add(1, 1); err != nil {
+		t.Error(err)
+	}
+	var next listingBound
+	next.start()
+	if err := next.add(10_000, 2*fairListingBytes); err != nil {
+		t.Errorf("a large folder once the other poll is over: %v", err)
+	}
+	next.start() // lists again
+	next.end()
+	small.end()
+	if n := listed.Load(); n != 0 {
+		t.Errorf("%d bytes counted once every session ended", n)
+	}
+}
+
 // A large folder under the bound is listed whole, over both.
 func TestPollListsALargeFolder(t *testing.T) {
 	const files = 20_000
@@ -228,7 +267,13 @@ func TestPollListsALargeFolder(t *testing.T) {
 				t.Fatalf("%s: %d files, %v", name, len(entries), err)
 			}
 		}
+		if listed.Load() == 0 {
+			t.Errorf("%s: the listing of an open session is not counted", name)
+		}
 		_ = s.Close()
+		if n := listed.Load(); n != 0 {
+			t.Errorf("%s: %d bytes counted once the session ended", name, n)
+		}
 	}
 }
 

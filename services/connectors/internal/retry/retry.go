@@ -61,12 +61,21 @@ func IsPermanent(err error) bool {
 	return false
 }
 
+type onceKey struct{}
+
+// Once returns a context under which Do calls its operation once, whatever its policy: for the one
+// try that tells whether a server that was down answers again, while others wait for what it says.
+func Once(ctx context.Context) context.Context { return context.WithValue(ctx, onceKey{}, true) }
+
 // Do calls op until it succeeds, returns a permanent error, the attempts run out or ctx is
 // done. op receives the attempt number, from 1. Do returns the number of attempts made.
 // The wait before attempt n+1 is drawn uniformly in [0, min(Max, Initial*2^(n-1))].
 func Do(ctx context.Context, p Policy, op func(ctx context.Context, attempt int) error) (int, error) {
 	if err := p.Validate(); err != nil {
 		return 0, err
+	}
+	if ctx.Value(onceKey{}) != nil {
+		p.MaxAttempts = 1
 	}
 	var err error
 	for attempt := 1; ; attempt++ {

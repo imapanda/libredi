@@ -417,7 +417,7 @@ func TestRetryForOutlastsAnOutage(t *testing.T) {
 		"after a night":               {14 * time.Hour, down, false},
 		"after RetryFor":              {25 * time.Hour, down, true},
 		"refused for good, just sent": {0, retry.Permanent(errors.New("conflict")), true},
-		"past the timeout of a run":   {0, errTimeout, true},
+		"past the timeout of a run":   {0, ErrTimeout, true},
 	} {
 		q := &recordingQueue{}
 		c2, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 1, RetryFor: 24 * time.Hour, Logger: quiet,

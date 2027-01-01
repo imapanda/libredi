@@ -93,6 +93,8 @@ func classify(err error) *resultError {
 		return &resultError{"UNAVAILABLE", fmt.Sprintf("The destination answered HTTP %d on every attempt: it could not take the file.", status.Status)}
 	case errors.As(err, &status):
 		return &resultError{"REJECTED", fmt.Sprintf("The destination refused the file (HTTP %d).", status.Status)}
+	case errors.As(err, new(unansweredError)):
+		return &resultError{"UNREACHABLE", "The destination could not be reached after several attempts."}
 	case retry.IsPermanent(err):
 		return &resultError{"REJECTED", "The destination refused the delivery."}
 	default:

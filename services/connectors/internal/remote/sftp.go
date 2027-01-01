@@ -386,13 +386,14 @@ func (s *sftpSession) keepAlive(interval time.Duration) {
 	}
 }
 
-// List lists a folder of at most MaxListedFiles entries (ErrListingTooLarge beyond).
+// List lists a folder of at most MaxListedFiles entries (ErrListingTooLarge beyond,
+// ErrListingsTooLarge when other large ones are listed).
 func (s *sftpSession) List(dir string) ([]Entry, error) {
 	s.bound.start()
 	infos, err := s.c.ReadDir(dir)
-	if s.bound.stop() {
+	if passed := s.bound.stop(); passed != nil {
 		_ = s.Close() // the stream ends where the bound was passed
-		return nil, ErrListingTooLarge
+		return nil, passed
 	}
 	if err != nil {
 		return nil, err
@@ -444,6 +445,7 @@ func (s *sftpSession) Rename(from, to string) error { return s.c.Rename(from, to
 func (s *sftpSession) Remove(p string) error { return s.c.Remove(p) }
 
 func (s *sftpSession) Close() error {
+	s.bound.end()
 	var err error
 	s.once.Do(func() {
 		close(s.done)

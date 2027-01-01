@@ -113,8 +113,10 @@ type run struct {
 var (
 	errLost     = errors.New("the lease on the job was lost")
 	errStopping = errors.New("the consumer is stopping")
-	errTimeout  = errors.New("the job ran past its timeout")
 )
+
+// ErrTimeout is the cause of the end of a handler's context when the job ran past Options.Timeout.
+var ErrTimeout = errors.New("the job ran past its timeout")
 
 // NewConsumer validates the options and fills in the defaults.
 func NewConsumer(o Options) (*Consumer, error) {
@@ -356,8 +358,8 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	case <-timeout:
 		// A handler that hangs would renew its lease forever: abort it and count a failure.
 		// The handler may still be running; once the job is claimed again it is fenced out.
-		r.cancel(errTimeout)
-		err = errTimeout
+		r.cancel(ErrTimeout)
+		err = ErrTimeout
 	}
 	if c.m != nil {
 		c.m.duration.Observe(time.Since(started).Seconds(), job.Queue, kind)
@@ -520,7 +522,7 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 	}
 	var panicked *obs.PanicError
 	// A job sent by a database whose clock is ahead has just been sent.
-	if age := max(time.Since(job.EnqueuedAt), 0); o.RetryFor > 0 && !retry.IsPermanent(err) && !errors.Is(err, errTimeout) && !errors.As(err, &panicked) &&
+	if age := max(time.Since(job.EnqueuedAt), 0); o.RetryFor > 0 && !retry.IsPermanent(err) && !errors.Is(err, ErrTimeout) && !errors.As(err, &panicked) &&
 		!job.EnqueuedAt.IsZero() && age < o.RetryFor {
 		delay := RetryDelay(age)
 		switch ok, qerr := o.Queue.Defer(ctx, job.Claim, delay); {

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -18,9 +19,10 @@ import (
 // it takes a person to see it.
 const DefaultRetryFor = 24 * time.Hour
 
-// probeTime is how long the other deliveries to an endpoint wait for the outcome of the one that
-// tries it again.
-const probeTime = time.Minute
+// endAfter is how long an endpoint must have been down for the deliveries past retryFor that wait for
+// it to end without a try of their own. A shorter outage says little of a job that waited elsewhere:
+// the connectors stopped for a day, and the server down for a minute when they come back.
+const endAfter = 30 * time.Minute
 
 // quietOutage is how long after its next try was due an endpoint that is down is forgotten. The
 // deliveries that wait for it come back within some minutes of that time.
@@ -35,43 +37,63 @@ const minWait = 30 * time.Second
 // One delivery at a time tries such an endpoint again; the others wait, without a connection each.
 type outages struct {
 	mu   sync.Mutex
-	down map[string]outage // by senderKey, so as many as the destinations at most
+	down map[string]*outage // by senderKey, so as many as the destinations at most
 }
 
 type outage struct {
-	since time.Time
-	next  time.Time // no try before
+	since  time.Time
+	next   time.Time // no try before
+	trying time.Time // when the delivery that tries it started; zero when none does
+	last   error     // what its last delivery failed with
 }
 
-// wait is how long a delivery to the endpoint waits before it may try it. Zero lets it try, and
-// makes the others wait for its outcome.
-func (o *outages) wait(endpoint string, now time.Time) time.Duration {
+// turn is how long a delivery to the endpoint waits before it may try it. Zero lets it try: with a
+// probe when the endpoint is down, and then the others wait until it gives the probe back (tried).
+func (o *outages) turn(endpoint string, now time.Time) (wait time.Duration, probe *outage) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	e, down := o.down[endpoint]
-	if !down {
-		return 0
+	e := o.down[endpoint]
+	switch {
+	case e == nil:
+		return 0, nil
+	case !e.trying.IsZero() && now.Sub(e.trying) < deliveryTimeout: // beyond, its handler hangs
+		return minWait, nil
+	case now.Before(e.next):
+		return e.next.Sub(now), nil
 	}
-	if now.Before(e.next) {
-		return e.next.Sub(now)
-	}
-	e.next = now.Add(probeTime)
-	o.down[endpoint] = e
-	return 0
+	e.trying = now
+	return 0, e
 }
 
-func (o *outages) failed(endpoint string, now time.Time) {
+// tried ends the try of a probe, whatever its outcome: a failure, a success, a panic.
+func (o *outages) tried(probe *outage) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	probe.trying = time.Time{}
+}
+
+func (o *outages) failed(endpoint string, now time.Time, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.down == nil {
-		o.down = map[string]outage{}
+		o.down = map[string]*outage{}
 	}
-	e, down := o.down[endpoint]
-	if !down {
-		e.since = now
+	e := o.down[endpoint]
+	if e == nil {
+		e = &outage{since: now}
+		o.down[endpoint] = e
 	}
-	e.next = now.Add(jobs.RetryDelay(now.Sub(e.since)))
-	o.down[endpoint] = e
+	e.next, e.last = now.Add(jobs.RetryDelay(now.Sub(e.since))), err
+}
+
+// lasted is the error of the last delivery to an endpoint down for endAfter or more, nil otherwise.
+func (o *outages) lasted(endpoint string, now time.Time) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if e := o.down[endpoint]; e != nil && now.Sub(e.since) >= endAfter {
+		return e.last
+	}
+	return nil
 }
 
 // forget removes the endpoints no delivery tried for a while, and returns them: a delivery that
@@ -81,7 +103,7 @@ func (o *outages) forget(now time.Time) []string {
 	defer o.mu.Unlock()
 	var forgotten []string
 	for endpoint, e := range o.down {
-		if now.Sub(e.next) > quietOutage {
+		if e.trying.IsZero() && now.Sub(e.next) > quietOutage {
 			forgotten = append(forgotten, endpoint)
 			delete(o.down, endpoint)
 		}
@@ -95,20 +117,34 @@ func (o *outages) over(endpoint string) {
 	delete(o.down, endpoint)
 }
 
-// waitsFor is how long a delivery waits for an endpoint that is down, its attempt not counted: a
-// little more than until the next try, so that those that wait do not all come back at once. Zero
-// for a job past retryFor, or that does not say when it was sent: it is tried, and ends.
-func (s *Service) waitsFor(job jobs.ClaimedJob, endpoint string) time.Duration {
-	now := s.clock()
-	if job.EnqueuedAt.IsZero() || now.Sub(job.EnqueuedAt) >= s.retryFor {
-		return 0
-	}
-	wait := s.outages.wait(endpoint, now)
+// unansweredError ends a delivery past retryFor whose endpoint is still down. It holds the error of
+// the last try, for its code, and does not say it: it may name the file of another message.
+type unansweredError struct{ last error }
+
+func (unansweredError) Error() string {
+	return "the endpoint is down, and the time to try the delivery again is over"
+}
+func (e unansweredError) Unwrap() error { return e.last }
+
+// waitsFor says whether a delivery may try its endpoint. An error gives the job back: to wait for an
+// endpoint that is down, its attempt not counted, a little more than until the next try so that those
+// that wait do not all come back at once; or to end, past retryFor, as each of a thousand deliveries
+// would otherwise try the dead server five times more, one after the other, for days. A probe is the
+// one try that the others wait for, to give back once it is over.
+func (s *Service) waitsFor(job jobs.ClaimedJob, environment, endpoint string) (probe *outage, err error) {
+	now, key := s.clock(), senderKey(environment, endpoint)
+	wait, probe := s.outages.turn(key, now)
 	if wait <= 0 {
-		return 0
+		return probe, nil
+	}
+	// A queue that does not say when a job was sent has no retryFor.
+	if job.EnqueuedAt.IsZero() || now.Sub(job.EnqueuedAt) >= s.retryFor {
+		if last := s.outages.lasted(key, now); last != nil {
+			return nil, retry.Permanent(unansweredError{last})
+		}
 	}
 	wait = max(wait, minWait)
-	return wait + rand.N(wait/2)
+	return nil, retry.After(fmt.Errorf("%w: endpoint %s does not answer for now", jobs.ErrBusy, endpoint), wait+rand.N(wait/2))
 }
 
 // forgetOutages ends the outages no delivery tries any more.
@@ -120,17 +156,19 @@ func (s *Service) forgetOutages() {
 	}
 }
 
-// outcome notes what a delivery says of its endpoint. A refusal for good says that it answers, and
-// the archive's failures or a delivery cut by the service stopping say nothing of it.
+// outcome notes what a delivery says of its endpoint. A refusal for good says that it answers, and a
+// delivery longer than any may be that it hangs. The archive's failures, or a delivery cut by the
+// service stopping, say nothing of it.
 func (s *Service) outcome(ctx context.Context, environment, endpoint string, err error) {
 	key, unreachable := senderKey(environment, endpoint), 0.0
+	cut := ctx.Err() != nil && !errors.Is(context.Cause(ctx), jobs.ErrTimeout)
 	switch {
-	case errors.Is(err, archive.ErrUnavailable), ctx.Err() != nil:
+	case errors.Is(err, archive.ErrUnavailable), err != nil && cut:
 		return
 	case err == nil, retry.IsPermanent(err):
 		s.outages.over(key)
 	default:
-		s.outages.failed(key, s.clock())
+		s.outages.failed(key, s.clock(), err)
 		unreachable = 1
 	}
 	if s.metrics != nil {

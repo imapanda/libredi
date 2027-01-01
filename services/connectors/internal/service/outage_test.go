@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
 
 // #664: while an endpoint does not answer, one delivery at a time tries it, less and less often,
@@ -81,8 +83,7 @@ func TestOneDeliveryAtATimeTriesAnEndpointThatIsDown(t *testing.T) {
 }
 
 // What is not the endpoint's outage holds no other delivery back: a refusal for good, the archive
-// unable to answer. And a job older than the window does not wait for the endpoint: it is tried,
-// so that it ends.
+// unable to answer.
 func TestWhatIsNotAnOutage(t *testing.T) {
 	clock := time.Now()
 	var answer error
@@ -111,11 +112,8 @@ func TestWhatIsNotAnOutage(t *testing.T) {
 	if err := deliver(0); !errors.Is(err, jobs.ErrBusy) {
 		t.Errorf("a delivery right after a failure: %v, want it to wait", err)
 	}
-	if err := deliver(DefaultRetryFor + time.Minute); errors.Is(err, jobs.ErrBusy) || err == nil {
-		t.Errorf("a delivery past its window: %v, want it tried", err)
-	}
-	if tries != 2 {
-		t.Errorf("%d tries, want the first and the old one", tries)
+	if tries != 1 {
+		t.Errorf("%d tries, want the first only", tries)
 	}
 	// A server that refuses a file answers: the outage is over, and the next delivery is tried.
 	answer = refusal
@@ -125,6 +123,152 @@ func TestWhatIsNotAnOutage(t *testing.T) {
 	}
 	if err := deliver(0); !errors.Is(err, refusal) {
 		t.Errorf("a delivery after the server answered: %v, want it tried", err)
+	}
+}
+
+// The deliveries past their window end together once the endpoint has been down for a while: each of a
+// thousand would otherwise try the dead server five times more, for days. One that waited elsewhere,
+// while the connectors were stopped, is not given up for an outage that has just started.
+func TestDeliveriesPastTheirWindowEndTogether(t *testing.T) {
+	clock := time.Now()
+	tries := 0
+	answer := error(webhook.StatusError{Status: 503})
+	s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), retryFor: DefaultRetryFor,
+		now: func() time.Time { return clock },
+		senders: map[string]sender{senderKey("test", "partner"): func(context.Context, Delivery) error {
+			tries++
+			return answer
+		}}}
+	deliver := func(enqueued time.Time) error {
+		return s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: enqueued, Message: envelope(t, "66666666-6666-4666-8666-666666666666",
+			map[string]any{"endpoint": "partner", "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
+	}
+	old := clock.Add(-DefaultRetryFor - time.Minute)
+	_ = deliver(old)
+	for _, sent := range []time.Time{old, {}} {
+		if err := deliver(sent); !errors.Is(err, jobs.ErrBusy) {
+			t.Errorf("an outage of a moment: %v, want the delivery to wait", err)
+		}
+	}
+	for clock.Sub(old) < DefaultRetryFor+endAfter {
+		clock = clock.Add(time.Minute)
+		_ = deliver(clock) // a recent one tries the endpoint when it is time to
+	}
+	s.outages.failed(senderKey("test", "partner"), clock, answer) // and has just failed
+	tries = 0
+	for _, sent := range []time.Time{old, {}} {
+		for range 100 {
+			err := deliver(sent)
+			if !retry.IsPermanent(err) || errors.Is(err, jobs.ErrBusy) {
+				t.Fatalf("past its window, the endpoint down for long: %v, want the delivery to end", err)
+			}
+			if code := classify(err).Code; code != "UNAVAILABLE" {
+				t.Fatalf("code %s, want that of the last try", code)
+			}
+		}
+	}
+	if tries != 0 {
+		t.Errorf("%d tries of the deliveries that end, want none", tries)
+	}
+	if err := deliver(clock); !errors.Is(err, jobs.ErrBusy) {
+		t.Errorf("a recent delivery: %v, want it to wait", err)
+	}
+	// Any other failure of the connection has the code of a server out of reach.
+	s.outages.failed(senderKey("test", "partner"), clock, errors.New("put /in/other.edi: connection refused"))
+	err := deliver(old)
+	if code := classify(err).Code; code != "UNREACHABLE" {
+		t.Errorf("code %s", code)
+	}
+	if strings.Contains(err.Error(), "other.edi") {
+		t.Errorf("the reason names the file of another message: %v", err)
+	}
+}
+
+// The try of an endpoint that is down makes one connection, and the others wait until it is over,
+// however long it takes: a server that drops packets would otherwise hold each slot for minutes.
+func TestTheTryOfAnEndpointThatIsDownIsShared(t *testing.T) {
+	clock := time.Now()
+	var mu sync.Mutex
+	connections := 0
+	started, goOn := make(chan struct{}, 10), make(chan error)
+	s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), retryFor: DefaultRetryFor, perEndpoint: 2,
+		now: func() time.Time { mu.Lock(); defer mu.Unlock(); return clock },
+		senders: map[string]sender{senderKey("test", "partner"): func(ctx context.Context, _ Delivery) error {
+			_, err := retry.Do(ctx, retry.Policy{MaxAttempts: 5, Initial: 1, Max: 1}, func(context.Context, int) error {
+				connections++
+				started <- struct{}{}
+				return <-goOn
+			})
+			return err
+		}}}
+	later := func(d time.Duration) { mu.Lock(); defer mu.Unlock(); clock = clock.Add(d) }
+	deliver := func() error {
+		return s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: clock, Message: envelope(t, "66666666-6666-4666-8666-666666666666",
+			map[string]any{"endpoint": "partner", "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
+	}
+	try := func() chan error {
+		done := make(chan error, 1)
+		go func() {
+			defer func() {
+				if p := recover(); p != nil { // as the consumer does
+					done <- fmt.Errorf("panic: %v", p)
+				}
+			}()
+			done <- deliver()
+		}()
+		<-started
+		return done
+	}
+	s.outages.failed(senderKey("test", "partner"), clock, errors.New("no route"))
+	for name, outcome := range map[string]error{"a failure": errors.New("i/o timeout"), "the archive, which says nothing of it": archive.ErrUnavailable} {
+		connections = 0
+		later(time.Hour)
+		probe := try()
+		for range 3 {
+			later(4 * time.Minute)
+			if err := deliver(); !errors.Is(err, jobs.ErrBusy) {
+				t.Fatalf("%s: a delivery while another tries the endpoint: %v, want it to wait", name, err)
+			}
+		}
+		goOn <- outcome
+		if err := <-probe; !errors.Is(err, outcome) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if connections != 1 {
+			t.Errorf("%s: %d connections for one try, want 1", name, connections)
+		}
+	}
+	// A handler that never returns does not hold the others back for ever.
+	later(time.Hour)
+	hung := try()
+	later(deliveryTimeout)
+	second := try()
+	goOn <- nil
+	goOn <- nil
+	for _, done := range []chan error{hung, second} {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	// The server answers again: nobody waits any more.
+	last := try()
+	goOn <- nil
+	if err := <-last; err != nil {
+		t.Error(err)
+	}
+}
+
+// A delivery cut at the limit of any delivery says that the endpoint hangs; one cut because the
+// service stops says nothing of it.
+func TestADeliveryCutAtItsLimitIsAnOutage(t *testing.T) {
+	for cause, down := range map[error]bool{jobs.ErrTimeout: true, errors.New("stopping"): false} {
+		s := &Service{}
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(cause)
+		s.outcome(ctx, "test", "partner", ctx.Err())
+		if wait, _ := s.outages.turn(senderKey("test", "partner"), time.Now()); wait > 0 != down {
+			t.Errorf("%v: the next delivery waits %v", cause, wait)
+		}
 	}
 }
 

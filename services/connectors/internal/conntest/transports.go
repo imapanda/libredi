@@ -146,6 +146,7 @@ func (t *Tester) sftp(r *run, req Request) error {
 		r.step("list", func(*Step) string { return "LIST_FAILED" })
 		return nil
 	}
+	defer func() { _, _ = conn.Close(), session.Close() }()
 	dir := s.Dir
 	if dir == "" {
 		dir = "."

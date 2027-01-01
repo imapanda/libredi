@@ -248,6 +248,7 @@ func (s *ftpSession) track(conn net.Conn) bool {
 }
 
 func (s *ftpSession) Close() error {
+	s.bound.end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.done = true
@@ -266,7 +267,8 @@ func notExist(err error) error {
 	return err
 }
 
-// List lists a folder of at most MaxListedFiles entries (ErrListingTooLarge beyond).
+// List lists a folder of at most MaxListedFiles entries (ErrListingTooLarge beyond,
+// ErrListingsTooLarge when other large ones are listed).
 func (s *ftpSession) List(dir string) ([]Entry, error) {
 	listing := func(on bool) {
 		s.mu.Lock()
@@ -277,9 +279,13 @@ func (s *ftpSession) List(dir string) ([]Entry, error) {
 	s.bound.start()
 	list, err := s.c.List(dir)
 	listing(false)
-	if s.bound.stop() || errors.Is(err, bufio.ErrTooLong) { // or a line of more than 64 KiB
+	passed := s.bound.stop()
+	if passed == nil && errors.Is(err, bufio.ErrTooLong) { // a line of more than 64 KiB
+		passed = ErrListingTooLarge
+	}
+	if passed != nil {
 		_ = s.Close() // the server may still be sending
-		return nil, ErrListingTooLarge
+		return nil, passed
 	}
 	if err != nil {
 		return nil, notExist(err)

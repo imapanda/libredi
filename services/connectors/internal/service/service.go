@@ -955,9 +955,13 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
-	if wait := s.waitsFor(job, senderKey(string(env.Environment), d.Endpoint)); wait > 0 {
-		// Its last delivery failed: one at a time tries it again, and this one waits.
-		return retry.After(fmt.Errorf("%w: endpoint %s does not answer for now", jobs.ErrBusy, d.Endpoint), wait)
+	probe, err := s.waitsFor(job, string(env.Environment), d.Endpoint)
+	if err != nil {
+		return err
+	}
+	if probe != nil {
+		defer s.outages.tried(probe)
+		ctx = retry.Once(ctx) // one connection, as the others wait for what it says
 	}
 	if err := send(ctx, d); err != nil {
 		s.outcome(ctx, string(env.Environment), d.Endpoint, err)

@@ -32,6 +32,16 @@ func TestDoStopsOnPermanentErrorsAndAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// Under Once an operation is tried once, and its failure is the one it gave.
+func TestOnceTriesOnce(t *testing.T) {
+	refused := errors.New("refused")
+	calls := 0
+	n, err := Do(Once(t.Context()), Default, func(context.Context, int) error { calls++; return refused })
+	if n != 1 || calls != 1 || !errors.Is(err, refused) || IsPermanent(err) {
+		t.Errorf("%d attempts, %d calls, %v", n, calls, err)
+	}
+}
+
 func TestDoStopsWhenTheContextIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	slow := Policy{MaxAttempts: 10, Initial: time.Hour, Max: time.Hour}
