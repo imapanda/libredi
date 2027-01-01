@@ -33,8 +33,8 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
-import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import type { SpecificationRepository } from "../specifications/service.ts";
+import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
