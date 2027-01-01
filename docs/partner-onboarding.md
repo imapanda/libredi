@@ -165,11 +165,10 @@ from the canonical document to its rows when the ERP needs another shape. One ER
 every partner whose mappings produce the same canonical document.
 
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
-envelope of outbound interchanges, and [`libredi
-convert`](../packages/cli/README.md#libredi-convert) turns a sample into the files of the ERP, or
-the files of the ERP into an interchange, checked by the validator on the EDIFACT side. The
-reference flows of `examples/flows` show such chains, in both directions: orders, order responses,
-despatch advices and invoices.
+envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
+turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
+the validator on the EDIFACT side. The reference flows of `examples/flows` show such chains, in
+both directions: orders, order responses, despatch advices and invoices.
 
 ## 7. Put it in test, and promote it
 
