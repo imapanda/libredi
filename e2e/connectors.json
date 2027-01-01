@@ -58,8 +58,14 @@
     "password": {
       "env": "LIBREDI_SFTPGO_HOOK_PASSWORD"
     },
+    "endpoints": {
+      "retail": "sftp-gateway",
+      "globex": "globex-sftp",
+      "erp": "erp-sftp"
+    },
     "partners": {
-      "retail": "1"
+      "retail": "1",
+      "globex": "2"
     },
     "sweep": {
       "url": "http://sftp-gateway:8080",
