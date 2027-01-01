@@ -213,6 +213,8 @@ fails in CI for one that does not:
 | System calls | Docker's default seccomp profile (unless the daemon sets another), AppArmor where the host has it (SELinux hosts use their own policy); no host namespace | |
 | Limits | Memory (and as much swap), CPU, processes | One service cannot take the machine |
 | Health | A health check, in `compose.yaml` or in the image | `docker compose up --wait` and `ps` say what is wrong |
+| Stop and restart | 20 s to end the work in hand, a minute for PostgreSQL; started again after a crash, a limit reached or a restart of the machine | A killed PostgreSQL goes through its journal at the next start |
+| Out of memory | When the machine itself has none left, the kernel ends a service before PostgreSQL (`oom_score_adj`) | The limits add up to more than a 4 GiB machine has; a service starts again by itself, and its jobs are taken again |
 
 Docker 20.10 and later already set `ip_unprivileged_port_start=0` in the network namespace of a
 container; `compose.yaml` sets it on the proxies anyway, so that it holds on any engine.
@@ -356,7 +358,7 @@ docker compose logs -f worker connectors            # follow several
   quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
   10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
   the messages.
-  `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
+  `LOG_LEVEL=debug` in `.env` adds the text of errors: turn it on to find a bug, and off after.
 
 - Since #277, every line of every service that handles a message carries its
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`

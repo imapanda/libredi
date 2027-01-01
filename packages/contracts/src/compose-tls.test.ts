@@ -21,6 +21,7 @@ interface Service {
   cap_drop?: string[];
   security_opt?: string[];
   depends_on?: Record<string, { condition: string }>;
+  healthcheck?: { test?: string[] };
 }
 
 const root = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
@@ -230,6 +231,18 @@ describe("the Caddyfiles", () => {
     expect(tlsFile).toMatch(
       /^http:\/\/, https:\/\/ \{\n\timport security-headers\n\trespond "Unknown host" 421\n\}$/m,
     );
+  });
+
+  it("answer the health check on a listener of their own, whatever host names they answer to (#716)", () => {
+    for (const [file, service] of [
+      [plainFile, plain],
+      [tlsFile, tls],
+    ] as const) {
+      expect(file).toMatch(
+        /^http:\/\/127\.0\.0\.1:8081 \{\n\tbind 127\.0\.0\.1\n\trespond \/healthz "ok" 200\n\}$/m,
+      );
+      expect(service.healthcheck?.test).toContain("http://127.0.0.1:8081/healthz");
+    }
   });
 
   it("have no admin endpoint", () => {

@@ -35,3 +35,10 @@ import routes.caddy
 :80 {
 	import libredi
 }
+
+# The health check of the container: on the loopback of the container, not published, whatever host
+# names LIBREDI_HOSTS lists.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond /healthz "ok" 200
+}

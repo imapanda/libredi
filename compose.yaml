@@ -130,6 +130,15 @@ services:
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
     # The image's 100 connections, 97 for the services, are too few for a few replicas (#557).
     command: ["postgres", "-c", "max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}"]
+    # The parallel workers of a query share their memory in /dev/shm, within mem_limit: with Docker's
+    # 64 MiB, a large join or sort fails ("could not resize shared memory segment").
+    shm_size: 256m
+    # When the machine runs out of memory (the limits of the services add up to more than a small one
+    # has), the kernel ends a service, which starts again, before the database of them all.
+    oom_score_adj: -500
+    # Time to write what is in memory before it stops: killed earlier, it goes through its journal
+    # at the next start, and the services wait for it.
+    stop_grace_period: 1m
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
@@ -184,6 +193,8 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
+      # debug adds the text of errors, which can quote a partner's file (docs/operations.md).
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       # Who may say the address of a client (X-Forwarded-For): the proxies, and the MCP server for
       # its clients. Nothing else of the private networks chooses the address a client is limited by.
       LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls,mcp
@@ -223,6 +234,11 @@ services:
       context: .
       dockerfile: services/worker/Dockerfile
     environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Jobs handled at once by a replica, which holds this + 8 PostgreSQL connections
+      # (docs/operations.md, "Connections").
+      LIBREDI_WORKER_CONCURRENCY: ${LIBREDI_WORKER_CONCURRENCY:-4}
+      LIBREDI_WORKER_NOTIFY: ${LIBREDI_WORKER_NOTIFY:-on}
       LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${LIBREDI_WORKER_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       LIBREDI_TRANSLATOR_URL: http://translator:8080
       LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
@@ -273,6 +289,7 @@ services:
       context: .
       dockerfile: services/translator/Dockerfile
     environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       ARCHIVE_DIR: /var/lib/libredi/archive
     volumes:
       - *archive
@@ -287,6 +304,9 @@ services:
       context: .
       dockerfile: services/mcp/Dockerfile
     environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The pages a browser may call it from (docs/mcp-remote.md); empty: none.
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       # The api, reached directly on the network `app`; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
       # Who may say the address of a client (X-Forwarded-For): the proxies only.
@@ -317,6 +337,7 @@ services:
     networks: [db, sftp, egress]
     build: ./services/connectors
     environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
@@ -439,6 +460,8 @@ services:
   proxy:
     build: ./infra/caddy
     restart: unless-stopped
+    # As the services behind it: the answers in flight end before it stops.
+    stop_grace_period: 20s
     networks: [edge, app]
     dns: 127.0.0.1
     environment:
@@ -480,7 +503,7 @@ services:
       web:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/healthz"]
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8081/healthz"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -500,6 +523,8 @@ services:
     # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
     build: ./infra/caddy
     restart: unless-stopped
+    # As the services behind it: the answers in flight end before it stops.
+    stop_grace_period: 20s
     networks: [edge-tls, app]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
     environment:
