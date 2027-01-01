@@ -4,7 +4,7 @@ import addFormats from "ajv-formats";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { alertEmail } from "./email.ts";
-import { alertEvent, endpointLink, messageLink } from "./event.ts";
+import { alertEvent, endpointLink, messageLink, testAlertEvent } from "./event.ts";
 import { endpoints, message, messages, NOW, settings } from "./fixtures.ts";
 import { type EndpointIncidentKind, endpointIncident, findIncidents } from "./incidents.ts";
 
@@ -27,6 +27,20 @@ describe("the alert event", () => {
       ),
     );
     expect(validate(example), JSON.stringify(validate.errors)).toBe(true);
+  });
+
+  it("of a test alert follows the schema, links to the alerts, and its email says it is a test", () => {
+    const event = testAlertEvent({ id: "a".repeat(64), requestedAt: NOW }, settings);
+    expect(validate(event), JSON.stringify(validate.errors)).toBe(true);
+    expect(event).toMatchObject({ kind: "test", since: NOW.toISOString() });
+    expect(event.link).toMatch(/\/alerts$/);
+    const email = alertEmail(event, ["edi-team@example.org"]);
+    expect(email.subject).toMatch(/^\[Libredi\] .*: a test alert\./);
+    expect(email.text).toMatch(/What: +Test/);
+    expect(email.text).toMatch(/Nothing needs a person/);
+    expect(email.headers["Libredi-Event-Id"]).toBe("a".repeat(64));
+    // A test names no message and no endpoint.
+    expect(validate({ ...event, messageId: "0190a1b2-0000-7000-8000-000000000001" })).toBe(false);
   });
 
   it("follows contracts/alerts/alert-event.schema.json, whatever the message holds", () => {

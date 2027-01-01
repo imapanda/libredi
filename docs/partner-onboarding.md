@@ -19,10 +19,13 @@ simple one, one with many lines, and the unusual cases the guide mentions.
 - **Anonymize what you share.** Fixtures, issues and conversations with an assistant work as well
   with fictitious names, identifiers and amounts; keep the structure, which is what a mapping
   needs.
-- **Take them in privately**, in review (#343): with `--drafts`, the local MCP server's
+- **Take them in privately** (#343): with `--drafts`, the local MCP server's
   `ingest_specification` turns a PDF into text page by page on your machine (nothing is sent
   anywhere, pages without text are named so that nobody guesses them), and `ingest_samples` copies
-  the samples, each with its SHA-256, into a folder only you can read.
+  the samples, each with its SHA-256, into a folder only you can read. On a running instance, the
+  remote MCP server's `ingest_specification` keeps the text and the samples in a test
+  environment instead, behind the api's roles, for your assistant alone, until you delete them
+  ([remote MCP](mcp-remote.md#a-partners-specification-and-samples)).
 
 ## 2. Check the samples
 
@@ -174,7 +177,9 @@ The worker runs the flows the api stores, in each environment, never files (#452
 1. **Partners**, in the console: the partner and its identifiers, among them the one its
    interchanges and its CONTRL give as sender (UNB), with its qualifier: without it, every inbound
    file of the partner is refused ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)),
-   and its CONTRL too.
+   and its CONTRL too. An identifier without a qualifier takes any, so it cannot share its value
+   with another partner's: give the qualifier whenever the partner has one
+   ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)).
 2. **Endpoints**, in the console: how its files come and go, secrets by name only, and the endpoint
    the worker delivers to (the ERP's folder for an inbound flow, the partner's for an outbound one).
    Their names are those of the connectors' endpoints.

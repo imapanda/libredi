@@ -148,14 +148,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
     ]);
     const files = [{ sha256: sha("orders.csv").toString("hex"), fileName: "orders.csv" }];
     const first = (
-      await as("libredi_worker", "SELECT * FROM api.record_output($1, $2, $3)", [
+      await as("libredi_owner", "SELECT * FROM api.record_output($1, $2, $3)", [
         message,
         [ids["orders1"], ids["erp1"]],
         JSON.stringify(files),
       ])
     )[0];
     const second = (
-      await as("libredi_worker", "SELECT * FROM api.record_output($1, $2, $3)", [
+      await as("libredi_owner", "SELECT * FROM api.record_output($1, $2, $3)", [
         message,
         [ids["orders2"], ids["erp1"]],
         JSON.stringify(files),
@@ -175,14 +175,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
       [sha("orders.csv")],
     );
     const output = (
-      await as("libredi_worker", "SELECT * FROM api.record_output($1, $2, $3)", [
+      await as("libredi_owner", "SELECT * FROM api.record_output($1, $2, $3)", [
         message,
         [ids["orders1"], ids["erp1"]],
         JSON.stringify([{ sha256: sha("orders.csv").toString("hex"), fileName: "orders.csv" }]),
       ])
     )[0];
     const attempt = (delivered: boolean) =>
-      as("libredi_worker", "SELECT * FROM api.record_delivery($1, $2, $3)", [
+      as("libredi_owner", "SELECT * FROM api.record_delivery($1, $2, $3)", [
         output?.output_id,
         ids["endpoint"],
         delivered,

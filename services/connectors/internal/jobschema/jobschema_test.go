@@ -111,7 +111,8 @@ func TestAJobThatBreaksItsSchemasIsRefusedWithWhereAndWhy(t *testing.T) {
 		{"a control character in a name", change(t, func(_, p map[string]any) { p["fileName"] = "orders\u0007.edi" }),
 			"the payload is not valid: /payload/fileName: pattern", ""},
 		{"the parent folder for a name", change(t, func(_, p map[string]any) { p["fileName"] = ".." }),
-			"the payload is not valid: /payload/fileName: not", ""},
+			// A name may not start with a dot either (#472): both rules say so.
+			"the payload is not valid: /payload/fileName: not; /payload/fileName: pattern", ""},
 		{"an endpoint that is no name", change(t, func(_, p map[string]any) { p["endpoint"] = "Partner SFTP" }),
 			"the payload is not valid: /payload/endpoint: pattern", "Partner SFTP"},
 		{"no file name", change(t, func(_, p map[string]any) { delete(p, "fileName") }),

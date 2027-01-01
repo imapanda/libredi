@@ -70,7 +70,9 @@ a time per environment (an advisory lock), each job one short transaction:
   the rows of `api.archive_objects` that nothing refers to any more and plans their files in
   `worker.archive_removals`, and writes one entry in the audit log. While more is due, the job
   sends a follow-up (up to 100 an hour). The database counts on its own clock and refuses a
-  retention under a day, under a year in production, whatever the worker passes.
+  retention under the floor of the environment (`api.retention_floors`, which only its owner sets:
+  6 years in production without one), whatever the worker passes; the sweep checks it first and
+  says so, removing nothing.
 
 A row of `api.archive_objects` recorded again cancels the removal of its file, and is refused
 while the worker removes it, so the writer's retry stores the bytes again. Each job of the
@@ -131,7 +133,7 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too. A valid file claims its interchanges first (#556): one whose interchanges were all received already, in any file, moves to `duplicate` of the original, and one that repeats some of them fails with `INTERCHANGE_RECEIVED_ALREADY`; neither is processed, and their CONTRL rejects the repeated interchanges with 26 (duplicate detected) and the others with the file |
 | `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried |
 | `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
 
@@ -188,9 +190,11 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 - it answers for its own partner: the partner of the message, as the intake gave it (that of the
   endpoint it came through). The sender (UNB) of each of its interchanges must be one of that
   partner's identifiers (with their qualifier, when they have one), or it fails with
-  `CONTRL_SENDER_NOT_PARTNER`; a CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In both
-  cases nothing else is touched. A partner that sends under an identifier it does not have yet
-  gets it added, then its CONTRL replayed;
+  `CONTRL_SENDER_NOT_PARTNER`, and no other partner of the environment may own it too, or it fails
+  with `CONTRL_SENDER_AMBIGUOUS`, as an inbound file fails with `SENDER_AMBIGUOUS`
+  (`api.worker_sender_partners`, migration 0034); a CONTRL with no partner fails with
+  `CONTRL_NO_PARTNER`. In all these cases nothing else is touched. A partner that sends under an
+  identifier it does not have yet gets it added, then its CONTRL replayed;
 - it is matched only with the delivered messages sent to that partner that wait for one
   ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
   interchanges it names are read, in one query on an index of their control references

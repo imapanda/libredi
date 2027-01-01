@@ -50,6 +50,7 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 | `libredi_backup_last_success_timestamp_seconds`, `libredi_backup_last_verified_timestamp_seconds`, `libredi_backup_last_size_bytes` | | Backups; alerts when missing or not checked (`backup.sh`, `verify-backup.sh`) |
 | `libredi_postgres_up`, `_connections{state}`, `_connections_used`, `_connections_max`, `_longest_transaction_seconds`, `_longest_idle_in_transaction_seconds`, `_xid_age`, `_wal_bytes`, `_replication_slots_inactive`, `_database_size_bytes{database}`, `_deadlocks_total{database}` | | PostgreSQL and its alerts (`scripts/check-postgres.sh`) |
 | `libredi_postgres_queue_length`, `libredi_postgres_queue_oldest_message_age_seconds` | `queue` | Every pgmq queue, dead letters included; `LibrediQueueStuck`, `LibrediDeadLetters` |
+| `libredi_postgres_duplicate_interchanges_last_hour` | `environment` | Files the worker did not process because their interchanges were received already (#556); `LibrediInterchangesReceivedAgain` |
 
 The worker counts its jobs on the same `libredi_jobs_total`, `libredi_job_wait_seconds` and
 `libredi_job_duration_seconds`, and reads `libredi_queue_depth` and

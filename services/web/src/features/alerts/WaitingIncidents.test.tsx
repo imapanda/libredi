@@ -67,7 +67,7 @@ async function signIn(user: ReturnType<typeof userEvent.setup>, token: string, l
 
 /** The console starts on production for those who may; these tests look at test. */
 async function onTest(user: ReturnType<typeof userEvent.setup>) {
-  const select = await screen.findByLabelText(/environment/i);
+  const select = await screen.findByLabelText("Environment");
   await user.selectOptions(select, "test");
 }
 
