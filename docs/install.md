@@ -302,11 +302,12 @@ none, with a warning at start): a production endpoint is a second entry, with
 
 `endpoints` maps the SFTPGo user (`retail`) to the api endpoint its uploads are recorded through,
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
-printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of
-its own (*Another partner, or the ERP*, below). The sweeper looks at the `in/` folder of each of
-those users every 5 minutes, and sends again a file left there for 10 (`interval`, `after`); until
-step 5 creates the user, the connectors log `scan failed` for `sftp-gateway`. `erp-orders` is the
-ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
+printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of its
+own (*Another partner, or the ERP*, below). The sweeper looks at the `in/` folder of each of those
+users every 5 minutes, and sends again a file left there for 10 (`interval`, `after`); until step 5
+creates the user, the connectors' log says once that the gateway refuses the sweeper as this user;
+once created, it is swept when the sweeper tries it again, 11 minutes or more later. `erp-orders`
+is the ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
 
 ```yaml
 services:
@@ -480,9 +481,8 @@ curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
 
 A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
 [operations](operations.md) say what to do. Once the cause is fixed (the partner's identifier,
-say), **replay** the message from its page: uploading the same file again, under the same name,
-is taken as the same upload and gives no new message
-([#579](https://github.com/imapanda/libredi/issues/579)). When the flow works in test, promote it
+say), **replay** the message from its page: the same file uploaded again is recorded as a
+`duplicate` of the first message, and nothing runs. When the flow works in test, promote it
 ([partner onboarding](partner-onboarding.md), step 7). Last, `rm .auth`: it holds your admin token.
 
 ## Email and webhooks

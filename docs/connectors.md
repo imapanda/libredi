@@ -233,6 +233,11 @@ endpoint.
 - **Not counted, and the poll stops at the file:**
   - the intake unavailable (5xx, 408, a timeout: after its `Retry-After` when it gives one, at
     the next poll otherwise);
+  - the intake refusing the connectors rather than the file (any 4xx but 413 and 429, #648): their
+    token expired or was revoked, or the api does not have the endpoint or the partner the
+    configuration names. The log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED`,
+    `libredi_connector_intake_refusals_total` counts them, and the alert `LibrediIntakeRefused`
+    fires;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
@@ -282,19 +287,23 @@ Every source runs under a lease named after it, so among N replicas one polls it
 time. A received file is stored in the shared archive, then recorded by the api's intake
 by reference, `POST /messages/archived`: only the SHA-256, the size, the endpoint, the
 remote name and the time travel, never the bytes again (ADR 10, section 4), and the api
-checks that the archive holds the object with that size. The idempotency key is
-`connectors:<endpoint>:<sha256>`: a file received twice (a poll that crashed before
-removing it) gives one message. Only then is the remote file removed or moved, the
+checks that the archive holds the object with that size. The idempotency key is made of the
+endpoint, the name of the file, its content, and its modification time at the source or the mail
+that carried it (its Message-ID, or its place in the mailbox). So a file offered twice by its
+source (a poll that crashed before removing it) gives one message, and the same file sent again is
+another one, which the api records as a `duplicate` of the first (#579). A file sent again with the
+modification time of the first, as some clients keep it, gives no new message: the log says so,
+with the message it has. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
 An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
 pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
-empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need not
-cover the From header, and its alignment here (the signing domain or a parent of it) goes without
-the public suffix list, which the receiving server applies for DMARC. The verdict is read in the topmost
-`Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
-server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
-mail must have a single From header, the address the allow-list checks.
+empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need
+not cover the From header, and its alignment here (the signing domain or a parent of it) goes
+without the public suffix list, which the receiving server applies for DMARC. The verdict is read
+in the `Authentication-Results` headers at the top of the mail that carry `authServId`, the
+authserv-id of the receiving server, which is therefore required; for DKIM only the signing domain
+(`header.d`) counts, and a mail must have a single From header, the address the allow-list checks.
 `"requireAuthentication": "none"` turns the check off and takes the From header as written, for a
 mailbox that only a trusted relay writes to; the service warns about it when it starts. A mailbox
 without `authServId` while the check is on, as a configuration written before it was the default,
@@ -302,18 +311,25 @@ is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
 `libredi_connector_endpoint_disabled` at 1; the other endpoints run.
 
 The check relies on the receiving mail server, which must do three things (RFC 8601, section 5):
-add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
-in; remove the ones that arrive from outside with that id; and quote the values it copies from
-the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add one,
-the topmost header can be one the sender wrote. Libredi reads only the topmost header, refuses a
-mail that has a second one with the same id below, which a server that removes them never lets
-through, and refuses a mail whose header holds a pass and another result of the method for the
-same domain. `authServId` is the id exactly as the server writes it: a server that appends a job
-id to it (OpenDMARC's `AuthservIDWithJobID`) never matches, so turn that off.
+add its `Authentication-Results` headers, with its authserv-id, at the top of every mail it takes
+in, with a result of the method chosen here even when there is none to check (`dmarc=none`,
+`dkim=none`); remove the ones that arrive from outside with that id; and quote the values it copies
+from the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add
+one, the topmost header can be one the sender wrote. The server may write one header for all its
+checks, or one per check, as OpenDKIM and OpenDMARC behind Postfix do (#662): Libredi reads the
+headers with the id at the top, down to another server's `Authentication-Results` or the next
+`Received`. It refuses a mail that has one with the same id below them, which a server that removes
+them never lets through, a mail where two of them hold a result of the method, and a mail that
+holds a pass and another result of the method for the same domain. `authServId` is the id exactly
+as the server writes it: a server that appends a job id to it (OpenDMARC's `AuthservIDWithJobID`)
+never matches, so turn that off.
 
 A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
 `errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or
 `SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at the debug level.
+`libredi_connector_mails_refused_total` counts them by code: every mail of a new mailbox refused as
+`SENDER_NOT_AUTHENTICATED` means that `authServId` is not the id your server writes, or that it
+does not run the check.
 
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
@@ -325,10 +341,11 @@ consumed silently: it goes to `errorMailbox`, or is marked as seen when there is
 reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
 does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
 with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
-good (over what its partner may send, an object of another size) sends its mail to
+good (over what its partner may send, or empty) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
-mails; a refusal of the endpoint itself (a token the api refuses) leaves the mail unseen, and
-each poll reports it, until the configuration is fixed.
+mails; a refusal of the connectors or of their configuration (a token the api refuses, an endpoint
+it does not have) leaves the mail unseen, and
+each poll reports it, until it is fixed.
 
 A login the server refuses for its credentials stops the mailbox's poller until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
@@ -593,7 +610,10 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
+| `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
+| `libredi_sftp_gateway_unswept_users` | gauge | none: the users SFTPGo refuses the sweeper as (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
 `endpoint` is the name from the configuration, never a value a partner sends; a job type
