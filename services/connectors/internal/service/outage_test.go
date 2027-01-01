@@ -150,7 +150,7 @@ func TestDeliveriesPastTheirWindowEndTogether(t *testing.T) {
 			t.Errorf("an outage of a moment: %v, want the delivery to wait", err)
 		}
 	}
-	for clock.Sub(old) < DefaultRetryFor+endAfter {
+	for range int(endAfter / time.Minute) {
 		clock = clock.Add(time.Minute)
 		_ = deliver(clock) // a recent one tries the endpoint when it is time to
 	}

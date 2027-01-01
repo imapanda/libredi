@@ -592,7 +592,9 @@ service restarted; this check then reads the key the server presents and alerts 
   refused or cut, a 5xx, a disk full) is tried again for `deliver.retryFor` after its job was sent,
   24 hours by default and 7 days at most:
   - it waits a fifth of the time it has failed for, 2 seconds at least and 5 minutes at most, and as
-    much again at random, so it goes out within 10 minutes of the server's return or so;
+    much again at random, so it goes out within 10 minutes of the server's return or so. The
+    receiver of a webhook that answers 429 or 503 with `Retry-After` is not called before, an hour
+    at most;
   - one delivery at a time tries an endpoint that is down, per replica, with one connection. The
     others wait until it is over, 30 seconds at least, without a connection of their own, so a
     thousand messages cost a server that comes back no more than one does. An endpoint is down once a

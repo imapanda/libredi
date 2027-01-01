@@ -83,7 +83,7 @@ func (o *outages) failed(endpoint string, now time.Time, err error) {
 		e = &outage{since: now}
 		o.down[endpoint] = e
 	}
-	e.next, e.last = now.Add(jobs.RetryDelay(now.Sub(e.since))), err
+	e.next, e.last = now.Add(jobs.RetryDelayFor(err, now.Sub(e.since))), err
 }
 
 // lasted is the error of the last delivery to an endpoint down for endAfter or more, nil otherwise.

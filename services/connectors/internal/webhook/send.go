@@ -201,7 +201,11 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			return nil
 		case StatusError{resp.StatusCode}.Temporary():
-			return StatusError{resp.StatusCode}
+			err := error(StatusError{resp.StatusCode})
+			if wait := retry.AfterHeader(resp.Header.Get("Retry-After"), now()); wait > 0 {
+				err = retry.After(err, wait)
+			}
+			return err
 		default:
 			return retry.Permanent(StatusError{resp.StatusCode})
 		}

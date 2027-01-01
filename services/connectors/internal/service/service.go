@@ -411,6 +411,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	return s, nil
 }
 
+// deliveryRetry is the tries of one run of a delivery: one more for a connection cut, as the job is
+// tried again too.
+var deliveryRetry = retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}
+
 // deliveryTimeout bounds one run of a delivery, its tries included: a file of 50 MiB takes more than
 // 5 minutes to a server 200 ms away, which acknowledges each 32 KiB before the next.
 const deliveryTimeout = 15 * time.Minute
@@ -513,7 +517,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}
 		if e.Push != nil {
 			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: s.archive,
-				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
+				Retry: deliveryRetry}
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
 				return err
@@ -587,6 +591,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
+		snd.Retry = deliveryRetry
 		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 			contentType := d.ContentType
 			if contentType == "" {

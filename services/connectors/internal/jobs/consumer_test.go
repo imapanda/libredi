@@ -407,6 +407,17 @@ func TestRetryForOutlastsAnOutage(t *testing.T) {
 		}
 	}
 
+	// What the job needs may ask for longer, an hour at most.
+	for asked, want := range map[time.Duration][2]time.Duration{
+		0:                {2 * time.Second, 4 * time.Second},
+		20 * time.Minute: {20 * time.Minute, 20 * time.Minute},
+		24 * time.Hour:   {time.Hour, time.Hour},
+	} {
+		if d := RetryDelayFor(fmt.Errorf("webhook: %w", retry.After(errors.New("429"), asked)), 0); d < want[0] || d > want[1] {
+			t.Errorf("asked to wait %v: %v, want %v to %v", asked, d, want[0], want[1])
+		}
+	}
+
 	down := errors.New("connection refused")
 	for name, c := range map[string]struct {
 		age     time.Duration
@@ -417,7 +428,7 @@ func TestRetryForOutlastsAnOutage(t *testing.T) {
 		"after a night":               {14 * time.Hour, down, false},
 		"after RetryFor":              {25 * time.Hour, down, true},
 		"refused for good, just sent": {0, retry.Permanent(errors.New("conflict")), true},
-		"past the timeout of a run":   {0, ErrTimeout, true},
+		"past the timeout of a run":   {0, errTimeout, true},
 	} {
 		q := &recordingQueue{}
 		c2, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 1, RetryFor: 24 * time.Hour, Logger: quiet,
