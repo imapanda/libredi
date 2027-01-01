@@ -159,15 +159,25 @@ export async function sampleBreaks(tree: Tree, registries: string): Promise<Brea
   return breaks;
 }
 
-/** The schema of an example of contracts/, by its name: `jobs/examples/x.json` is a `jobs/x`. */
-function schemaOf(path: string): string {
+/**
+ * What an example of contracts/ must follow, by its name: `jobs/examples/x.json` the schema `jobs/x`.
+ * The example of a job is the whole job: its payload follows the schema, and the rest the envelope.
+ */
+function checksOf(path: string, document: unknown): (readonly [schema: string, value: unknown])[] {
   const [, folder = "", name = ""] = /^(.*)\/examples\/(.*)\.json$/.exec(path) ?? [];
   const special: Record<string, string> = {
     "endpoint-alert-event": "alert-event",
     "fictitious-retailer.overrides": "overrides",
     "fictitious-registry": "registry",
   };
-  return `${folder}/${special[name] ?? name}.schema.json`;
+  const schema = `${folder}/${special[name] ?? name}.schema.json`;
+  const payload = (document as { payload?: unknown }).payload;
+  return payload === undefined || name === "job-envelope"
+    ? [[schema, document]]
+    : [
+        [schema, payload],
+        [`${folder}/job-envelope.schema.json`, document],
+      ];
 }
 
 /** Each document that the contracts of the release give as an example is still a valid one. */
@@ -179,15 +189,21 @@ export function exampleBreaks(tree: Tree, now: Tree = workingTree()): Break[] {
     ajv.addSchema(JSON.parse(now.text(path)) as object);
   }
   const validators = new Map<string, ValidateFunction>();
-  return tree.paths
-    .filter((path) => /^contracts\/.*\/examples\/[^/]+\.json$/.test(path))
-    .flatMap((path) => {
-      const schema = schemaOf(path);
-      if (!now.has(schema)) return [{ what: `${path}: has no schema`, how: `no ${schema}` }];
+  const breaks: Break[] = [];
+  for (const path of tree.paths) {
+    if (!/^contracts\/.*\/examples\/[^/]+\.json$/.test(path)) continue;
+    for (const [schema, value] of checksOf(path, JSON.parse(tree.text(path)))) {
+      if (!now.has(schema)) {
+        breaks.push({ what: `${path}: has no schema`, how: `no ${schema}` });
+        continue;
+      }
       const validate =
         validators.get(schema) ?? ajv.compile(JSON.parse(now.text(schema)) as object);
       validators.set(schema, validate);
-      if (validate(JSON.parse(tree.text(path)))) return [];
-      return [{ what: `${path}: is no longer valid`, how: ajv.errorsText(validate.errors) }];
-    });
+      if (!validate(value)) {
+        breaks.push({ what: `${path}: is no longer valid`, how: ajv.errorsText(validate.errors) });
+      }
+    }
+  }
+  return breaks;
 }
