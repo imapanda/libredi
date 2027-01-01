@@ -23,4 +23,6 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   INTERCHANGE_RECEIVED_ALREADY: "Des interchanges du fichier ont déjà été reçus",
   TOO_MANY_MESSAGES:
     "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
+  TOO_MANY_DOCUMENTS:
+    "Le fichier de l’ERP contient trop de documents\u00A0: écrivez-les dans plusieurs fichiers",
 };

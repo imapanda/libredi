@@ -170,6 +170,8 @@ export interface Archive {
   get(sha256: string): Promise<Uint8Array>;
   /** Whether the archive holds the object, without reading it; optional. */
   has?(sha256: string): Promise<boolean>;
+  /** The size of the object in bytes, without reading it, undefined without it; optional. */
+  size?(sha256: string): Promise<number | undefined>;
 }
 
 /** A failure of the translator that a retry cannot fix: the mapping fails on this document (422). */
