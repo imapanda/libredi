@@ -169,9 +169,10 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
 | `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
 | `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
+| `LIBREDI_API_DOWNLOAD_TIMEOUT_MS` | `180000` | Sending a file (a download): the connection is cut beyond. Raise with the proxy's write timeout |
 | `LIBREDI_API_DATABASE_CONNECTIONS` | `10` | PostgreSQL connections of each api replica, at most ([connections](#connections)) |
 | `LIBREDI_API_INTAKE_AT_ONCE` | `6` | Files that come in, recorded at once by an api replica; 503 beyond ([overload](#when-more-comes-than-a-replica-can-handle)). When empty, six tenths of its PostgreSQL connections; always less than them |
-| `LIBREDI_API_FILES_AT_ONCE` | `4` | Files read through the api at once (downloads): each is in memory until its client has read it |
+| `LIBREDI_API_FILES_AT_ONCE` | `16` | Files sent at once by an api replica (downloads), 8 of them for one token |
 | `LIBREDI_API_REQUESTS_AT_ONCE` | `32` | Other requests handled at once by an api replica: the console, the ERP, the MCP server |
 | `LIBREDI_API_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
 | `LIBREDI_MCP_REQUESTS_AT_ONCE` | `16` | Requests handled at once by a replica of the MCP server |
@@ -271,7 +272,7 @@ has places of its own, so that a flood of one does not stop the others:
 | Requests | At once | Wait for a place | Why this many |
 | --- | --- | --- | --- |
 | Files that come in, once received (`POST /messages`, and the connectors' `POST /messages/archived`) | 6 | 24, for 2 s at most | Each takes a PostgreSQL connection: 6 of the 10 leave 4 to the console while partners flood |
-| Files read (a message's file or its outputs) | 4 | 16, for 2 s | Up to 50 MiB each in memory, in a container of 512 MiB |
+| Files sent (a message's file or its outputs) | 16 | 64, for 2 s | Each keeps its place until its client has read it: a few parts of 1 MiB in memory, and a file of the archive open |
 | Everything else | 32 | 128, for 2 s | More than the connections, since many of them wait for something else (a connection test, a promotion) |
 | `healthz`, `readyz` | No limit | | They must answer when nothing else does |
 
@@ -290,12 +291,13 @@ from the SFTP gateway.
   again at the next poll or after `Retry-After`.
 - **A place stands for work, not for a client.** While a client sends its body, or reads an answer
   that is ready, its request has no place: clients on a slow line, or that are slow on purpose, do
-  not stop the others. The bodies of `POST /messages` have a limit of their own, being held in
-  memory: 4 at once for a replica, 2 for a token. And a place is held until the work ends, not until
-  the client leaves: clients that give up and try again do not pile up queries in PostgreSQL.
-- **Who is cut off**: past 64 clients that send or read for more than a second, the slowest one; a
-  client that has been reading a file for more than 30 seconds, when another request is refused for
-  its place; any answer that is not over 3 min 30 s after its request had a place; a client still
+  not stop the others. The files of `POST /messages` go to the archive as they come, never whole in
+  memory, and have a limit of their own: 4 received at once by a replica, 2 from a token. And a place
+  is held until the work ends, not until the client leaves: clients that give up and try again do not
+  pile up queries in PostgreSQL.
+- **Who is cut off**: past 64 clients that send or read without a place, the slowest one, by what its
+  connection carries, if it has taken more than a second; the slowest of those that have been reading
+  a file for more than 30 seconds, when another request is refused for its place; any answer that is not over 5 min 30 s after its request had a place; a client still
   sending a body a second after its request was answered (a file refused, a token unknown); one that
   sends a request before the last one is answered (HTTP/1.1 pipelining, which no proxy does); and a
   new connection past the 4,000 a service may have.
@@ -305,9 +307,8 @@ from the SFTP gateway.
 - **What to do.** A short burst needs nothing: the clients come back. When it lasts, find which kind
   is refused (`class`): `intake` with PostgreSQL busy is the disk or the processor of the machine;
   with PostgreSQL idle, give the api more connections (`LIBREDI_API_DATABASE_CONNECTIONS`, within
-  [their budget](#connections)), and the intake follows, or add a replica. Raise
-  `LIBREDI_API_FILES_AT_ONCE` only with the memory of the container. More places than the machine can
-  serve make every request slower, and none more served.
+  [their budget](#connections)), and the intake follows, or add a replica. More places than the
+  machine can serve make every request slower, and none more served.
 - **What it does not do**: share the places of a kind between tokens. A token that asks for a lot of
   slow work at once takes the places of the others, within its requests a minute: revoke it
   ([API tokens](#api-tokens)).

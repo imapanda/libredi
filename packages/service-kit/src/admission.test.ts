@@ -381,36 +381,66 @@ describe("limitRequests, and clients that leave or are slow", () => {
     expect(ends).toEqual([]);
     gone.socket.destroy();
     await until(() => ends.length === 1);
+    // The service shuts down: what was started waits for its place all the same, and has it.
     admission.close();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ends).toEqual(["left"]);
+    holder.leave();
     await until(() => ends.length === 2);
-    expect(ends).toEqual(["left", "closing"]);
+    expect(ends).toEqual(["left", undefined]);
   });
 
-  it("cuts the slowest clients past their number, never the ones of the last second", async () => {
-    const { held, given, port, metric, handlers } = await setup({
-      ...one,
-      slowClients: 2,
-    });
-    handlers.handle = (entry) => yieldPlace(entry.request);
-    const post = "POST /files HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\n\r\n";
-    const connections = [];
-    for (let n = 0; n < 4; n++) {
+  it("takes one place again however many times it is asked to, and none for a client that left", async () => {
+    const { given, port, metric, handlers } = await setup(one);
+    const ends: unknown[] = [];
+    handlers.handle = ({ path, request: incoming }) => {
+      if (path === "/files/holds") return;
+      yieldPlace(incoming);
+      incoming.once("data", async () => {
+        ends.push(...(await Promise.all([retakePlace(incoming), retakePlace(incoming)])));
+      });
+    };
+    const gone = await raw(port);
+    gone.socket.write("POST /files/body HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n");
+    await given(1);
+    const holder = call(port, "/files/holds");
+    holder.answer.catch(() => {});
+    await given(2);
+    gone.socket.write("0");
+    await until(() => metric('libredi_http_requests_waiting{class="files"}') === 1);
+    gone.socket.destroy();
+    await until(() => ends.length === 2);
+    expect(ends).toEqual(["left", "left"]);
+    holder.leave();
+    await until(() => metric('libredi_http_places_taken{class="files"}') === 0);
+  });
+
+  it("cuts the slowest client past their number, never one that goes on, nor one of the last second", async () => {
+    const { given, port, metric, handlers } = await setup({ ...one, slowClients: 2 });
+    handlers.handle = (entry) => {
+      yieldPlace(entry.request);
+      entry.request.resume();
+    };
+    const send = async (count: number) => {
       const sender = await raw(port);
-      sender.socket.write(post);
-      await given(n + 1);
-      connections.push(sender);
-    }
-    // Four at once, two more than may: all began less than a second ago.
-    expect(metric("libredi_http_clients_at_their_pace")).toBe(4);
+      sender.socket.write("POST /files HTTP/1.1\r\nhost: x\r\ncontent-length: 1000000\r\n\r\n");
+      await given(count);
+      return sender;
+    };
+    // The first is on a slow line, and goes on; the others send nothing more.
+    const goesOn = await send(1);
+    const feed = setInterval(() => goesOn.socket.write("x".repeat(1_000)), 20);
+    cleanups.push(() => clearInterval(feed));
+    const stalls = [await send(2), await send(3)];
+    // Three at once, one more than may: all began less than a second ago.
+    expect(metric("libredi_http_clients_at_their_pace")).toBe(3);
     expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBeNaN();
     await new Promise((resolve) => setTimeout(resolve, 1_050));
-    const last = await raw(port);
-    last.socket.write(post);
-    await given(5);
-    await Promise.all(connections.slice(0, 3).map((sender) => sender.closed));
-    expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBe(3);
-    expect(connections[3]?.socket.destroyed).toBe(false);
-    expect(held[4]?.request.socket.destroyed).toBe(false);
+    const last = await send(4);
+    await Promise.race(stalls.map((sender) => sender.closed));
+    expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBe(1);
+    expect(goesOn.socket.destroyed).toBe(false);
+    expect(last.socket.destroyed).toBe(false);
   });
 
   it("gives back the place of a handler that never ends, though its answer was sent", async () => {

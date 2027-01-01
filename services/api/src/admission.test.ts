@@ -30,7 +30,6 @@ describe("the classes of requests", () => {
     ["POST", "/messages/archived", "intake"],
     ["GET", "/messages", "console"],
     ["GET", "/messages/0190/content", "files"],
-    ["HEAD", "/messages/0190/content", "files"],
     ["GET", `/messages/0190/files/${"a".repeat(64)}`, "files"],
     ["GET", "/messages/0190/history", "console"],
     ["POST", "/environments/test/messages/0190/replay", "console"],
@@ -58,8 +57,6 @@ describe("the classes of requests", () => {
     expect(classes.get("files")?.sort()).toEqual([
       "GET /messages/:id/content",
       "GET /messages/:id/files/:sha256",
-      "HEAD /messages/:id/content",
-      "HEAD /messages/:id/files/:sha256",
     ]);
   });
 });

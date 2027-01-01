@@ -12,14 +12,14 @@ import { type PlaceLimits, Places, type Refusal } from "./places.ts";
  * its request, or read its answer, as slowly as it likes: if it held a place meanwhile, a few slow
  * ones would stop all the others. So a place is taken when there is something to do, and given back
  * while the client sends its body (yieldPlace) and once the answer is handed over. The slow clients
- * are counted apart: past `slowClients`, the one that takes the longest is cut off.
+ * are counted apart: past `slowClients`, the slowest is cut off.
  */
 
 export interface RequestClass extends PlaceLimits {
   /**
-   * Keeps the place until the client has read the whole answer: for answers that take memory, such
-   * as files. When a request is refused for lack of a place, the client that has been reading the
-   * longest, if for more than `readingGraceMs`, is cut off.
+   * Keeps the place until the client has read the whole answer: for answers that take memory or a
+   * file while they are read. When a request is refused for lack of a place, the slowest of the
+   * clients that have been reading for more than `readingGraceMs` is cut off.
    */
   readonly untilRead?: boolean;
 }
@@ -98,11 +98,49 @@ export function pathOf(request: IncomingMessage): string {
 
 const PROBES = new Set(["/healthz", "/readyz"]);
 
-/** The clients that are sending a body or reading an answer, the one that began first ahead. */
+/** What a connection has carried, both ways, without what still waits to leave. */
+const carried = ({ bytesRead, bytesWritten, writableLength }: Socket): number =>
+  bytesRead + bytesWritten - writableLength;
+
+/** Since when a client sends or reads, and what its connection had carried then. */
+interface Pace {
+  readonly since: number;
+  readonly carried: number;
+}
+
+const paceOf = (socket: Socket): Pace => ({ since: performance.now(), carried: carried(socket) });
+
+/**
+ * The slowest of some clients, by what their connections carry in a second, among those that have
+ * taken `atLeastMs`; undefined when there is none. The slowest, and not the one that has taken the
+ * longest: a client that means to hold something for little is cut before one on a slow line that
+ * goes on.
+ */
+function slowest<T>(
+  clients: Iterable<readonly [T, Pace]>,
+  socketOf: (client: T) => Socket,
+  atLeastMs: number,
+): T | undefined {
+  const now = performance.now();
+  let found: T | undefined;
+  let least = Number.POSITIVE_INFINITY;
+  for (const [client, pace] of clients) {
+    const took = now - pace.since;
+    if (took < atLeastMs) continue;
+    const rate = (carried(socketOf(client)) - pace.carried) / took;
+    if (rate < least) {
+      least = rate;
+      found = client;
+    }
+  }
+  return found;
+}
+
+/** The clients that are sending a body or reading an answer, without a place. */
 class ClientsAtTheirPace {
   readonly #most: number;
   readonly #onCut: () => void;
-  readonly #since = new Map<IncomingMessage, number>();
+  readonly #paces = new Map<IncomingMessage, Pace>();
 
   constructor(most: number, onCut: () => void) {
     this.#most = most;
@@ -110,28 +148,25 @@ class ClientsAtTheirPace {
   }
 
   get size(): number {
-    return this.#since.size;
+    return this.#paces.size;
   }
 
   /**
-   * One more. Past the limit, those that began first are cut off, but for the ones that have taken
-   * less than a second: a client with a usual connection is done by then, so the first is one that
-   * stalls, or means to.
+   * One more. Past the limit, the slowest is cut off, unless all have taken less than a second: a
+   * client with a usual connection is done by then.
    */
   add(request: IncomingMessage): void {
-    const now = performance.now();
-    this.#since.delete(request);
-    this.#since.set(request, now);
-    for (const [first, since] of this.#since) {
-      if (this.#since.size <= this.#most || now - since < SLOW_AFTER_MS) return;
-      this.#since.delete(first);
-      this.#onCut();
-      first.socket.destroy();
-    }
+    this.#paces.set(request, paceOf(request.socket));
+    if (this.#paces.size <= this.#most) return;
+    const cut = slowest(this.#paces, ({ socket }) => socket, SLOW_AFTER_MS);
+    if (cut === undefined) return;
+    this.#paces.delete(cut);
+    this.#onCut();
+    cut.socket.destroy();
   }
 
   delete(request: IncomingMessage): void {
-    this.#since.delete(request);
+    this.#paces.delete(request);
   }
 }
 
@@ -308,8 +343,8 @@ export function limitRequests<Class extends string>(
   const readingGraceMs = options.readingGraceMs ?? DEFAULT_READING_GRACE_MS;
   const counters = countersOf(registry);
   const places = new Map<string, Places>();
-  /** In a class that keeps its places until the answers are read: who is reading, since when. */
-  const readers = new Map<string, Map<ServerResponse, number>>();
+  /** In a class that keeps its places until the answers are read: who has one. */
+  const readers = new Map<string, Map<IncomingMessage, Pace>>();
   for (const [label, { untilRead, ...limits }] of Object.entries<RequestClass>(options.classes)) {
     places.set(label, new Places(limits));
     if (untilRead === true) readers.set(label, new Map());
@@ -336,12 +371,10 @@ export function limitRequests<Class extends string>(
 
   /** Makes room in a class whose places are held by clients that read slowly. */
   const cutReader = (label: string) => {
-    for (const [response, since] of readers.get(label) ?? []) {
-      if (performance.now() - since < readingGraceMs) return;
-      counters.cut.inc({ reason: "reading" });
-      response.destroy();
-      return;
-    }
+    const cut = slowest(readers.get(label) ?? [], ({ socket }) => socket, readingGraceMs);
+    if (cut === undefined) return;
+    counters.cut.inc({ reason: "reading" });
+    cut.socket.destroy();
   };
 
   /** The request has its first place: the service starts, and the place follows what it does. */
@@ -357,7 +390,8 @@ export function limitRequests<Class extends string>(
     /** The answer needs the place no more. */
     let answered = false;
     let closed = false;
-    /** While it waits to have a place again. */
+    /** While it waits to have a place again, and how to stop waiting. */
+    let waitingAgain: Promise<Refusal | "left" | undefined> | undefined;
     let stopWaiting = () => {};
 
     const settle = () => {
@@ -379,13 +413,11 @@ export function limitRequests<Class extends string>(
     }, options.answerTimeoutMs);
     timer.unref();
 
+    const reading = readers.get(label);
+    reading?.set(request, paceOf(request.socket));
     // The whole answer is handed over: what remains is for the client to read it.
     response.once("prefinish", () => {
-      const reading = readers.get(label);
-      if (reading !== undefined) {
-        reading.set(response, performance.now());
-        return;
-      }
+      if (reading !== undefined) return;
       clients.add(request);
       answered = true;
       settle();
@@ -393,7 +425,7 @@ export function limitRequests<Class extends string>(
     response.once("close", () => {
       closed = true;
       answered = true;
-      readers.get(label)?.delete(response);
+      reading?.delete(request);
       clients.delete(request);
       stopWaiting();
       settle();
@@ -419,23 +451,34 @@ export function limitRequests<Class extends string>(
         clients.delete(request);
         if (hasPlace) return Promise.resolve(undefined);
         if (closed) return Promise.resolve("left");
-        return new Promise((resolve) => {
+        waitingAgain ??= new Promise((resolve) => {
+          const end = (outcome: Refusal | "left" | undefined) => {
+            waitingAgain = undefined;
+            resolve(outcome);
+          };
           const leaveQueue = place.enter(
             () => {
+              // Its connection is gone, and its "close" still to come: nothing to go on for.
+              if (request.socket.destroyed) {
+                place.leave();
+                end("left");
+                return;
+              }
               hasPlace = true;
-              resolve(undefined);
+              end(undefined);
             },
             (reason) => {
               counters.refused.inc({ class: label, reason });
-              resolve(reason);
+              end(reason);
             },
             { returning: true },
           );
           stopWaiting = () => {
             leaveQueue();
-            resolve("left");
+            end("left");
           };
         });
+        return waitingAgain;
       },
     });
     try {
@@ -498,7 +541,7 @@ export function limitRequests<Class extends string>(
       response.once("close", leaveQueue);
     }
   });
-  // Without this listener, Node.js invites the client to send its body before anything is decided.
+  // Without this listener, Node.js invites the client to send its body even when it is refused here.
   server.on("checkContinue", (request: IncomingMessage, response: ServerResponse) => {
     expecting.add(request);
     server.emit("request", request, response);

@@ -89,6 +89,14 @@ describe("Places", () => {
     places.close();
     work(places, log, "c");
     expect(log).toEqual(["a started", "b closing", "c closing"]);
+    // Started before, and its client has now sent the rest: it goes on.
+    places.enter(
+      () => log.push("d started"),
+      (reason) => log.push(`d ${reason}`),
+      { returning: true },
+    );
+    places.leave();
+    expect(log.at(-1)).toBe("d started");
     places.leave();
     expect(places.taken).toBe(0);
   });

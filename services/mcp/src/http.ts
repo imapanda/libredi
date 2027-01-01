@@ -537,21 +537,6 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     // the requests that have had none.
     if (!request.complete) yieldPlace(request);
     const body = request.method === "POST" ? await readBody(request) : undefined;
-    const refusal = await retakePlace(request);
-    if (refusal === "left") return;
-    if (refusal !== undefined) {
-      const { retryAfterSeconds, code, detail } = refusalOf(refusal);
-      sendJson(
-        response,
-        503,
-        { ...problem(503, "Service Unavailable", detail), code },
-        {
-          "content-type": "application/problem+json",
-          "retry-after": String(retryAfterSeconds),
-        },
-      );
-      return;
-    }
     if (request.method === "POST" && body === undefined) {
       sendJson(
         response,
@@ -563,6 +548,21 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         ),
         {
           "content-type": "application/problem+json",
+        },
+      );
+      return;
+    }
+    const refusal = await retakePlace(request);
+    if (refusal === "left") return;
+    if (refusal !== undefined) {
+      const { retryAfterSeconds, code, detail } = refusalOf(refusal);
+      sendJson(
+        response,
+        503,
+        { ...problem(503, "Service Unavailable", detail), code },
+        {
+          "content-type": "application/problem+json",
+          "retry-after": String(retryAfterSeconds),
         },
       );
       return;

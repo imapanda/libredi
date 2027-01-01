@@ -297,7 +297,7 @@ function v1Routes(
       "onRequest",
       scope.rateLimit({ max: limits.requestsPerMinute, timeWindow: 60_000 }),
     );
-    registerRouteTimeouts(scope, limits.routeTimeoutMs);
+    registerRouteTimeouts(scope, limits.routeTimeoutMs, limits.requestTimeoutMs);
     try {
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.

@@ -90,7 +90,8 @@ export class Places {
     options: { readonly returning?: boolean } = {},
   ): () => void {
     const returning = options.returning === true;
-    if (this.#closed) {
+    // Work that was started goes on, and that is what comes back.
+    if (this.#closed && !returning) {
       refuse("closing");
       return () => {};
     }
@@ -133,10 +134,14 @@ export class Places {
     this.#fill();
   }
 
-  /** Refuses what waits, and whatever comes from now on. Work that was started goes on. */
+  /**
+   * Refuses what waits for its first place, and whatever comes from now on. Work that was started
+   * goes on, and takes its place again if it gave it back for a while.
+   */
   close(): void {
     this.#closed = true;
-    for (let waiter = this.#next(); waiter !== undefined; waiter = this.#next()) {
+    const lane = this.#arriving;
+    for (let waiter = lane.first; waiter !== undefined; waiter = lane.first) {
       this.#remove(waiter);
       waiter.refuse("closing");
     }

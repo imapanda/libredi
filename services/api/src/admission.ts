@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 import { limitRequests, type PlaceLimits, readWholeNumber } from "@libredi/service-kit";
 import { type ApiLimits, DEFAULT_DATABASE_CONNECTIONS, SLOW_ROUTE_TIMEOUT_MS } from "./limits.ts";
+import { CONCURRENT_DOWNLOADS } from "./messages/routes.ts";
 
 /**
  * What the api does past its capacity (docs/operations.md#when-more-comes-than-a-replica-can-do).
@@ -9,8 +10,8 @@ import { type ApiLimits, DEFAULT_DATABASE_CONNECTIONS, SLOW_ROUTE_TIMEOUT_MS } f
  * - `intake`: the files that come in, once received. Partners decide how many, and each takes a
  *   connection to the database, for as long as it waits for the other files of its partner. Together
  *   they have part of the pool, never all of it: the console still answers while partners flood.
- * - `files`: the files that go out, up to 50 MiB each, held whole in memory until the client has
- *   read them: a few at once is what the memory of the container allows.
+ * - `files`: the files that go out, up to 50 MiB each, read from the archive as their clients take
+ *   them: each holds a place until it is read, and a few parts of 1 MiB in memory.
  * - `console`: everything else, what an operator, an ERP or an assistant reads and changes.
  */
 export type RequestClass = "intake" | "files" | "console";
@@ -19,8 +20,7 @@ const FILE = /^\/messages\/[^/]*\/(?:content|files\/[^/]*)$/;
 
 export function classOf(method: string, path: string): RequestClass {
   if (method === "POST" && (path === "/messages" || path === "/messages/archived")) return "intake";
-  // Fastify answers HEAD with the handler of GET: it reads the file as well.
-  if ((method === "GET" || method === "HEAD") && FILE.test(path)) return "files";
+  if (method === "GET" && FILE.test(path)) return "files";
   return "console";
 }
 
@@ -42,7 +42,7 @@ export const intakePlaces = (connections: number): number =>
 
 export const DEFAULT_PLACES: ApiPlaces = {
   intake: intakePlaces(DEFAULT_DATABASE_CONNECTIONS),
-  files: 4,
+  files: CONCURRENT_DOWNLOADS,
   console: 32,
   maxWaitMs: 2_000,
 };
@@ -84,10 +84,12 @@ export function placesFromEnv(env: NodeJS.ProcessEnv, databaseConnections: numbe
 
 /**
  * The time from the moment a request has its first place to the end of its answer: its body, the
- * longest route, and a minute for the client to read a file.
+ * longest route, and the reading of the answer.
  */
 export const answerTimeoutMs = (limits: ApiLimits): number =>
-  limits.requestTimeoutMs + Math.max(limits.routeTimeoutMs, SLOW_ROUTE_TIMEOUT_MS) + 60_000;
+  limits.requestTimeoutMs +
+  Math.max(limits.routeTimeoutMs, SLOW_ROUTE_TIMEOUT_MS) +
+  limits.downloadTimeoutMs;
 
 /** Puts the limits in front of the server of the api, before Fastify sees a request. */
 export function limitApi(server: Server, places: ApiPlaces, limits: ApiLimits): void {

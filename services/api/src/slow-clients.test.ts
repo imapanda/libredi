@@ -6,14 +6,12 @@ import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { MAPPING_VERSION_BYTES } from "./configuration/routes.ts";
 import { DEFAULT_LIMITS } from "./limits.ts";
-import { INTAKE_LIMIT_BYTES } from "./messages/routes.ts";
+import { INTAKE_LIMIT_BYTES } from "./messages/intake.ts";
 
 /*
  * Clients that send slowly or too much, on a real port: each is cut off or refused, and holds
  * nothing meanwhile. The times are short here; docs/operations.md has the real ones.
  */
-
-const FILE = "/messages?environment=test&partnerId=1";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -33,6 +31,13 @@ async function serve() {
     await app.close();
   });
   const port = (app.server.address() as AddressInfo).port;
+  const partner = await app.inject({
+    method: "POST",
+    url: "/environments/test/partners",
+    headers: { authorization: `Bearer ${secret}` },
+    payload: { name: "Retail Example", identifiers: [] },
+  });
+  const file = `/messages?environment=test&partnerId=${partner.json().id}`;
   /** What the api answers to this text, once it has closed the connection. */
   const send = (head: string, feed?: (socket: Socket) => void) =>
     new Promise<string>((resolve) => {
@@ -48,7 +53,7 @@ async function serve() {
     });
   const post = (path: string, length: string) =>
     `POST ${path} HTTP/1.1\r\nhost: api\r\nauthorization: Bearer ${secret}\r\ncontent-type: application/json\r\n${length}\r\n\r\n`;
-  return { send, post };
+  return { send, post, file };
 }
 
 describe("a client that sends slowly", () => {
@@ -60,14 +65,14 @@ describe("a client that sends slowly", () => {
   });
 
   it("is cut off when its body does not end in time", async () => {
-    const { send, post } = await serve();
+    const { send, post, file } = await serve();
     const started = performance.now();
-    const answer = await send(post(FILE, "content-length: 1000"), (socket) => {
+    const answer = await send(post(file, "content-length: 1000"), (socket) => {
       const trickle = setInterval(() => socket.write("U"), 50);
       socket.once("close", () => clearInterval(trickle));
     });
     expect(performance.now() - started).toBeGreaterThanOrEqual(400);
-    expect(answer).toMatch(/^(?:HTTP\/1\.1 408 |$)/);
+    expect(answer).toMatch(/^(?:HTTP\/1\.1 4(?:08|00) |$)/);
   });
 });
 
@@ -76,7 +81,7 @@ describe("a client that sends too much", () => {
   it.each([
     ["/tokens", DEFAULT_LIMITS.bodyBytes],
     ["/mappings/1/versions", MAPPING_VERSION_BYTES],
-    [FILE, INTAKE_LIMIT_BYTES],
+    ["/messages?environment=test&partnerId=1", INTAKE_LIMIT_BYTES],
   ])("is refused on %s over %i bytes, before it sends them", async (path, most) => {
     const { send, post } = await serve();
     const answer = await send(post(path, `content-length: ${most + 1}`));

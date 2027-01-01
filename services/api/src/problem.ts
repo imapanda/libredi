@@ -84,7 +84,11 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       request.log.debug(errorDetails(error), "request refused");
       const retryAfter = (error as { retryAfterSeconds?: unknown }).retryAfterSeconds;
       if (typeof retryAfter === "number") reply.header("retry-after", String(retryAfter));
-      return sendProblem(request, reply, status, { detail: error.message });
+      const code = (error as { problemCode?: unknown }).problemCode;
+      return sendProblem(request, reply, status, {
+        detail: error.message,
+        ...(typeof code === "string" ? { code } : {}),
+      });
     }
     request.log.error(errorFields(error), "request failed");
     request.log.debug(errorDetails(error), "request failed");

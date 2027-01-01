@@ -8,11 +8,11 @@ import {
   LIMIT_VARIABLES,
   SLOW_ROUTE_TIMEOUT_MS,
 } from "./limits.ts";
+import { INTAKE_LIMIT_BYTES } from "./messages/intake.ts";
 import { DEFAULT_PARTNER_LIMITS } from "./messages/partner-limits.ts";
 import {
   CONCURRENT_UPLOADS,
   CONCURRENT_UPLOADS_PER_TOKEN,
-  INTAKE_LIMIT_BYTES,
   UPLOADS_PER_MINUTE,
 } from "./messages/routes.ts";
 import { RUNS_PER_MINUTE } from "./samples/routes.ts";
@@ -43,8 +43,8 @@ describe("the defaults of docs/operations.md", () => {
   });
 
   it("gives how long a request may hold its place", () => {
-    expect(answerTimeoutMs(DEFAULT_LIMITS)).toBe((3 * 60 + 30) * 1000);
-    expect(operations).toContain("any answer that is not over 3 min 30 s after");
+    expect(answerTimeoutMs(DEFAULT_LIMITS)).toBe((5 * 60 + 30) * 1000);
+    expect(operations).toContain("any answer that is not over 5 min 30 s after");
   });
 
   it("gives the connections of a replica", () => {
@@ -68,7 +68,7 @@ describe("the limits of docs/threat-model.md", () => {
     `${DEFAULT_LIMITS.routeTimeoutMs / 1000} s per route (${SLOW_ROUTE_TIMEOUT_MS / 1000} s for a promotion`,
     `uploads ${UPLOADS_PER_MINUTE} a minute per token and ${CONCURRENT_UPLOADS} at once per replica, ${CONCURRENT_UPLOADS_PER_TOKEN} of them per token`,
     `mapping runs ${RUNS_PER_MINUTE} a minute per token`,
-    `a replica handles ${DEFAULT_PLACES.intake} files that come in, ${DEFAULT_PLACES.files} files read and ${DEFAULT_PLACES.console} other requests at once`,
+    `a replica handles ${DEFAULT_PLACES.intake} files that come in, ${DEFAULT_PLACES.files} files sent and ${DEFAULT_PLACES.console} other requests at once`,
     `${MCP_CALLS_PER_MINUTE} requests of the MCP server to the api a minute per token`,
   ])("has %s", (sentence) => {
     expect(threats).toContain(sentence);
