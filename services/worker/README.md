@@ -70,10 +70,10 @@ a time per environment (an advisory lock), each job one short transaction:
   the rows of `api.archive_objects` that nothing refers to any more and plans their files in
   `worker.archive_removals`, and writes one entry in the audit log. While more is due, the job
   sends a follow-up (up to 100 an hour), which goes on from where it stopped
-  (`worker.retention_progress`); the next scheduled sweep starts again from the oldest. The database counts on its own clock and refuses a
-  retention under the floor of the environment (`api.retention_floors`, which only its owner sets:
-  6 years in production without one), whatever the worker passes; the sweep checks it first and
-  says so, removing nothing.
+  (`worker.retention_progress`); the next scheduled sweep starts again from the oldest. The
+  database counts on its own clock and refuses a retention under the floor of the environment
+  (`api.retention_floors`, which only its owner sets: 6 years in production without one), whatever
+  the worker passes; the sweep checks it first and says so, removing nothing.
 
 A row of `api.archive_objects` recorded again cancels the removal of its file, and is refused
 while the worker removes it, so the writer's retry stores the bytes again. Each job of the

@@ -380,8 +380,8 @@ What changed:
   with a spindle, it read the whole table for the counts of 30 days. Compiling the larger queries took
   0.2 to 0.4 second at each run.
 
-**Retention** (migration NNNN), on 473,000 messages of the same year, half of them past a retention of
-six months, invoices kept longer:
+**Retention** (migration NNNN), on 473,000 messages of the same year, half of them past a
+retention of six months, invoices kept longer:
 
 | | Pages before | Pages after |
 | --- | --- | --- |
