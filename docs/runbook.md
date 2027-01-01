@@ -228,6 +228,14 @@ needs someone now, even at night; `warning` the same day.
   [a certificate or a host key](operations.md#a-certificate-or-a-host-key).
 - **Resolved when**: the endpoint knows the new key and transfers pass.
 
+### In-app test
+
+- **Means**: an administrator asked for a test alert (console, *Settings > Alerts*) to check that
+  a channel reaches someone. Nothing needs a person.
+- **Do**: nothing; if the test did not arrive on a channel, check that channel's settings and
+  [LibrediAlertsNotDelivered](#libredialertsnotdelivered).
+- **Resolved when**: it needs no resolution; each test is sent once.
+
 ## Monitoring
 
 ### LibrediWatchdog

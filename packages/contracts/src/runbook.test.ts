@@ -41,15 +41,21 @@ const rules = (parse(read("infra/observability/prometheus/alerts.yml")) as Rules
   .flatMap((group) => group.rules)
   .filter((rule) => rule.alert !== undefined);
 
-/** The kinds of in-app alerts, from the types of @libredi/alerts. */
+/** The kinds of in-app alerts, from the types of @libredi/alerts: its incidents, and its test. */
 const incidents = read("packages/alerts/src/incidents.ts");
-const kinds = ["MessageIncidentKind", "EndpointIncidentKind"]
-  .flatMap((type) => [
-    ...(new RegExp(`export type ${type} =([^;]+);`)
-      .exec(incidents)?.[1]
-      ?.matchAll(/"([a-z-]+)"/g) ?? []),
-  ])
-  .map((match) => match[1] as string);
+const test = /interface TestAlertEvent [^}]*readonly kind: "([a-z-]+)"/.exec(
+  read("packages/alerts/src/event.ts"),
+)?.[1];
+const kinds = [
+  ...["MessageIncidentKind", "EndpointIncidentKind"]
+    .flatMap((type) => [
+      ...(new RegExp(`export type ${type} =([^;]+);`)
+        .exec(incidents)?.[1]
+        ?.matchAll(/"([a-z-]+)"/g) ?? []),
+    ])
+    .map((match) => match[1] as string),
+  ...(test === undefined ? [] : [test]),
+];
 
 describe("docs/runbook.md", () => {
   it("finds the rules, the kinds of in-app alerts and the entries", () => {
@@ -63,6 +69,7 @@ describe("docs/runbook.md", () => {
         "certificate-expired",
         "certificate-untrusted",
         "host-key-changed",
+        "test",
       ]),
     );
     expect(entries.size).toBeGreaterThan(rules.length);

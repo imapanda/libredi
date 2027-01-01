@@ -18,6 +18,7 @@ const KINDS = {
   "certificate-expired": true,
   "certificate-untrusted": true,
   "host-key-changed": true,
+  test: true,
 } satisfies Record<AlertEvent["kind"], true>;
 
 /** The anchor that GitHub gives a heading. */
