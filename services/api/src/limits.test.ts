@@ -68,6 +68,7 @@ describe("limits from the environment", () => {
       }),
     ).toEqual({
       bodyBytes: DEFAULT_LIMITS.bodyBytes,
+      downloadTimeoutMs: DEFAULT_LIMITS.downloadTimeoutMs,
       requestsPerMinute: 600,
       requestsPerMinutePerToken: 300,
       headersTimeoutMs: 5_000,

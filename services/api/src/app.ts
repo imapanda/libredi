@@ -205,7 +205,13 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.addHook("onClose", () => samples.close());
   void app.register(
     v1Routes(shutdown, tokens, audit, limits, (scope) => {
-      registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);
+      registerMessageRoutes(
+        scope,
+        intake,
+        replayPolicy(configuration),
+        audit,
+        limits.downloadTimeoutMs,
+      );
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerEndpointSecretRoutes(scope, endpointSecrets, audit);

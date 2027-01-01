@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
-import type { FastifyServerOptions } from "fastify";
+import type { FastifyRequest, FastifyServerOptions } from "fastify";
 import { limitApi, placesFromEnv } from "./admission.ts";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
@@ -69,14 +69,29 @@ export function fixtureRunner(env: NodeJS.ProcessEnv, bundledWorker: URL): Fixtu
   return new TranslatorFixtureRunner({ url, archive: directoryArchive(archiveDir), timeoutMs });
 }
 
+/**
+ * A request as the api logs it: its path without the query, which can hold the name a partner gave
+ * its file (`fileName`) or the text a person searches (ADR 14).
+ */
+const requestOfLog = (request: FastifyRequest) => ({
+  method: request.method,
+  url: request.url.split("?", 1)[0] ?? "/",
+  host: request.host,
+  remoteAddress: request.ip,
+});
+
+/** How the api logs, unless a test says otherwise. */
+export const logOptions = (env: NodeJS.ProcessEnv) => ({
+  level: env["LOG_LEVEL"] || "info",
+  // Never write a credential to the logs, whatever a serializer decides to include.
+  redact: ["req.headers.authorization", "req.headers.cookie"],
+  serializers: { req: requestOfLog },
+});
+
 /** The api as service-kit runs it: the Fastify application on its own HTTP server. */
 export async function createApiServer(
   env: NodeJS.ProcessEnv = process.env,
-  logger: FastifyServerOptions["logger"] = {
-    level: env["LOG_LEVEL"] || "info",
-    // Never write a credential to the logs, whatever a serializer decides to include.
-    redact: ["req.headers.authorization", "req.headers.cookie"],
-  },
+  logger: FastifyServerOptions["logger"] = logOptions(env),
 ): Promise<ApiServer> {
   // First: a wrong limit stops the api before it connects to anything.
   const limits = limitsFromEnv(env);
