@@ -14,6 +14,7 @@ import {
   toCii,
   toUbl,
 } from "./index.ts";
+import { BROKEN } from "./testing/broken.ts";
 
 const canonical = new URL("../../../contracts/canonical/v1/", import.meta.url);
 const read = (url: URL) => JSON.parse(readFileSync(url, "utf8"));
@@ -110,6 +111,48 @@ describe("CII", () => {
   });
 });
 
+describe("the references", () => {
+  const references: Invoice["references"] = [
+    { type: "order", value: "PO-1" },
+    { type: "order", value: "PO-2" },
+    { type: "despatchAdvice", value: "DES-1" },
+    { type: "despatchAdvice", value: "DES-2" },
+    { type: "contract", value: "CT-1" },
+    { type: "contract", value: "CT-2" },
+    { type: "orderResponse", value: "ORS-1" },
+    { type: "other", value: "X-1", label: "Fictitious permit" },
+  ];
+
+  it("are all written: the first of each where EN 16931 has one place, the others as documents", () => {
+    const invoice = { ...clone(), references };
+    const ubl = toUbl(invoice);
+    const cii = toCii(invoice);
+    expect(ubl).toContain("<cac:OrderReference><cbc:ID>PO-1</cbc:ID></cac:OrderReference>");
+    expect(cii).toContain("<ram:IssuerAssignedID>PO-1</ram:IssuerAssignedID>");
+    for (const [id, what] of [
+      ["PO-2", "Order"],
+      ["DES-2", "Despatch advice"],
+      ["CT-2", "Contract"],
+      ["ORS-1", "Order response"],
+      ["X-1", "Fictitious permit"],
+    ]) {
+      expect(ubl).toContain(
+        `<cac:AdditionalDocumentReference><cbc:ID>${id}</cbc:ID><cbc:DocumentDescription>${what}</cbc:DocumentDescription>`,
+      );
+      expect(cii).toContain(
+        `<ram:AdditionalReferencedDocument><ram:IssuerAssignedID>${id}</ram:IssuerAssignedID><ram:TypeCode>916</ram:TypeCode><ram:Name>${what}</ram:Name>`,
+      );
+    }
+  });
+
+  it("of a credit note to several invoices are all in UBL, and refused in CII, which has one", () => {
+    const note = read(new URL("credit-note.json", fixtures)) as Invoice;
+    note.references = ["INV-1", "INV-2"].map((value) => ({ type: "invoice" as const, value }));
+    expect(toUbl(note).match(/<cac:BillingReference>/g)).toHaveLength(2);
+    expect(() => toCii(note)).toThrow(/names one corrected invoice, and this one corrects 2/);
+  });
+});
+
 /** The start of a tag this package writes: a prefixed element, the root, or the XML declaration. */
 const OUR_MARKUP =
   /^(<\/?(cbc|cac|ram|rsm|udt|qdt):[A-Za-z]+[ >]|<\/?(Invoice|CreditNote)[ >]|<\?xml )/;
@@ -140,207 +183,30 @@ describe("text from partners", () => {
 });
 
 describe("what EN 16931 refuses, said before writing", () => {
-  it.each([
-    [
-      "an amount with three decimals",
-      (i: Invoice) => {
-        i.totals.payableAmount = "174.365";
-      },
-      { code: "AMOUNT_PRECISION", path: "totals.payableAmount", rule: "BR-DEC" },
-    ],
-    [
-      "a net total that is not the lines and adjustments",
-      (i: Invoice) => {
-        i.totals.netTotal = "150.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.netTotal", rule: "BR-CO-13" },
-    ],
-    [
-      "tax subtotals that do not add up to the tax total",
-      (i: Invoice) => {
-        (i.taxSubtotals[0] as { taxAmount: string }).taxAmount = "4.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.taxTotal", rule: "BR-CO-14" },
-    ],
-    [
-      "a gross total that is not net plus tax",
-      (i: Invoice) => {
-        i.totals.grossTotal = "174.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.grossTotal", rule: "BR-CO-15" },
-    ],
-    [
-      "an amount due that forgets the prepaid amount",
-      (i: Invoice) => {
-        i.totals.prepaidAmount = "10.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.payableAmount", rule: "BR-CO-16" },
-    ],
-    [
-      "a seller without a country",
-      (i: Invoice) => {
-        delete i.parties.supplier.address;
-      },
-      { code: "MISSING_COUNTRY", path: "parties.supplier.address.country", rule: "BR-09" },
-    ],
-    [
-      "a charge on the invoice without its tax",
-      (i: Invoice) => {
-        const [charge] = i.adjustments ?? [];
-        if (charge !== undefined) delete (charge as { tax?: unknown }).tax;
-      },
-      { code: "MISSING_TAX", path: "adjustments[0].tax", rule: "BR-37" },
-    ],
-    [
-      "an exempt subtotal without its reason",
-      (i: Invoice) => {
-        i.taxSubtotals = [
-          { ...(i.taxSubtotals[0] as Invoice["taxSubtotals"][0]), category: "exempt" },
-          i.taxSubtotals[1] as Invoice["taxSubtotals"][0],
-        ];
-      },
-      {
-        code: "MISSING_EXEMPTION_REASON",
-        path: "taxSubtotals[0].exemptionReason",
-        rule: "BR-E-10",
-      },
-    ],
-    [
-      "an amount due without a due date or payment terms",
-      (i: Invoice) => {
-        delete i.payment;
-      },
-      { code: "MISSING_PAYMENT_TERMS", path: "payment", rule: "BR-CO-25" },
-    ],
-    [
-      "a seller without a name",
-      (i: Invoice) => {
-        delete i.parties.supplier.name;
-      },
-      { code: "MISSING_NAME", path: "parties.supplier.name", rule: "BR-06" },
-    ],
-    [
-      "a seller without a VAT number",
-      (i: Invoice) => {
-        i.parties.supplier.identifiers = [];
-      },
-      { code: "MISSING_VAT_ID", path: "parties.supplier.identifiers", rule: "BR-S-02" },
-    ],
-    [
-      "a seller nothing identifies",
-      (i: Invoice) => {
-        i.parties.supplier = { ...i.parties.supplier, identifiers: [] };
-        delete i.parties.supplier.gln;
-      },
-      { code: "MISSING_SELLER_ID", path: "parties.supplier", rule: "BR-CO-26" },
-    ],
-    [
-      "a VAT number without its country",
-      (i: Invoice) => {
-        i.parties.buyer.identifiers = [{ scheme: "vat", value: "00000000000" }];
-      },
-      { code: "INVALID_VAT_ID", path: "parties.buyer.identifiers", rule: "BR-CO-09" },
-    ],
-    [
-      "a delivery address without its country",
-      (i: Invoice) => {
-        i.parties.shipTo = { address: { city: "EXEMPLEVILLE" } };
-      },
-      { code: "MISSING_COUNTRY", path: "parties.shipTo.address.country", rule: "BR-57" },
-    ],
-    [
-      "a standard rate of zero",
-      (i: Invoice) => {
-        (i.lines[1] as Invoice["lines"][0]).tax = { category: "standard", rate: "0.00" };
-      },
-      { code: "MISSING_TAX_RATE", path: "lines[1].tax.rate", rule: "BR-S-05" },
-    ],
-    [
-      "a rate on a category that has none",
-      (i: Invoice) => {
-        (i.lines[1] as Invoice["lines"][0]).tax = { category: "zero", rate: "20" };
-      },
-      { code: "TAX_RATE_NOT_ALLOWED", path: "lines[1].tax.rate", rule: "BR-Z-05" },
-    ],
-    [
-      "the reason of an exemption on a taxed subtotal",
-      (i: Invoice) => {
-        i.taxSubtotals[0].exemptionReason = "Fictitious";
-      },
-      {
-        code: "EXEMPTION_REASON_NOT_ALLOWED",
-        path: "taxSubtotals[0].exemptionReason",
-        rule: "BR-S-10",
-      },
-    ],
-    [
-      "a tax subtotal that is not its lines, discounts and charges",
-      (i: Invoice) => {
-        i.taxSubtotals[0].taxableAmount = "72.01";
-      },
-      { code: "TOTALS_MISMATCH", path: "taxSubtotals[0].taxableAmount", rule: "BR-S-08" },
-    ],
-    [
-      "a tax a unit away from its rate",
-      (i: Invoice) => {
-        i.taxSubtotals[0].taxAmount = "4.96";
-      },
-      { code: "TOTALS_MISMATCH", path: "taxSubtotals[0].taxAmount", rule: "BR-S-09" },
-    ],
-    [
-      "a rate without its subtotal",
-      (i: Invoice) => {
-        (i.lines[1] as Invoice["lines"][0]).tax = { category: "standard", rate: "10" };
-        i.taxSubtotals[0].taxableAmount = "12.00";
-        i.taxSubtotals[0].taxAmount = "0.66";
-      },
-      { code: "TOTALS_MISMATCH", path: "taxSubtotals", rule: "BR-S-01" },
-    ],
-    [
-      "two subtotals for one rate",
-      (i: Invoice) => {
-        i.taxSubtotals.push({ ...i.taxSubtotals[0], rate: "5.50" });
-      },
-      { code: "TOTALS_MISMATCH", path: "taxSubtotals[2]", rule: "BR-S-08" },
-    ],
-  ])("refuses %s", (_label, change, expected) => {
-    const invoice = clone();
+  it.each(BROKEN)("refuses $what", ({ base, change, code, path, rule }) => {
+    const invoice = base === undefined ? clone() : read(new URL(base, fixtures));
     change(invoice);
-    expect(failure(invoice)).toEqual(expected);
+    expect(failure(invoice)).toEqual({ code, path, rule });
     expect(() => toUbl(invoice)).toThrow(EInvoiceError);
     expect(() => toCii(invoice)).toThrow(EInvoiceError);
   });
 
-  it("refuses an intra-Community supply without its date, its place or the buyer's VAT number", () => {
-    const invoice = read(new URL("intra-community.json", fixtures)) as Invoice;
-    delete invoice.deliveryDate;
-    delete invoice.parties.shipTo;
-    delete invoice.parties.buyer.identifiers;
-    const problems = problemsOf(invoice);
-    expect(problems.map(({ code, path, rule }) => [code, path, rule])).toEqual([
-      ["MISSING_VAT_ID", "parties.buyer.identifiers", "BR-IC-02"],
-      ["MISSING_DELIVERY_DATE", "deliveryDate", "BR-IC-11"],
-      ["MISSING_COUNTRY", "parties.shipTo.address.country", "BR-IC-12"],
-    ]);
-  });
-
-  it("refuses a reverse charge to a buyer without any company number", () => {
-    const invoice = read(new URL("reverse-charge.json", fixtures)) as Invoice;
-    delete invoice.parties.buyer.identifiers;
-    expect(failure(invoice)).toEqual({
-      code: "MISSING_VAT_ID",
-      path: "parties.buyer.identifiers",
-      rule: "BR-AE-02",
-    });
-  });
-
-  it("refuses a VAT number or another category on an invoice not subject to VAT", () => {
+  it("refuses another category on an invoice not subject to VAT", () => {
     const invoice = read(new URL("not-subject.json", fixtures)) as Invoice;
-    invoice.parties.supplier.identifiers = [{ scheme: "vat", value: "FR00000000000" }];
-    expect(failure(invoice)).toMatchObject({ code: "VAT_ID_NOT_ALLOWED", rule: "BR-O-02" });
-    const mixed = read(new URL("not-subject.json", fixtures)) as Invoice;
-    (mixed.lines[0] as Invoice["lines"][0]).tax = { category: "zero" };
-    expect(problemsOf(mixed).map(({ code }) => code)).toContain("TAX_CATEGORIES_MIXED");
+    (invoice.lines[0] as Invoice["lines"][0]).tax = { category: "zero" };
+    expect(problemsOf(invoice).map(({ code }) => code)).toContain("TAX_CATEGORIES_MIXED");
+  });
+
+  it("compares a tax subtotal with its lines to the cent, as the rules of CII do", () => {
+    const invoice = clone();
+    invoice.taxSubtotals[0].taxableAmount = "72.01";
+    expect(failure(invoice)).toMatchObject({ path: "taxSubtotals[0].taxableAmount" });
+  });
+
+  it("asks a credit note for no day to pay it by", () => {
+    const note = read(new URL("credit-note.json", fixtures)) as Invoice;
+    delete note.payment;
+    expect(failure(note).code).toBe("none");
   });
 
   it("takes a tax added up line by line, less than a unit away from the base at its rate", () => {

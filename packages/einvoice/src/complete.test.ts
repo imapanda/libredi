@@ -582,7 +582,7 @@ describe("the cases scripts/en16931-validate.sh checks against the official arte
 describe("the files of a message", () => {
   const files = async (documents: readonly unknown[]) => {
     const written: EInvoiceFile[] = [];
-    for await (const file of writeEInvoices(format(), documents, documents.length)) {
+    for await (const file of writeEInvoices(format(), () => documents, documents.length)) {
       written.push(file);
     }
     return written;
@@ -610,7 +610,7 @@ describe("the files of a message", () => {
     ]);
   });
 
-  it("are handed over one by one: an invoice is read once the file before it was taken", async () => {
+  it("are handed over one by one, once every invoice was checked", async () => {
     const events: string[] = [];
     function* documents() {
       for (const i of [1, 2, 3]) {
@@ -618,8 +618,11 @@ describe("the files of a message", () => {
         yield bare();
       }
     }
-    for await (const { name } of writeEInvoices(format(), documents(), 3)) events.push(name);
+    for await (const { name } of writeEInvoices(format(), documents, 3)) events.push(name);
     expect(events).toEqual([
+      "read 1",
+      "read 2",
+      "read 3",
       "read 1",
       "invoice-1.xml",
       "read 2",
@@ -629,11 +632,11 @@ describe("the files of a message", () => {
     ]);
   });
 
-  it("end at the invoice that cannot be written, and the problems say which", async () => {
+  it("are none when one invoice cannot be written, and the problems say which", async () => {
     const given: string[] = [];
     const run = async () => {
       const documents = [bare(), wrong(), bare(), wrong()];
-      for await (const { name } of writeEInvoices(format(), documents, 4)) given.push(name);
+      for await (const { name } of writeEInvoices(format(), () => documents, 4)) given.push(name);
     };
     await expect(run()).rejects.toMatchObject({
       count: 4,
@@ -644,7 +647,7 @@ describe("the files of a message", () => {
         { code: "TOTALS_MISMATCH", path: "documents[3].totals.grossTotal" },
       ],
     });
-    expect(given).toEqual(["invoice-1.xml"]);
+    expect(given).toEqual([]);
   });
 
   it("keep the first problems and count them all, however many a file has", async () => {

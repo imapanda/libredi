@@ -11,6 +11,7 @@ import {
   legalIdOf,
   number,
   rate,
+  referencesOf,
   type Totals,
   unit,
   vatOf,
@@ -104,12 +105,7 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
   const root = credit ? "CreditNote" : "Invoice";
   const currency = invoice.currency;
   const money = (tag: string, value: bigint) => text(tag, amount(value), { currencyID: currency });
-  const refs = invoice.references ?? [];
-  const ref = (type: string) => refs.find((r) => r.type === type);
-  const order = ref("order");
-  const corrected = refs.filter((r) => r.type === "invoice");
-  const despatch = ref("despatchAdvice");
-  const contract = ref("contract");
+  const { order, corrected, despatchAdvice: despatch, contract, others } = referencesOf(invoice);
   const { supplier, buyer, shipTo } = invoice.parties;
   const dueDate = invoice.payment?.dueDate;
   const iban = invoice.payment?.iban;
@@ -191,6 +187,14 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
     contract === undefined
       ? ""
       : el("cac:ContractDocumentReference", {}, text("cbc:ID", contract.value)),
+    others.map(({ id, description }) =>
+      el(
+        "cac:AdditionalDocumentReference",
+        {},
+        text("cbc:ID", id),
+        text("cbc:DocumentDescription", description),
+      ),
+    ),
     el("cac:AccountingSupplierParty", {}, party(supplier, 2)),
     el("cac:AccountingCustomerParty", {}, party(buyer, 1)),
     invoice.deliveryDate === undefined && shipTo === undefined

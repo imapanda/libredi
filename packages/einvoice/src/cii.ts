@@ -1,5 +1,5 @@
 import type { Adjustment, Party, Tax } from "@libredi/contracts/canonical/v1";
-import { checkInvoice } from "./check.ts";
+import { checkCii, checkInvoice } from "./check.ts";
 import {
   amount,
   CATEGORY,
@@ -10,7 +10,9 @@ import {
   idsOf,
   legalIdOf,
   number,
+  Problems,
   rate,
+  referencesOf,
   type Totals,
   unit,
   vatOf,
@@ -109,19 +111,18 @@ function allowanceCharge(a: Adjustment, withTax: boolean): string {
  * and ZUGFeRD use (without the PDF). Checks the invoice first ({@link checkInvoice}).
  */
 export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
-  return writeCii(invoice, checkInvoice(invoice), options);
+  const totals = checkInvoice(invoice);
+  const problems = new Problems();
+  checkCii(invoice, problems);
+  problems.refuse();
+  return writeCii(invoice, totals, options);
 }
 
 /** The same, for an invoice that was checked, with its totals. */
 export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions): string {
   const credit = invoice.invoiceKind === "creditNote";
   const currency = invoice.currency;
-  const refs = invoice.references ?? [];
-  const ref = (type: string) => refs.find((r) => r.type === type);
-  const order = ref("order");
-  const despatch = ref("despatchAdvice");
-  const contract = ref("contract");
-  const corrected = refs.filter((r) => r.type === "invoice");
+  const { order, corrected, despatchAdvice: despatch, contract, others } = referencesOf(invoice);
   const { supplier, buyer, shipTo } = invoice.parties;
   const adjustments = invoice.adjustments ?? [];
 
@@ -222,6 +223,16 @@ export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions
         contract === undefined
           ? ""
           : el("ram:ContractReferencedDocument", {}, text("ram:IssuerAssignedID", contract.value)),
+        // 916: a document that supports the invoice, and is not with it.
+        others.map(({ id, description }) =>
+          el(
+            "ram:AdditionalReferencedDocument",
+            {},
+            text("ram:IssuerAssignedID", id),
+            text("ram:TypeCode", "916"),
+            text("ram:Name", description),
+          ),
+        ),
       ),
       // The delivery is required by the schema, even empty.
       `<ram:ApplicableHeaderTradeDelivery>${[

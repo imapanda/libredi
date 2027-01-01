@@ -1007,7 +1007,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   ): AsyncGenerator<{ readonly name: string; readonly bytes: Uint8Array }, void, void> {
     const { format } = flow;
     if (format.format === "einvoice") {
-      yield* writeEInvoices(format, documentsOf(hashes), hashes.length);
+      yield* writeEInvoices(format, () => documentsOf(hashes), hashes.length);
       return;
     }
     const documents = (await Promise.all(
@@ -1035,8 +1035,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
-    // Each file is archived as soon as it is written, and nothing is sent before the last one is: a
-    // failure on the way leaves files of the archive that no output names, and no delivery.
+    // Each file is archived as soon as it is written, and nothing is sent before the last one is.
     const outputs: OutputFile[] = [];
     try {
       for await (const file of filesOf(flow, job.payload["outputs"] as string[])) {

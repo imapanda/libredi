@@ -161,7 +161,7 @@ export async function convertInbound(
       case "xml":
         return [{ name: flow.outputName, bytes: renderXml(flow.format, outputs) }];
       case "einvoice":
-        return await all(writeEInvoices(flow.format, outputs, outputs.length));
+        return await all(writeEInvoices(flow.format, () => outputs, outputs.length));
     }
   } catch (error) {
     if (error instanceof EInvoiceError) {

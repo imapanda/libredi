@@ -512,6 +512,9 @@ describe("the pipeline of the worker", () => {
       );
       await work();
       expect(await deliveries()).toEqual([]);
+      // Nor is the first one left in the archive, where no row would name it for its removal.
+      const texts = [...archive.objects.values()].map((file) => new TextDecoder().decode(file));
+      expect(texts.filter((text) => text.startsWith("<?xml"))).toEqual([]);
       const last = store.transitions.get(id)?.at(-1);
       expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 2 });
       expect(last?.error?.message).toContain(

@@ -317,7 +317,8 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
         "TOTALS_MISMATCH",
         "taxSubtotals",
         `no tax subtotal is of ${nameOf(tax)}, which a line, a discount or a charge is of`,
-        `${RULE[group.category]}-01`,
+        // Standard has a subtotal per rate (08), the others one of their category (01).
+        `${RULE[group.category]}-${group.category === "standard" ? "08" : "01"}`,
       );
     }
   }
@@ -389,7 +390,9 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
       "BR-CO-16",
     );
   }
+  // Of an invoice: what a credit note gives back has no day to be paid by.
   if (
+    invoice.invoiceKind === "invoice" &&
     given.payable !== undefined &&
     given.payable > 0n &&
     invoice.payment?.dueDate === undefined &&
@@ -414,6 +417,18 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     prepaid: given.prepaid as bigint,
     payable: given.payable as bigint,
   };
+}
+
+/** Adds to `problems` what the syntax CII D16B has no place for, where EN 16931 and UBL have one. */
+export function checkCii(invoice: Invoice, problems: Problems): void {
+  const corrected = (invoice.references ?? []).filter(({ type }) => type === "invoice").length;
+  if (corrected > 1) {
+    problems.add(
+      "CORRECTED_INVOICES_NOT_WRITABLE",
+      "references",
+      `a credit note in CII names one corrected invoice, and this one corrects ${corrected}: write it in UBL, which names them all`,
+    );
+  }
 }
 
 /**

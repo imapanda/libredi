@@ -18,7 +18,7 @@ import { loadEInvoiceFormat, toCii, toUbl, writeEInvoices } from "@libredi/einvo
 
 const format = loadEInvoiceFormat(parse(yaml)); // throws an EInvoiceFormatError that says where
 // Completed, checked and written, one invoice at a time: take each file before the next is made.
-for await (const { name, bytes } of writeEInvoices(format, invoices, invoices.length)) { ... }
+for await (const { name, bytes } of writeEInvoices(format, () => invoices, invoices.length)) { ... }
 
 const ubl = toUbl(invoice); // the writer alone: UBL 2.1 Invoice, or CreditNote for a credit note
 const cii = toCii(invoice); // UN/CEFACT Cross Industry Invoice D16B, the XML of Factur-X
@@ -103,11 +103,12 @@ another one.
 | `INVALID_VAT_ID` | A VAT number does not start with two letters | BR-CO-09 |
 | `VAT_ID_NOT_ALLOWED`, `TAX_CATEGORIES_MIXED` | An invoice not subject to VAT gives a VAT number, or has another category too | BR-O-02, BR-O-11 |
 | `CUSTOMER_AMBIGUOUS` | The message names a buyer and an invoicee that are not the same, and the format does not say which is the customer | |
+| `CORRECTED_INVOICES_NOT_WRITABLE` | In CII only: a credit note corrects several invoices, and the schema of D16B has a place for one. UBL has them all | |
 | `MISSING_TAX`, `MISSING_TAX_RATE` | A discount or charge on the whole invoice has no tax category; a standard rate is zero or absent | BR-32, 37, 48, BR-S-05 to 07 |
 | `TAX_RATE_NOT_ALLOWED`, `EXEMPTION_REASON_NOT_ALLOWED` | A rate above zero on a category that has none; the reason of an exemption on a category that is not one: both would be left out of the file | BR-Z-05, BR-S-10 and those of the other categories |
 | `MISSING_EXEMPTION_REASON` | An `exempt` subtotal has no `exemptionReason` (the article of law) | BR-E-10 |
 | `MISSING_DELIVERY_DATE` | An intra-Community supply has no delivery date | BR-IC-11 |
-| `MISSING_PAYMENT_TERMS` | An amount is due, and there is neither a due date nor payment terms | BR-CO-25 |
+| `MISSING_PAYMENT_TERMS` | An amount is due on an invoice (not on a credit note), and there is neither a due date nor payment terms. The artefacts 1.3.17 do not check this rule | BR-CO-25 |
 
 **`requirements: france`** adds data that the French tax code (*code général des impôts*, CGI) lists
 for an invoice. It is meant for the invoice of a company established in France to another company:
@@ -156,7 +157,7 @@ external specifications of the DGFiP, AFNOR XP Z12-012 and XP Z12-013 were not r
 | `parties.supplier`, `buyer` | Seller and buyer: GLN as identifier (ICD 0088), `vat` as VAT identifier (BT-31, BT-48), `siren`, or else `siret`, as legal registration (ICD 0002, 0009). With both, the SIRET is an identifier too: next to the GLN for the seller, and for a buyer without a GLN (EN 16931 gives the buyer one). Numbers are written without spaces, dots and dashes. Identifiers of other schemes, such as `duns`, are not written |
 | `parties.shipTo` | Deliver to: location (GLN, or else SIRET), name and address |
 | `operationCategory`, `vatOnDebits` | Notes (BT-22), with `requirements: france` |
-| `references` | The first `order` BT-13, `despatchAdvice` BT-16 and `contract` BT-12, which EN 16931 has one of; every `invoice` BT-25 (those a credit note corrects). The others are not written |
+| `references` | The first `order` BT-13, `despatchAdvice` BT-16 and `contract` BT-12, which EN 16931 has one of; every `invoice` BT-25 (those a credit note corrects); the others as supporting documents (BG-24), with their label or what they are |
 | `payment.iban`, `terms` | Payment means 58 (SEPA credit transfer) with the IBAN, payment terms |
 | `adjustments`, `lines[].adjustments` | Document and line discounts (BG-20, BG-27) and charges (BG-21, BG-28); a missing reason becomes "Discount" or "Charge" |
 | `tax.category` | VAT category: `standard` S, `zero` Z, `exempt` E, `reverseCharge` AE, `intraCommunity` K, `export` G, `notSubject` O. AE, K, G and O get a standard exemption reason when none is given |
@@ -192,6 +193,10 @@ reference flow (13 invoices, 26 files), and checks them:
    UBL and CII Schematron, compiled to XSLT, run with Saxon-HE 12.9. A file where no rule fired
    fails, and so does any fatal assertion; the table of rules fired goes to the standard output
    (and to the summary of the CI run).
+
+It also writes the invoices of `src/testing/broken.ts`, which each break one rule and which this
+package refuses, and checks that the artefacts refuse each **for the same rule**, in both syntaxes:
+the rules cited above are theirs. Those the artefacts cannot judge say why in that file.
 
 What it needs: Docker (the JDK runs in an `eclipse-temurin` image pinned by digest, with
 `--network none`), `curl`, `unzip`, `sha256sum` and Node.js 24 or later. It takes about half a

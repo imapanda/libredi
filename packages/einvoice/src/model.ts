@@ -21,6 +21,7 @@ export type EInvoiceErrorCode =
   | "VAT_ID_NOT_ALLOWED"
   | "TAX_CATEGORIES_MIXED"
   | "CUSTOMER_AMBIGUOUS"
+  | "CORRECTED_INVOICES_NOT_WRITABLE"
   // What completing the invoice found (complete.ts).
   | "PARTY_DATA_CONFLICT"
   | "MISSING_BUSINESS_PROCESS"
@@ -274,6 +275,47 @@ export const shareIdentifier = (a: Party, b: Party): boolean =>
 /** Whether two parties of an invoice are the same: by GLN when both have one. */
 export const sameParty = (a: Party, b: Party): boolean =>
   a.gln !== undefined && b.gln !== undefined ? a.gln === b.gln : shareIdentifier(a, b);
+
+type Reference = NonNullable<Invoice["references"]>[number];
+
+/** What a supporting document is, when the message does not label it. */
+const DOCUMENTS: Record<Reference["type"], string> = {
+  order: "Order",
+  orderResponse: "Order response",
+  despatchAdvice: "Despatch advice",
+  invoice: "Invoice",
+  contract: "Contract",
+  other: "Other document",
+};
+
+/**
+ * The references of an invoice where EN 16931 has a place for each. It has one order, one despatch
+ * advice and one contract, the first of each here, and every corrected invoice; the others go with
+ * the supporting documents (BG-24), each with what it is, so that none is dropped.
+ */
+export function referencesOf(invoice: Invoice): {
+  readonly order: Reference | undefined;
+  readonly despatchAdvice: Reference | undefined;
+  readonly contract: Reference | undefined;
+  readonly corrected: readonly Reference[];
+  readonly others: readonly { readonly id: string; readonly description: string }[];
+} {
+  const all = invoice.references ?? [];
+  const first = (type: Reference["type"]) => all.find((reference) => reference.type === type);
+  const order = first("order");
+  const despatchAdvice = first("despatchAdvice");
+  const contract = first("contract");
+  const placed = new Set([order, despatchAdvice, contract]);
+  return {
+    order,
+    despatchAdvice,
+    contract,
+    corrected: all.filter((reference) => reference.type === "invoice"),
+    others: all
+      .filter((reference) => reference.type !== "invoice" && !placed.has(reference))
+      .map(({ type, value, label }) => ({ id: value, description: label ?? DOCUMENTS[type] })),
+  };
+}
 
 /** The date part of a moment: EN 16931 dates have no time. */
 export const dateOf = (moment: string): string => moment.slice(0, 10);
