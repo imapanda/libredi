@@ -168,23 +168,31 @@ sftpgo_post() {
   curl --silent --show-error --fail --header "Authorization: Bearer $token" \
     --header 'Content-Type: application/json' --data-binary @- "$sftpgo/$1" >/dev/null
 }
-# The second partner's and the ERP's users (#546), with the same key of this run.
+# The second partner's and the ERP's users (#546), with the same key of this run. The partner
+# retail has the permissions docs/install.md gives a partner, so that its steps below (a rename,
+# the sweeper of #421 reading and moving its file) prove they are enough; the others have all.
 for sftp_user in retail globex erp forgotten; do
   SFTP_USER=$sftp_user PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
+    const permissions = process.env.SFTP_USER === 'retail'
+      ? { '/': ['list', 'upload', 'create_dirs'],
+          '/in': ['list', 'upload', 'create_dirs', 'rename_files', 'download'] }
+      : { '/': ['*'] };
     console.log(JSON.stringify({ username: process.env.SFTP_USER, status: 1,
       home_dir: '/srv/sftpgo/' + process.env.SFTP_USER, public_keys: [process.env.PUBLIC_KEY],
-      permissions: { '/': ['*'] }, filters: { allow_api_key_auth: true } }));
+      permissions, filters: { allow_api_key_auth: true } }));
   " | sftpgo_post users
 done
 HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
   const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
-  rule.event_actions[0].options.http_config.password.payload = process.env.HOOK_PASSWORD;
-  for (const action of rule.event_actions) console.log(JSON.stringify(action));
+  for (const action of rule.event_actions) {
+    if (action.type === 1) action.options.http_config.password.payload = process.env.HOOK_PASSWORD;
+    console.log(JSON.stringify(action));
+  }
 " | while IFS= read -r action; do printf '%s' "$action" | sftpgo_post eventactions; done
 node -e "
   const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
-  console.log(JSON.stringify(rule.event_rules[0]));
-" | sftpgo_post eventrules
+  for (const r of rule.event_rules) console.log(JSON.stringify(r));
+" | while IFS= read -r r; do printf '%s' "$r" | sftpgo_post eventrules; done
 export E2E_SFTPGO_API_KEY
 E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: Bearer $token" \
   --header 'Content-Type: application/json' --data '{"name": "libredi-sweep", "scope": 2}' \
@@ -315,6 +323,27 @@ compose logs --no-color connectors | grep -q 'an upload was left in the in folde
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
 
 echo
+echo "The partner's client uploads under a temporary name, then renames the file once complete..."
+sed -e "s/IC000101/IC000102/g" -e "s/PO-0100/PO-0102/" examples/flows/orders-to-csv/fixtures/po-0100.edi \
+  >"$work/po-0102.edi"
+printf '%s\n' "put $work/po-0102.edi in/po-0102.edi.filepart" | partner_sftp
+sleep 2
+printf '%s\n' 'ls -1 in' | partner_sftp | grep -q 'po-0102\.edi\.filepart$' ||
+  { echo "The file under its temporary name was taken from under the client" >&2; exit 1; }
+printf '%s\n' 'rename in/po-0102.edi.filepart in/po-0102.edi' | partner_sftp
+tries=0
+until printf '%s\n' 'ls -1 in/.processed' | partner_sftp | grep -q -- '-po-0102\.edi$'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "The renamed file was not recorded and moved to in/.processed" >&2; exit 1; }
+  sleep 1
+done
+recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'sftp-gateway'")
+[ "$recorded" = 3 ] || { echo "Expected 3 messages through sftp-gateway, got $recorded" >&2; exit 1; }
+[ "$(query "SELECT count(*) FROM api.messages WHERE file_name LIKE '%filepart%'")" = 0 ] ||
+  { echo "A message was recorded for the temporary name" >&2; exit 1; }
+echo "OK: a file uploaded under a temporary name is recorded once, under the name the client renames it to."
+
+echo
 echo "#546: a second partner and the ERP upload over SFTP, each as its own user..."
 user_sftp() {
   sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
@@ -344,6 +373,25 @@ sleep 5
 printf '%s\n' 'ls in' | user_sftp forgotten | grep -q 'forgotten-0546.edi' || { echo "the refused file is not left in in/" >&2; exit 1; }
 echo "Refused: the upload of a user sftpGateway.endpoints does not name, left in its in/."
 echo "OK: #546, two partners and the ERP upload over SFTP, each through its own endpoint, with its own partner and direction."
+# The synthetic probe (#457), as cron runs it on an installation: an order of its own through the
+# intake of the api, the worker, the translator and the connectors, followed until it is
+# delivered, and its figures for node_exporter.
+echo
+echo "The synthetic probe: an order through intake, mapping and delivery (scripts/probe.sh)..."
+mkdir -p "$work/metrics"
+# Its token as docs/monitoring.md asks for it, to prove that it is enough: the role operator, the
+# test environment only (not the admin token of the run).
+probe_token=$(printf '%s' '{"name":"e2e-probe","role":"operator","environments":["test"],"expiresInDays":1}' |
+  curl --silent --show-error --fail --header "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" \
+    --header 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$E2E_API_PORT/tokens" |
+  node -e "let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => console.log(JSON.parse(s).secret))")
+LIBREDI_PROBE_URL="http://127.0.0.1:$E2E_API_PORT" LIBREDI_PROBE_TOKEN="$probe_token" \
+  scripts/probe.sh --partner 1 --timeout 120 --metrics "$work/metrics"
+grep -q '^libredi_probe_success 1$' "$work/metrics/libredi_probe.prom" ||
+  { echo "The probe wrote no success for node_exporter" >&2; exit 1; }
+# Its CSV leaves the ERP's folder, where the measurements and the chaos test count theirs.
+as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
+echo "OK: the synthetic probe was delivered, and its figures are written."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo

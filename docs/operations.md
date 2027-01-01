@@ -178,6 +178,35 @@ each route that ran out of time (`"msg":"route timed out"`, with the route). A r
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.
 
+## How the containers run
+
+Every container of `compose.yaml` runs the same way, and `packages/contracts/src/compose.test.ts`
+fails in CI for one that does not:
+
+| | What | Why |
+| --- | --- | --- |
+| User | Not root: your `LIBREDI_UID` for the services that share the archive, `node`, `postgres`, `sftpgo`, 65532 for the proxy | A flaw of a service does not hold root in its container |
+| File system | Read-only, with `/tmp` (and PostgreSQL's socket folder, the proxy's state) in memory, mounted `noexec,nosuid,nodev`; data only in named volumes and the archive | The files of the image cannot be changed. The data volumes (`postgres-data`, `caddy-data`, `sftpgo-keys`, `sftpgo-data`) and the archive are writable and not `noexec`, so a flaw can leave a file there |
+| Capabilities | None (`cap_drop: [ALL]`), and `no-new-privileges` | The proxies open ports 80 and 443 through `net.ipv4.ip_unprivileged_port_start`, a setting of their own network namespace only |
+| System calls | Docker's default seccomp profile (unless the daemon sets another), AppArmor where the host has it (SELinux hosts use their own policy); no host namespace | |
+| Limits | Memory (and as much swap), CPU, processes | One service cannot take the machine |
+| Health | A health check, in `compose.yaml` or in the image | `docker compose up --wait` and `ps` say what is wrong |
+
+Docker 20.10 and later already set `ip_unprivileged_port_start=0` in the network namespace of a
+container; `compose.yaml` sets it on the proxies anyway, so that it holds on any engine.
+
+The test also refuses a bind mount of anything but a file of the repository, the configuration
+folder, the extra file of the `tls` proxy and the archive (so no system path of the host and no
+Docker socket), a host folder a service may write to other than the archive, devices, and settings
+of the kernel outside the container's network namespace. It checks what `compose.yaml` says: a
+variable of `.env` that points the configuration folder elsewhere is yours to keep out of system
+paths.
+
+Exceptions, each with its reason in the test: the one-shot `migrate` has no health check, and the
+`tls` proxy runs as root, without any capability. Its volume of certificates was written by root
+by the releases before: running it as a user means giving the volume to that user first, an upgrade
+step of its own.
+
 ## What a partner may send
 
 On `main` since #398. Every file of a partner (its SFTP account, a server or a mailbox polled for
@@ -276,15 +305,20 @@ is yours to add. Without the overlay:
    machine with its textfile collector, and the scripts from cron with `--metrics`
    ([backup alerts](backup.md#alerts), [PostgreSQL](#postgresql)).
 
+Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` links.
+
 | Alert | What it means | What to do |
 | --- | --- | --- |
 | `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
 | `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
 | `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
+| `LibrediMessagesStuck` | A message has been in a step of processing (received to mapped) for an hour | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
-| `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
+| `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
+| `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
+| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
@@ -827,7 +861,7 @@ each new session (`53300`, #557).
 
 | Who | Connections | Set with |
 | --- | --- | --- |
-| A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats and the scheduler, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
+| A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats, the scheduler and, with `METRICS_PORT`, the depth of the queues, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
 | The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |

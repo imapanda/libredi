@@ -26,7 +26,7 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 | Any patch of a minor version | Any later patch of it | Rolling: one service at a time, no downtime |
 | The last patch of a minor version | The next minor version | Rolling, if the release notes do not say otherwise |
 | An older minor version | A later one, skipping some | Stop the services, upgrade, start: the migrations of every skipped release run in order. No rolling upgrade across more than one minor version |
-| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade into a fresh database of the earlier version ([rolling back](#rolling-back)) |
+| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade into a fresh database of the earlier version ([rolling back](#rolling-back)). A mapping that uses what the earlier version's engine lacks does not run there: since jsonata 2.3 (#409), template strings such as `«Order {BGM.e2}»` are an example |
 
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
@@ -53,6 +53,24 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
+Since 1.0.0-rc.1, three changes ask something of an upgrade:
+
+- **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
+  (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
+  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
+  you upgrade: one without it stays off after the start, with `endpoint disabled` and
+  `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
+  ([connectors](connectors.md#files-in)).
+- **Senders** (migrations 0019 and 0034, #641): the `senders` check
+  ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
+  worker of the new version would refuse, now including an identifier that one sender could
+  carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Mappings** (#515): the promoted and retired mappings are checked against the new engine
+  (step 2 of a git checkout).
+
+The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
+mailbox and does not run the recheck of the mappings.
+
 ### An installation made by install.sh
 
 An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,
@@ -67,9 +85,10 @@ It gets and checks the files of the new version and puts them in place, keeping 
 `config/`, `data/` and `compose.override.yaml`. Then it runs the
 [checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack:
 when one lists something, it stops there and the old version keeps running; fix it, then run the
-same command again. Then it pulls the new images while the old version runs, stops the services
-that take files, backs up and checks the backup, and starts the new version, whose `migrate` runs
-first ([the steps, in install](install.md#upgrades)).
+same command again. It does not recheck the mappings: do it first, from a checkout of the new
+version (step 2 of a git checkout). Then it pulls the new images while the old version runs,
+stops the services that take files, backs up and checks the backup, and starts the new version,
+whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
@@ -84,11 +103,20 @@ the folder of the stack:
 1. **Get the new version**: `git fetch --tags && git checkout v<version>`, then
    `scripts/init-env.sh`, which adds to `.env` the settings the new version needs and never
    changes one that is set (until it has run, `docker compose` refuses to start).
-2. **Check the data against the new version**, with the stack of the current version still
-   running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
+2. **Check the data and the mappings against the new version**, with the stack of the current
+   version still running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
    of the new version on the database, reading only, and lists what that version would refuse.
    Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
-   with 1 while something is listed.
+   with 1 while something is listed. It reaches the database through `docker compose`, so run it
+   with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
+   Then check the promoted and retired mappings against the new engine, with an API token of the
+   running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api
+   <url of its api>`. A promoted version is frozen but the engine that runs it is not: the version
+   of `jsonata` is in the release notes, and each mapped message records the engine of the
+   worker's release (`engine` in the `detail` of its move to `mapped`, in `api.transitions`).
+   Every version must pass: one that fails would map its messages differently after the upgrade;
+   fix it in test and promote it again first. A release that changes the engine is best upgraded
+   all at once, not one service at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here

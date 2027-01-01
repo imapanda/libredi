@@ -74,6 +74,28 @@ describe("alert settings", () => {
     expect(test.json().channels).toEqual([]);
   });
 
+  it("show the whole address of a webhook to administrators only (#149)", async () => {
+    const { call, viewer } = await setup();
+    await call("PUT", "/environments/test/alert-settings", {
+      ...settings,
+      channels: [
+        {
+          type: "webhook",
+          url: "https://hooks.example.com/services/T0/B0/k3y",
+          endpoint: "alerts-hook",
+        },
+      ],
+    });
+    // The path of a webhook is often its credential: others see where it goes, not how.
+    const read = await call("GET", "/environments/test/alert-settings", undefined, viewer);
+    expect(read.json().channels).toEqual([
+      { type: "webhook", url: "https://hooks.example.com/…", endpoint: "alerts-hook" },
+    ]);
+    expect(read.body).not.toContain("k3y");
+    const admin = await call("GET", "/environments/test/alert-settings");
+    expect(admin.json().channels[0].url).toBe("https://hooks.example.com/services/T0/B0/k3y");
+  });
+
   it("need the endpoint of each channel, and take no secret: the endpoint holds it", async () => {
     const { call } = await setup();
     const noEndpoint = await call("PUT", "/environments/test/alert-settings", {

@@ -84,6 +84,9 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
 
+The api adds gauges of the messages, counted in the database every minute while `METRICS_PORT` is
+set ([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
+
 The names are the ones that the dashboards and alerts of the pull request that adds
 `infra/observability` read: `libredi_` prefix, seconds and bytes, `_total` for counters. The
 `service` label is not in the table because Prometheus adds it when it scrapes.
@@ -98,7 +101,11 @@ service adds its own with `defaultRegistry.counter(name, help, labelNames)` (als
 A consumer wraps each job in `createJobTracker({ service }).track(job, run)`: it runs the job in
 the trace and with the ids of its envelope, counts it, times it and its wait in the queue, and logs
 it; a job that throws is counted as `retried` (`dead_lettered` on its last attempt), logged with its
-message, and the error goes on.
+message, and the error goes on. The worker counts the jobs of `@libredi/queue` with
+`consumeCounted` instead (`services/worker/src/runtime/metrics.ts`), on the same metrics
+(`jobMetrics` of service-kit): there the queue decides the outcome once the job's transaction has
+ended, so a job that loses its lease is not counted, and one that throws a `PermanentError` is
+`dead_lettered` at its first attempt.
 `setQueueDepth(queue, depth)` and `setOldestMessageAge(queue, seconds)` are called by whatever reads
 the state of a queue; `lastAttempt` in the job tells the tracker that a failure sends the job to the
 dead-letter queue.
