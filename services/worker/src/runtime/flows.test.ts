@@ -58,6 +58,8 @@ async function example(name: string, overrides: Partial<FlowRecord> = {}): Promi
     },
     enabled: true,
     destinationEndpoint: "erp-orders",
+    destinationShared: false,
+    acknowledgementsShared: false,
     mappings,
     ...overrides,
   };
@@ -120,6 +122,43 @@ describe("a stored flow", () => {
       [],
     );
     expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
+  });
+
+  it("names what goes to a partner per message when its settings ask, or another partner's go there (#608)", async () => {
+    const outbound = await example("csv-to-desadv");
+    const asked = (record: FlowRecord, fileNames: string) => ({
+      ...record,
+      settings: { ...record.settings, fileNames },
+    });
+    expect(flowOfRecord(outbound, [])).not.toHaveProperty("fileNames");
+    expect(flowOfRecord(asked(outbound, "as-configured"), [])).not.toHaveProperty("fileNames");
+    expect(flowOfRecord(asked(outbound, "per-message"), [])).toMatchObject({
+      fileNames: "per-message",
+    });
+    expect(
+      flowOfRecord(asked({ ...outbound, destinationShared: true }, "as-configured"), []),
+    ).toMatchObject({ fileNames: "per-message" });
+
+    const inbound = await example("orders-to-csv", { acknowledgement: "contrl" });
+    const contrls = (fileNames?: string, acknowledgementsShared = false) => {
+      const acknowledgements = { endpoint: "partner-in", ...(fileNames ? { fileNames } : {}) };
+      const settings = { ...inbound.settings, acknowledgements };
+      return flowOfRecord({ ...inbound, settings, acknowledgementsShared }, []);
+    };
+    expect(contrls()).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
+    expect(contrls()).not.toHaveProperty("acknowledgements.fileNames");
+    expect(contrls("per-message")).toHaveProperty("acknowledgements.fileNames", "per-message");
+    expect(contrls(undefined, true)).toHaveProperty("acknowledgements.fileNames", "per-message");
+    // The names of the ERP files are another setting.
+    expect(contrls(undefined, true)).not.toHaveProperty("fileNames");
+  });
+
+  it("leaves the test indicator to the environment, whatever its envelope says (#604)", async () => {
+    const record = await example("csv-to-desadv");
+    const envelope = { ...(record.settings["envelope"] as object), test: true };
+    const flow = flowOfRecord({ ...record, settings: { ...record.settings, envelope } }, []);
+    expect(flow).toHaveProperty("envelope.sender");
+    expect(flow).not.toHaveProperty("envelope.test");
   });
 
   it("names the file of a JSON format as its settings say, and its files as configured", async () => {

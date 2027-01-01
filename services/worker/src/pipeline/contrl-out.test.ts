@@ -60,12 +60,14 @@ async function receive(
   bytes: Uint8Array,
   withAcknowledgements = true,
   release = "01B",
+  environment: "test" | "production" = "production",
+  overrides: Partial<InboundFlow> = {},
 ): Promise<string> {
   const id = randomUUID();
   const fileSha256 = await archive.put(bytes);
   store.add({
     id,
-    environment: "test",
+    environment,
     flowId: "distributor-orders",
     state: "received",
     fileSha256,
@@ -75,7 +77,7 @@ async function receive(
     type: "message.parse",
     version: 1,
     messageId: id,
-    environment: "test",
+    environment,
     enqueuedAt: new Date().toISOString(),
     payload: { fileSha256 },
   });
@@ -83,7 +85,7 @@ async function receive(
     store,
     archive,
     translator: new LocalTranslator(archive),
-    flows: new MemoryFlows([await flow(withAcknowledgements, release)]),
+    flows: new MemoryFlows([{ ...(await flow(withAcknowledgements, release)), ...overrides }]),
     references: new MemoryReferences({ prefix: "CT", first: 1 }),
     now: () => new Date("2030-10-15T09:00Z"),
   });
@@ -138,6 +140,44 @@ describe("the CONTRL the worker sends back", () => {
       { reference: "IC000112", outcome: "accepted" },
     ]);
     expect(store.transitions.get(id)?.[1]?.to).toBe("validated");
+  });
+
+  it.each([
+    // The environment of the message, whether the interchange says it is a test, and the CONTRL's.
+    ["test", false, true],
+    ["test", true, true],
+    ["production", false, false],
+    ["production", true, true],
+  ] as const)(
+    "in %s, answers an interchange whose test indicator is %s with one that is %s (#604)",
+    async (environment, received, answered) => {
+      const marked = new TextDecoder("latin1").decode(await read(ASKS));
+      const text = received ? marked : marked.replace("+LBRTEST+1'", "+LBRTEST'");
+      expect(text === marked).toBe(received);
+      await receive(new TextEncoder().encode(text), true, "01B", environment);
+      const [answer] = await contrls();
+      const contrl = new TextDecoder().decode(
+        await archive.get(answer?.job.payload["archiveSha256"] as string),
+      );
+      const unb = contrl.split("\n").find((line) => line.startsWith("UNB"));
+      expect(unb).toMatch(answered ? /\+CT000001\+\+\+\+\+\+1'$/ : /\+CT000001'$/);
+    },
+  );
+
+  it("names the CONTRL with its message where other partners' CONTRLs go too, and a test's as a test (#608)", async () => {
+    const bytes = new Uint8Array(await read(ASKS));
+    const shared = {
+      acknowledgements: { endpoint: "distributor-sftp", fileNames: "per-message" as const },
+    };
+    const first = await receive(bytes, true, "01B", "production", shared);
+    const second = await receive(bytes, true, "01B", "test", shared);
+    await receive(bytes, true, "01B", "test");
+    const names = (await contrls()).map(({ job }) => job.payload["fileName"]);
+    expect(names).toEqual([
+      `CT000001-${first}.contrl.edi`,
+      `CT000001-${second}.test.contrl.edi`,
+      "CT000001.test.contrl.edi",
+    ]);
   });
 
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {

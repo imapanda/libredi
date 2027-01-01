@@ -53,7 +53,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, these changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -67,6 +67,11 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **What goes to partners** (#604, #608, migration 0035): the test environment marks every
+  interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
+  marks none, whatever `envelope.test` says in a flow's settings. In production the names change
+  only where two partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a
+  partner whose system reads the names of your test files.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.

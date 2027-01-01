@@ -17,6 +17,7 @@ import {
   FlowNotConfigured,
   type FlowRequest,
   type Flows,
+  type InboundFlow,
   type OutboundFlow,
 } from "../pipeline/ports.ts";
 
@@ -31,9 +32,15 @@ import {
  *   envelope         outbound: UNB, as in a flow file (syntax, sender, recipient, lineBreak...)
  *   message          { agency }: UNH 0051, UN when not given
  *   outputName       the file name of a JSON or XML format, which names none
- *   fileNames        per-message (the default) or as-configured
- *   acknowledgements { endpoint }: where the CONTRLs of an inbound flow with acknowledgement
- *                    `contrl` go, an endpoint of the connectors
+ *   fileNames        inbound: per-message (the default) or as-configured; outbound: per-message
+ *                    adds the message id to `<reference>.edi`, as the worker does by itself when
+ *                    another partner's interchanges go to the same endpoint (#608)
+ *   acknowledgements { endpoint, fileNames }: where the CONTRLs of an inbound flow with
+ *                    acknowledgement `contrl` go, an endpoint of the connectors, and their names,
+ *                    as for outbound interchanges
+ *
+ * `envelope.test` is not read: the environment of a message says whether what it sends is a test
+ * (#604).
  *
  * The ERP files go to the flow's destination endpoint. A flow that cannot run as stored fails the
  * message with FLOW_NOT_CONFIGURED and the reason (the pipeline's flowOf), never a dead letter.
@@ -65,6 +72,10 @@ export interface FlowRecord {
   readonly enabled: boolean;
   readonly destinationEndpoint: string | null;
   readonly mappings: readonly StoredVersion[];
+  /** Outbound: another partner's interchanges go to the destination endpoint too (#608). */
+  readonly destinationShared: boolean;
+  /** Inbound: another partner's CONTRLs go to the endpoint of this flow's too. */
+  readonly acknowledgementsShared: boolean;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -89,6 +100,10 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
       throw new Error("its format must be csv, fixed-width, json or xml");
   }
 }
+
+/** The names of what goes to a partner hold the message id: as its settings ask, or as they must. */
+const perMessage = (asked: unknown, shared: boolean): { fileNames?: "per-message" } =>
+  asked === "per-message" || shared ? { fileNames: "per-message" } : {};
 
 /** `D.96A` or `D96A`: the version and release of UNH (0052, 0054). */
 function versionAndRelease(text: string): { version: string; release: string } | undefined {
@@ -200,7 +215,7 @@ export function flowOfRecord(
     ...(parties === undefined ? {} : { parties }),
   };
   if (record.direction === "inbound") {
-    let acknowledgements: { endpoint: string } | undefined;
+    let acknowledgements: InboundFlow["acknowledgements"];
     if (record.acknowledgement === "contrl") {
       const ack = isObject(settings["acknowledgements"]) ? settings["acknowledgements"] : {};
       if (typeof ack["endpoint"] !== "string") {
@@ -210,6 +225,7 @@ export function flowOfRecord(
       }
       acknowledgements = {
         endpoint: connectorsEndpoint(ack["endpoint"], "its acknowledgement endpoint"),
+        ...perMessage(ack["fileNames"], record.acknowledgementsShared),
       };
     }
     const fileNames = settings["fileNames"];
@@ -244,7 +260,7 @@ export function flowOfRecord(
       "an outbound flow needs the envelope of its interchanges (settings.envelope: syntax with its identifier and version, sender and recipient with their id).",
     );
   }
-  const { lineBreak, ...rest } = envelope;
+  const { lineBreak, test: _environmentSays, ...rest } = envelope;
   if (lineBreak !== undefined && (typeof lineBreak !== "string" || !(lineBreak in LINE_BREAKS))) {
     throw problem("settings.envelope.lineBreak is lf, crlf or none.");
   }
@@ -258,6 +274,7 @@ export function flowOfRecord(
       ...(record.associationCode === "" ? {} : { associationCode: record.associationCode }),
     },
     format,
+    ...perMessage(settings["fileNames"], record.destinationShared),
     envelope: {
       ...rest,
       ...(typeof lineBreak === "string" ? { lineBreak: LINE_BREAKS[lineBreak] } : {}),
@@ -279,6 +296,8 @@ type FlowRow = {
   enabled: boolean;
   destination_endpoint: string | null;
   mappings: StoredVersion[] | null;
+  destination_shared: boolean;
+  acknowledgements_shared: boolean;
 };
 
 /** The flow as api.worker_flow gives it, with a replay's versions instead of the flow's. */
@@ -309,6 +328,8 @@ export async function readFlow(
     enabled: row.enabled,
     destinationEndpoint: row.destination_endpoint,
     mappings: row.mappings ?? [],
+    destinationShared: row.destination_shared,
+    acknowledgementsShared: row.acknowledgements_shared,
   };
 }
 

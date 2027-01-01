@@ -34,6 +34,8 @@ export interface StoredMessage {
   readonly outputs?: readonly OutputFile[];
   /** When it entered its state. */
   readonly since?: Date;
+  /** A failed message given by {@link MessageStore.sentTo}: the code of its error. */
+  readonly errorCode?: string;
   /** Outbound: what was sent, to recognise its acknowledgement (CONTRL). */
   readonly sent?: SentInterchange;
   /** The partner the file came from (inbound) or goes to (outbound). */
@@ -134,8 +136,10 @@ export interface MessageStore {
     environment: "test" | "production",
   ): Promise<StoredMessage[]>;
   /**
-   * The delivered outbound messages sent to `partner` whose interchange has one of `references`:
-   * what a CONTRL of that partner may answer.
+   * The outbound messages sent to `partner` whose interchange has one of `references`: what a
+   * CONTRL of that partner may answer, whatever their state. An interchange is recorded with the
+   * delivery job, so its partner may answer before the result of the delivery is applied (#607).
+   * They stay as they are until the transaction ends.
    */
   sentTo(
     client: SqlClient,
@@ -143,6 +147,11 @@ export interface MessageStore {
     partner: string,
     references: readonly string[],
   ): Promise<StoredMessage[]>;
+  /**
+   * For a replay: how the other messages of the same file left `received` (those it repeats, and
+   * their other replays), with the code of those that failed there (#606).
+   */
+  earlierReadings(client: SqlClient, id: string): Promise<readonly EarlierReading[]>;
   /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
   partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
   /**
@@ -156,6 +165,12 @@ export interface MessageStore {
     value: string,
     qualifier: string,
   ): Promise<number>;
+}
+
+/** How another message of the same file as a replay left `received`. */
+export interface EarlierReading {
+  readonly to: State;
+  readonly errorCode?: string;
 }
 
 /** An identifier of a partner, as its settings give it: what its interchanges say it is. */
@@ -226,7 +241,11 @@ export interface InboundFlow {
    * Where the CONTRL of an interchange that asks for one (UNB 0031) goes: an outbound endpoint of
    * the connectors, back to the partner. Without it, no CONTRL is written.
    */
-  readonly acknowledgements?: { readonly endpoint: string };
+  readonly acknowledgements?: {
+    readonly endpoint: string;
+    /** As {@link OutboundFlow.fileNames}, for the CONTRLs. */
+    readonly fileNames?: "per-message";
+  };
   /** The parties each message must name (NAD), for this environment; no check without them. */
   readonly parties?: readonly PartyExpectation[];
 }
@@ -248,10 +267,19 @@ export interface OutboundFlow {
   readonly mappings: readonly FlowMapping[];
   /** The ERP format it reads: CSV or fixed width. */
   readonly format: CsvFormat | FixedWidthFormat;
-  /** The envelope of the interchanges, without the reference and the date of each. */
-  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
+  /**
+   * The envelope of the interchanges, without the reference and the date of each, nor the test
+   * indicator, which the environment of the message gives (#604).
+   */
+  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt" | "test">;
   /** The outbound endpoint of the connectors that sends the interchanges to the partner. */
   readonly endpoint: string;
+  /**
+   * How the interchanges are named: by their control reference, `<reference>.edi`, unless
+   * `per-message`, which adds the id of the message. References are numbered per partner, so two
+   * partners whose interchanges go to one folder would write the same names (#608).
+   */
+  readonly fileNames?: "per-message";
   /** The parties each message it writes must name (NAD), for this environment. */
   readonly parties?: readonly PartyExpectation[];
 }

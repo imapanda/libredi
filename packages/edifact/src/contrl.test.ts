@@ -51,6 +51,35 @@ const summaryOf = (bytes: Uint8Array): InterchangeSummary => {
   return summary;
 };
 
+describe("the test indicator of a CONTRL (UNB 0035)", () => {
+  const unbOf = (bytes: Uint8Array | null | undefined) =>
+    textOf(bytes as Uint8Array)
+      .split("\n")
+      .find((line) => line.startsWith("UNB"));
+  const real = readSample("valid", "orders-d96a-s3-unoa-multi-message");
+  const test = readSample("valid", "orders-d01b-s3-unoa-test-interchange");
+
+  it("is read from the interchange answered", () => {
+    expect(summaryOf(test).testIndicator).toBe(true);
+    expect(summaryOf(real).testIndicator).toBe(false);
+  });
+
+  it("is that of the interchange answered, unless the writer sends nothing but tests", () => {
+    const answer = (bytes: Uint8Array, options: Partial<ContrlOptions> = {}) =>
+      unbOf(contrl(summaryOf(bytes), { reference: "C1", now: NOW, always: true, ...options }));
+    expect(answer(real)).toMatch(/\+C1'$/);
+    expect(answer(test)).toMatch(/\+C1\+\+\+\+\+\+1'$/);
+    expect(answer(real, { test: true })).toMatch(/\+C1\+\+\+\+\+\+1'$/);
+    // A test is never answered as if it were real.
+    expect(answer(test, { test: false })).toMatch(/\+C1\+\+\+\+\+\+1'$/);
+  });
+
+  it("leaves a CONTRL that is valid", () => {
+    const answer = contrl(summaryOf(test), { reference: "C1", now: NOW });
+    expect(validate(answer as Uint8Array).issues).toEqual([]);
+  });
+});
+
 describe("a CONTRL written from what a validation found", () => {
   it.each(ANSWERS)(
     "%s is what is written for the interchange it answers",
