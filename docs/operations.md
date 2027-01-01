@@ -295,12 +295,13 @@ from the SFTP gateway.
   memory, and have a limit of their own: 4 received at once by a replica, 2 from a token. And a place
   is held until the work ends, not until the client leaves: clients that give up and try again do not
   pile up queries in PostgreSQL.
-- **Who is cut off**: past 64 clients that send or read without a place, the slowest one, by what its
-  connection carries, if it has taken more than a second; the slowest of those that have been reading
-  a file for more than 30 seconds, when another request is refused for its place; any answer that is not over 5 min 30 s after its request had a place; a client still
-  sending a body a second after its request was answered (a file refused, a token unknown); one that
-  sends a request before the last one is answered (HTTP/1.1 pipelining, which no proxy does); and a
-  new connection past the 4,000 a service may have.
+- **Who is cut off**: past 64 clients that send or read without a place, the slowest one, by what
+  its connection carries, if it has taken more than a second; the slowest of those that have been
+  reading a file for more than 30 seconds, when another request is refused for its place; any answer
+  that is not over 5 min 30 s after its request had a place; a client still sending a body a second
+  after its request was answered (a file refused, a token unknown); one that sends a request before
+  the last one is answered (HTTP/1.1 pipelining, which no proxy does); and a new connection past the
+  4,000 a service may have.
 - **How to see it**: `libredi_http_requests_refused_total`, `libredi_http_places_taken` against
   `libredi_http_places`, `libredi_http_place_wait_seconds` and `libredi_http_clients_cut_total`
   ([metrics](observability.md#metrics)). Refusals count as 503 in `libredi_http_requests_total`.

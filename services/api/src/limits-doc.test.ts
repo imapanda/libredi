@@ -44,7 +44,9 @@ describe("the defaults of docs/operations.md", () => {
 
   it("gives how long a request may hold its place", () => {
     expect(answerTimeoutMs(DEFAULT_LIMITS)).toBe((5 * 60 + 30) * 1000);
-    expect(operations).toContain("any answer that is not over 5 min 30 s after");
+    expect(operations.replace(/\s+/g, " ")).toContain(
+      "any answer that is not over 5 min 30 s after",
+    );
   });
 
   it("gives the connections of a replica", () => {
