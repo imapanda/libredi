@@ -34,7 +34,9 @@ function roleOf(operations: readonly string[]): string {
       .map((id) => pick(byId.get(id) as Operation))
       .filter((role) => role !== undefined)
       .reduce<string | undefined>((a, b) => (rank(b) > rank(a) ? b : a), undefined);
-  return highest((operation) => operation["x-libredi-role"]) ?? "undeclared";
+  // A tool that calls nothing of the api answers any token.
+  const least = operations.length === 0 ? "viewer" : "undeclared";
+  return highest((operation) => operation["x-libredi-role"]) ?? least;
 }
 
 /** What the dry run of every tool that acts reads: said once, above the table. */
@@ -61,9 +63,11 @@ function mcpMatrix(): string {
           : tool.includes("message")
             ? "Those of the messages read"
             : "None";
-      return `| \`${tool}\` | ${ofItsOwn(tool, operations)
-        .map((id) => `\`${id}\``)
-        .join(", ")} | ${roleOf(
+      return `| \`${tool}\` | ${
+        ofItsOwn(tool, operations)
+          .map((id) => `\`${id}\``)
+          .join(", ") || "None"
+      } | ${roleOf(
         operations,
       )} | ${environments} | ${writes(operations) ? (TOOL_EFFECTS[tool] ?? "undeclared") : "No"} |`;
     }),

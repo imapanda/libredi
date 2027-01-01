@@ -13,12 +13,20 @@ const needed = (name: string): string => {
   return value;
 };
 
-const person = createApiClient({ baseUrl: needed("API_URL"), token: needed("LIBREDI_ADMIN_TOKEN") });
+const person = createApiClient({
+  baseUrl: needed("API_URL"),
+  token: needed("LIBREDI_ADMIN_TOKEN"),
+});
 const clients: Client[] = [];
 
 async function connect(environments: ["test"] | ["test", "production"]): Promise<Caller> {
   const { secret } = await person.createToken({
-    body: { name: `assistant of ${environments.join(" and ")}`, role: "admin", environments, expiresInDays: 1 },
+    body: {
+      name: `assistant of ${environments.join(" and ")}`,
+      role: "admin",
+      environments,
+      expiresInDays: 1,
+    },
   });
   const client = new Client({ name: "libredi-e2e", version: "1.0.0" });
   clients.push(client);
@@ -44,7 +52,9 @@ try {
     processed: true,
     log: (step) => console.log(`- ${step}`),
   });
-  console.log(`OK: the partner is in place through the tools alone, and a person promoted flow ${flowId}.`);
+  console.log(
+    `OK: the partner is in place through the tools alone, and a person promoted flow ${flowId}.`,
+  );
 } finally {
   for (const client of clients) await client.close();
 }

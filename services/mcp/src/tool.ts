@@ -14,6 +14,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { argumentProblems, needsOf } from "./arguments.ts";
 import { operationsOf, restrictedTo, type ToolName } from "./permissions.ts";
+import { referenceText, type Topic } from "./reference.ts";
 
 export { join, jsonText as json, listed, NOTHING, type Said, say } from "@libredi/mcp-text";
 
@@ -35,11 +36,15 @@ export interface ToolResult {
   isError?: boolean;
 }
 
-/** What comes from outside this server: a value, the items of a list, or a text as it is. */
+/**
+ * What an answer gives after its sentence. From outside this server: a value, the items of a list,
+ * or a text as it is, between markers. Libredi's own: a topic of the reference, by its name.
+ */
 export type Data =
   | { readonly value: unknown; readonly max?: number }
   | { readonly items: readonly unknown[] }
-  | { readonly text: string };
+  | { readonly text: string }
+  | { readonly reference: Topic };
 
 /** Characters of the data of an answer about something else: a change, a dry run. */
 export const SHOWN = 20_000;
@@ -49,6 +54,7 @@ const ITEM_TEXT = 1000;
 
 function shownData(data: Data | undefined): string {
   if (data === undefined) return "";
+  if ("reference" in data) return `\n${referenceText(data.reference)}`;
   if ("text" in data) return `\n${untrusted(data.text)}`;
   if ("items" in data) return `\n${asData(data.items, { most: ITEM_TEXT })}`;
   return `\n${asData(data.value, data.max === undefined ? {} : { max: data.max })}`;

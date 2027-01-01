@@ -176,6 +176,7 @@ const reads = (): [string, Record<string, unknown>, Assistant?][] => [
   ["list_partners", { environment: "test" }],
   ["list_endpoints", { environment: "test" }],
   ["get_endpoint", { environment: "test", id: ids["endpoint"] }],
+  ["read_reference", {}],
   ["list_mappings", {}],
   ["list_mapping_versions", { mappingId: ids["mapping"] }],
   ["get_mapping_version", { mappingId: ids["mapping"], version: 1 }],
@@ -275,7 +276,7 @@ describe("what a partner or a user controls", () => {
     const heard = new Set(answers.filter(({ text }) => text.includes(WORD)).map((a) => a.tool));
     // The test speaks through these at least: it would say nothing of a tool it does not reach.
     for (const [tool] of reads()) {
-      if (!["get_usage", "get_alert_settings"].includes(tool)) {
+      if (!["get_usage", "get_alert_settings", "read_reference"].includes(tool)) {
         expect(heard.has(tool), `${tool} gives a text from outside`).toBe(true);
       }
     }

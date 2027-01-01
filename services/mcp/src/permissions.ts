@@ -33,6 +33,8 @@ export const TOOL_OPERATIONS = {
   create_endpoint: acting("listEndpoints", "listPartners", "createEndpoint"),
   update_endpoint: acting("listEndpoints", "updateEndpoint"),
   test_endpoint: acting("listEndpoints", "testEndpoint"),
+  // A text of the server itself: no operation of the api gives it.
+  read_reference: [],
   list_mappings: ["listMappings"],
   list_mapping_versions: ["listMappingVersions"],
   get_mapping_version: ["getMappingVersion"],

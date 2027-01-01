@@ -149,6 +149,7 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   }),
   update_endpoint: (of) => ({ id: of.endpointId, settings: { dir: "/orders" } }),
   test_endpoint: (of) => ({ id: of.endpointId }),
+  read_reference: () => ({}),
   list_mappings: () => ({}),
   list_mapping_versions: () => ({ mappingId }),
   get_mapping_version: () => ({ mappingId, version: 1 }),
@@ -199,7 +200,7 @@ beforeAll(async () => {
 const rank = (role: string | undefined) => ROLES.indexOf(role as (typeof ROLES)[number]);
 /** The role the contract asks for the operations of a tool. */
 const roleOf = (tool: ToolName) =>
-  ROLES[Math.max(...TOOL_OPERATIONS[tool].map((op) => rank(byId.get(op)?.["x-libredi-role"])))];
+  ROLES[Math.max(0, ...TOOL_OPERATIONS[tool].map((op) => rank(byId.get(op)?.["x-libredi-role"])))];
 /** Whether the environment only filters what the tool reads: the entries of the token's remain. */
 const filters = (tool: ToolName) =>
   TOOL_OPERATIONS[tool].some((op) => byId.get(op)?.["x-libredi-environment-filter"] === true);

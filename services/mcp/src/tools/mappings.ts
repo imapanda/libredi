@@ -1,5 +1,6 @@
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
+import { TOPICS } from "../reference.ts";
 import {
   idempotencyKey,
   inParts,
@@ -119,6 +120,18 @@ const EXAMPLE = {
 
 /** The mappings, shared by the environments: drafts run in test, promoted versions everywhere. */
 export function registerMappingTools(tools: Toolbox): void {
+  tools.read({
+    name: "read_reference",
+    title: "Read how a mapping is written",
+    description:
+      "Gives what you need to know to draft a mapping, from Libredi's own documentation: `mapping`, how its fields, expressions, lookup tables and fixtures are written and what an EDIFACT message looks like to it, with examples; or the JSON schema of a canonical document it gives or reads (`order`, `orderResponse`, `despatchAdvice`, `invoice`). Use it before create_mapping_version, and when check_promotion refuses a fixture. It says nothing of a partner: read_specification does.",
+    input: {
+      topic: z.enum(TOPICS).default("mapping").describe("What to read, `mapping` by default."),
+    },
+    run: async (input) =>
+      result(say`Libredi's reference, ${input.topic}.`, { reference: input.topic }),
+  });
+
   tools.read({
     name: "list_mappings",
     title: "List mappings",

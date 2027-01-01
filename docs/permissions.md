@@ -161,6 +161,7 @@ calls, and the api records each call in its audit log under that token.
 | `create_endpoint` | `listEndpoints`, `listPartners`, `createEndpoint` | admin | The one the call names | Creates an endpoint, in a test environment only |
 | `update_endpoint` | `listEndpoints`, `updateEndpoint` | admin | The one the call names | Changes an endpoint, in a test environment only |
 | `test_endpoint` | `listEndpoints`, `testEndpoint` | operator | The one the call names | Connects to an endpoint, in a test environment only; `write` adds a file there and removes it |
+| `read_reference` | None | viewer | None | No |
 | `list_mappings` | `listMappings` | viewer | None | No |
 | `list_mapping_versions` | `listMappingVersions` | viewer | None | No |
 | `get_mapping_version` | `getMappingVersion` | viewer | None | No |

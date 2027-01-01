@@ -78,7 +78,9 @@ function data<T>(text: string): T {
 
 /** The id an answer names: "Created partner 12 in test." */
 function named(text: string): string {
-  const id = /(?:Created|Kept as|Recorded as) \w+ ([\w-]+)|(?:Kept in test: \w+) ([\w-]+)/.exec(text);
+  const id = /(?:Created|Kept as|Recorded as) \w+ ([\w-]+)|(?:Kept in test: \w+) ([\w-]+)/.exec(
+    text,
+  );
   check(id !== null, `no id in: ${text}`);
   return (id[1] ?? id[2]) as string;
 }
@@ -174,8 +176,7 @@ export async function onboard(options: OnboardingOptions): Promise<{ flowId: str
     await assistant.ok("list_endpoints", { environment: "test", text: ERP }),
   ).find((endpoint) => endpoint.name === ERP);
   const destinationEndpointId =
-    known?.id ??
-    named(await assistant.ok("create_endpoint", { name: ERP, kind: "local-folder" }));
+    known?.id ?? named(await assistant.ok("create_endpoint", { name: ERP, kind: "local-folder" }));
 
   log("The mapping, drafted from the guide");
   check(
