@@ -139,7 +139,9 @@ export function registerMessageTools(tools: Toolbox): void {
       try {
         history = await api.getMessageHistory(params);
       } catch (error) {
-        if (!(error instanceof ApiError)) throw error;
+        // A moment's trouble only: what will not change is said as it is.
+        const passing = (status: number) => status === 0 || status === 429 || status >= 500;
+        if (!(error instanceof ApiError && passing(error.status))) throw error;
         return result(
           say`Its history could not be read now (why in detail, the versions that mapped it, its replays): call again in a moment.`,
           { value: message },
@@ -386,7 +388,7 @@ export function registerMessageTools(tools: Toolbox): void {
         details: messages,
         problems: refused.map((m) =>
           m.environment === input.environment
-            ? say`message ${m.id} is ${m.state ?? "-"}, not failed, delivered or acknowledged`
+            ? say`message ${m.id} is ${m.state ?? say`unknown`}, not failed, delivered or acknowledged`
             : say`there is no message ${m.id} in ${input.environment}`,
         ),
       };
@@ -483,7 +485,7 @@ export function registerMessageTools(tools: Toolbox): void {
       });
       return result(
         message.state === "duplicate"
-          ? say`Recorded as message ${message.id}, a duplicate of ${message.duplicateOf ?? "-"}: this partner already sent these bytes, and they are not processed again. Use replay_messages on the original.`
+          ? say`Recorded as message ${message.id}, a duplicate of ${message.duplicateOf ?? say`another`}: this partner already sent these bytes, and they are not processed again. Use replay_messages on the original.`
           : say`Recorded as message ${message.id} (${message.state}). Read get_message in a few seconds for how it went.`,
       );
     },

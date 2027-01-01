@@ -16,9 +16,9 @@ import {
   pageOf,
   refusal,
   result,
+  SHOWN,
   say,
   searched,
-  shortened,
   startInput,
   type Toolbox,
   testEnvironment,
@@ -115,9 +115,13 @@ export function registerEndpointTools(tools: Toolbox): void {
           mentions(input.text, endpoint.name) &&
           (input.partnerId === undefined || endpoint.partnerId === input.partnerId),
       );
-      const page = pageOf(found, input, say`endpoints in ${input.environment}`);
-      const short = page.items.map(({ settings: _, createdAt: __, environment: ___, ...e }) => e);
-      return result(page.said, { items: short });
+      const page = pageOf(
+        found,
+        input,
+        say`endpoints in ${input.environment}`,
+        ({ settings: _, createdAt: __, environment: ___, ...endpoint }) => endpoint,
+      );
+      return result(page.said, { items: page.items });
     },
   });
 
@@ -258,7 +262,8 @@ export function registerEndpointTools(tools: Toolbox): void {
         body: body as Parameters<typeof api.updateEndpoint>[0]["body"],
       });
       return result(say`Endpoint ${id} of ${environment} is changed (${listed(names)}).`, {
-        value: shortened(endpoint),
+        value: endpoint,
+        max: SHOWN,
       });
     },
   });
@@ -298,9 +303,13 @@ export function registerEndpointTools(tools: Toolbox): void {
         ...(input.write ? { query: { write: "true" } } : {}),
       });
       const failed = test.steps.find((step) => !step.ok);
+      const where =
+        failed === undefined
+          ? NOTHING
+          : say`: the test stopped at ${failed.step}${failed.code === undefined ? NOTHING : say` (${failed.code})`}`;
       const verdict = test.ok
         ? say`Every step passed`
-        : say`The connection does not work: the test stopped at ${failed?.step ?? "a step"}${failed?.code === undefined ? NOTHING : say` (${failed.code})`}`;
+        : say`The connection does not work${where}`;
       return result(say`${verdict}, in ${test.durationMs} ms.`, { items: test.steps });
     },
   });

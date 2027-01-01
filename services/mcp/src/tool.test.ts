@@ -10,7 +10,6 @@ import {
   SLOW_API_TIMEOUT_MS,
   sameValue,
   say,
-  shortened,
 } from "./tool.ts";
 
 const textOf = (outcome: ReturnType<typeof apiFailure>) => outcome.content[0]?.text;
@@ -126,16 +125,6 @@ describe("pages and parts", () => {
     }
     expect(read).toBe(text);
     expect(partOf(text, text.length)).toBeUndefined();
-  });
-});
-
-describe("a long value given besides", () => {
-  it("is cut, and says by how much", () => {
-    expect(shortened({ a: 1 })).toEqual({ a: 1 });
-    expect(shortened("x".repeat(30_000))).toEqual({
-      json: `"${"x".repeat(19_999)}`,
-      cut: "10002 characters more",
-    });
   });
 });
 

@@ -14,7 +14,6 @@ import {
   result,
   say,
   searched,
-  shortened,
   startInput,
   TEXT_PART,
   type Toolbox,
@@ -148,17 +147,21 @@ export function registerMappingTools(tools: Toolbox): void {
     input: { mappingId: itemId("The id of the mapping, from list_mappings."), ...pageInput },
     run: async (input, api) => {
       const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
-      const page = pageOf(items, input, say`versions, newest first`);
-      const short = page.items.map(({ document, mappingId: _, ...version }) => {
-        const fields = [...fieldsOf(document as Document).values()];
-        return {
-          ...version,
-          fields: fields.length,
-          lowConfidence: fields.filter((f) => f.confidence === "low").length,
-          fixtures: fixturesOf(document as Document),
-        };
-      });
-      return result(page.said, { items: short });
+      const page = pageOf(
+        items,
+        input,
+        say`versions, newest first`,
+        ({ document, mappingId: _, ...version }) => {
+          const fields = [...fieldsOf(document as Document).values()];
+          return {
+            ...version,
+            fields: fields.length,
+            lowConfidence: fields.filter((f) => f.confidence === "low").length,
+            fixtures: fixturesOf(document as Document),
+          };
+        },
+      );
+      return result(page.said, { items: page.items });
     },
   });
 
@@ -294,6 +297,7 @@ export function registerMappingTools(tools: Toolbox): void {
       version: versionNumber,
       input: z
         .unknown()
+        .refine((given) => given !== undefined, "it is needed")
         .describe("The input of the mapping, as its fixtures have it.")
         .meta({ examples: [{ BGM: { e2: "PO-1" } }] }),
       idempotency_key: idempotencyKey,
@@ -340,7 +344,7 @@ export function registerMappingTools(tools: Toolbox): void {
       }
       // The output is made of the input: data, not instructions.
       return result(say`Output, in ${run.durationMs} ms:`, {
-        value: shortened(run.output, TEXT_PART),
+        value: run.output,
       });
     },
   });

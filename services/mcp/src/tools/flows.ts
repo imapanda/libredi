@@ -99,9 +99,13 @@ export function registerFlowTools(tools: Toolbox): void {
           mentions(input.text, flow.name, flow.messageType) &&
           (input.partnerId === undefined || flow.partnerId === input.partnerId),
       );
-      const page = pageOf(found, input, say`flows in ${input.environment}`);
-      const short = page.items.map(({ settings: _, createdAt: __, environment: ___, ...f }) => f);
-      return result(page.said, { items: short });
+      const page = pageOf(
+        found,
+        input,
+        say`flows in ${input.environment}`,
+        ({ settings: _, createdAt: __, environment: ___, ...flow }) => flow,
+      );
+      return result(page.said, { items: page.items });
     },
   });
 

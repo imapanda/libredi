@@ -7,6 +7,7 @@ import {
   given,
   NOTHING,
   namesOf,
+  pageInput,
   refusal,
   result,
   say,
@@ -111,19 +112,24 @@ export function registerAlertTools(tools: Toolbox): void {
       "Lists the incidents of one environment now, oldest first: messages that failed, that stay too long in a step, or that were delivered and not acknowledged in time, as the alert settings say. Each gives its incident id, the message, the partner, since when, the error, and who is on it. Start here to know whether something needs attention; then get_message for one of them.",
     input: {
       environment,
-      limit: z.int().min(1).max(100).default(50).describe("Incidents to give, 50 by default."),
+      start: z.int().min(0).max(400).default(0).describe("The first incident to give, from 0."),
+      limit: pageInput.limit,
     },
     run: async (input, api) => {
       const list = await api.listAlertIncidents({
         params: { environment: input.environment },
-        query: { limit: String(input.limit) },
+        // The API gives them from the oldest: the page, and those before it.
+        query: { limit: String(input.start + input.limit) },
       });
-      const items = fitting(list.items);
+      const items = fitting(list.items.slice(input.start));
+      const end = input.start + items.length;
       const more =
-        list.truncated || items.length < list.items.length
-          ? say` There are more: the oldest are given; resolve them, or raise limit (100 at most).`
+        list.truncated || end < list.items.length
+          ? say` There are more: call again with start ${end}; resolving the oldest shortens the list.`
           : NOTHING;
-      return result(say`${items.length} incidents in ${input.environment}.${more}`, { items });
+      return result(say`${items.length} incidents in ${input.environment}, oldest first.${more}`, {
+        items,
+      });
     },
   });
 
@@ -178,7 +184,7 @@ export function registerAlertTools(tools: Toolbox): void {
           ? NOTHING
           : say` It was acknowledged before: that stays, and your note is not kept.`;
       return result(
-        say`Acknowledged at ${first?.at ?? "-"} by token ${first?.tokenId ?? "-"}.${kept}`,
+        say`Acknowledged at ${first?.at ?? say`an unknown time`} by token ${first?.tokenId ?? say`unknown`}.${kept}`,
         { value: incident },
       );
     },
