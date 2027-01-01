@@ -202,7 +202,13 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     configuration.environments().find((known) => known.key === key)?.isProduction !== false;
   void app.register(
     v1Routes(shutdown, tokens, audit, isProduction, limits, (scope) => {
-      registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);
+      registerMessageRoutes(
+        scope,
+        intake,
+        replayPolicy(configuration),
+        audit,
+        limits.downloadTimeoutMs,
+      );
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerEndpointSecretRoutes(scope, endpointSecrets, audit);
