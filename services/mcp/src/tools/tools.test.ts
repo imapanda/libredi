@@ -173,7 +173,7 @@ describe("partners and endpoints", () => {
     );
     const shown = await ok(admin, "get_endpoint", { environment: "test", id: hook });
     const { settings } = dataOf(shown) as { settings: { url: string } };
-    expect(settings.url).toMatch(/^https:\/\/hooks\.example\.com\/…#[0-9a-f]{12}$/);
+    expect(settings.url).toBe("https://hooks.example.com/…");
     const more = { id: hook, settings: { ...settings, timeoutSeconds: 20 } };
     const answers = [
       shown,
@@ -186,7 +186,10 @@ describe("partners and endpoints", () => {
       url: secret,
       timeoutSeconds: 20,
     });
-    const unknown = { settings: { url: "https://hooks.example.com/…#0123456789ab" } };
+    // Nor does it go where it was not: a header of an address the assistant chose.
+    const unknown = {
+      settings: { url: "https://other.example.com/in", header: "https://hooks.example.com/…" },
+    };
     for (const dry_run of [true, false]) {
       expect(await refused(admin, "update_endpoint", { id: hook, ...unknown, dry_run })).toMatch(
         /masked/,
@@ -710,5 +713,123 @@ describe("the arguments of a tool", () => {
     await expect(
       admin.call("list_messages", { environment: "test", status: "failed" }),
     ).resolves.toMatchObject({ isError: true, text: expect.stringContaining("status") });
+  });
+});
+
+describe("a dry run", () => {
+  /** What a dry run of arguments says, and what the call then does: both, or neither. */
+  const compared = async (caller: Assistant, tool: string, args: Record<string, unknown>) => {
+    const planned = await caller.call(tool, { ...args, dry_run: true });
+    const done = await caller.call(tool, args);
+    expect(planned.isError, `${tool}: ${planned.text}\n${done.text}`).toBe(done.isError);
+    return [planned.text, done.text] as const;
+  };
+
+  it("says what the call would be refused for, and nothing it would do", async () => {
+    const partner = async (name: string, qualifier: string, value: string) =>
+      idIn(
+        await ok(admin, "create_partner", {
+          name,
+          identifiers: [{ scheme: "gln", qualifier, value }],
+        }),
+      );
+    const first = await partner("Dry one", "14", "9520000000103");
+    const second = await partner("Dry two", "14", "9520000000110");
+    const taken = { scheme: "duns", qualifier: "", value: "9520000000103" };
+    // Refused, for what another partner has: an empty qualifier stands for any.
+    for (const change of [{ name: "Dry one" }, { identifiers: [taken] }]) {
+      const [planned] = await compared(admin, "update_partner", { id: second, ...change });
+      expect(planned).toContain(`partner ${first} `);
+    }
+    // The same value under another qualifier is another sender.
+    const other = { scheme: "duns", qualifier: "1", value: "9520000000103" };
+    const [, made] = await compared(admin, "create_partner", {
+      name: "Dry three",
+      identifiers: [other],
+    });
+    expect(made).toMatch(/^Created partner/);
+
+    const endpoint = async (name: string) =>
+      idIn(await ok(admin, "create_endpoint", { name, kind: "local-folder" }));
+    const one = await endpoint("dry-one");
+    const two = await endpoint("dry-two");
+    expect((await compared(admin, "update_endpoint", { id: two, name: "dry-one" }))[0]).toContain(
+      `endpoint ${one} already has this name`,
+    );
+
+    const mappingId = idIn(await ok(admin, "create_mapping", { name: "Dry orders" }));
+    await ok(admin, "create_mapping_version", { mappingId, document: DRAFT });
+    const flowId = idIn(
+      await ok(admin, "create_flow", {
+        partnerId: first,
+        name: "Dry orders",
+        direction: "inbound",
+        messageType: "ORDERS",
+        messageVersion: "D.96A",
+        destinationEndpointId: one,
+        settings: { format: FORMAT },
+        mappings: [{ mappingId, version: 1 }],
+      }),
+    );
+    for (const change of [
+      { sourceEndpointId: "987654" },
+      { destinationEndpointId: "987654" },
+      { mappings: [{ mappingId, version: 7 }] },
+    ]) {
+      await compared(admin, "update_flow", { id: flowId, ...change });
+    }
+
+    const guide = { name: "Dry guide", content: "1. The order number" };
+    await ok(operator, "ingest_specification", guide);
+    expect((await compared(operator, "ingest_specification", guide))[0]).toContain("change nothing");
+    for (const change of [{ content: "2. Another" }, { partnerId: first }]) {
+      const [planned] = await compared(operator, "ingest_specification", { ...guide, ...change });
+      expect(planned).toContain("delete it first");
+    }
+
+    const large = { partnerId: first, fileName: "large.edi", content: "A".repeat(1_200_000) };
+    expect((await compared(operator, "send_test_file", large))[1]).toMatch(/^Error TOO_LARGE: /);
+  });
+
+  it("says that a replay names a version there is not", async () => {
+    const id = messageId(901);
+    await instance.api.message({ id, state: "failed" });
+    const replay = { messageIds: [id], mappings: [{ mappingId: "987654", version: 1 }] };
+    const [planned] = await compared(operator, "replay_messages", {
+      ...replay,
+      idempotency_key: "dry-replay",
+    });
+    expect(planned).toContain("mapping 987654 has no version 1");
+  });
+});
+
+describe("the first alert settings of an environment", () => {
+  it("take the place of the worker's file only when they say who is alerted", async () => {
+    const fresh = await startInstance();
+    try {
+      const caller = await fresh.connect(await fresh.api.token("admin"));
+      const consoleUrl = "https://edi.example.com";
+      const channels = [{ type: "email", to: ["edi@example.com"], endpoint: "alerts-smtp" }];
+      for (const settings of [{ stuckAfterMinutes: 30 }, { consoleUrl }, { channels }]) {
+        for (const dry_run of [true, false]) {
+          const kept = await caller.call("save_alert_settings", { ...settings, dry_run });
+          expect(kept.isError).toBe(true);
+          expect(kept.text).toContain("no settings are saved yet");
+        }
+      }
+      const read = await caller.call("get_alert_settings", { environment: "test" });
+      expect(read.text).toContain("never saved");
+      const wrong = { channels, consoleUrl: "ftp://edi.example.com" };
+      for (const dry_run of [true, false]) {
+        const refusedOnce = await caller.call("save_alert_settings", { ...wrong, dry_run });
+        expect(refusedOnce.isError, refusedOnce.text).toBe(true);
+      }
+      const saved = await caller.call("save_alert_settings", { channels, consoleUrl });
+      expect(saved.isError, saved.text).toBe(false);
+      const later = await caller.call("save_alert_settings", { stuckAfterMinutes: 30 });
+      expect(later.isError, later.text).toBe(false);
+    } finally {
+      await fresh.close();
+    }
   });
 });

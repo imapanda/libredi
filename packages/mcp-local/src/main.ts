@@ -25,10 +25,10 @@ try {
   if (at !== -1 && (draftsFolder === undefined || draftsFolder.startsWith("--"))) {
     throw new ToolProblem(say`--drafts needs the folder where drafts may be written.`);
   }
+  // A home folder that is not there (a service) is compared as it is named.
+  const home = await realpath(homedir()).catch(() => homedir());
   const folders = await Folders.open(
-    args.length > 0
-      ? args
-      : [defaultFolder(await realpath(process.cwd()), await realpath(homedir()))],
+    args.length > 0 ? args : [defaultFolder(await realpath(process.cwd()), home)],
     process.cwd(),
   );
   const drafts =

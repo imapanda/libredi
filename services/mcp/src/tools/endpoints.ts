@@ -244,6 +244,7 @@ export function registerEndpointTools(tools: Toolbox): void {
       enabled: z.boolean().optional().describe("Whether the flows may use it."),
     },
     role: "admin",
+    destructive: true,
     idempotent: true,
     plan: async ({ environment, id, ...patch }, api) => {
       const { items } = await api.listEndpoints({ params: { environment } });
@@ -258,14 +259,20 @@ export function registerEndpointTools(tools: Toolbox): void {
         patch.settings === undefined
           ? undefined
           : unmaskedSettings(patch.settings, endpoint.settings);
-      const changes = changesOf(shownEndpoint(endpoint), {
-        ...patch,
-        settings: settings === undefined ? undefined : maskedSettings(settings),
-      });
+      const changes = changesOf(endpoint, { ...patch, settings });
+      if (changes["settings"] !== undefined && settings !== undefined) {
+        changes["settings"] = {
+          from: maskedSettings(endpoint.settings),
+          to: maskedSettings(settings),
+        };
+      }
       return {
         would: say`change ${namesOf(changes)} of endpoint ${id} in ${environment}`,
         details: changes,
         problems: [
+          ...items
+            .filter((other) => other.id !== id && other.name === patch.name)
+            .map((other) => say`endpoint ${other.id} already has this name`),
           ...(settingsProblems(patch.settings).length > 0 ? [SETTINGS_REFUSED] : []),
           ...(hasMasked(settings) ? [UNKNOWN_ADDRESS] : []),
         ],

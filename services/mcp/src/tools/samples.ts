@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import {
@@ -147,12 +148,26 @@ export function registerSampleTools(tools: Toolbox): void {
     },
     role: "operator",
     idempotent: true,
-    plan: async (input) => {
-      const size = bytesOf(input.content, input.encoding).byteLength;
+    plan: async (input, api) => {
+      const bytes = bytesOf(input.content, input.encoding);
+      const size = bytes.byteLength;
       const limit = input.kind === "specification" ? MAX_SPECIFICATION_BYTES : MAX_SAMPLE_BYTES;
+      const { items } = await api.listSpecifications({
+        params: { environment: input.environment },
+      });
+      const kept = items.find((one) => one.kind === input.kind && one.name === input.name);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const asked = kept?.sha256 === sha256 && kept.partnerId === (input.partnerId ?? null);
       return {
-        would: say`keep a ${input.kind} of ${size} bytes in ${input.environment}`,
+        would: asked
+          ? say`change nothing: this ${input.kind} is kept already, as ${kept.id}`
+          : say`keep a ${input.kind} of ${size} bytes in ${input.environment}`,
         problems: [
+          ...(kept === undefined || asked
+            ? []
+            : [
+                say`${kept.id} is kept under this name, with another content or for another partner: delete it first (delete_specification), or give another name`,
+              ]),
           ...contentProblems(input.content, input.encoding),
           ...(size > limit
             ? [say`it is ${size} bytes, over the ${limit} a ${input.kind} may be`]

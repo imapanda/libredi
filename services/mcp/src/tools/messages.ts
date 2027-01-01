@@ -27,6 +27,7 @@ import {
   type Toolbox,
   testEnvironment,
 } from "../tool.ts";
+import { chainOf, missingVersions } from "./chain.ts";
 
 const states = [
   "received",
@@ -374,6 +375,7 @@ export function registerMessageTools(tools: Toolbox): void {
           })),
         ),
       );
+      const chosen = input.mappings ?? [];
       const replayable = ["failed", "delivered", "acknowledged"];
       const refused = messages.filter(
         (m) => m.environment !== input.environment || !replayable.includes(m.state ?? ""),
@@ -386,11 +388,14 @@ export function registerMessageTools(tools: Toolbox): void {
             : listed(input.mappings.map((m) => `${m.mappingId}@${m.version}`))
         }${unread > 0 ? say` (the first ${looked.length} were looked at)` : NOTHING}`,
         details: messages,
-        problems: refused.map((m) =>
-          m.environment === input.environment
-            ? say`message ${m.id} is ${m.state ?? say`unknown`}, not failed, delivered or acknowledged`
-            : say`there is no message ${m.id} in ${input.environment}`,
-        ),
+        problems: [
+          ...refused.map((m) =>
+            m.environment === input.environment
+              ? say`message ${m.id} is ${m.state ?? say`unknown`}, not failed, delivered or acknowledged`
+              : say`there is no message ${m.id} in ${input.environment}`,
+          ),
+          ...missingVersions(chosen, await chainOf(chosen, api)),
+        ],
       };
     },
     run: async (input, api) => {
@@ -467,6 +472,14 @@ export function registerMessageTools(tools: Toolbox): void {
     },
     run: async (input, api) => {
       const problems = contentProblems(input.content, input.encoding);
+      const size = bytesOf(input.content, input.encoding).byteLength;
+      if (size > MAX_SENT_BYTES) {
+        return refusal(
+          "TOO_LARGE",
+          say`Nothing was sent: the file is ${size} bytes, over the 1 MiB of a call.`,
+          say`Give a shorter one; a larger file comes through the partner's endpoint.`,
+        );
+      }
       if (problems.length > 0) {
         return refusal(
           "INVALID_ARGUMENTS",

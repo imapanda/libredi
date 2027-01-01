@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasMasked, maskedSettings, maskedUrl, unmaskedSettings } from "./masked.ts";
+import { hasMasked, isMasked, maskedSettings, maskedUrl, unmaskedSettings } from "./masked.ts";
 
 const url = "https://user:pass@hooks.example.com:8443/services/very-secret?key=abc";
 
@@ -10,25 +10,48 @@ describe("an address, as an assistant reads it", () => {
     expect(maskedUrl("https://a b")).toMatch(/^…#[0-9a-f]{12}$/);
   });
 
-  it("is masked wherever it is in the settings, and is saved as it was when given back", () => {
+  it("is masked wherever it is in the settings, and is kept when it is given back there", () => {
     const saved = {
       url,
       retries: 3,
       others: [{ at: `${url}&b` }, null, "plain / text"],
+      note: `POST to ${url}, then to sftp://u:p@host/in.`,
       password: { stored: "password" },
     };
     const read = maskedSettings(saved);
-    expect(JSON.stringify(read)).not.toMatch(/very-secret|pass@|key=/);
-    expect(read).toMatchObject({ retries: 3, password: { stored: "password" } });
+    expect(JSON.stringify(read)).not.toMatch(/very-secret|pass@|u:p|key=/);
+    expect(read).toMatchObject({
+      url: "https://hooks.example.com:8443/…",
+      note: "POST to https://hooks.example.com:8443/… then to sftp://host/…",
+      retries: 3,
+      password: { stored: "password" },
+    });
     expect(unmaskedSettings(read, saved)).toEqual(saved);
     expect(hasMasked(read)).toBe(true);
     expect(hasMasked(saved)).toBe(false);
   });
 
-  it("is not taken for another", () => {
-    const elsewhere = maskedSettings({ url: "https://hooks.example.com/other" });
-    expect(hasMasked(unmaskedSettings(elsewhere, { url }))).toBe(true);
-    // As a role that reads no whole address reads it from the api.
-    expect(hasMasked({ url: "https://hooks.example.com/…" })).toBe(true);
+  it("does not go where it was not: another setting, or an address of another host", () => {
+    const masked = "https://hooks.example.com:8443/…";
+    for (const moved of [
+      { url: "https://other.example.com/in", header: masked },
+      { url: { at: masked } },
+      { others: [masked] },
+      { url: "https://other.example.com/…" },
+      { url: `${masked} ` },
+    ]) {
+      const wanted = unmaskedSettings(moved, { url });
+      expect(JSON.stringify(wanted)).not.toContain("very-secret");
+      expect(hasMasked(wanted)).toBe(true);
+    }
+  });
+
+  it("is known for a masked one however it is written, and a text with an ellipsis is not one", () => {
+    for (const text of ["https://a.example/…", "HTTPS://a.example/…/x", `${maskedUrl(url)} `]) {
+      expect(isMasked(text), text).toBe(true);
+    }
+    for (const text of ["Orders…", "see the guide … page 3", url]) {
+      expect(isMasked(text), text).toBe(false);
+    }
   });
 });

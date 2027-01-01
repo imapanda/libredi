@@ -149,7 +149,7 @@ calls, and the api records each call in its audit log under that token.
 | `get_message_history` | `getMessageHistory` | viewer | Those of the messages read | No |
 | `read_message_file` | `getMessage`, `getMessageHistory`, `getMessageContent`, `getMessageFile` | viewer | Those of the messages read | No |
 | `message_statistics` | `getMessageCounts`, `listPartners` | viewer | The one the call names | No |
-| `replay_messages` | `getMessage`, `replayMessages` | operator | The one the call names | Replays messages, in a test environment only |
+| `replay_messages` | `getMessage`, `getMappingVersion`, `replayMessages` | operator | The one the call names | Replays messages, in a test environment only |
 | `send_test_file` | `listPartners`, `receiveMessage` | operator | The one the call names | Sends a file as a partner, in a test environment only |
 | `list_incidents` | `listAlertIncidents` | viewer | The one the call names | No |
 | `acknowledge_incident` | `listAlertIncidents`, `acknowledgeAlertIncident` | operator | The one the call names | Acknowledges an incident, in a test environment only |
@@ -174,10 +174,10 @@ calls, and the api records each call in its audit log under that token.
 | `list_flows` | `listFlows` | viewer | The one the call names | No |
 | `get_flow` | `listFlows` | viewer | The one the call names | No |
 | `create_flow` | `listFlows`, `listPartners`, `listEndpoints`, `getMappingVersion`, `createFlow` | admin | The one the call names | Creates a flow, in a test environment only |
-| `update_flow` | `listFlows`, `getMappingVersion`, `updateFlow` | admin | The one the call names | Changes a flow, in a test environment only |
+| `update_flow` | `listFlows`, `listEndpoints`, `getMappingVersion`, `updateFlow` | admin | The one the call names | Changes a flow, in a test environment only |
 | `check_promotion` | `checkFlowPromotion` | admin | The one the call names, and production too | Nothing: the checks of a promotion, without promoting |
 | `validate_sample` | `getSampleLibrary`, `validateSample` | operator | The one the call names | Nothing kept: a try in a test environment |
-| `ingest_specification` | `ingestSpecification` | operator | The one the call names | Keeps a specification or sample, in a test environment only |
+| `ingest_specification` | `listSpecifications`, `ingestSpecification` | operator | The one the call names | Keeps a specification or sample, in a test environment only |
 | `list_specifications` | `listSpecifications` | operator | The one the call names | No |
 | `read_specification` | `getSpecification` | operator | The one the call names | No |
 | `delete_specification` | `listSpecifications`, `deleteSpecification` | operator | The one the call names | Deletes a kept specification or sample, in a test environment only |
@@ -202,7 +202,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `listPartners` | `message_statistics`, `send_test_file`, `list_partners`, `create_partner`, `update_partner`, `create_endpoint`, `create_flow` | - |
 | `createPartner` | `create_partner` | - |
 | `updatePartner` | `update_partner` | - |
-| `listEndpoints` | `list_endpoints`, `get_endpoint`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow` | - |
+| `listEndpoints` | `list_endpoints`, `get_endpoint`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow`, `update_flow` | - |
 | `createEndpoint` | `create_endpoint` | - |
 | `updateEndpoint` | `update_endpoint` | - |
 | `listEndpointSecrets` | `get_endpoint` | - |
@@ -211,7 +211,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `testEndpoint` | `test_endpoint` | - |
 | `getSampleLibrary` | `validate_sample` | - |
 | `validateSample` | `validate_sample` | - |
-| `listSpecifications` | `list_specifications`, `delete_specification` | - |
+| `listSpecifications` | `ingest_specification`, `list_specifications`, `delete_specification` | - |
 | `ingestSpecification` | `ingest_specification` | - |
 | `getSpecification` | `read_specification` | - |
 | `deleteSpecification` | `delete_specification` | - |
@@ -220,7 +220,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `createMapping` | `create_mapping` | - |
 | `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` | - |
 | `createMappingVersion` | `create_mapping_version` | - |
-| `getMappingVersion` | `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
+| `getMappingVersion` | `replay_messages`, `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
 | `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` | - |
 | `createFlow` | `create_flow` | - |
 | `updateFlow` | `update_flow` | - |

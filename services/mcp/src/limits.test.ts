@@ -71,7 +71,7 @@ async function serve(
       server.close(() => resolve());
       server.closeAllConnections();
     });
-  return { base, post, close };
+  return { base, post, close, server };
 }
 
 const request = (remoteAddress: string, forwarded?: string) =>
@@ -504,7 +504,37 @@ describe("a client that is slow on purpose", () => {
     }
   });
 
-  it("does not keep a place by not reading its answer", async () => {
+  it("does not keep a place by leaving its answer on the way", async () => {
+    const errors: unknown[] = [];
+    const { base, post, close, server } = await serve(fakeApi().fetch, undefined, {
+      answerMs: 200,
+      onError: (error) => errors.push(error),
+    });
+    // As a connection whose client reads nothing once the system keeps no more for it.
+    let full = true;
+    server.prependListener("request", (_request, response) => {
+      if (full) response.write = () => false;
+    });
+    try {
+      const sockets = await Promise.all(
+        Array.from({ length: AT_ONCE_PER_TOKEN }, () => open(base)),
+      );
+      const closed = Promise.all(sockets.map(gone));
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+      for (const socket of sockets) {
+        socket.resume();
+        socket.write(`${head(Buffer.byteLength(body))}${body}`);
+      }
+      await closed;
+      full = false;
+      expect((await post(GOOD)).status).toBe(200);
+      expect(errors).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("is cut at the end of its time, whatever there is left to read", async () => {
     // More than the system keeps for a connection: an answer without an end.
     const endless = new ReadableStream<Uint8Array>({
       pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)),
