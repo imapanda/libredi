@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"io"
 	"net"
@@ -238,5 +239,34 @@ func TestCheckEndpoints(t *testing.T) {
 	}
 	if code := run([]string{"check-endpoints"}, func(string) string { return "" }, io.Discard); code != 2 {
 		t.Errorf("no configuration: exit code %d, want 2", code)
+	}
+}
+
+// A connection string that cannot be read is said without a word of it, whatever its form: what the
+// command prints is made to be copied into a ticket.
+func TestCheckEndpointsKeepsTheConnectionStringToItself(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connectors.json")
+	config := `{"archiveDir": "/archive", "database": {"env": "DSN"}, "endpoints": []}`
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dsn := range []string{
+		"host=postgres user=libredi password=tulip of zanzibar",
+		"tulip-of-zanzibar",
+		"postgres://libredi:tulip-of-zanzibar@postgres:port/libredi",
+	} {
+		env := map[string]string{"CONNECTORS_CONFIG": path, "DSN": dsn,
+			"LIBREDI_SEAL_PRIVATE_KEYS": "2027-01:" + base64.StdEncoding.EncodeToString(make([]byte, 32))}
+		var out strings.Builder
+		code := run([]string{"check-endpoints"}, func(key string) string { return env[key] }, &out)
+		if code != 1 || !strings.HasPrefix(out.String(), "fail\tsealing keys\t") || strings.Contains(out.String(), "zanzibar") {
+			t.Errorf("exit code %d: %s", code, out.String())
+		}
+	}
+}
+
+func TestAFieldStaysOnItsLineAsItIsShown(t *testing.T) {
+	if got := oneLine("a\tb\u202ec\u200bd\ufeffe\u2028f\u061cg\x1b[2Jh é"); got != "a b c d e f g [2Jh é" {
+		t.Errorf("%q", got)
 	}
 }

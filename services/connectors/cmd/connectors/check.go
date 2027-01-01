@@ -67,9 +67,9 @@ func checkEndpoints(getenv func(string) string, stdout io.Writer) int {
 }
 
 // oneLine keeps a field on its line: no tab, no line break, no other control character, nor one
-// that changes the direction of the text, which could show a line as it is not.
+// that shows nothing or changes the direction of the text, which could show a line as it is not.
 func oneLine(s string) string {
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
-		return unicode.IsControl(r) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+		return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
 	}), " ")
 }

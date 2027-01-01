@@ -233,6 +233,12 @@ func (s *Sender) connect(ctx context.Context) (client *smtp.Client, release func
 	}
 	release = func() { stop(); _ = client.Close() }
 	if c.User != "" {
+		// The greeting and the TLS handshake run on the first command: apart from the login, so that a
+		// server that refuses the session is not taken for one that refuses the password.
+		if err := client.Hello("localhost"); err != nil {
+			release()
+			return nil, nil, err
+		}
 		if err := client.Auth(sasl.NewPlainClient("", c.User, s.password)); err != nil {
 			release()
 			return nil, nil, loginRefused{err}

@@ -257,7 +257,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		pgcfg, err := pgx.ParseConfig(string(dsn))
 		if err != nil {
-			return nil, fmt.Errorf("database: %w", err)
+			return nil, fmt.Errorf("database: %w", errConnectionString)
 		}
 		leaser = &lease.Postgres{Config: pgcfg}
 		// One pool for the files set aside (short statements) and, with deliveries, the deliver queue.
@@ -1073,12 +1073,17 @@ func deliverConnections(concurrency int) int32 {
 	return int32(min(concurrency, 64) + 2)
 }
 
+// errConnectionString stands for the error of pgx, which quotes the connection string: it hides the
+// password of the forms it knows only.
+var errConnectionString = errors.New("the connection string cannot be read: write it as postgres://user:password@host:5432/database, " +
+	"with the characters of the password that an address reserves as %XX")
+
 // newPool opens a pool of at most size connections: every one counts against PostgreSQL's
 // max_connections, with those of the other services and replicas (docs/operations.md#connections).
 func newPool(ctx context.Context, dsn string, size int32) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, err
+		return nil, errConnectionString
 	}
 	cfg.MaxConns = size
 	return pgxpool.NewWithConfig(ctx, cfg)

@@ -2,6 +2,7 @@ package conntest
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,9 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
 
@@ -387,10 +392,91 @@ func TestARelayThatRefusesTheSessionIsNotAWrongPassword(t *testing.T) {
 		return service.Endpoint{Name: name, Kind: service.KindSMTP, Environment: "test",
 			SMTP: &service.SMTPEndpoint{SMTPConfig: email.SMTPConfig{From: "edi@libredi.test", Server: server}}}
 	}
-	found := byName(t, &service.Config{Endpoints: []service.Endpoint{
-		smtpTo("closed", answers(t, "554 5.7.1 not from your address\r\n", 0), ""),
-	}}, nil)
+	closed := answers(t, "554 5.7.1 not from your address\r\n", 0)
+	starttls := smtpTo("starttls", closed, "edi")
+	starttls.SMTP.TLS, starttls.SMTP.Password = email.TLSStartTLS, secret.Ref{Env: "PW"}
+	// With TLS from the start, the greeting comes once the certificate was checked.
+	cfg, ca := pki(t, time.Now().Add(90*24*time.Hour))
+	implicit := smtpTo("implicit", greetsOverTLS(t, cfg, "421 4.7.0 too many sessions\r\n"), "edi")
+	implicit.SMTP.TLS, implicit.SMTP.Password, implicit.SMTP.CAFile = email.TLSImplicit, secret.Ref{Env: "PW"}, ca
+	found := byName(t, &service.Config{Endpoints: []service.Endpoint{smtpTo("closed", closed, ""), starttls, implicit}}, nil)
 	want(t, found, "test/closed", Fail, "refuses the session (session, SESSION_REFUSED)")
+	want(t, found, "test/starttls", Fail, "refuses the session (tls, SESSION_REFUSED)")
+	want(t, found, "test/implicit", Fail, "refuses the session (authentication, SESSION_REFUSED)")
+}
+
+// greetsOverTLS says greeting on every connection, over TLS, and closes it.
+func greetsOverTLS(t *testing.T, cfg *tls.Config, greeting string) int {
+	t.Helper()
+	ln := tls.NewListener(listen(t), cfg)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = io.WriteString(conn, greeting)
+				_ = conn.Close()
+			}()
+		}
+	}()
+	return port(ln)
+}
+
+// An FTP server answers the same to a folder that is not there and to one that may not be listed: for
+// a delivery, which does not list it, this is not known to be a failure.
+func TestAnFTPFolderThatCannotBeListedMayStillTakeADelivery(t *testing.T) {
+	p, ca := startFTPS(t)
+	ftp := func(name string, poll *service.PollConfig, push *service.PushConfig) service.Endpoint {
+		return service.Endpoint{Name: name, Kind: service.KindFTP, Environment: "test", Poll: poll, Push: push,
+			FTP: &remote.FTPConfig{Host: "127.0.0.1", Port: p, User: "edi", Password: secret.Ref{Env: "PW"}, CAFile: ca}}
+	}
+	found := byName(t, &service.Config{Endpoints: []service.Endpoint{
+		ftp("push", nil, &service.PushConfig{Dir: "/drop"}),
+		ftp("poll", &service.PollConfig{Interval: service.Duration(time.Minute), Dir: "/drop"}, nil),
+	}}, nil)
+	want(t, found, "test/push", Warn, "a delivery works in the second case only")
+	want(t, found, "test/poll", Fail, "FOLDER_MISSING")
+}
+
+// examined is an IMAP session that says how its mailbox was opened.
+type examined struct {
+	imapserver.Session
+	readOnly *atomic.Int32
+}
+
+func (s examined) Select(mailbox string, options *imap.SelectOptions) (*imap.SelectData, error) {
+	if options != nil && options.ReadOnly {
+		s.readOnly.Add(1)
+	}
+	return s.Session.Select(mailbox, options)
+}
+
+func TestACheckOpensTheMailboxToReadOnly(t *testing.T) {
+	cfg, ca := pki(t, time.Now().Add(90*24*time.Hour))
+	user := imapmemserver.NewUser("edi", password)
+	_ = user.Create("INBOX", nil)
+	mem := imapmemserver.New()
+	mem.AddUser(user)
+	var readOnly atomic.Int32
+	srv := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return examined{mem.NewSession(), &readOnly}, nil, nil
+		},
+		Caps: imap.CapSet{imap.CapIMAP4rev1: {}},
+	})
+	ln := tls.NewListener(listen(t), cfg)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	found := byName(t, &service.Config{Endpoints: []service.Endpoint{{Name: "imap", Kind: service.KindIMAP, Environment: "test",
+		Poll: &service.PollConfig{Interval: service.Duration(time.Minute)},
+		IMAP: &email.IMAPConfig{AllowedSenders: []string{"@partner.test"}, AuthServID: "mx.test",
+			Server: email.Server{Host: "127.0.0.1", Port: port(ln), User: "edi", Password: secret.Ref{Env: "PW"}, CAFile: ca}}}}}, nil)
+	want(t, found, "test/imap", Pass, "imap answers")
+	if readOnly.Load() != 1 {
+		t.Errorf("the mailbox was opened to read only %d times, want 1", readOnly.Load())
+	}
 }
 
 // A partner that is down often accepts the connection and never answers, or answers each command

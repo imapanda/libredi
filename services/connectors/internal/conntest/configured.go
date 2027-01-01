@@ -166,9 +166,16 @@ func (t *Tester) endpoint(ctx context.Context, e service.Endpoint) Check {
 		failed := result.Steps[len(result.Steps)-1]
 		c := Check{Level: Fail, Message: fmt.Sprintf("%s (%s, %s)", strings.TrimSuffix(failed.Message, "."), failed.Step, failed.Code),
 			Next: next[failed.Code]}
-		// A delivery writes its file without listing the folder: some partners allow no more.
-		if failed.Step == "list" && failed.Code == "PERMISSION_DENIED" && e.Poll == nil && e.Folder == nil {
-			c.Level, c.Message = Warn, "the login works, but the account may not list the folder: a delivery may still work"
+		// A delivery writes its file without listing the folder: some partners allow no more. FTP has
+		// one answer (550) for a folder that is not there and for one the account may not list.
+		if failed.Step == "list" && e.Poll == nil && e.Folder == nil {
+			switch {
+			case failed.Code == "PERMISSION_DENIED":
+				c.Level, c.Message = Warn, "the login works, but the account may not list the folder: a delivery may still work"
+			case failed.Code == "FOLDER_MISSING" && e.FTP != nil:
+				c.Level, c.Message = Warn, "the login works, but the folder does not exist, or the account may not list it: a delivery works in the second case only"
+				c.Next = "ask the partner which it is, or send a file in test"
+			}
 		}
 		return c
 	}
