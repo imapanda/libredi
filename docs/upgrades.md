@@ -89,6 +89,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Lenient validation** (#704) is refused by the api, and gone from the console: it never changed
+  anything. What a partner may bend is said rule by rule, in the `overrides` of its flow, which the
+  worker now applies (#711, [the partner's rules](../contracts/flow/README.md#the-partners-rules)).
 - **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
   more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
   the settings of its flows before you upgrade

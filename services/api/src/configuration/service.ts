@@ -134,6 +134,18 @@ function checkFileNames(
   );
 }
 
+/**
+ * Refuses lenient validation (#704): nothing ever read it, and a flow that says it is lenient fails
+ * the files a person expects it to take. What a partner may bend is said rule by rule.
+ */
+function checkValidation(validation: Flow["validation"] | undefined): void {
+  if (validation !== "lenient") return;
+  throw new ConfigurationError(
+    400,
+    "A flow is validated strictly: lenient was never applied, and is no longer taken. Say what the partner may bend, rule by rule, in settings.overrides (contracts/overrides).",
+  );
+}
+
 /** Refuses an `acceptTests` that is not a boolean: the worker would read it as false (#848). */
 function checkAcceptTests(settings: Readonly<Record<string, unknown>> | undefined): void {
   const value = settings?.["acceptTests"];
@@ -638,6 +650,7 @@ export class ConfigurationService {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
     checkAcceptTests(input.settings);
+    checkValidation(input.validation);
     checkFileNames(input.direction, input.settings);
     checkOverrides(input);
     return this.#repository.transaction(async () => {
@@ -672,6 +685,7 @@ export class ConfigurationService {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
     checkAcceptTests(input.settings);
+    checkValidation(input.validation);
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
@@ -928,6 +942,8 @@ export class ConfigurationService {
         sourceEndpointId: gate.sourceEndpointId,
         destinationEndpointId: gate.destinationEndpointId,
         settings: withoutTestIndicator(flow.settings),
+        // A flow stored as lenient by an earlier version was strict all along (#704).
+        validation: "strict",
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
