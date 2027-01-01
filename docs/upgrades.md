@@ -186,12 +186,16 @@ migrations are applied, and the earlier version cannot go on with that database:
 
 **When it would take long**: an index or a check on a table that grows with the traffic reads it
 whole, and nothing can write to that table until the end of the upgrade. `migrate` estimates that
-time from the one its author measured and from the rows of your database. Over 60 seconds, it
-refuses to start, and says the time and what to set to accept it, in `.env` or for one start:
+time from the one its author measured and from the rows of your database: an index on 2 million
+messages takes from 1 to 13 seconds. Over 5 minutes, it refuses to start, and says the time and what
+to set to accept it, in `.env` or for one start:
 
 ```bash
-LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300 docker compose up --wait
+LIBREDI_MIGRATE_MAX_WAIT_SECONDS=900 docker compose up --wait
 ```
+
+`install.sh` gives the new version 10 minutes to start. If the estimate is longer, start the
+stack by hand as above once it has stopped at this refusal.
 
 From a git checkout, you can know it before you stop anything, once the images of the new version are
 built (step 3) and while the old version runs. It only reads, and exits with 1 over the limit:

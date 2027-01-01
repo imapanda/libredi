@@ -9,7 +9,7 @@
  *   LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter @libredi/db migrate
  *
  * With --plan, it changes nothing: it says what it would apply, and how long that would hold the
- * large tables. Over LIBREDI_MIGRATE_MAX_WAIT_SECONDS (60 by default), it refuses to start.
+ * large tables. Over LIBREDI_MIGRATE_MAX_WAIT_SECONDS (300 by default), it refuses to start.
  *
  * compose.yaml runs it as its `migrate` service, from the image of the api, before the services.
  * Exits with 1 when it cannot go on, 2 when its settings are wrong, 3 when the database failed.

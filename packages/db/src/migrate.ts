@@ -40,10 +40,12 @@ const ATTEMPTS = 5;
 const LOCKED: ReadonlySet<string> = new Set(["55P03", "40P01"]);
 
 /**
- * How long an upgrade may hold the large tables, in seconds, before the runner asks first: what an
- * operator takes for a restart.
+ * How long an upgrade may hold the large tables, in seconds, before the runner asks first. The
+ * services are stopped meanwhile. An index on 2 million messages takes from 1 to 13 s (measured on
+ * 2027-01-01), so a release that adds a dozen of them goes through without a question, and
+ * scripts/install.sh gives the new version 10 minutes to start.
  */
-export const MAX_WAIT_SECONDS = 60;
+export const MAX_WAIT_SECONDS = 300;
 
 /**
  * The settings of the runner's session, which a migration may change for itself only. PostgreSQL
@@ -77,7 +79,7 @@ export interface MigrateOptions {
   readonly lockTimeoutMs?: number;
   /** How many times to try an upgrade that meets a lock, or a service that runs. Default 5. */
   readonly attempts?: number;
-  /** The time the missing migrations may hold large tables, in seconds. Default 60. */
+  /** The time the missing migrations may hold large tables, in seconds. Default 300. */
   readonly maxWaitSeconds?: number;
   /** Told of each migration as it starts, in a transaction that may still be undone. */
   readonly onStarted?: (migration: Migration) => void;

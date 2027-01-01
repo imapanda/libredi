@@ -39,7 +39,7 @@ const { applied } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL
   from its start, five times at most, with a longer pause each time.
 - **Large tables are not held for long by surprise**: from the times that the migrations give
   ([the linter](#the-linter)) and the rows of the database, the runner estimates how long it will
-  hold the large tables. Over 60 seconds, it refuses to start and says how to accept it
+  hold the large tables. Over 5 minutes, it refuses to start and says how to accept it
   (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS`, or `maxWaitSeconds`). `migrate --plan` says what would be
   applied and the estimate, and changes nothing.
 - **The database is closed to the other roles of its server**: the runner checks it at each run
