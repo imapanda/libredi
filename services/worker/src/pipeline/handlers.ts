@@ -40,6 +40,7 @@ import {
   deliverJobs,
   deliveryNameProblem,
   MESSAGES_QUEUE,
+  perMessage,
   pipelineJobs,
 } from "./jobs.ts";
 import {
@@ -60,12 +61,6 @@ import {
   type StoredMessage,
   type Translator,
 } from "./ports.ts";
-
-/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
-export function perMessage(name: string, id: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
-}
 
 /**
  * The name of what goes to a partner (#608): `<reference>.edi` for an interchange and

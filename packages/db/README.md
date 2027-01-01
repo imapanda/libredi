@@ -545,13 +545,6 @@ works in a database of its own, copied from a template.
 - `api.worker_flow(flow, versions)` gives the worker, and only it, a flow as stored: its columns,
   its settings, the names of its endpoints, and its mapping versions in order, or those given
   (a replay's), in the order given (#452).
-- It also says whether another partner's files go where the flow's go
-  ([`0035`](migrations/0035_delivery_names.sql), #608): `destination_shared` for the interchanges of
-  an outbound flow, `acknowledgements_shared` for the CONTRLs of an inbound one. References are
-  numbered per partner, so the worker then adds the message id to the file names. Two counters whose
-  prefixes differ, neither starting with the other, never give the same reference, and share
-  nothing. A disabled flow counts: the files it sent may still be in the folder. A change of a
-  counter's prefix notifies the workers too; a number taken does not.
 - A statement trigger on `environments`, `endpoints`, `mappings`, `mapping_versions`, `flows` and
   `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
   flows it keeps.
