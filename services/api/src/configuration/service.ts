@@ -289,6 +289,8 @@ export class ConfigurationService {
   ) {
     const key = this.environment(environment).key;
     return this.#repository.transaction(async () => {
+      // Before the checks: another registration of the environment waits until this one is done.
+      await this.#repository.lockPartners(key);
       const identifiers = input.identifiers ?? [];
       await this.#checkPartnerName(key, input.name, undefined);
       await this.#checkIdentifiers(key, identifiers, undefined);
@@ -318,6 +320,7 @@ export class ConfigurationService {
   ) {
     const key = this.environment(environment).key;
     return this.#repository.transaction(async () => {
+      await this.#repository.lockPartners(key);
       const partner = await this.#repository.getPartner(key, id);
       if (partner === undefined) throw notFound("partner");
       if (input.name !== undefined) await this.#checkPartnerName(key, input.name, id);
@@ -779,6 +782,8 @@ export class ConfigurationService {
     const source = this.#editable(environment);
     const target = this.#production().key;
     return this.#repository.transaction(async () => {
+      // The promotion may carry the partner into production, checked against its partners there.
+      await this.#repository.lockPartners(target);
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");
       const gate = await this.#gate(source, target, flow);

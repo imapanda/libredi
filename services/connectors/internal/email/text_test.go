@@ -91,3 +91,36 @@ func TestSMTPSendsATextOnlyMailAsItsBody(t *testing.T) {
 		t.Fatalf("a second part: %v", err)
 	}
 }
+
+// An attachment's media type keeps its parameters: given whole to the header, a type such as
+// "text/csv; charset=utf-8" would be written empty (#472).
+func TestSMTPKeepsTheParametersOfAnAttachmentsType(t *testing.T) {
+	cfg, be := startSMTP(t)
+	a := &archive.Memory{}
+	ref, _, _ := a.Put(t.Context(), strings.NewReader("H;PO-0100\n"))
+	s, err := NewSender(cfg, env, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Send(t.Context(), Mail{To: []string{"orders@partner.test"}, Subject: "orders", Text: "attached",
+		Attachments: []Attachment{{Filename: "orders.csv", ContentType: "text/csv; charset=utf-8", Ref: ref}},
+		MessageID:   "csv-1@libredi.test"}); err != nil || len(be.messages) != 1 {
+		t.Fatalf("%v, %d messages", err, len(be.messages))
+	}
+	r, err := gomail.CreateReader(bytes.NewReader(be.messages[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		part, err := r.NextPart()
+		if err != nil {
+			t.Fatalf("no attachment: %v", err)
+		}
+		if h, ok := part.Header.(*gomail.AttachmentHeader); ok {
+			if mt, params, err := h.ContentType(); err != nil || mt != "text/csv" || params["charset"] != "utf-8" {
+				t.Fatalf("the attachment's type %q %v (%v), want text/csv in utf-8; header %q", mt, params, err, h.Get("Content-Type"))
+			}
+			return
+		}
+	}
+}
