@@ -96,8 +96,9 @@ export interface AcknowledgementSentRecord {
 /** What a partner's CONTRL says of an outbound message it was matched with. */
 export interface AcknowledgementReceivedRecord {
   readonly messageId: string;
-  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
-  /** False when it says the contrary of the answer the message has, which stays. */
+  /** `unknown`: with an action code that is not known. */
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received" | "unknown";
+  /** False when the message keeps the answer it has, or waits for one that can be read. */
   readonly applied: boolean;
 }
 

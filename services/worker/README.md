@@ -285,8 +285,8 @@ the api's).
 | An accepted interchange with a message, a segment or an element rejected | The message fails (`CONTRL_REJECTED`) with the partner's reasons: an interchange is one message here, sent again whole |
 | A rejection after an acceptance, or the other way round | The first answer stays, the second is kept as not applied, and the CONTRL fails (`CONTRL_NOT_MATCHED`): two files may arrive in another order than they were written, so a person asks the partner. Two read at the same moment by two replicas: one is taken, the other fails |
 | "Received", without accepting or rejecting (action 8) | Kept; the message still waits for the answer |
-| An action code that is not known | The CONTRL fails, and nothing is taken for accepted |
-| A file that cannot be read to its end | The answers before the damage are applied, and the CONTRL fails (`CONTRL_INCOMPLETE`): what came after is lost, and may be a rejection |
+| An action code that is not known | Kept as not applied, and the CONTRL fails: nothing is taken for accepted |
+| A file that cannot be read to its end | The answers before the damage are applied, and the CONTRL fails (`CONTRL_INCOMPLETE`, whatever else is wrong with it): what came after is lost, and may be a rejection |
 | One weeks late, after retention removed the message | The CONTRL fails (`CONTRL_NOT_MATCHED`), and says that retention may be why |
 | Nothing | `missing-acknowledgement` alerts once, and ends when the CONTRL comes |
 | Nothing, or an APERAK, by agreement | The flow asks for no CONTRL (`acknowledgementRequest` left out): the message ends `delivered`, and waits for nothing. Libredi does not read APERAK: one that comes to an endpoint fails as a message its flow does not read (`UNEXPECTED_MESSAGE`) |

@@ -290,6 +290,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("what a partner answers, when it goes 
     await Promise.all([pipeline.run({ batch: 1 }), pipeline.run({ batch: 1 })]);
     const states = await Promise.all(both.map(async (m) => (await pipeline.message(m)).state));
     expect(states.sort()).toEqual(["acknowledged", "failed"]);
+    const codes = await Promise.all(both.map(async (m) => (await pipeline.message(m)).code));
+    expect(codes.filter((code) => code !== null)).toEqual(["CONTRL_NOT_MATCHED"]);
     const answers = await pipeline.acknowledgements(id);
     expect(answers.map((a) => a["applied"]).sort()).toEqual([false, true]);
     const taken = answers.find((a) => a["applied"] === true)?.["outcome"];
@@ -319,6 +321,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("what a partner answers, when it goes 
       state: "failed",
       text: expect.stringContaining("does not say whether it is accepted"),
     });
+    expect(await last(id)).toMatchObject({ outcome: "unknown", applied: false, contrl: read });
   });
 
   it("applies what it reads of a damaged CONTRL, and fails for the rest, which is lost", async () => {
@@ -333,6 +336,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("what a partner answers, when it goes 
       state: "failed",
       code: "CONTRL_INCOMPLETE",
     });
+    // With an answer that matches nothing before the damage, both are said.
+    const stray = text(contrl(`CT${++sent}`, [{ to: "IC999998", action: "7" }]));
+    const both = await pipeline.receive(pipeline.orders, bytes(stray + cut));
+    await pipeline.run();
+    const { code, text: why } = await pipeline.message(both);
+    expect(code).toBe("CONTRL_INCOMPLETE");
+    expect(why).toContain("what comes after is lost");
+    expect(why).toContain("interchange IC999998: no interchange sent");
   });
 
   it("fails at once for a reference the database can hold in no text", async () => {
@@ -587,27 +598,27 @@ describe.skipIf(TEST_DATABASE_URL === "")(
     });
 
     it("is written for a bounded number of interchanges of a file, which is refused past it", async () => {
-    const edi = text(await pipeline.order("IC000705"));
-    const of = (count: number, from: number) =>
-      bytes(
-        Array.from({ length: count }, (_, i) =>
-          edi.replaceAll("IC000705", `IC7${String(from + i).padStart(5, "0")}`),
-        ).join(""),
-      );
-    const most = await receive(of(MOST_ACKNOWLEDGEMENTS_PER_FILE, 0));
-    expect((await pipeline.message(most)).state).toBe("mapped");
-    expect(await pipeline.acknowledgements(most)).toHaveLength(MOST_ACKNOWLEDGEMENTS_PER_FILE);
-    const over = await receive(of(MOST_ACKNOWLEDGEMENTS_PER_FILE + 1, 10_000));
-    expect(await pipeline.message(over)).toMatchObject({
-      state: "failed",
-      code: "TOO_MANY_ACKNOWLEDGEMENTS",
-      text: expect.stringContaining("501 interchanges of the file ask"),
-    });
-    expect(await pipeline.contrls(over)).toEqual([]);
-    expect(await pipeline.acknowledgements(over)).toEqual([]);
-  }, 60_000);
+      const edi = text(await pipeline.order("IC000705"));
+      const of = (count: number, from: number) =>
+        bytes(
+          Array.from({ length: count }, (_, i) =>
+            edi.replaceAll("IC000705", `IC7${String(from + i).padStart(5, "0")}`),
+          ).join(""),
+        );
+      const most = await receive(of(MOST_ACKNOWLEDGEMENTS_PER_FILE, 0));
+      expect((await pipeline.message(most)).state).toBe("mapped");
+      expect(await pipeline.acknowledgements(most)).toHaveLength(MOST_ACKNOWLEDGEMENTS_PER_FILE);
+      const over = await receive(of(MOST_ACKNOWLEDGEMENTS_PER_FILE + 1, 10_000));
+      expect(await pipeline.message(over)).toMatchObject({
+        state: "failed",
+        code: "TOO_MANY_ACKNOWLEDGEMENTS",
+        text: expect.stringContaining("501 interchanges of the file ask"),
+      });
+      expect(await pipeline.contrls(over)).toEqual([]);
+      expect(await pipeline.acknowledgements(over)).toEqual([]);
+    }, 60_000);
 
-  it("is refused by the database when it would be a second one for an interchange", async () => {
+    it("is refused by the database when it would be a second one for an interchange", async () => {
       const id = await receive(await order("IC000702"));
       const [first] = await pipeline.acknowledgements(id);
       await expect(
@@ -629,22 +640,24 @@ describe.skipIf(TEST_DATABASE_URL === "")(
     it("tells a person when it does not reach the partner, and nobody once it does", async () => {
       const id = await receive(await order("IC000703"));
       const [file] = (await pipeline.deliveries(id)).filter((d) => d.endpoint === "partner-in");
-      const result = async (outcome: "delivered" | "failed") => {
+      const result = async (
+        outcome: "delivered" | "failed",
+        message = "The server refused the password.",
+      ) => {
         await pipeline.send("worker_events", "transport.result", id, {
           deliveryId: "1",
           archiveSha256: file?.archiveSha256,
           outcome,
           at: new Date().toISOString(),
           attempt: 1,
-          ...(outcome === "failed"
-            ? { error: { code: "REFUSED", message: "The server refused the password." } }
-            : {}),
+          ...(outcome === "failed" ? { error: { code: "REFUSED", message } } : {}),
         });
         await pipeline.events();
       };
       const subject =
         "[Libredi] Test: message IC000703 with Sample Retail: its acknowledgement (CONTRL) did not reach the partner (REFUSED).";
-      await result("failed");
+      // The longest error that the contract of the results allows, in its longest form.
+      await result("failed", "\u0001".repeat(2000));
       // The order goes on to the ERP: only the partner does not know.
       expect((await pipeline.message(id)).state).toBe("mapped");
       expect(await pipeline.acknowledgements(id)).toMatchObject([

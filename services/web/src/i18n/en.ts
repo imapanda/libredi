@@ -409,6 +409,7 @@ export const en = {
   "alerts.waiting.whyFailed": "It failed; no reason is recorded.",
   "alerts.waiting.whyStuck": "It stays in the step “{state}”.",
   "alerts.waiting.whyMissing": "It was delivered and no acknowledgement came.",
+  "alerts.waiting.whyNotDelivered": "The partner did not get our acknowledgement of it.",
   "alerts.waiting.open": "Open",
   "alerts.waiting.acknowledgedBy": "Acknowledged by {token} on {date}",
   "alerts.waiting.note": "Note: {note}",

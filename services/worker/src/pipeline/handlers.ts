@@ -200,6 +200,13 @@ const referenceOf = (written: string): string =>
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
 const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
 
+/**
+ * What a CONTRL says of an interchange: `unknown` when an action code of it, or of one of its
+ * messages, is none Libredi knows (0083). Taken for an acceptance, it could hide a refusal.
+ */
+const saidOf = ({ outcome, messages }: InterchangeAcknowledgement) =>
+  messages.some((message) => message.status === "unknown") ? "unknown" : outcome;
+
 /** Why an answer of a CONTRL matches nothing that was sent, in plain words. */
 const UNMATCHED: Readonly<Record<CorrelationProblem, string>> = {
   UNKNOWN_INTERCHANGE:
@@ -1159,9 +1166,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     sent: StoredMessage,
     acknowledgement: InterchangeAcknowledgement,
   ): Promise<string | undefined> {
-    const { outcome } = acknowledgement;
-    // Its action (0083) is none Libredi knows: taken for an acceptance, it could hide a refusal.
-    if (outcome === "unknown" || acknowledgement.messages.some((m) => m.status === "unknown")) {
+    const outcome = saidOf(acknowledgement);
+    if (outcome === "unknown") {
       return "this CONTRL does not say whether it is accepted, in an action code that is known";
     }
     const refused = outcome === "rejected" || outcome === "partially_rejected";
@@ -1296,35 +1302,31 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (problem !== undefined) {
         problems.push(`interchange ${acknowledgement.reference}: ${problem}`);
       }
-      const { outcome } = acknowledgement;
-      if (outcome !== "unknown") {
-        answers.push({ messageId: sent.id, outcome, applied: problem === undefined });
-      }
+      const outcome = saidOf(acknowledgement);
+      answers.push({ messageId: sent.id, outcome, applied: problem === undefined });
     }
     if (answers.length > 0) {
       await store.recordAcknowledgementsReceived(client, contrlMessage.id, answers);
     }
-    if (problems.length > 0) {
+    if (problems.length > 0 || !reading.complete) {
+      // What is lost comes first, as the list of the rest can be cut.
+      const text = [
+        ...(reading.complete
+          ? []
+          : [
+              "The file can be read only up to an error: the answers before it were read, and what comes after is lost. Ask the partner to send the CONTRL again.",
+            ]),
+        ...(problems.length === 0
+          ? []
+          : [
+              `The CONTRL answers what was not sent, or was answered already: ${problems.join("; ")}.`,
+            ]),
+      ].join(" ");
       await moved(client, contrlMessage.id, "parsed", "failed", {
         component,
         error: {
-          code: "CONTRL_NOT_MATCHED",
-          message: printable(
-            `The CONTRL answers what was not sent, or was answered already: ${problems.join("; ")}.`.slice(
-              0,
-              2000,
-            ),
-          ),
-        },
-      });
-      return;
-    }
-    if (!reading.complete) {
-      await moved(client, contrlMessage.id, "parsed", "failed", {
-        component,
-        error: {
-          code: "CONTRL_INCOMPLETE",
-          message: `The file can be read only up to an error: the ${reading.acknowledgements.length} answer(s) before it were applied, and what comes after is lost. Ask the partner to send the CONTRL again.`,
+          code: reading.complete ? "CONTRL_NOT_MATCHED" : "CONTRL_INCOMPLETE",
+          message: printable(text.slice(0, 2000)),
         },
       });
       return;

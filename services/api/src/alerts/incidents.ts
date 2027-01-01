@@ -155,13 +155,15 @@ export class AlertIncidentService {
     const ago = (minutes: number | null) =>
       minutes === null ? null : new Date(now.getTime() - minutes * MINUTE);
     const receivedAfter = new Date(now.getTime() - ALERT_WINDOW_DAYS * DAY);
-    const unanswered = await this.#source.undelivered(environment, receivedAfter);
-    const read = await this.#source.candidates(environment, {
-      receivedAfter,
-      failed: settings.failed,
-      stuckSince: ago(settings.stuckAfterMinutes),
-      unacknowledgedSince: ago(settings.acknowledgementWithinMinutes),
-    });
+    const [read, unanswered] = await Promise.all([
+      this.#source.candidates(environment, {
+        receivedAfter,
+        failed: settings.failed,
+        stuckSince: ago(settings.stuckAfterMinutes),
+        unacknowledgedSince: ago(settings.acknowledgementWithinMinutes),
+      }),
+      this.#source.undelivered(environment, receivedAfter),
+    ]);
     const capped = read.length > MAX_CANDIDATES || unanswered.length > MAX_CANDIDATES;
     const messages = read.slice(0, MAX_CANDIDATES);
     const names = new Map(

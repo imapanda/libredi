@@ -51,8 +51,10 @@ CREATE TABLE api.acknowledgements (
   -- CONTRL can write it (an interchange may be refused for its reference).
   position integer NOT NULL CHECK (position >= 1),
   interchange_reference text NOT NULL CHECK (length(interchange_reference) <= 35),
-  -- `received`: the partner has the interchange, and says nothing of it yet.
-  outcome text NOT NULL CHECK (outcome IN ('accepted', 'partially_rejected', 'rejected', 'received')),
+  -- `received`: the partner has the interchange, and says nothing of it yet. `unknown`: its CONTRL
+  -- has an action code that is not known.
+  outcome text NOT NULL CHECK (
+    outcome IN ('accepted', 'partially_rejected', 'rejected', 'received', 'unknown')),
   -- When it was written (sent) or read (received).
   at timestamptz NOT NULL DEFAULT now(),
   -- Sent: the control reference of the CONTRL itself; when the connectors delivered it, or the error
@@ -62,7 +64,7 @@ CREATE TABLE api.acknowledgements (
   failed_at timestamptz,
   error jsonb CHECK (error IS NULL OR (jsonb_typeof(error) = 'object' AND octet_length(error::text) <= 16384)),
   -- Received: the message of the CONTRL (null once retention removed it), and whether the message
-  -- acknowledged took it: false for the contrary of an answer it had already.
+  -- acknowledged took it: false for the contrary of an answer it had already, or an unknown one.
   contrl_message_id uuid REFERENCES api.messages ON DELETE SET NULL,
   applied boolean,
   FOREIGN KEY (message_id, role, sha256)
@@ -116,7 +118,9 @@ GRANT EXECUTE ON FUNCTION api.worker_record_sent(uuid, text, text, text, text, t
 
 -- The CONTRLs written for an inbound message, in the transaction that hands them to the connectors:
 -- {"sha256": hex, "size", "fileName", "position", "interchangeReference", "outcome",
--- "controlReference"}, one for each interchange that asked for one.
+-- "controlReference"}, one for each interchange that asked for one. Called once for a message, in the
+-- step that reads it: a retry finds nothing of an attempt that did not commit, and the message moved
+-- on by one that did. A second call is a fault, which the unique index refuses.
 CREATE FUNCTION api.worker_record_acknowledgements_sent(p_message_id uuid, p_acknowledgements jsonb)
 RETURNS void
 LANGUAGE plpgsql

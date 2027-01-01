@@ -423,6 +423,7 @@ export const fr: Messages = {
   "alerts.waiting.whyFailed": "Il a échoué ; aucune raison n’est enregistrée.",
   "alerts.waiting.whyStuck": "Il reste dans l’étape « {state} ».",
   "alerts.waiting.whyMissing": "Il a été livré et aucun accusé de réception n’est arrivé.",
+  "alerts.waiting.whyNotDelivered": "Le partenaire n’a pas reçu notre accusé de réception.",
   "alerts.waiting.open": "Ouvert",
   "alerts.waiting.acknowledgedBy": "Acquitté par {token} le {date}",
   "alerts.waiting.note": "Note : {note}",
