@@ -443,6 +443,7 @@ export const PromotionReport = z.strictObject({
   digest: Digest,
   mappings: z.array(MappingCheck),
   problems: z.array(z.string()),
+  warnings: z.array(z.string()),
 });
 /** The promotion of what a report said, and of nothing else: its digest (#687). */
 export const PromotionRequest = z.strictObject({ reviewed: Digest });

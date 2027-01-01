@@ -287,7 +287,19 @@ export function PromotionPage() {
           ) : check.isError ? (
             <ProblemMessage error={check.error} message="promotion.checkError" />
           ) : check.data?.passed ? (
-            <p role="status">{t("promotion.checkPassed")}</p>
+            <div role="status">
+              <p>{t("promotion.checkPassed")}</p>
+              {check.data.warnings.length > 0 && (
+                <>
+                  <p>{t("promotion.checkWarnings")}</p>
+                  <ul lang="en">
+                    {check.data.warnings.map((warning) => (
+                      <li key={warning}>{warning}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
           ) : check.data !== undefined ? (
             <PromotionRefusal report={check.data} title="promotion.checkFailed" />
           ) : null}

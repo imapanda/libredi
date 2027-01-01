@@ -439,6 +439,32 @@ export function describeConfigurationService(
       });
     });
 
+    it("says what is turned off in production, and brings no partner that is", async () => {
+      const service = await makeService();
+      const { flow, partner, productionPartner, productionEndpoint } = await testFlow(service);
+      const check = () => service.checkPromotion("test", flow.id);
+      expect(await check()).toMatchObject({ passed: true, problems: [], warnings: [] });
+      await service.updatePartner("production", productionPartner.id, { active: false });
+      await service.updateEndpoint("production", productionEndpoint?.id ?? "", { enabled: false });
+      expect(await check()).toMatchObject({
+        passed: true,
+        problems: [],
+        warnings: [
+          expect.stringMatching(/^The endpoint "retailer sftp" is turned off in production/),
+          expect.stringMatching(/^The partner "Retailer" is turned off in production/),
+        ],
+      });
+      // One that production does not have would arrive there turned off.
+      const identifiers = [{ scheme: "other" as const, qualifier: "", value: "NEW" }];
+      await service.updatePartner("test", partner.id, { name: "New", identifiers, active: false });
+      expect(await check()).toMatchObject({
+        passed: false,
+        problems: [expect.stringMatching(/"New", which is turned off in test: turn it on/)],
+      });
+      await service.updatePartner("test", partner.id, { active: true });
+      expect((await promote(service, flow.id)).partner).toMatchObject({ active: true });
+    });
+
     it("refuses a change made from what is no longer there (#687)", async () => {
       const service = await makeService();
       const { flow, partner, productionEndpoint } = await testFlow(service);

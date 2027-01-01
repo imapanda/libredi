@@ -3798,7 +3798,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "passed",
           "digest",
           "mappings",
-          "problems"
+          "problems",
+          "warnings"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3819,6 +3820,13 @@ export const openapi: { readonly [key: string]: unknown } = {
           "problems": {
             "type": "array",
             "description": "What else stops the promotion, such as an endpoint missing in production.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "description": "What does not stop the promotion, and keeps the files of the flow out of production until\nit changes: its partner, or the endpoint its files come through, is turned off there.\n",
             "items": {
               "type": "string"
             }

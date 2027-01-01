@@ -76,7 +76,10 @@ export interface PromotionReport {
    */
   readonly digest: string;
   readonly mappings: readonly MappingCheck[];
+  /** What stops the promotion, besides the mappings. */
   readonly problems: readonly string[];
+  /** What does not stop it, and keeps the files of the flow out of production until it changes. */
+  readonly warnings: readonly string[];
 }
 
 /** What a promotion did in production. */
@@ -154,7 +157,7 @@ export function namesASecret(name: string): boolean {
 }
 
 /** Whether a value is a reference to a secret: exactly one of env, file or stored, a name. */
-function isSecretReference(value: unknown): boolean {
+export function isSecretReference(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const entries = Object.entries(value);
   return (
@@ -178,6 +181,16 @@ function holdsCredentials(text: string): boolean {
 
 /** What `auth: { ... }` may say in clear: who logs in, and how. */
 const LOGIN = new Set(["type", "scheme", "method", "mechanism", "user", "username", "realm"]);
+
+/** Whether a setting opens the settings of a login, `auth: { ... }`. */
+export const opensALogin = (name: string, value: unknown): value is Record<string, unknown> =>
+  words(name).at(-1) === "auth" &&
+  typeof value === "object" &&
+  value !== null &&
+  !isSecretReference(value);
+
+/** Whether a login may say this part of it in clear. */
+export const saysWhoLogsIn = (part: string): boolean => LOGIN.has(part.toLowerCase());
 
 const holdsSecret = (path: string) =>
   new ConfigurationError(
@@ -212,12 +225,11 @@ export function checkSettings(settings: Readonly<Record<string, unknown>>): void
       const path = at === "" ? name : `${at}.${name}`;
       const plain = inner === null || typeof inner === "boolean" || isSecretReference(inner);
       // `auth` may also open the settings of a login, which says who and how; the rest is secret.
-      if (words(name).at(-1) === "auth" && !plain && typeof inner === "object") {
-        const login = Object.entries(inner).filter(([part]) => LOGIN.has(part.toLowerCase()));
+      if (opensALogin(name, inner)) {
+        const login = Object.entries(inner).filter(([part]) => saysWhoLogsIn(part));
         walk(Object.fromEntries(login), path, depth + 1);
         for (const [part, value] of Object.entries(inner)) {
-          if (LOGIN.has(part.toLowerCase()) || value === null || typeof value === "boolean")
-            continue;
+          if (saysWhoLogsIn(part) || value === null || typeof value === "boolean") continue;
           if (!isSecretReference(value)) throw holdsSecret(`${path}.${part}`);
         }
         continue;
@@ -814,6 +826,7 @@ export class ConfigurationService {
   async #gate(source: string, target: string, flow: Flow, checked: readonly CheckedVersion[]) {
     const checks = checked.map(({ check }) => check);
     const problems: string[] = [];
+    const warnings: string[] = [];
     const versions: MappingVersionInfo[] = [];
     for (const step of flow.mappings) {
       const version = await this.#repository.getVersionInfo(step.mappingId, step.version);
@@ -853,6 +866,11 @@ export class ConfigurationService {
       return match;
     };
     const sourceEndpoint = await endpointIn(flow.sourceEndpointId);
+    if (sourceEndpoint?.enabled === false) {
+      warnings.push(
+        `The endpoint "${sourceEndpoint.name}" is turned off in production: no file comes in through it until it is turned on.`,
+      );
+    }
     const destinationEndpoint = await endpointIn(flow.destinationEndpointId);
     // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
     // there, #452): production must have one of that name, or every CONTRL it sends would fail.
@@ -882,7 +900,18 @@ export class ConfigurationService {
       const existing = partners.find((candidate) => candidate.name === testPartner.name);
       if (existing !== undefined) {
         partner = { found: existing };
+        if (!existing.active) {
+          warnings.push(
+            `The partner "${existing.name}" is turned off in production: its files are refused until it is turned on.`,
+          );
+        }
       } else {
+        // It would be turned off there too, and say so nowhere.
+        if (!testPartner.active) {
+          problems.push(
+            `Production does not have the partner "${testPartner.name}", which is turned off in ${source}: turn it on there, or create it in production first.`,
+          );
+        }
         const clash = clashingIdentifier(testPartner, partners);
         if (clash === undefined) partner = { carry: testPartner };
         else problems.push(clash);
@@ -928,7 +957,7 @@ export class ConfigurationService {
         (check) =>
           check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
       );
-    const report: PromotionReport = { passed, digest, mappings: checks, problems };
+    const report: PromotionReport = { passed, digest, mappings: checks, problems, warnings };
     return { report, versions, sourceEndpoint, destinationEndpoint, partner, replaced };
   }
 

@@ -26,6 +26,8 @@ export function fakeApi() {
   const config = {
     /** The digest of the promotion there is to review. */
     reviewed: DIGEST,
+    /** What is turned off in production, as the check says it. */
+    promotionWarnings: [] as string[],
     partners: [] as Schemas["Partner"][],
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
@@ -75,6 +77,7 @@ export function fakeApi() {
     passed: false,
     digest: DIGEST,
     problems: [],
+    warnings: [],
     mappings: [
       {
         mappingId: "1",
@@ -520,7 +523,13 @@ export function fakeApi() {
         200,
         flow?.name.includes("broken")
           ? refusedReport
-          : { passed: true, digest: config.reviewed, mappings: [], problems: [] },
+          : {
+              passed: true,
+              digest: config.reviewed,
+              mappings: [],
+              problems: [],
+              warnings: config.promotionWarnings,
+            },
       );
     }
     if (path === "/mappings" && method === "POST") {
@@ -625,7 +634,7 @@ export function fakeApi() {
       config.flows.push(promoted);
       return json(200, {
         flow: promoted,
-        report: { passed: true, digest: DIGEST, mappings: [], problems: [] },
+        report: { passed: true, digest: DIGEST, mappings: [], problems: [], warnings: [] },
       });
     }
     if (path === "/tokens" && method === "GET") {

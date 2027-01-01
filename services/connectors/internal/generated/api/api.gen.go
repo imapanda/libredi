@@ -1903,6 +1903,10 @@ type PromotionReport struct {
 
 	// Problems What else stops the promotion, such as an endpoint missing in production.
 	Problems []string `json:"problems"`
+
+	// Warnings What does not stop the promotion, and keeps the files of the flow out of production until
+	// it changes: its partner, or the endpoint its files come through, is turned off there.
+	Warnings []string `json:"warnings"`
 }
 
 // PromotionRequest The promotion of what a report said, and of nothing else.

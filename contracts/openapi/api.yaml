@@ -2594,7 +2594,7 @@ components:
             type: string
     PromotionReport:
       type: object
-      required: [passed, digest, mappings, problems]
+      required: [passed, digest, mappings, problems, warnings]
       additionalProperties: false
       properties:
         passed:
@@ -2614,6 +2614,13 @@ components:
         problems:
           type: array
           description: What else stops the promotion, such as an endpoint missing in production.
+          items:
+            type: string
+        warnings:
+          type: array
+          description: |
+            What does not stop the promotion, and keeps the files of the flow out of production until
+            it changes: its partner, or the endpoint its files come through, is turned off there.
           items:
             type: string
     PromotionRequest:

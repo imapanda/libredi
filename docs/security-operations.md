@@ -212,15 +212,15 @@ check them against checksums kept elsewhere.
 
 Someone sends as the partner, or the partner's own system is compromised.
 
-1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above): that is
-   the only control there, since every upload of the gateway comes through one endpoint of the
-   api. From its servers or mailbox, remove the `poll` of the endpoints that reach them from
-   `config/connectors/connectors.json` and restart the connectors
-   (`docker compose restart connectors`). In the api, turn the partner off
-   (`PATCH /api/environments/<env>/partners/<id>` with `{"active": false}`, or the console): it then
-   refuses every file of the partner, whichever way it comes, and the connectors leave those files
-   where they are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
+1. **Stop the intake** from it. Turn the partner off, in the console or with the api
+   (`PATCH /api/environments/<env>/partners/<id>` with `{"active": false}`): the api then refuses
+   every file of the partner, whichever way it comes, and the connectors leave those files where they
+   are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
    To stop one way in only, disable its endpoint (`.../endpoints/<id>` with `{"enabled": false}`).
+   Over the SFTP gateway, disable its gateway user too (above), so that nobody uploads or reads
+   there with its credentials. To stop reaching its servers or its mailbox, remove the `poll` of
+   their endpoints from `config/connectors/connectors.json` and restart the connectors
+   (`docker compose restart connectors`).
 2. **Stop deliveries** to it if what receives them is compromised: remove its outbound endpoints
    from `connectors.json` and restart the connectors. A delivery for an endpoint they no longer have
    goes to the dead-letter queue at once (`UNKNOWN_ENDPOINT`), from which you send it again later
@@ -231,7 +231,11 @@ Someone sends as the partner, or the partner's own system is compromised.
 4. **Tell the partner** what you saw (times, file names and message ids), what you disabled, and
    what you need from it: a new key or password, and which files were really its own. Tell other
    partners only if their data went where it should not have.
-5. **Start again** with new credentials. Decide message by message whether to process again what
+5. **Look at what waits** before you turn the partner on again: its files of the window are still in
+   the gateway's `in/` folder, in the mailbox or on its server, and come in as soon as it is turned
+   on. They have no message yet, so the list of step 3 does not show them. Remove those the partner
+   does not recognise.
+6. **Start again** with new credentials. Decide message by message whether to process again what
    came in during the window (a replay is a new message linked to the original).
 
 ## After an incident

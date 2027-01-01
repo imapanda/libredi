@@ -1178,9 +1178,10 @@ describe("promotion screen", () => {
         .closest("tr")?.textContent;
     expect(validation()).toContain("strict");
 
-    // A colleague changes the flow while the page is open.
+    // A colleague changes the flow while the page is open, and turns its partner off in production.
     flow.validation = "lenient";
     api.config.reviewed = "e".repeat(64);
+    api.config.promotionWarnings.push('The partner "Shop" is turned off in production.');
     await user.click(screen.getByRole("button", { name: "Promote to production" }));
     expect(await screen.findByText("The flow could not be promoted.")).toBeTruthy();
     expect(api.config.flows).toHaveLength(1);
@@ -1189,6 +1190,8 @@ describe("promotion screen", () => {
     const button = () =>
       screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement;
     await waitFor(() => expect(button().disabled).toBe(false));
+    expect(screen.getByText(/the flow will not receive its files/)).toBeTruthy();
+    expect(screen.getByText('The partner "Shop" is turned off in production.')).toBeTruthy();
     await user.click(button());
     expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
   });

@@ -839,6 +839,12 @@ export interface PromotionReport {
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and keeps the files of the flow out of production until
+   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   *
+   */
+  warnings: string[];
 }
 /**
  * The promotion of what a report said, and of nothing else.
@@ -1828,4 +1834,10 @@ export interface PromotionReport1 {
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and keeps the files of the flow out of production until
+   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   *
+   */
+  warnings: string[];
 }
