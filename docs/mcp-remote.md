@@ -68,7 +68,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `message_statistics` | Count messages | **`environment`**, `days` |
 | `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `mappings`, `reason`, `dry_run` |
 | `send_test_file` | Send a file as a partner, in test | **`partnerId`**, **`fileName`**, **`content`**, `environment`, `encoding`, `idempotency_key`, `dry_run` |
-| `list_incidents` | List what waits for a person | **`environment`**, `limit` |
+| `list_incidents` | List what waits for a person | **`environment`**, `start`, `limit` |
 | `acknowledge_incident` | Say "I am on it" for an incident, in test | **`incident`**, `environment`, `note`, `dry_run` |
 | `get_alert_settings` | Read the alert settings | **`environment`** |
 | `save_alert_settings` | Change the alert settings of test | `environment`, `failed`, `stuckAfterMinutes`, `acknowledgementWithinMinutes`, `consoleUrl`, `channels`, `dry_run` |
@@ -141,6 +141,7 @@ follows, as data.
 | --- | --- |
 | `INVALID_ARGUMENTS` | An argument is missing, unknown or not of the right form: nothing was called. |
 | `WOULD_BE_REFUSED` | A dry run found why the call would be refused. |
+| `UNKNOWN_TOOL` | The server has no tool of this name. |
 | `NOT_FOUND` | There is no such item in what the token may read. |
 | `FORBIDDEN` | The role or the environments of the token do not allow it, or an assistant may not do it (production). |
 | `PERSON_ONLY` | ADR 8 leaves it to a person, whatever the token. |
