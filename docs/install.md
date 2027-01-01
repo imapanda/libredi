@@ -468,15 +468,19 @@ another machine, from the addresses of the [registry generator](registry-generat
 archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
 
 **7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
-`in/`, here the fictitious order of the reference flow, sent by the GLN of step 3. The first
-connection asks to accept the host key: compare it with the fingerprint of step 1, answer `yes`,
-then leave with `bye`. The second sends the file without asking anything (`-b` never asks, and
-refuses a server it does not know). The file moves to `in/.processed/`, the console's
-**Messages** page shows its message, from `received` to `delivered`, and the ERP's file is in
-`data/erp/in/`:
+`in/`. The first connection asks to accept the host key: compare it with the fingerprint of step 1,
+answer `yes`, then leave with `bye`:
 
 ```bash
 sftp -P 2022 -i ~/retail retail@edi.example.org
+```
+
+Then the file, here the fictitious order of the reference flow, sent by the GLN of step 3, without
+a question (`-b` never asks, and refuses a server it does not know). It moves to `in/.processed/`,
+the console's **Messages** page shows its message, from `received` to `delivered`, and the ERP's
+file is in `data/erp/in/`:
+
+```bash
 printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
   sftp -b - -P 2022 -i ~/retail retail@edi.example.org
 curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
