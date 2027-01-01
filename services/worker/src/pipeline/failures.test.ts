@@ -10,10 +10,12 @@ import type { Mapping } from "@libredi/mapping";
 import {
   createQueue,
   deadLetterQueue,
+  deferralSeconds,
   type Outcome,
   type ProcessOptions,
   processJobs,
   sendJob,
+  UnavailableError,
 } from "@libredi/queue";
 import { databaseWithPgmq } from "@libredi/queue/testing";
 import { Registry } from "@libredi/service-kit";
@@ -271,10 +273,10 @@ describe("the translator fails", () => {
       },
     ],
     [
-      "has no free worker",
+      "cannot use its archive",
       async () => {
         answer = (response) =>
-          respond(response, 503, { type: "urn:libredi:problem:overloaded", title: "Overloaded" });
+          respond(response, 503, { type: "urn:libredi:problem:archive-unavailable" });
       },
     ],
     [
@@ -391,6 +393,97 @@ describe("the translator fails", () => {
     ]);
     expect(states()).toEqual(["failed", "mapped", "mapped"]);
     expect(store.transitions.get(poison)?.at(-1)?.error?.code).toBe("PROCESSING_STOPPED");
+  });
+
+  it("is at its capacity: it is kept busy until an old backlog is done, and never taken as down", async () => {
+    // As the translator does: two documents mapped at a time, four calls held, the others refused.
+    const MAPPED = 2;
+    const HELD = 4;
+    let held = 0;
+    let mapping = 0;
+    let refused = 0;
+    const waiting: (() => void)[] = [];
+    const next = () => {
+      if (mapping >= MAPPED) return;
+      const start = waiting.shift();
+      if (start === undefined) return;
+      mapping += 1;
+      start();
+    };
+    answer = (response) => {
+      if (held >= HELD) {
+        refused += 1;
+        respond(response, 503, { type: "urn:libredi:problem:overloaded", retryAfter: 1 });
+        return;
+      }
+      held += 1;
+      waiting.push(() =>
+        setTimeout(() => {
+          held -= 1;
+          mapping -= 1;
+          respond(response, 200, { output: { sha256: "c".repeat(64) } });
+          next();
+        }, 2),
+      );
+      next();
+    };
+    const states: string[] = [];
+    const client = new HttpTranslator(
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      2_000,
+      {
+        registry: new Registry(),
+        onChange: (state) => states.push(state),
+        place: { all: 20, first: 2 }, // so short that some find no place at all
+      },
+    );
+    // Twelve consumers, three times what it holds, on messages ten minutes old. A job put back waits
+    // as the queue would have it, a second of it lasting a millisecond here.
+    const jobs = Array.from({ length: 400 }, () => ({ readyAt: 0 }));
+    const longest: number[] = [];
+    const consume = async () => {
+      for (;;) {
+        const at = jobs.findIndex((job) => job.readyAt <= performance.now());
+        if (at === -1) {
+          if (jobs.length === 0) return;
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          continue;
+        }
+        const [job] = jobs.splice(at, 1) as [{ readyAt: number }];
+        try {
+          await client.runMapping({} as Mapping, "a".repeat(64));
+        } catch (error) {
+          expect(error).toBeInstanceOf(UnavailableError);
+          const seconds = deferralSeconds(
+            Math.min(600, (error as UnavailableError).downForSeconds ?? 600),
+          );
+          longest.push(seconds);
+          job.readyAt = performance.now() + seconds;
+          jobs.push(job);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: 12 }, consume));
+    expect(refused).toBeGreaterThan(0);
+    expect(states).toEqual([]);
+    expect(Math.max(0, ...longest)).toBeLessThanOrEqual(6);
+  });
+
+  it("restarts in front of an old backlog: the messages wait for seconds, not for as long as they have", async () => {
+    const client = translator();
+    for (let i = 0; i < 4; i++) await receive();
+    answer = (response) => response.writeHead(502).end();
+    await work(client);
+    await db.query(
+      `UPDATE pgmq.q_${MESSAGES_QUEUE} SET vt = clock_timestamp(),
+          enqueued_at = clock_timestamp() - interval '2 hours'`,
+    );
+    const outcomes = await work(client);
+    expect(outcomes).toHaveLength(4);
+    for (const outcome of outcomes) {
+      expect(outcome).toMatchObject({ result: "deferred", errorName: "TranslatorUnavailable" });
+      expect((outcome as { delaySeconds: number }).delaySeconds).toBeLessThanOrEqual(6);
+    }
   });
 
   it("does not see the archive of the worker: the messages wait for the two to share one", async () => {

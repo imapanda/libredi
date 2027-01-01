@@ -73,6 +73,9 @@ needs someone now, even at night; `warning` the same day.
     ([LibrediStorageAlmostFull](#libredistoragealmostfull)). `EACCES`: the folder is not the user's
     that the services run as (`LIBREDI_UID`). `EROFS`, `EIO`: the disk. `ARCHIVE_EMPTY`: its folder
     is not mounted, or `LIBREDI_ARCHIVE_PATH` names another one;
+  - `TranslatorBusy`: it works, and has more calls than it can take: more replicas
+    (`docker compose up --detach --scale translator=2`), or fewer consumers
+    (`LIBREDI_WORKER_CONCURRENCY`);
   - `ArchiveNotShared`: the translator does not see the files of the worker: both must mount the same
     `LIBREDI_ARCHIVE_PATH`.
 - **Resolved when**: no message has waited for 7 minutes. Do not replay those that waited.
