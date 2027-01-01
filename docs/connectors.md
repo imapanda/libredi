@@ -279,8 +279,9 @@ poll at that file and polls again only after the `Retry-After` the api gave (a m
 gave none, a day at most): no file is downloaded again meanwhile. The SFTP gateway's uploads are
 answered 503 and sent again by the sweeper.
 
-The wait is every replica's: none polls the endpoint before it is over. A replica that starts polls
-it once within its interval, whatever the wait.
+The wait is every replica's: none polls the endpoint before it is over. A replica that starts asks
+for a poll within the interval, whatever the wait: after you raised a limit or corrected a password,
+restart the connectors, and the endpoint is polled within its interval and 30 seconds.
 
 ## Files in
 

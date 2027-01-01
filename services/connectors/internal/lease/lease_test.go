@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -296,4 +297,37 @@ func TestAClockSetBackMakesTheWorkDue(t *testing.T) {
 	if err := Hold(t.Context(), m, "k", "b", time.Minute, rest); err != nil {
 		t.Fatalf("an hour back: %v", err)
 	}
+}
+
+// Two replicas told to wait for most of a day; the limit is raised, and a third one starts, polls
+// and goes: the others see that the work is due long before the day is over.
+func TestAReplicaThatWaitsSeesTheWorkHastenedByAnother(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		r := &replicas{l: &Memory{}, start: time.Now()}
+		var raised atomic.Bool
+		work := func(context.Context) error {
+			if raised.Load() {
+				return nil
+			}
+			return retry.After(errors.New("quota"), 20*time.Hour)
+		}
+		var wg sync.WaitGroup
+		for _, name := range []string{"a", "b"} {
+			wg.Go(func() { _ = r.run(ctx, name, 5*time.Minute, work) })
+		}
+		time.Sleep(time.Hour)
+		raised.Store(true)
+		ctxC, stopC := context.WithCancel(ctx)
+		wg.Go(func() { _ = r.run(ctxC, "c", 5*time.Minute, work) })
+		time.Sleep(6 * time.Minute)
+		stopC()
+		before := len(r.done())
+		time.Sleep(time.Hour)
+		if turns := len(r.done()) - before; turns < 10 {
+			t.Errorf("%d turns in the hour after the third replica went: %v", turns, r.done())
+		}
+		stop()
+		wg.Wait()
+	})
 }

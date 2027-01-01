@@ -70,8 +70,10 @@ files it saw; another takes the endpoint over when it does not come:
   that looks takes the endpoint, within 30 seconds. A host that vanishes from the network is
   noticed in about a minute.
 - **The intake asked to wait** (a partner over its quota): every replica leaves the endpoint alone
-  until then. A replica that starts asks again within an interval, so a restart after a limit was
-  raised does not wait for the next day.
+  until then.
+- **You restarted the connectors**, after a password or a limit was corrected: each endpoint is
+  polled within its interval and 30 seconds, whatever the wait before. It is not polled at once, as
+  a restart is not a turn.
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT key, replica, ran_at, next_at FROM connectors.turns ORDER BY next_at;"
@@ -91,7 +93,7 @@ transaction mode would give the lock of one replica to another.
 | Where partners meet | What one of them may take |
 | --- | --- |
 | The api's intake | What the partner may send a minute and a day ([limits](operations.md#what-a-partner-may-send)); and one file of a partner is recorded at a time by each replica. The others wait their turn without a connection to the database, 5 seconds at most and 100 of them, then are answered 503: their sender tries again. Files sent with `POST /messages` also share the 4 uploads of a replica, 2 per token: give a program that sends many files one token |
-| The queues | Each job says whose it is (`x-pgmq-group`): a file, its partner; a delivery, its endpoint. The consumers take them in the order they came until they serve the groups in turn ([#811](https://github.com/imapanda/libredi/issues/811)) |
+| The queues | No limit yet: the consumers take the jobs in the order they came. Turns between partners are [#811](https://github.com/imapanda/libredi/issues/811): the job of a file already names its partner (`x-pgmq-group`), that of a delivery will name its endpoint |
 | The polls of the connectors | 32 servers and mailboxes at once for a replica (`polling.concurrency`). A server that does not answer holds one place until its timeout; the next ones due wait for a place. The ERP's folders never wait |
 | The deliveries of the connectors | 2 of the 4 of a replica to one endpoint (`deliver.perEndpoint`, `deliver.concurrency`). **Two servers that are slow at the same time take all four**: with many partners, raise `deliver.concurrency`, 16 at most |
 | The translator | A mapping is stopped at its time and memory limits; the worker asks for 4 at a time for each of its replicas |

@@ -401,3 +401,29 @@ func TestADatabaseThatIsDownIsAskedOncePerSecond(t *testing.T) {
 		t.Fatalf("asked the database %d times for 100 pollers", n)
 	}
 }
+
+// PostgreSQL restarted while the replica had no poll under way: the next one finds a connection that
+// is gone, and takes its lease on a new one rather than fail and wait for its interval.
+func TestTheFirstLeaseAfterARestartOfTheDatabaseIsTaken(t *testing.T) {
+	cfg, replica := testReplicas(t)
+	a := replica()
+	ctx, key := t.Context(), "test:"+t.Name()
+	if ok, err := a.Acquire(ctx, key+":before", "a/1", time.Minute); err != nil || !ok {
+		t.Fatalf("%v, %v", ok, err)
+	}
+	admin, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+	if _, err := admin.Exec(ctx, "select pg_terminate_backend($1, 5000)", a.conn.PgConn().PID()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.Acquire(ctx, key, "a/2", time.Minute); err != nil || !ok {
+		t.Fatalf("the first lease after the restart: %v, %v", ok, err)
+	}
+	// What was held went with the connection, and says so.
+	if ok, err := a.Renew(ctx, key+":before", "a/1", time.Minute); err != nil || ok {
+		t.Fatalf("a lease of the connection before: %v, %v", ok, err)
+	}
+}

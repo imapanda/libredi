@@ -57,6 +57,9 @@ export interface RunningWorker {
  */
 export const SHARED_CONNECTIONS = 2;
 
+/** The consumers beside those of the pipeline: the events, the schedules and the retention. */
+const OTHER_CONSUMERS = 3;
+
 /**
  * The PostgreSQL connections a replica holds (docs/operations.md#connections): one per consumer,
  * held for the transaction of each job (`concurrency` of the pipeline, one each for the events,
@@ -64,7 +67,7 @@ export const SHARED_CONNECTIONS = 2;
  * notified queue.
  */
 export function connectionsOf(config: Pick<WorkerConfig, "concurrency" | "notify">): number {
-  return config.concurrency + 3 + SHARED_CONNECTIONS + 1 + (config.notify ? 2 : 0);
+  return config.concurrency + OTHER_CONSUMERS + SHARED_CONNECTIONS + 1 + (config.notify ? 2 : 0);
 }
 
 /**
@@ -163,12 +166,17 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     clearInterval(cleaning);
     throw error;
   });
+  // Once every consumer and the shared pool have their connections, the next replica may count them.
+  let toOpen = config.concurrency + OTHER_CONSUMERS + 1;
+  const opened = () => {
+    toOpen -= 1;
+    if (toOpen === 0) void admitted();
+  };
   const clients: pg.Client[] = [];
   const run = async (name: string, start: (client: SqlClient) => Promise<void>) => {
     const client = await connect();
     clients.push(client);
-    // Every consumer has its connection: the next replica may count them.
-    if (clients.length === config.concurrency + 3) void admitted();
+    opened();
     log({ level: "info", msg: "consuming", queue: name });
     return start(client as unknown as SqlClient);
   };
@@ -202,7 +210,8 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const shared = new pg.Pool({
     connectionString: config.databaseUrl,
     max: SHARED_CONNECTIONS,
-    idleTimeoutMillis: 60_000,
+    // Never closed for being idle: a replica holds all it may take, for the others to count it.
+    idleTimeoutMillis: 0,
     // A database that does not answer fails the heartbeat, which is tried again, rather than
     // holding it forever.
     connectionTimeoutMillis: 10_000,
@@ -212,6 +221,11 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   shared.on("error", (error) =>
     log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
   );
+  const held = await Promise.all(
+    Array.from({ length: SHARED_CONNECTIONS }, () => shared.connect()),
+  );
+  for (const client of held) client.release();
+  opened();
   const heartbeat = shared as unknown as SqlClient;
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
