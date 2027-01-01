@@ -202,49 +202,73 @@ describe("the intake on an archive that fails", () => {
   );
 });
 
-describe("a request that its client leaves unfinished", () => {
-  it("is not told as a dependency that is unavailable", async () => {
+describe("a request whose client has left", () => {
+  /** What the api logs of a request, sent as `lines`, whose connection is then reset. */
+  const logged = async (lines: readonly string[], fails?: Error) => {
     const tokens = new TokenService(new InMemoryTokenRepository());
     const { secret } = await tokens.create({
       name: "erp",
       role: "operator",
       environments: ["test"],
     });
-    const lines: string[] = [];
+    const log: string[] = [];
+    let failed: () => void = () => undefined;
+    const handled = new Promise<void>((resolve) => {
+      failed = resolve;
+    });
     const app = buildApp({
       tokens,
-      logger: { level: "info", stream: { write: (line: string) => lines.push(line) } },
+      logger: { level: "info", stream: { write: (line: string) => log.push(line) } },
+      v1Routes: (scope) => {
+        // Fails once its client has left.
+        scope.get("/test/late", { config: { access: "viewer" } }, async (request) => {
+          while (!request.socket.destroyed) await new Promise((r) => setTimeout(r, 5));
+          throw fails;
+        });
+      },
     });
-    const answered = new Promise<void>((resolve) => {
-      app.addHook("onRequestAbort", (_request, done) => {
-        resolve();
-        done();
-      });
+    app.addHook("onError", (_request, _reply, _error, done) => {
+      done();
+      setImmediate(failed);
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
     try {
-      const { port } = app.server.address() as AddressInfo;
-      const socket = connect(port, "127.0.0.1");
+      const socket = connect((app.server.address() as AddressInfo).port, "127.0.0.1");
       socket.on("error", () => undefined);
-      socket.write(
-        [
-          "POST /messages?environment=test&partnerId=1 HTTP/1.1",
-          "host: localhost",
-          `authorization: Bearer ${secret}`,
-          "content-type: application/octet-stream",
-          "content-length: 1000",
-          "",
-          "UNB+UNOC:3",
-        ].join("\r\n"),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      socket.write([...lines, `authorization: Bearer ${secret}`, "", "UNB+UNOC:3"].join("\r\n"));
+      while (!log.join("").includes("incoming request")) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50)); // its handler, or its body, waits
       socket.resetAndDestroy();
-      await answered;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await handled;
     } finally {
       await app.close();
     }
-    expect(lines.join("")).not.toContain("a dependency is unavailable");
+    return log.join("");
+  };
+  const UNAVAILABLE = "a dependency is unavailable";
+  const late = ["GET /test/late HTTP/1.1", "host: localhost"];
+
+  it("says nothing of a dependency when its body stops in the middle", async () => {
+    const upload = [
+      "POST /messages?environment=test&partnerId=1 HTTP/1.1",
+      "host: localhost",
+      "content-type: application/octet-stream",
+      "content-length: 1000",
+    ];
+    expect(await logged(upload)).not.toContain(UNAVAILABLE);
+  });
+
+  it("says nothing of a dependency when the answer cannot be written to it", async () => {
+    const gone = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
+    expect(await logged(late, gone)).not.toContain(UNAVAILABLE);
+  });
+
+  it("still tells of a database that hangs, which it did not wait for", async () => {
+    const log = await logged(late, new Error("Query read timeout"));
+    expect(log).toContain(UNAVAILABLE);
+    expect(log).toContain('"fault":"timeout"');
   });
 });
 

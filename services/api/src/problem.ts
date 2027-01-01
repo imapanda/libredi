@@ -43,6 +43,17 @@ function validationIssues(error: ZodError, location: Location): ValidationIssue[
   }));
 }
 
+/** The codes of a connection that the other side closed. */
+const CLOSED = new Set(["ECONNRESET", "EPIPE", "ECONNABORTED"]);
+
+/**
+ * Whether an error is that of the caller's own connection, which it closed: writing to it fails as
+ * writing to the database does. Any other error stays what it is, though the caller has left: one
+ * that did not wait for a database that hangs must not hide it.
+ */
+const leftByItsClient = (request: FastifyRequest, error: unknown): boolean =>
+  request.socket?.destroyed === true && CLOSED.has(String((error as { code?: unknown }).code));
+
 /** Every error leaves the service as a problem document; server errors hide their details. */
 export function registerProblemHandlers(app: FastifyInstance): void {
   app.setNotFoundHandler((request, reply) => sendProblem(request, reply, 404));
@@ -70,8 +81,7 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     if (status >= 400 && status < 500) {
       return sendProblem(request, reply, status, { detail: error.message });
     }
-    // Not for a client that is gone: what it left unfinished is no failure of a dependency.
-    const down = request.socket?.destroyed === true ? undefined : unavailable(error);
+    const down = leftByItsClient(request, error) ? undefined : unavailable(error);
     if (down !== undefined) {
       const { dependency, fault, detail } = down;
       request.log.error(
