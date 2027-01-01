@@ -157,10 +157,9 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   connectors, for every user, and each call made while they are banned adds 15 minutes to the ban
   (#646, seen on v2.8.0). So the sweeper tries one refused user at a time, 11 minutes apart, and
   stays away for an hour, then two, and so on up to a day, once it is banned. Keep
-  `LIBREDI_SFTP_BAN_SCORE` above 6. It does not remember its calls across restarts: connectors
-  restarted twice within 10 minutes while such a user is configured can still be banned (`docker
-  compose restart sftp-gateway connectors` lifts it). With the connectors' address on the safe
-  list, as above, none of this applies.
+  `LIBREDI_SFTP_BAN_SCORE` above 6. It keeps how SFTPGo takes each user in the database
+  (`connectors.file_failures`), so that connectors restarted while a partner is being onboarded are
+  not banned, and go on with the other users at once.
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`); an address opens at most 10 SFTP connections a second
   (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
@@ -318,12 +317,13 @@ atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that stalls or 
   or the partner that `sftpGateway` names, `endpoints` does not name the user. They are recorded
   once it is fixed. `libredi_connector_intake_refused` is 1 meanwhile, and the alert
   `LibrediIntakeRefused` fires.
-- **A user SFTPGo refuses** (it does not exist, or does not let an API key act as it) is logged once,
-  at the `warn` level with `SFTPGO_USER_REFUSED`, and tried again when its turn comes, one such user
-  every 11 minutes ([why](#against-password-guessing-and-floods)). The users SFTPGo accepted are
-  swept at every sweep meanwhile; those it was not asked about yet, after a restart, wait for their
-  turn too. `libredi_sftp_gateway_unswept_users` counts the users the sweeper cannot look at, and
-  the alert `LibrediSftpGatewayUsersNotSwept` fires after an hour.
+- **A user SFTPGo refuses** (it does not exist, or does not let an API key act as it) is logged
+  once, at the `warn` level with `SFTPGO_USER_REFUSED`, and tried again when its turn comes, one
+  such user every 11 minutes ([why](#against-password-guessing-and-floods)). The users SFTPGo
+  accepted are swept at every sweep meanwhile; those it was never asked about, such as all of them
+  at the very first start, go before those it refused, and wait for 11 minutes after a refusal too.
+  `libredi_sftp_gateway_unswept_users` counts the users the sweeper cannot look at, and the alert
+  `LibrediSftpGatewayUsersNotSwept` fires after an hour.
 - **A file of `in/.rejected/`** is taken again once a person moves it back to `in/` on the gateway's
   storage: `docker compose exec sftp-gateway mv /srv/sftpgo/<user>/in/.rejected/<file>
   /srv/sftpgo/<user>/in/<name>`. Connectors from before #648 set files aside there while the api refused
