@@ -87,32 +87,36 @@ flows:
       - { column: header.CREATED, reason: the time of creation differs by nature }
 ```
 
-Each morning, cron compares the day before:
-
-```text
-30 6 * * * cd /srv/pilot && pnpm --dir /opt/libredi --filter @libredi/cli --silent libredi pilot day /srv/pilot/pilot.yaml
-```
+Each morning, cron compares the day before, with the cron lines of
+[the pilot kit](pilot.md#every-day) (nothing mailed, what it prints kept in `reports/cron.log`).
 
 - **The files of a day** are those of `<folder>/<date>/` when the folder has one, else the files of
   the folder last modified that day, in the time zone of the pilot file. They are copied into
   `reports/<date>/<flow>/ours/` and `theirs/`, as they were compared, and compared with
   `libredi compare --allow-empty` and the rules of the flow (a day without files is dealt with
-  below).
+  below). What a folder of the day holds and is not a file (a subfolder, a hidden file, a link to
+  no file) is not compared, and the summary counts it, flow by flow: move what belongs to the day
+  into its folder. A file still being written is compared as it was copied: compare the day again
+  once it is whole.
 - **The reports of the day**: `reports/<date>/<flow>.json` (the report of `libredi compare --json`,
   the evidence of criteria 4 and 5), and `summary.json` and `summary.md`: for each flow, the
   counts, the rules and their reasons, and **the working days in a row without a difference**,
-  this one included, which criterion 5 needs to reach 10. Saturdays and Sundays do not count; a
-  working day with no summary ends the run; a day without any file on either side (a public
-  holiday, or nothing delivered) proves nothing: it neither counts nor ends the run, and its
-  summary says to check that both sides delivered.
+  this one included, which criterion 5 needs to reach 10. Saturdays and Sundays do not count and
+  are not read: a difference found on one is dealt with like any other, without ending the run. A
+  working day with no summary ends the run, and so does a run that stopped half-way, which leaves
+  none; a day without any file on either side (a public holiday, or nothing delivered) proves
+  nothing: it neither counts nor ends the run, and its summary says to check that both sides
+  delivered.
 - **The exit status** is 0 when every flow is identical, 1 when one differs, 3 when the pilot file
   cannot be read or a flow could not be compared (its folders are missing, its flow is not valid):
-  `summary.json` says why. The command writes the summary of the day, which cron mails: counts and
-  rules only, so the reason, which can name a file, stays in `summary.json`. Run one at a time: a
-  run replaces the reports of its day.
+  `summary.json` says why; 4 when the reports cannot be written, or another run compares the same
+  day (it holds `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The
+  command prints the summary of the day: counts and rules only, so the reason, which can name a
+  file, stays in `summary.json` (`--json` prints that, reasons included).
 - **A day is compared again** with `--date 2030-10-15`, once a late file has come in or a fix is
-  made (the category *Timing*, or *Libredi is wrong*): its reports are replaced, and the count of
-  clean days of the next days follows.
+  made (the category *Timing*, or *Libredi is wrong*): its reports are replaced. The days after keep
+  the count they were given when they were compared: compare the latest day again to bring its
+  count up to date.
 
 The summary holds counts and the rules, never a value of a file; the reports of each flow hold the
 values, and stay in the private environment. The folders compared may not be inside the reports

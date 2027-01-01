@@ -352,7 +352,9 @@ For each flow of the pilot file, the ERP files of the day from both sides are co
 is summed up in `summary.json` and `summary.md`: the counts of each flow, the rules with their
 reasons, and the working days in a row without a difference. Without `--date`, the day before, in
 the time zone of the pilot file. The status is 0 when every flow is identical, 1 when one differs,
-2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared.
+2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared, 4 when
+the reports cannot be written or another run compares the same day (`<reports>/.run-<date>/`).
+What the folder of a day holds and is not a file is not compared, and counted in the summary.
 
 ## `libredi flow import`
 

@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -297,5 +306,72 @@ describe("libredi pilot day", () => {
     expect(await pilotCommand(["day", "pilot.yaml"], context())).toBe(3);
     expect(err.join("")).toContain("flows[0].ours is inside the reports folder");
     expect(await pilotCommand(["night"], context())).toBe(2);
+  });
+});
+
+describe("libredi pilot day, from the review of 2027-01-01", () => {
+  const day = ["day", "pilot.yaml", "--date", "2030-10-15"];
+
+  it("leaves no summary of the day when a run stops half-way, so the next days do not count it", async () => {
+    await put(join(root, "libredi/orders/a.csv"), await order("PO-1"), "2030-10-15T09:00:00Z");
+    await put(join(root, "provider/orders/a.csv"), await order("PO-1"), "2030-10-15T09:00:00Z");
+    expect(await pilotCommand(day, context())).toBe(0);
+    expect((await summaryOf("2030-10-15")).result).toBe("identical");
+    // A second run that cannot write its summary (here a folder stands where it would go).
+    await rm(join(root, "reports/2030-10-15/summary.md"));
+    await mkdir(join(root, "reports/2030-10-15/summary.md/blocked"), { recursive: true });
+    expect(await pilotCommand(day, context())).toBe(4);
+    await expect(summaryOf("2030-10-15")).rejects.toThrow(/ENOENT/);
+  });
+
+  it("refuses a second run of the same day while one runs, and leaves no lock after a run", async () => {
+    await put(join(root, "libredi/orders/a.csv"), await order("PO-1"), "2030-10-15T09:00:00Z");
+    await put(join(root, "provider/orders/a.csv"), await order("PO-1"), "2030-10-15T09:00:00Z");
+    await mkdir(join(root, "reports/.run-2030-10-15"), { recursive: true });
+    expect(await pilotCommand(day, context())).toBe(4);
+    expect(err.join("")).toContain("another run compares this day");
+    await rm(join(root, "reports/.run-2030-10-15"), { recursive: true });
+    expect(await pilotCommand(day, context())).toBe(0);
+    expect(
+      (await readdir(join(root, "reports"))).filter((name) => name.startsWith(".run-")),
+    ).toEqual([]);
+  });
+
+  it("says what it did not compare in the folder of a day: a subfolder, a hidden file", async () => {
+    await put(join(root, "libredi/orders/a.csv"), await order("PO-1"), "2030-10-15T09:00:00Z");
+    await put(
+      join(root, "provider/orders/2030-10-15/a.csv"),
+      await order("PO-1"),
+      "2030-10-15T09:00:00Z",
+    );
+    await put(
+      join(root, "provider/orders/2030-10-15/.b.csv"),
+      await order("PO-2"),
+      "2030-10-15T09:00:00Z",
+    );
+    await put(
+      join(root, "provider/orders/2030-10-15/late/c.csv"),
+      await order("PO-3"),
+      "2030-10-15T09:00:00Z",
+    );
+    expect(await pilotCommand(day, context())).toBe(0);
+    const [flow] = (await summaryOf("2030-10-15")).flows;
+    expect(flow?.skipped).toEqual({ ours: 0, theirs: 2 });
+    expect(await readFile(join(root, "reports/2030-10-15/summary.md"), "utf8")).toContain(
+      "Not compared, in the files of the day: orders (0 ours, 2 theirs)",
+    );
+  });
+
+  it("refuses a flow named summary, the same folder on both sides, and a name that is not a text", async () => {
+    for (const [pilot, message] of [
+      [PILOT.replace("name: orders", "name: summary"), "is the name of the summary of each day"],
+      [PILOT.replace("theirs: provider/orders", "theirs: libredi/orders"), "are the same folder"],
+      [PILOT.replace("name: orders", "name: 12"), "is a text that is not empty"],
+    ] as const) {
+      err.length = 0;
+      await writeFile(join(root, "pilot.yaml"), pilot);
+      expect(await pilotCommand(day, context()), message).toBe(3);
+      expect(err.join(""), message).toContain(message);
+    }
   });
 });

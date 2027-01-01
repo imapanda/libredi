@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { parse } from "yaml";
@@ -27,7 +27,9 @@ pilot file, and writes the reports of the day (docs/pilot-exit-criteria.md):
 
 The files of a day are those of the folder <ours>/<date>/ (or <theirs>/<date>/) when there is
 one, else the files of <ours> (or <theirs>) last modified on that day, in the time zone of the
-pilot file. Run it again for a day to compare it again: its reports are replaced.
+pilot file. What the folder of a day holds and is not a file (a subfolder, a hidden file) is not
+compared, and counted in the summary. Run it again for a day to compare it again: its reports are
+replaced; the days after keep their count until they are compared again.
 
 Options:
   --date <YYYY-MM-DD>   The day. Default: yesterday, in the time zone of the pilot file.
@@ -50,8 +52,9 @@ The pilot file (YAML; paths are relative to it):
         - { column: header.CREATED, reason: the time of creation differs by nature }
 
 Exit status: 0 when every flow is identical, 1 when one differs, 2 on a usage error, 3 when the
-pilot file cannot be read or a flow could not be compared (its summary says why), 4 on another
-failure.
+pilot file cannot be read or a flow could not be compared (its summary says why), 4 when the
+reports cannot be written or another run compares the same day (<reports>/.run-<date>/, which a
+killed run leaves behind: remove it).
 `;
 
 class PilotError extends Error {}
@@ -81,11 +84,15 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const text = (value: unknown, where: string): string => {
+  if (value === undefined) throw new PilotError(`${where} is missing`);
   if (typeof value !== "string" || value.trim() === "") {
-    throw new PilotError(`${where} is missing`);
+    throw new PilotError(`${where} is a text that is not empty`);
   }
   return value;
 };
+
+/** Names a flow may not take: the files of the day's summary are named so. */
+const RESERVED = new Set(["summary"]);
 
 /** The rules of a flow, each with its reason: a rule without one fails criterion 5. */
 function rules(value: unknown, key: "records" | "column", where: string): Rule[] {
@@ -144,13 +151,19 @@ export async function readPilot(path: string): Promise<Pilot> {
       if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) {
         throw new PilotError(`${where}.name is lowercase letters, digits and dashes`);
       }
+      if (RESERVED.has(name)) {
+        throw new PilotError(`${where}.name ${name} is the name of the summary of each day`);
+      }
       if (names.has(name)) throw new PilotError(`two flows are named ${name}`);
       names.add(name);
+      const ours = source(flow["ours"], `${where}.ours`);
+      const theirs = source(flow["theirs"], `${where}.theirs`);
+      if (ours === theirs) throw new PilotError(`${where}.ours and .theirs are the same folder`);
       return {
         name,
         flow: resolve(folder, text(flow["flow"], `${where}.flow`)),
-        ours: source(flow["ours"], `${where}.ours`),
-        theirs: source(flow["theirs"], `${where}.theirs`),
+        ours,
+        theirs,
         ...(flow["pairBy"] === undefined
           ? {}
           : { pairBy: text(flow["pairBy"], `${where}.pairBy`) }),
@@ -195,41 +208,60 @@ const isWorkingDay = (day: string) => {
   return weekday !== 0 && weekday !== 6;
 };
 
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+
 /**
  * Copies the files of a day into `target`: those of `<folder>/<day>/` when it exists, else the
- * files of `folder` last modified that day. Returns how many.
+ * files of `folder` last modified that day. Returns how many, and how many entries of the day
+ * were not copied, to be said: in the folder of the day, a subfolder, a hidden entry or a link to
+ * what is not a file; at the top of the folder, a hidden file of that day (subfolders there are
+ * the folders of the days).
  */
 async function gather(
   folder: string,
   day: string,
   timeZone: string,
   target: string,
-): Promise<number> {
+): Promise<{ count: number; skipped: number }> {
   await mkdir(target, { recursive: true });
   const ofDay = join(folder, day);
+  // Only a folder that is not there is no folder of the day: any other error is said.
   const dated = await stat(ofDay).then(
     (found) => found.isDirectory(),
-    () => false,
+    (error: unknown) => {
+      if (isMissing(error)) return false;
+      throw error;
+    },
   );
   const source = dated ? ofDay : folder;
   let count = 0;
+  let skipped = 0;
   for (const entry of await readdir(source, { withFileTypes: true })) {
-    if (entry.name.startsWith(".") || !(entry.isFile() || entry.isSymbolicLink())) continue;
     const path = join(source, entry.name);
+    if (!(entry.isFile() || entry.isSymbolicLink())) {
+      if (dated) skipped++;
+      continue;
+    }
     try {
       // A link is followed: what counts is the file it names.
       const found = await stat(path);
-      if (!found.isFile()) continue;
       if (!dated && dayOf(found.mtime, timeZone) !== day) continue;
+      if (!found.isFile() || entry.name.startsWith(".")) {
+        skipped++;
+        continue;
+      }
       await copyFile(path, join(target, entry.name));
     } catch (error) {
-      // A file taken away meanwhile (a rotation) is not part of the day.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      // A file taken away meanwhile (a rotation), or a link to nothing, is not part of the day.
+      if (isMissing(error)) {
+        if (dated) skipped++;
+        continue;
+      }
       throw error;
     }
     count++;
   }
-  return count;
+  return { count, skipped };
 }
 
 type FlowResult = "identical" | "different" | "failed";
@@ -238,6 +270,8 @@ interface FlowSummary {
   readonly name: string;
   readonly result: FlowResult;
   readonly files: { readonly ours: number; readonly theirs: number };
+  /** Entries of the day that were not compared (see gather): said, never left out in silence. */
+  readonly skipped: { readonly ours: number; readonly theirs: number };
   readonly summary?: Record<string, number>;
   readonly error?: string;
   readonly rules: { readonly sort: readonly Rule[]; readonly ignore: readonly Rule[] };
@@ -256,6 +290,9 @@ export interface DaySummary {
   readonly cleanWorkingDays: number;
 }
 
+/** The counts every report of `libredi compare` has. */
+const COUNTS = ["identical", "different", "onlyOurs", "onlyTheirs", "unreadable"] as const;
+
 /** Compares one flow on one day, with `libredi compare` on the files gathered. */
 async function compareFlow(
   pilot: Pilot,
@@ -266,19 +303,21 @@ async function compareFlow(
   const folder = join(pilot.reports, day, flow.name);
   const rulesOf = { sort: flow.sort, ignore: flow.ignore };
   let files: { ours: number; theirs: number };
+  let skipped: { ours: number; theirs: number };
   try {
     // A day compared again is gathered again: a late file comes in, none stays from before.
     await rm(folder, { recursive: true, force: true });
     await rm(join(pilot.reports, day, `${flow.name}.json`), { force: true });
-    files = {
-      ours: await gather(flow.ours, day, pilot.timeZone, join(folder, "ours")),
-      theirs: await gather(flow.theirs, day, pilot.timeZone, join(folder, "theirs")),
-    };
+    const ours = await gather(flow.ours, day, pilot.timeZone, join(folder, "ours"));
+    const theirs = await gather(flow.theirs, day, pilot.timeZone, join(folder, "theirs"));
+    files = { ours: ours.count, theirs: theirs.count };
+    skipped = { ours: ours.skipped, theirs: theirs.skipped };
   } catch (error) {
     return {
       name: flow.name,
       result: "failed",
       files: { ours: 0, theirs: 0 },
+      skipped: { ours: 0, theirs: 0 },
       error: `cannot gather the files of the day: ${reason(error)}`,
       rules: rulesOf,
     };
@@ -289,6 +328,7 @@ async function compareFlow(
     name: flow.name,
     result: "failed",
     files,
+    skipped,
     error,
     rules: rulesOf,
   });
@@ -332,7 +372,11 @@ async function compareFlow(
   try {
     const parsed: unknown = JSON.parse(report);
     const counts = isObject(parsed) ? parsed["summary"] : undefined;
-    if (!isObject(counts) || !Object.values(counts).every((n) => typeof n === "number")) {
+    if (
+      !isObject(counts) ||
+      !Object.values(counts).every((n) => typeof n === "number") ||
+      !COUNTS.every((key) => typeof counts[key] === "number")
+    ) {
       return failed("libredi compare gave a report without its summary");
     }
     summary = counts as Record<string, number>;
@@ -344,6 +388,7 @@ async function compareFlow(
     name: flow.name,
     result: status === EXIT.ok ? "identical" : "different",
     files,
+    skipped,
     summary,
     rules: rulesOf,
   };
@@ -404,6 +449,13 @@ export function summaryText(summary: DaySummary): string {
       return `| ${flow.name} | ${RESULT_TEXT[flow.result]} | ${flow.files.ours}, ${flow.files.theirs} | ${count("identical")} | ${count("different")} | ${count("onlyOurs")} | ${count("onlyTheirs")} | ${count("unreadable")} |`;
     }),
   ];
+  const withSkipped = summary.flows.filter((f) => f.skipped.ours + f.skipped.theirs > 0);
+  if (withSkipped.length > 0) {
+    lines.push(
+      "",
+      `Not compared, in the files of the day: ${withSkipped.map((f) => `${f.name} (${f.skipped.ours} ours, ${f.skipped.theirs} theirs)`).join(", ")}: a subfolder, a hidden file or a link to no file. Move what belongs to the day into its folder.`,
+    );
+  }
   // Why is in summary.json: an error can name a file, and a file name can hold a reference.
   const failed = summary.flows.filter((flow) => flow.error !== undefined);
   if (failed.length > 0) {
@@ -434,12 +486,56 @@ export function summaryText(summary: DaySummary): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Compares a day and writes its reports; returns its summary. */
+/** Another run compares the same day: the two would replace each other's files. */
+export class PilotBusy extends Error {
+  constructor(lock: string) {
+    super(
+      `another run compares this day (${lock} exists): wait for it, or remove that folder if none runs`,
+    );
+    this.name = "PilotBusy";
+  }
+}
+
+/** Writes a file whole or not at all: a reader never finds half of it. */
+async function writeWhole(path: string, content: string): Promise<void> {
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, content);
+  await rename(temporary, path);
+}
+
+/**
+ * Compares a day and writes its reports; returns its summary. One run at a time for a day, and
+ * its summary goes first: a run that stops half-way leaves no summary saying the day was clean,
+ * which the count of the next days would believe.
+ */
 export async function compareDay(
   pilot: Pilot,
   day: string,
   context: CliContext,
 ): Promise<DaySummary> {
+  await mkdir(pilot.reports, { recursive: true });
+  const lock = join(pilot.reports, `.run-${day}`);
+  try {
+    await mkdir(lock);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new PilotBusy(lock);
+    throw error;
+  }
+  try {
+    return await compareDayAlone(pilot, day, context);
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+  }
+}
+
+async function compareDayAlone(
+  pilot: Pilot,
+  day: string,
+  context: CliContext,
+): Promise<DaySummary> {
+  const folder = join(pilot.reports, day);
+  await rm(join(folder, "summary.json"), { force: true });
+  await rm(join(folder, "summary.md"), { force: true });
   const flows: FlowSummary[] = [];
   for (const flow of pilot.flows) flows.push(await compareFlow(pilot, flow, day, context));
   const result: FlowResult = flows.some((flow) => flow.result === "failed")
@@ -455,10 +551,10 @@ export async function compareDay(
     files,
     cleanWorkingDays: await cleanStreak(pilot.reports, day, result === "identical", files),
   };
-  const folder = join(pilot.reports, day);
   await mkdir(folder, { recursive: true });
-  await writeFile(join(folder, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
-  await writeFile(join(folder, "summary.md"), summaryText(summary));
+  await writeWhole(join(folder, "summary.md"), summaryText(summary));
+  // summary.json last: it is what the next days read.
+  await writeWhole(join(folder, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
   return summary;
 }
 
@@ -521,7 +617,9 @@ export async function pilotCommand(
     summary = await compareDay(pilot, day, context);
   } catch (error) {
     context.stderr(
-      `libredi pilot day: the reports of ${day} cannot be written: ${reason(error)}\n`,
+      error instanceof PilotBusy
+        ? `libredi pilot day: ${error.message}\n`
+        : `libredi pilot day: the reports of ${day} cannot be written: ${reason(error)}\n`,
     );
     return EXIT.failed;
   }
