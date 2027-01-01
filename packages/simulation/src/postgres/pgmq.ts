@@ -64,6 +64,17 @@ export function read(tx: Transaction, queue: string, seconds: number, most: numb
   return taken;
 }
 
+/** A job once locked: undefined, and no lock, when another transaction removed it meanwhile. */
+async function locked(tx: Transaction, queue: string, id: string): Promise<JobRow | undefined> {
+  const table = jobsOf(queue);
+  if (tx.get(table, id) === undefined) return undefined;
+  const before = tx.locks.length;
+  await tx.lock(table, id, "update");
+  const job = tx.get(table, id);
+  if (job === undefined) tx.database.release(tx, before);
+  return job;
+}
+
 /** A job as the reader that holds it sees it once locked; undefined when it holds it no more. */
 async function held(
   tx: Transaction,
@@ -71,10 +82,8 @@ async function held(
   id: string,
   readCount: number,
 ): Promise<JobRow | undefined> {
-  const table = jobsOf(queue);
-  if (tx.get(table, id)?.readCount !== readCount) return undefined;
-  await tx.lock(table, id, "update");
-  const job = tx.get(table, id);
+  if (tx.get(jobsOf(queue), id)?.readCount !== readCount) return undefined;
+  const job = await locked(tx, queue, id);
   return job?.readCount === readCount ? job : undefined;
 }
 
@@ -161,10 +170,10 @@ export async function pgmqStatement(
   }
   // What sends dead letters back: by their id alone, as pgmq does.
   if (DELETE.test(text) || PUT_BACK.test(text)) {
-    const table = jobsOf(String(values[0]));
+    const queue = String(values[0]);
+    const table = jobsOf(queue);
     const id = String(values[1]);
-    if (tx.get(table, id) !== undefined) await tx.lock(table, id, "update");
-    const job = tx.get(table, id);
+    const job = await locked(tx, queue, id);
     if (job === undefined) return rows([{ done: false }]);
     if (DELETE.test(text)) tx.remove(table, id);
     else tx.put(table, id, { ...job, visibleAt: tx.database.clock() });

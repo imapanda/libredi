@@ -318,8 +318,13 @@ export class Database {
 
   /** A transaction of the simulation itself: what a service that is not in the model commits. */
   async transact(name: string, work: (tx: Transaction) => Promise<void>): Promise<void> {
-    const tx = new Transaction(this, ++this.#transactions);
-    await work(tx);
+    const tx = this.#begin();
+    try {
+      await work(tx);
+    } catch (error) {
+      this.#rollback(tx);
+      throw error;
+    }
     this.#commit(tx, name);
   }
 

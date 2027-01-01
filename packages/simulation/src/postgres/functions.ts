@@ -512,8 +512,6 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     if (original === message.id || !claims) {
       throw new DatabaseError("22023", `message ${original} is not an original`);
     }
-    // The foreign key of duplicate_of keeps the original from going away.
-    await tx.lock(messages, original, "key share");
     // A duplicate leaves the unique index on content, which has originals only.
     const content: Table<string> = { name: UNIQUE.content };
     const key = contentKey(message);
@@ -529,6 +527,8 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       { ...json<Record<string, unknown>>(detail), duplicate: "interchange" },
       { duplicateOf: original },
     );
+    // Then the foreign key of duplicate_of, which keeps the original from going away.
+    await tx.lock(messages, original, "key share");
     return { value: true };
   },
 

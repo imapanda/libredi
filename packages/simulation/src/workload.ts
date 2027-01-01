@@ -196,12 +196,13 @@ export class Workload {
         if (message?.flowId != null && (early || ENDED.has(message.state))) {
           const replay = replays.get(message.id) ?? this.#chosen(message, `replay-${item}`);
           replays.set(message.id, replay);
+          const mappings = replay.versions.map((id) => this.#mappingOf(id));
           const answer = await this.#world
             .askApi("POST replay", (api) =>
               api.replay({
                 environment: this.#world.environment,
                 messageId: message.id,
-                mappings: replay.versions.map((id) => this.#mappingOf(id)),
+                mappings,
                 idempotencyKey: replay.key,
                 tokenId: "person",
               }),
@@ -239,12 +240,13 @@ export class Workload {
         this.#simulation.as(this.#person, () => {
           this.#waitFor(
             (async () => {
+              const letter = this.#world.jobs(queue).find((row) => row.id === id)?.message;
+              const select = (one: DeadLetter) => one.id === (letter as DeadLetter).id;
               while (there()) {
                 const client = new SimClient(this.#world.database, this.#person);
-                const letter = this.#world.jobs(queue).find((row) => row.id === id)?.message;
-                await redrive(client, DELIVER_QUEUE, {
-                  select: (one) => one.id === (letter as DeadLetter).id,
-                }).catch(() => 0);
+                await redrive(client, DELIVER_QUEUE, { select }).catch((error: unknown) =>
+                  this.#world.onError("person", String(error)),
+                );
                 await client.end();
                 if (there()) await this.#simulation.sleep(61_000);
               }
