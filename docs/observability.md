@@ -7,30 +7,54 @@ work from service to service, so that one search finds everything that happened 
 
 ## Following a message
 
-A call from outside (an ERP, a gateway) can name the message it is about and send its own trace,
-here a file posted to the api through the proxy, which removes `/api` (inside Compose, the api is
-`http://api:8080/messages`):
+The api gives each message its id, in its answer to the sender and in the console. From then on, in
+every service the message goes through, every log line written for it carries that `messageId`, and
+the `traceId` of the call that brought it. To list them in the order of time:
+
+```bash
+docker compose logs --no-log-prefix api worker translator connectors |
+  jq -cR 'fromjson? | objects | select(.messageId == "01900000-0000-7000-8000-000000000042")' |
+  jq -cs 'sort_by(.time)[]'
+```
+
+(`--no-log-prefix` leaves out the name of the container, which is not JSON, and `fromjson?` skips
+the lines that are not JSON either.) What a line says depends on `LIBREDI_LOG_LEVEL`
+([below](#logs)). At `info`, the api writes a line when it receives the message and the connectors
+one when they have delivered its file, while the worker and the translator write only what did not
+go well: a job tried again, given up or handed back, a call that failed. At `debug`, the worker
+writes a line for each job. The steps of a message that met no trouble are in its history, in the
+console or from `GET /messages/:id/history`.
+
+A caller (an ERP, a gateway) can also send a trace of its own, here with a file posted to the api
+through the proxy, which removes `/api` (inside Compose, the api is `http://api:8080/messages`):
 
 ```bash
 (umask 077; rm -f .auth; read -rsp 'API token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
 curl -X POST 'http://127.0.0.1:8080/api/messages?environment=test&partnerId=<id>&fileName=order.edi' \
   -H @.auth \
   -H 'Content-Type: application/octet-stream' --data-binary @order.edi \
-  -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa09a902b7-01' \
-  -H 'baggage: libredi.message_id=0b6c9f8e-6d5c-4d8e-9a53-7f1c2e1a4b11'
+  -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa09a902b7-01'
 rm .auth
 ```
 
-From then on, in every service the message goes through:
+The trace finds more than the message id: the lines of the request itself, which the api may have
+refused before there was a message, and the line of the connectors that fetched the file.
 
-- every **log line** written while the work runs carries `traceId`, `spanId`, `messageId` and
-  `correlationId`, so `docker compose logs | jq 'select(.messageId == "0b6c9f8e-…")'` lists what
-  `api`, `translator` and `worker` did for it, in order;
+```bash
+docker compose logs --no-log-prefix api worker translator connectors |
+  jq -cR 'fromjson? | objects | select(.traceId == "4bf92f3577b34da6a3ce929d0e0e4736")' |
+  jq -cs 'sort_by(.time)[]'
+```
+
+Under this:
+
+- every **log line** written while the work runs carries `traceId` and `spanId`, and for a job or a
+  call about a message, its `messageId` and `correlationId`;
 - every **span** is part of the same trace, as a child of the span that caused it, and has the
   message id as an attribute where it is a job (`libredi.message_id`);
 - every **call** to another service sends the same `traceparent` and `baggage`
   (`propagationHeaders()`), and every **job** put in a queue carries them in the fields of its
-  envelope (`traceFields()`: `traceparent`, `messageId`, `correlationId`, the names of
+  envelope (`traceparent`, `messageId`, `correlationId`, the names of
   [`job-envelope.schema.json`](../contracts/jobs/job-envelope.schema.json)). The consumer that takes
   the job continues the trace, so the time a job waited in its queue shows in the trace.
 
@@ -38,9 +62,11 @@ The standards are [W3C Trace Context](https://www.w3.org/TR/trace-context/) (`tr
 [W3C Baggage](https://www.w3.org/TR/baggage/) (the two keys `libredi.message_id` and
 `libredi.correlation_id`; the other members of the header are ignored). An id that is not a UUID or
 a short token (letters, digits, `.`, `_`, `:`, `-`) is dropped, so that nothing a caller sends can
-write a line of its own into a log.
+write a line of its own into a log. The api does not take the message id of a caller's `baggage` for
+the one of the message it receives: it gives each message its own.
 `packages/service-kit/src/follow.test.ts` runs the whole path, with an `api`, a `translator`, a
-queue and a `worker`, and checks that one trace and one message id are found in all of it.
+queue and a `worker`, and checks that one trace and one message id are found in all of it;
+`services/api/src/following.test.ts` runs the commands of this page on the lines of the services.
 
 ## Logs
 
@@ -51,8 +77,10 @@ One JSON object per line on the standard output, which the container runtime col
 ```
 
 `time`, `level`, `msg` and `service` come first, then the ids when the work has a context, then the
-fields of the call; a field cannot replace a standard one. `LOG_LEVEL` (`debug`, `info`, `warn`,
-`error`; default `info`) sets the least level written. A service writes with
+fields of the call (the api writes the same fields in another order, with the id of the request in
+`reqId`). `LIBREDI_LOG_LEVEL` in `.env` (`debug`, `info`, `warn`, `error`; default `info`) sets the
+least level that our services write: Compose passes it to each as `LOG_LEVEL`. With another value,
+the connectors do not start, and the others write from `info`. A service writes with
 `createLogger({ service })`; `errorFields(error)` gives the fields that say what went wrong.
 
 **What a log line says of an error is its kind, not its text.** The errors of the engine quote the

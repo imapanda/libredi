@@ -8,7 +8,8 @@ import { parse } from "yaml";
 /*
  * What docs/threat-model.md says of compose.yaml and no other test keeps: which services have a way
  * out of the machine, who holds the password of the database's owner and the private sealing keys,
- * and that what is pulled from a registry is pinned by digest. How a container runs is in
+ * and that what is pulled from a registry is pinned by digest. And what docs/observability.md says
+ * of the level of the logs. How a container runs is in
  * compose.test.ts, the published ports in compose-tls.test.ts.
  */
 
@@ -62,6 +63,23 @@ describe("the networks of compose.yaml", () => {
     expect(database.length).toBeGreaterThan(0);
     for (const network of compose.services["translator"]?.networks ?? []) {
       expect(database).not.toContain(network);
+    }
+  });
+});
+
+describe("the logs of compose.yaml", () => {
+  it("have one level, LIBREDI_LOG_LEVEL, for each of our services that writes some", () => {
+    expect(holders("LIBREDI_LOG_LEVEL")).toEqual([
+      "api",
+      "connectors",
+      "mcp",
+      "translator",
+      "worker",
+    ]);
+    for (const name of holders("LIBREDI_LOG_LEVEL")) {
+      expect(compose.services[name]?.environment?.["LOG_LEVEL"], name).toMatch(
+        /^\$\{LIBREDI_LOG_LEVEL:-info\}$/,
+      );
     }
   });
 });

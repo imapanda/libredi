@@ -62,8 +62,8 @@ Where the text of a document may appear:
 ## Consequences
 
 - An operator reads the detail of an error in the console, not in the logs or the alert.
-- Finding a bug in production may need `LOG_LEVEL=debug` for a while; those lines are kept as
-  customer data, and the level goes back to `info` after.
+- Finding a bug in production may need `LOG_LEVEL=debug` (`LIBREDI_LOG_LEVEL` in `.env`) for a
+  while; those lines are kept as customer data, and the level goes back to `info` after.
 - New code that logs an error uses `errorFields`, never the error itself; a reviewer checks it.
 - The retention of the messages and of the archive runs as the scheduled job `retention.sweep` of
   the worker, every hour (#241, since #496). It only reports what is past its retention until

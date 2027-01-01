@@ -1,5 +1,5 @@
 import type { Outcome } from "@libredi/queue";
-import { type LogLevel, readLogLevel } from "@libredi/service-kit";
+import { contextFields, type LogLevel, readLogLevel } from "@libredi/service-kit";
 
 export type LogEntry = Record<string, unknown>;
 
@@ -20,6 +20,17 @@ export function leveled(
     const rank = typeof level === "string" && level in RANK ? RANK[level as LogLevel] : RANK.info;
     if (rank >= threshold) write(entry);
   };
+}
+
+/**
+ * An entry as a line of the log, in the format of every service (docs/observability.md): `time`,
+ * `level`, `msg` and `service`, the trace and the message of the job that is running, then the
+ * fields of the entry, whose own ids win.
+ */
+export function logLine(service: string, entry: LogEntry): string {
+  const { level = "info", msg, ...fields } = entry;
+  const time = new Date().toISOString();
+  return JSON.stringify({ time, level, msg, service, ...contextFields(), ...fields });
 }
 
 /** The level of what became of a job: a person looks at `error` lines, and at `warn` ones soon. */

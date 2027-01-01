@@ -272,12 +272,14 @@ docker compose logs -f worker connectors            # follow several
 - **`healthz`** says the process answers; **`readyz`** says it can work (its database is
   reachable). The proxy routes only `/api`, `/mcp` and the console: the other services are
   checked by Compose itself, which runs each one's health check (`docker compose ps`).
-- **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
-  every request. Errors are at `level: "error"`. To find the lines of one request or message:
+- **Logs are JSON lines**, one per event, with `level`, `msg` and `service`; those of a request to
+  the api have its id (`reqId`, the `x-request-id` of the answer). The errors, then the lines of
+  one request or one message:
 
   ```bash
-  docker compose logs --no-log-prefix api | grep '"level":"error"'
-  docker compose logs --no-log-prefix api connectors | grep 01900000-0000-7000-8000-000000000042
+  docker compose logs --no-log-prefix api worker translator connectors | grep '"level":"error"'
+  docker compose logs --no-log-prefix api worker translator connectors |
+    grep 01900000-0000-7000-8000-000000000042
   ```
 
 - **Logs are customer data** ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): they name
@@ -285,11 +287,11 @@ docker compose logs -f worker connectors            # follow several
   quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
   10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
   the messages.
-  `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
+  `LIBREDI_LOG_LEVEL=debug` in `.env`, then `docker compose up --detach --wait`, adds the text of
+  errors: turn it on to find a bug, and off after.
 
-- Since #277, every line of every service that handles a message carries its
-  `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
-  gives the whole path of a message.
+- Every line that a service writes for a message carries its `messageId` and the `traceId` that
+  follows it across services: [following a message](observability.md#following-a-message).
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
 
 ## Dashboards and alerts

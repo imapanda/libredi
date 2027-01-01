@@ -28,6 +28,7 @@ export {
   jobMetrics,
 } from "./jobs.ts";
 export {
+  contextFields,
   createLogger,
   errorDetails,
   errorFields,
