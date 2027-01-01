@@ -437,6 +437,22 @@ describe("readCsv", () => {
     expect(measured).toBeLessThanOrEqual(bytes.length);
   });
 
+  /** Runs something and gives the characters whose bytes it counted, to place errors. */
+  const charactersMeasured = (run: () => void): number => {
+    let measured = 0;
+    const byteLength = Buffer.byteLength;
+    const spy = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) => {
+      if (typeof value === "string") measured += value.length;
+      return byteLength(value, encoding);
+    });
+    try {
+      run();
+    } finally {
+      spy.mockRestore();
+    }
+    return measured;
+  };
+
   it("counts each character of a file once at most, whatever the order of its columns (#703)", () => {
     const rows = 5_000;
     const lines = Array.from({ length: rows }, (_, i) => `"é${i}";"b";"c\nd"`).join("\n");
@@ -454,19 +470,37 @@ describe("readCsv", () => {
         },
       ],
     });
-    let measured = 0;
-    const byteLength = Buffer.byteLength;
-    const spy = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) => {
-      if (typeof value === "string") measured += value.length;
-      return byteLength(value, encoding);
-    });
     const file = bytes(`a;b;c\n${lines}\n`);
-    try {
+    const measured = charactersMeasured(() => {
       const [document] = readCsv(format, { "f.csv": file });
       expect(document?.["lines"]).toHaveLength(rows);
-    } finally {
-      spy.mockRestore();
-    }
+    });
+    expect(measured).toBeLessThanOrEqual(file.length);
+  });
+
+  it("counts each character once at most when every document says how many lines it has (#703)", () => {
+    const type = (value: string) => ({ name: "T", value });
+    const format = loadCsvFormat({
+      formatVersion: 1,
+      format: "csv",
+      files: [
+        {
+          name: "f.csv",
+          records: [
+            {
+              name: "header",
+              columns: [type("H"), { name: "N", field: "n" }, { name: "LINES", count: ["line"] }],
+            },
+            { name: "line", source: "lines", columns: [type("L"), { name: "A", field: "a" }] },
+          ],
+        },
+      ],
+    });
+    const documents = 5_000;
+    const file = bytes(Array.from({ length: documents }, (_, i) => `H,é${i},1\nL,x\n`).join(""));
+    const measured = charactersMeasured(() => {
+      expect(readCsv(format, { "f.csv": file })).toHaveLength(documents);
+    });
     expect(measured).toBeLessThanOrEqual(file.length);
   });
 

@@ -295,7 +295,8 @@ export interface ReadLimits {
 interface Claim {
   counted: readonly string[];
   value: number;
-  where: Position;
+  /** Made for an error only, as every position: going back in a file counts its bytes again. */
+  where: () => Position;
 }
 
 /** The part of a document that one file holds. */
@@ -328,7 +329,7 @@ function checkClaims(claims: readonly Claim[], counts: ReadonlyMap<string, numbe
     if (found !== value) {
       throw new FormatError(
         `says ${value} records of type ${counted.join(" or ")}, and the ${of} has ${found}: it may be incomplete`,
-        where,
+        where(),
       );
     }
   }
@@ -343,7 +344,7 @@ export class FileAssembler<C extends Column> {
   readonly #seen = new Map<string, Position>();
   readonly #counts = new Map<string, number>();
   /** What the records written once for the file hold, and where. */
-  readonly #fileValues: { path: string; value: JsonValue; where: Position }[] = [];
+  readonly #fileValues: { path: string; value: JsonValue; where: () => Position }[] = [];
   readonly #fileClaims: Claim[] = [];
   /** Whether the format counts the records of each document. */
   readonly #countsDocuments: boolean;
@@ -380,12 +381,12 @@ export class FileAssembler<C extends Column> {
       const value = parseCellAt(column, read.cells[index] ?? "", where);
       if (value === undefined) return;
       if (column.count !== undefined) {
-        claims.push({ counted: column.count, value: value as number, where: where() });
+        claims.push({ counted: column.count, value: value as number, where });
         return;
       }
       parsed.set(index, value);
       if (isFileRecord(record)) {
-        this.#fileValues.push({ path: column.field as string, value, where: where() });
+        this.#fileValues.push({ path: column.field as string, value, where });
       } else if (record.source === undefined && column.field !== undefined)
         values.set(column.field, value);
       else if (column.documentField !== undefined) values.set(column.documentField, value);
@@ -451,7 +452,7 @@ export class FileAssembler<C extends Column> {
     checkClaims(this.#fileClaims, this.#counts, "file");
     for (const part of this.parts) {
       for (const { path, value, where } of this.#fileValues) {
-        this.#share(part, path, value, () => where);
+        this.#share(part, path, value, where);
       }
     }
   }
