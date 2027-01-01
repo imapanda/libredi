@@ -122,7 +122,14 @@ export class World {
       put(database.committed(throttles), queue, { everyMs: 100, lastNotifiedAt: 0 });
     }
     const endpoint = (id: string, name: string, kind: string, partnerId: string | null) =>
-      put(database.committed(endpoints), id, { id, environment, name, kind, partnerId });
+      put(database.committed(endpoints), id, {
+        id,
+        environment,
+        name,
+        kind,
+        partnerId,
+        enabled: true,
+      });
     endpoint("1", "erp-orders", "local-folder", null);
     for (const partner of this.partners) {
       const { id, gln } = partner;

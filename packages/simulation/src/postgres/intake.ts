@@ -6,7 +6,6 @@ import {
   flows,
   type MessageRow,
   messages,
-  partners,
   UNIQUE,
   versions,
 } from "./schema.ts";
@@ -240,25 +239,6 @@ const STATEMENTS: readonly Statement[] = [
           return { id: found?.id ?? null };
         }),
       );
-    },
-  },
-  {
-    is: (text) => text.includes("FROM api.endpoints en"),
-    async run(tx, [environment, name]) {
-      const found = tx
-        .all(endpoints)
-        .find((row) => row.environment === environment && (row.name === name || row.id === name));
-      if (found === undefined) return rows([]);
-      return rows([
-        { id: found.id, partner_id: found.partnerId, kind: found.kind, settings: null },
-      ]);
-    },
-  },
-  {
-    is: (text) => text.includes("FROM api.partners p"),
-    async run(tx, [environment, id]) {
-      const found = tx.get(partners, text(id));
-      return rows(found?.environment === environment ? [{}] : []);
     },
   },
   {

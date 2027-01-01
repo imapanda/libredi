@@ -3,6 +3,8 @@ import { canMove, type State } from "@libredi/lifecycle";
 import { HarnessError } from "../core/simulation.ts";
 import { DatabaseError, type Table, type Transaction } from "./engine.ts";
 import {
+  type AcknowledgementRow,
+  acknowledgements,
   counters,
   type Direction,
   documents,
@@ -528,6 +530,140 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       { duplicateOf: original },
     );
     return { value: true };
+  },
+
+  // 0037 and 0038, which come with #798 and #753: nothing calls these functions before.
+  async worker_sent_interchanges(tx, [environment, partnerId, references]) {
+    const found = tx
+      .all(messages)
+      .filter((row) => row.environment === environment && row.partnerId === text(partnerId))
+      .flatMap((row): [string, InterchangeRow][] => {
+        const sent = row.direction === "outbound" ? lastInterchange(tx, row.id) : undefined;
+        const named = sent !== undefined && (references as string[]).includes(sent.reference);
+        return named ? [[row.id, sent]] : [];
+      })
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    const given: Rows = [];
+    for (const [id, sent] of found) {
+      await tx.lock(messages, id, "update");
+      const message = tx.get(messages, id) as MessageRow;
+      const { code } = message.error ?? { code: null };
+      given.push({ ...sentRow(tx, [message, sent]), state: message.state, error_code: code });
+    }
+    return given;
+  },
+
+  async worker_earlier_readings(tx, [id]) {
+    let first = tx.get(messages, text(id));
+    while (first?.replayOf != null) first = tx.get(messages, first.replayOf);
+    if (first === undefined) return [];
+    await tx.lock(messages, first.id, "no key update");
+    await tx.between();
+    const family = new Set([first.id]);
+    const all = tx.all(messages);
+    for (let size = 0; size < family.size; ) {
+      size = family.size;
+      for (const row of all) if (family.has(row.replayOf ?? "")) family.add(row.id);
+    }
+    return tx
+      .all(transitions)
+      .filter((move) => move.from === "received" && family.has(move.messageId))
+      .filter((move) => move.messageId !== id)
+      .sort((a, b) => a.id - b.id)
+      .map((move) => ({
+        to_state: move.to,
+        error_code: (move.detail["error"] as { code?: string } | undefined)?.code ?? null,
+      }));
+  },
+
+  // 0038. Whether an interchange asked for its CONTRL, and since when it is awaited, is left out:
+  // the alerts and the metrics read it, not the pipeline.
+  async worker_record_acknowledgements_sent(tx, [id, given]) {
+    const message = tx.get(messages, text(id));
+    if (message?.direction !== "inbound") {
+      throw new DatabaseError("P0002", `no inbound message ${text(id)}`);
+    }
+    const records = json<{ sha256: string; position: number; outcome: string }[]>(given);
+    for (const sha256 of records.map((one) => one.sha256).sort()) {
+      await storeArchiveObject(tx, sha256);
+    }
+    for (const { sha256 } of records) {
+      const file = `${message.id} acknowledgement-sent ${sha256}`;
+      if ((await tx.unique(UNIQUE.messageFile, file, message.id)) !== undefined) {
+        throw new DatabaseError("23505", "the file is recorded", UNIQUE.messageFile);
+      }
+    }
+    // The foreign key to the message.
+    await tx.lock(messages, message.id, "key share");
+    for (const { sha256, position, outcome } of records) {
+      const key = `${message.id} ${position}`;
+      if ((await tx.unique(UNIQUE.acknowledgementSent, key, message.id)) !== undefined) {
+        throw new DatabaseError("23505", "the interchange is answered", UNIQUE.acknowledgementSent);
+      }
+      const number = tx.database.serial();
+      tx.put(acknowledgements, text(number), {
+        id: number,
+        messageId: message.id,
+        role: "acknowledgement-sent",
+        sha256,
+        position,
+        outcome,
+        delivered: null,
+        contrlMessageId: null,
+        applied: null,
+      });
+    }
+    return nothing;
+  },
+
+  async worker_acknowledgement_result(tx, [id, sha256, delivered]) {
+    const own = tx
+      .all(acknowledgements)
+      .filter((row) => row.messageId === id && row.role === "acknowledgement-sent")
+      .filter((row) => row.sha256 === sha256);
+    for (const { id: number } of own) {
+      await tx.lock(acknowledgements, text(number), "no key update");
+      const row = tx.get(acknowledgements, text(number)) as AcknowledgementRow;
+      const told = delivered === true || row.delivered === true;
+      tx.put(acknowledgements, text(number), { ...row, delivered: told });
+    }
+    return { value: own.length > 0 };
+  },
+
+  async worker_record_acknowledgements_received(tx, [contrlId, given]) {
+    const contrl = tx.get(messages, text(contrlId));
+    const records = json<{ messageId: string; outcome: string; applied: boolean }[]>(given);
+    for (const { messageId, outcome, applied } of records) {
+      const message = tx.get(messages, messageId);
+      const sent = lastInterchange(tx, messageId);
+      if (
+        contrl?.direction !== "inbound" ||
+        message?.direction !== "outbound" ||
+        message.partnerId !== contrl.partnerId ||
+        sent === undefined
+      ) {
+        throw new DatabaseError("22023", "the CONTRL answers a message not sent to its partner");
+      }
+      await tx.lock(messages, messageId, "key share");
+      await tx.lock(messages, contrl.id, "key share");
+      const key = `${contrl.id} ${messageId}`;
+      if ((await tx.unique(UNIQUE.acknowledgementReceived, key, key)) !== undefined) {
+        throw new DatabaseError("23505", "recorded already", UNIQUE.acknowledgementReceived);
+      }
+      const number = tx.database.serial();
+      tx.put(acknowledgements, text(number), {
+        id: number,
+        messageId,
+        role: "acknowledgement-received",
+        sha256: contrl.fileSha256,
+        position: sent.position,
+        outcome,
+        delivered: null,
+        contrlMessageId: contrl.id,
+        applied,
+      });
+    }
+    return nothing;
   },
 
   // 0034

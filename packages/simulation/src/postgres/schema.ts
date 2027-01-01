@@ -55,6 +55,21 @@ export interface InterchangeRow {
   readonly replay: boolean;
 }
 
+/** A CONTRL, and the interchange it answers (0038). */
+export interface AcknowledgementRow {
+  readonly id: number;
+  readonly messageId: string;
+  readonly role: "acknowledgement-sent" | "acknowledgement-received";
+  readonly sha256: string;
+  readonly position: number;
+  readonly outcome: string;
+  /** Sent: what the connectors said of its delivery, if anything. */
+  readonly delivered: boolean | null;
+  /** Received: the message of the CONTRL, and whether the one it answers took it. */
+  readonly contrlMessageId: string | null;
+  readonly applied: boolean | null;
+}
+
 export interface OutputRow {
   readonly messageId: string;
   readonly versions: readonly string[];
@@ -87,6 +102,7 @@ export interface JobRow {
   readonly visibleAt: number;
   readonly enqueuedAt: number;
   readonly message: unknown;
+  readonly headers: Readonly<Record<string, unknown>> | null;
 }
 
 // Configuration, as the api stores it.
@@ -104,6 +120,8 @@ export interface EndpointRow {
   readonly partnerId: string | null;
   readonly name: string;
   readonly kind: string;
+  /** False: no file comes in through it. */
+  readonly enabled: boolean;
 }
 
 export interface VersionRow {
@@ -133,6 +151,7 @@ export interface FlowRow {
 export const messages = table<MessageRow>("api.messages");
 export const transitions = table<TransitionRow>("api.transitions");
 export const interchanges = table<InterchangeRow>("api.interchanges");
+export const acknowledgements = table<AcknowledgementRow>("api.acknowledgements");
 export const outputs = table<OutputRow>("api.outputs");
 export const documents = table<DocumentRow>("api.documents");
 export const counters = table<CounterRow>("api.reference_counters");
@@ -169,4 +188,7 @@ export const UNIQUE = {
   content: "messages_same_content",
   interchange: "interchanges_same_reference",
   interchangePosition: "interchanges_message_id_position_key",
+  messageFile: "message_files_pkey",
+  acknowledgementSent: "acknowledgements_sent_once",
+  acknowledgementReceived: "acknowledgements_contrl",
 } as const;

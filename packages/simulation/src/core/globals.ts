@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
+import timers from "node:timers/promises";
+import zlib from "node:zlib";
 
 /*
  * The code under test reads the time, sets timers and draws random numbers through the globals of
- * JavaScript and `node:crypto`. During a run these are the simulation's: nothing of the code under
- * test needs to change for it, and nothing in a run depends on the machine it runs on.
+ * JavaScript and a few modules of Node.js. During a run these are the simulation's: nothing of the
+ * code under test needs to change for it, and nothing in a run depends on the machine it runs on.
  */
 
 /** What the globals of a run answer. */
@@ -33,9 +35,65 @@ export const realSetImmediate = globalThis.setImmediate;
 /** Milliseconds of the machine, for the time a run takes. */
 export const realNow = (): number => real.Date.now();
 
+/*
+ * What the code under test takes from a module as it loads (`promisify(deflateRaw)`) cannot be
+ * replaced later. These functions are wrapped once, here, before that code is loaded: in a run they
+ * are the simulation's, and out of one Node.js's own.
+ */
+let running: VirtualGlobals | undefined;
+
+/** The compressions of node:zlib work on other threads, and end when they can: here, at once. */
+const COMPRESSIONS = ["deflate", "deflateRaw", "gzip", "inflate", "inflateRaw", "gunzip"] as const;
+type Callback = (error: Error | null, result?: Buffer) => void;
+for (const name of COMPRESSIONS) {
+  const usual = zlib[name] as (...args: unknown[]) => void;
+  const atOnce = zlib[`${name}Sync`] as (...args: unknown[]) => Buffer;
+  const wrapped = (...args: unknown[]): void => {
+    if (running === undefined) {
+      usual(...args);
+      return;
+    }
+    const callback = args.pop() as Callback;
+    try {
+      const result = atOnce(...args);
+      queueMicrotask(() => callback(null, result));
+    } catch (error) {
+      queueMicrotask(() => callback(error as Error));
+    }
+  };
+  Object.assign(zlib, { [name]: wrapped });
+}
+
+const sleepForReal = timers.setTimeout;
+Object.assign(timers, {
+  setTimeout: (delay?: number, value?: unknown, options: { signal?: AbortSignal } = {}) => {
+    const virtual = running;
+    if (virtual === undefined) return sleepForReal(delay, value, options);
+    return new Promise((resolve, reject) => {
+      const { signal } = options;
+      const abort = () => {
+        virtual.clearTimer(timer);
+        reject(new DOMException("The operation was aborted", "AbortError"));
+      };
+      const timer = virtual.setTimer(
+        () => {
+          signal?.removeEventListener("abort", abort);
+          resolve(value);
+        },
+        Number(delay) || 0,
+        false,
+      );
+      if (signal?.aborted === true) abort();
+      else signal?.addEventListener("abort", abort, { once: true });
+    });
+  },
+});
+syncBuiltinESMExports();
+
 /** Puts the virtual globals in place, and gives back what removes them. One run at a time. */
 export function installGlobals(virtual: VirtualGlobals): () => void {
-  if (globalThis.Date !== real.Date) throw new Error("another simulation is running");
+  if (running !== undefined) throw new Error("another simulation is running");
+  running = virtual;
 
   class VirtualDate extends real.Date {
     constructor(...args: unknown[]) {
@@ -91,6 +149,7 @@ export function installGlobals(virtual: VirtualGlobals): () => void {
   syncBuiltinESMExports();
 
   return () => {
+    running = undefined;
     globalThis.Date = real.Date;
     globalThis.setTimeout = real.setTimeout;
     globalThis.setInterval = real.setInterval;

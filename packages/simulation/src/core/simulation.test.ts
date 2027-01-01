@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { deflateRaw, inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { Dice } from "./dice.ts";
 import { type Fault, type FaultKind, randomFaults, scriptedFaults } from "./faults.ts";
@@ -99,6 +102,28 @@ describe("the scheduler", () => {
     expect((await draw(2))[4]).not.toBe(first[4]);
     expect({ Date, setTimeout, setInterval, random: Math.random }).toEqual(real);
     expect(Math.abs(Date.now() - EPOCH)).toBeGreaterThan(60_000);
+  });
+
+  it("waits for nothing of the machine: a sleep and a compression are the run's too", async () => {
+    // Taken as the module loads, as the code under test does.
+    const pack = promisify(deflateRaw);
+    const seen: unknown[] = [];
+    await play((simulation) => {
+      simulation.service("one", async () => {
+        seen.push(await sleep(2_500, "slept"), simulation.now);
+        const packed = await pack(Buffer.from("a".repeat(1_000)));
+        seen.push(inflateRawSync(packed).length, simulation.now);
+        const stop = new AbortController();
+        simulation.after(100, () => stop.abort());
+        seen.push(await sleep(5_000, undefined, { signal: stop.signal }).catch((e) => e.name));
+        seen.push(simulation.now);
+        await forever;
+      });
+    });
+    expect(seen).toEqual(["slept", 2_500, 1_000, 2_500, "AbortError", 2_600]);
+    // Out of a run, Node.js's own.
+    expect(inflateRawSync(await pack(Buffer.from("out"))).toString()).toBe("out");
+    expect(await sleep(1, "real")).toBe("real");
   });
 
   it("stops an interval that is cleared, and one whose process is dead", async () => {
