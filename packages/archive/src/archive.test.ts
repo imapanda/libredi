@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,6 +104,44 @@ describe("the filesystem archive", () => {
       }
       await expect(archive.put(failing())).rejects.toThrow("disk unplugged");
       expect(await readdir(join(root, "tmp"))).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a small object into a buffer of its size, a large one by chunks of 1 MiB", async () => {
+    const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
+    try {
+      const archive = await FilesystemArchive.open(root);
+      const small = randomBytes(2000);
+      const large = randomBytes(2.5 * 1024 * 1024);
+      const { sha256: smallSha } = await archive.put(small);
+      const { sha256: largeSha } = await archive.put(large);
+      const chunksOf = async (sha256: string) => {
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of archive.read(sha256)) chunks.push(chunk);
+        return chunks;
+      };
+      // A chunk is a view: what it keeps in memory is the buffer under it.
+      const smallChunks = await chunksOf(smallSha);
+      expect(smallChunks.map((chunk) => [chunk.length, chunk.buffer.byteLength])).toEqual([
+        [2000, 2001],
+      ]);
+      expect(await archive.get(smallSha)).toEqual(new Uint8Array(small));
+      const largeChunks = await chunksOf(largeSha);
+      expect(largeChunks.map((chunk) => chunk.length)).toEqual([1048576, 1048576, 524288]);
+      expect(Buffer.concat(largeChunks)).toEqual(large);
+      // Damaged, longer or shorter than it was: refused all the same.
+      for (const bytes of [Buffer.concat([large, Buffer.from("x")]), large.subarray(1), small]) {
+        const path = archive.pathOf(largeSha);
+        await chmod(path, 0o640);
+        await writeFile(path, bytes);
+        await expect(chunksOf(largeSha)).rejects.toThrow(`Object ${largeSha} is damaged`);
+        await expect(archive.get(largeSha)).rejects.toThrow(`Object ${largeSha} is damaged`);
+      }
+      // A write of the right bytes repairs it, after reading the damaged copy.
+      expect((await archive.put(large)).created).toBe(false);
+      expect(Buffer.from(await archive.get(largeSha))).toEqual(large);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
