@@ -72,6 +72,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("two workers at once, on PostgreSQL", 
       }
     }
   }
+  /** A statement that waits: its failure is thrown when it is asked for, not when nobody listens. */
+  const settled = <T>(statement: Promise<T>): (() => Promise<T>) => {
+    statement.catch(() => undefined);
+    return () => statement;
+  };
   /** Waits until a session waits for a lock, and returns the sessions it waits for. */
   async function blockersOf(session: Session): Promise<number[]> {
     for (let tries = 0; tries < 200; tries++) {
@@ -100,12 +105,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("two workers at once, on PostgreSQL", 
     await sessions(2, async (pair) => {
       const [first, second] = all(pair, 2) as unknown as [Session, Session];
       expect(await store.markDelivered(first.client, id, a)).toBe("some");
-      const marking = store.markDelivered(second.client, id, b);
+      const marking = settled(store.markDelivered(second.client, id, b));
       // Without the lock on the message, the second would not see the first and answer "some" too:
       // the message would stay `mapped` for ever, with every file delivered.
       expect(await blockersOf(second)).toEqual([first.pid]);
       await first.client.query("COMMIT");
-      expect(await marking).toBe("all");
+      expect(await marking()).toBe("all");
     });
   }, 30_000);
 
@@ -122,18 +127,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("two workers at once, on PostgreSQL", 
       const [holder, first, second] = all(three, 3) as unknown as [Session, Session, Session];
       await store.claimInterchanges(holder.client, holding, [interchange("IC2")]);
       const claims = [
-        store.claimInterchanges(first.client, one, [interchange("IC1"), interchange("IC2")]),
+        settled(
+          store.claimInterchanges(first.client, one, [interchange("IC1"), interchange("IC2")]),
+        ),
       ];
       expect(await blockersOf(first)).toEqual([holder.pid]); // it has IC1, and waits for IC2
       claims.push(
-        store.claimInterchanges(second.client, other, [interchange("IC2"), interchange("IC1")]),
+        settled(
+          store.claimInterchanges(second.client, other, [interchange("IC2"), interchange("IC1")]),
+        ),
       );
       // It asks for IC1 first too, and holds nothing that the other will ask for: no deadlock.
       expect(await blockersOf(second)).toEqual([first.pid]);
       await holder.client.query("ROLLBACK");
-      expect(await claims[0]).toEqual([]);
+      expect(await claims[0]?.()).toEqual([]);
       await first.client.query("COMMIT");
-      expect((await claims[1])?.map((repeat) => repeat.originalMessageId)).toEqual([one, one]);
+      expect((await claims[1]?.())?.map((repeat) => repeat.originalMessageId)).toEqual([one, one]);
     });
   }, 60_000);
 
@@ -160,10 +169,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("two workers at once, on PostgreSQL", 
         const worker = only as Session;
         await person.query("BEGIN");
         await person.query("UPDATE api.messages SET legal_hold = true WHERE id = $1", [held]);
-        const sweeping = sweep(worker.client, 1000); // it has read the message as not on hold
-        expect((await blockersOf(worker)).length).toBe(1);
-        await person.query("COMMIT");
-        await sweeping;
+        const sweeping = settled(sweep(worker.client, 1000)); // it read the message as not on hold
+        const blockers = await blockersOf(worker);
+        await person.query("COMMIT"); // whatever comes next: the sweep waits for it
+        expect(blockers).toHaveLength(1);
+        await sweeping();
         await worker.client.query("COMMIT");
       });
     } finally {

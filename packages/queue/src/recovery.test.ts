@@ -65,6 +65,7 @@ describe("a queue whose statements fail", () => {
   it("tells of a job given up, which the logs and the metrics count", async () => {
     const stop = new AbortController();
     const seen: Outcome[] = [];
+    setTimeout(() => stop.abort(), 5_000).unref(); // or it would consume for ever
     await consume(db, types, QUEUE, refuse, {
       signal: stop.signal,
       idleMs: 10,

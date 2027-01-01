@@ -129,7 +129,8 @@ describe("the pipeline, in memory", () => {
     expect(wrong).not.toBe(text);
     const refused = await receive(new TextEncoder().encode(wrong));
     await work();
-    expect(store.messages.get(refused)?.state).toBe("failed");
+    const [last] = store.transitions.get(refused)?.slice(-1) ?? [];
+    expect(`${last?.to}: ${last?.error?.code}`).toBe("failed: UNEXPECTED_MESSAGE");
     // The same interchange reference: the file refused for its type must not have claimed it.
     const corrected = await receive(new TextEncoder().encode(text));
     await work();
