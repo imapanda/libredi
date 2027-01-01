@@ -12,6 +12,7 @@
   "scripts": {
     "migrate": "node src/main.ts",
     "lint:migrations": "node src/lint/main.ts",
+    "seed": "node src/seed-main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
