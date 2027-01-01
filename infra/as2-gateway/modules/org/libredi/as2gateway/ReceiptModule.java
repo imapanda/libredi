@@ -15,8 +15,9 @@ import org.openas2.util.AS2Util;
 
 /**
  * The last check of a receipt (MDN) before its message counts as delivered (ADR 13, rule 8): signed,
- * with the MIC of the content, naming the message that was sent. OpenAS2 has verified the signature
- * with the partner's certificate and compared the MIC by then; an error here makes the delivery fail.
+ * with the MIC of the content, naming the message that was sent and saying what became of it. OpenAS2
+ * has checked what the receipt holds by then (its signature with the partner's certificate, its MIC,
+ * its disposition), and lets pass what it does not hold; an error here makes the delivery fail.
  */
 public class ReceiptModule extends BaseProcessorModule implements StorageModule {
     @Override
@@ -42,8 +43,10 @@ public class ReceiptModule extends BaseProcessorModule implements StorageModule 
         } catch (Exception e) {
             throw new WrappedException(e);
         }
-        String mic = mdn.getAttribute(AS2MessageMDN.MDNA_MIC);
-        if (problem == null && (mic == null || mic.isBlank())) {
+        if (problem == null && absent(mdn, AS2MessageMDN.MDNA_DISPOSITION)) {
+            problem = "it has no disposition";
+        }
+        if (problem == null && absent(mdn, AS2MessageMDN.MDNA_MIC)) {
             problem = "it has no MIC";
         }
         if (problem == null && !bare(msg.getMessageID()).equals(bare(mdn.getAttribute(AS2MessageMDN.MDNA_ORIG_MESSAGEID)))) {
@@ -53,6 +56,11 @@ public class ReceiptModule extends BaseProcessorModule implements StorageModule 
             msg.setAttribute("receipt_problem", problem);
             throw new OpenAS2Exception("The receipt does not count: " + problem + msg.getLogMsgID());
         }
+    }
+
+    private static boolean absent(MessageMDN mdn, String field) {
+        String value = mdn.getAttribute(field);
+        return value == null || value.isBlank();
     }
 
     /** A Message-ID without its brackets, which some stations leave out. */

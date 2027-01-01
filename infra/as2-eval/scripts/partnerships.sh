@@ -37,6 +37,9 @@ partners() {
 48  r-silent     http://tools:8090/silent            cert=openssl timeout=5000
 49  r-empty      http://tools:8090/empty             cert=openssl timeout=5000
 50  r-http-500   http://tools:8090/http-500          cert=openssl timeout=5000
+51  r-no-disposition  http://tools:8090/no-disposition  cert=openssl timeout=5000
+52  r-lost       http://tools:8090/lost              cert=openssl timeout=5000
+53  r-duplicate  http://tools:8090/duplicate         cert=openssl timeout=5000
 61  a-good       http://tools:8090/async-good        cert=openssl async
 62  a-twice      http://tools:8090/async-good-twice  cert=openssl async
 63  a-unsigned   http://tools:8090/async-unsigned    cert=openssl async
@@ -44,6 +47,7 @@ partners() {
 65  a-wrong-key  http://tools:8090/async-wrong-key   cert=openssl async
 66  a-bad-mic    http://tools:8090/async-bad-mic     cert=openssl async
 67  a-silent     http://tools:8090/silent-async      cert=openssl async
+68  a-no-disposition  http://tools:8090/async-no-disposition  cert=openssl async
 LIST
 }
 [ "${1:-}" != list ] || { partners; exit; }

@@ -31,9 +31,9 @@ python3 matrix.py --stations openssl,go    # some of them
   or to an unknown station, over the limit once announced or once expanded; and those it must take:
   both certificates of a rotation, on either side, a message compressed after its signature, an old
   station on SHA-1 and 3DES, a Message-ID made like a path, of which no file takes the name;
-- receipts that must not count as a delivery: not signed, without a MIC, with another MIC, naming
-  another message, signed with another key or an expired certificate, negative, none at all
-  (synchronous or asynchronous), HTTP errors, nobody there;
+- receipts that must not count as a delivery: not signed, without a MIC, with another MIC, without a
+  disposition, naming another message, signed with another key or an expired certificate, negative,
+  none at all (synchronous or asynchronous), lost on their way, HTTP errors, nobody there;
 - the gateway stopped (SIGTERM, SIGKILL) in the middle of a 50 MB transfer, both ways.
 
 Every rule that Libredi sets or adds to OpenAS2 has its case here, which fails when OpenAS2's

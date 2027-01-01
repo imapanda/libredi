@@ -289,10 +289,13 @@ def receipts(bench):
         ("r-good", "a correct MDN (control)", "delivered", ""),
         ("a-good", "a correct asynchronous MDN (control)", "delivered", ""),
         ("a-twice", "the asynchronous MDN posted twice", "delivered", ""),
+        ("r-duplicate", "the partner has it already (processed/warning: duplicate-document)", "delivered", ""),
         ("r-unsigned", "an MDN that is not signed", "failed", "not signed"),
         ("a-unsigned", "an asynchronous MDN that is not signed", "failed", "not signed"),
         ("r-no-mic", "a signed MDN without a MIC", "failed", "no MIC"),
         ("a-no-mic", "a signed asynchronous MDN without a MIC", "failed", "no MIC"),
+        ("r-no-disposition", "a signed MDN that does not say what became of the message", "failed", "no disposition"),
+        ("a-no-disposition", "the same, asynchronous", "failed", "no disposition"),
         ("r-other", "a signed MDN that names another message", "failed", "another message"),
         ("r-bad-mic", "a signed MDN with the MIC of another content", "failed", ""),
         ("a-bad-mic", "an asynchronous MDN with the MIC of another content", "failed", ""),
@@ -300,6 +303,7 @@ def receipts(bench):
         ("a-wrong-key", "an asynchronous MDN signed with another key", "failed", ""),
         ("expired", "an MDN signed with the partner's expired certificate", "failed", ""),
         ("r-refused", "a negative MDN (processed/error: decryption-failed)", "failed", "decryption-failed"),
+        ("r-lost", "the receipt is lost, and the partner refuses the same message again", "failed", "unexpected-processing-error"),
         ("r-silent", "the partner takes the message and never answers", "failed", ""),
         ("a-silent", "the asynchronous MDN never comes", "failed", ""),
         ("r-empty", "HTTP 200 without an MDN", "failed", ""),
@@ -380,7 +384,7 @@ def report(bench, path):
         for r in bench.rows:
             if r["group"] == group:
                 cells = [str(x).replace("|", "\\|") for x in (r["station"], r["case"], r["expected"], r["outcome"])]
-                lines.append(f"| {'ok' if r['ok'] else '**FAIL**'} | {' | '.join(cells)} | {r['ms'] or ''} |")
+                lines.append(f"| {'ok' if r['ok'] else '**FAIL**'} | {' | '.join(cells)} | {r['ms'] or '-'} |")
         lines.append("")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines).rstrip("\n") + "\n")

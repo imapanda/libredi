@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-04
 - Decided by: the founder ("OpenAS2 if it is reliable"), on the measurements below
-- Confirmed: 2027-01-02, by the [automated gate](#the-gate-automated) of #167
+- Confirmed: 2027-01-01, by the [automated gate](#the-gate-automated) of #167
 
 ## Context
 
@@ -99,7 +99,7 @@ A failed send (partner down, error MDN) is retried by its resender module after 
 
 ### The gate, automated
 
-On 2027-01-02 the spike of [#167](https://github.com/imapanda/libredi/issues/167) turned the tests
+On 2027-01-01 the spike of [#167](https://github.com/imapanda/libredi/issues/167) turned the tests
 above into a matrix that runs by itself ([`matrix.py`](../../infra/as2-eval/README.md)), with
 phase2 6.3.2 and mendelson opensource AS2 1.1 b69 as two more partners. It runs on the image
 Libredi would deploy ([`infra/as2-gateway`](../../infra/as2-gateway/README.md)), not on OpenAS2 as
@@ -114,16 +114,16 @@ delivered. This is what Libredi sets or adds, where, and what proves it:
 | Rule | How | Outside OpenAS2's code | Proved by |
 | --- | --- | --- | --- |
 | A message that is not signed is refused | configuration | yes | matrix |
-| A delivery counts only on a receipt that is signed, holds the MIC and names the message | `ReceiptModule`, on OpenAS2's extension point for receipts | yes | 7 cases of the matrix |
+| A delivery counts only on a receipt that is signed, holds the MIC and the disposition, and names the message | `ReceiptModule`, on OpenAS2's extension point for receipts | yes | 9 cases of the matrix |
 | A Message-ID nobody can guess, the same at every attempt | configuration | yes | matrix |
 | A received file under a name of ours, on the disk before the receipt is sent | `InboxModule`, on its extension point for storage | yes | 2 cases, and the stops |
 | An asynchronous receipt never goes where the message alone decides, and the gateway has no way out | `RelayedMdnModule`, and the network of the container | yes | matrix |
 | What a stop cut off is said at once, and sent again under the same Message-ID | `OutcomeModule` | yes | 5 cases |
-| The size of a request, and what it expands to, bounded before memory is taken | a patch of 22 lines, and the proxy in front | **no** | 3 cases |
+| The size of a request, and what it expands to, bounded before memory is taken | a patch of 20 lines, and the proxy in front | **no** | 3 cases |
 | The REST API, the console, the tracking database and their libraries are not there | configuration, image | yes | scan of the image |
 
 All but one hold from outside OpenAS2's code, through its configuration and the extension points it
-documents: 450 lines of Java, which an upgrade compiles against the new version and runs the matrix
+documents: 520 lines of Java, which an upgrade compiles against the new version and runs the matrix
 on. The last one is a patch; if it stops applying, the build fails.
 
 What is left, and accepted:
@@ -133,14 +133,20 @@ What is left, and accepted:
   and says what it was sending.
 - **Duplicates are not detected** (rule 4).
 - **One replica sends**; any number receive. A stopped sender delays the deliveries, it loses none.
-- **A partner that requires another Message-ID at each attempt** is not served: none of the four
-  does.
+- **A receipt lost on its way** may end as a failure of a message the partner has. The gateway sends
+  the same message again under the same Message-ID, as RFC 4130 (5.5) asks. A partner that answers
+  with a receipt, or with the warning `duplicate-document` and the MIC, makes it a delivery;
+  mendelson answers with an error that the message is already processed. Libredi then says the
+  delivery failed, with the partner's answer: whoever sends it again asks the partner first. It
+  never says delivered without a receipt.
+- **mendelson needs a heap of more than 512 MB for a 50 MB file** (it asks for 1 GB when it starts):
+  the limit is the partner's, and it shows as a failed delivery.
 - **A partner still on SHA-1 or 3DES is understood**: Libredi never sends with them (rule 7), and
   does not refuse a partner for its old station.
 - **The single maintainer** (rule 6).
 
 **The gate passes, and the recommendation stands: OpenAS2, wrapped.** What surrounds it is written
-and tested: 450 lines of Java, a patch of 22 lines and one configuration file. A receiver of our
+and tested: 520 lines of Java, a patch of 20 lines and one configuration file. A receiver of our
 own, even for the part Libredi needs, would start from the 1,000 lines of the prototype and owe the
 persistence, the retries, the certificate rotation and a review of the cryptography that the
 estimate below puts at 25 days; it would also lose what the matrix shows best, two certificates at
@@ -207,8 +213,8 @@ the measurements above, under the rules below; every deployment and every upgrad
    `tools/as2-partner` (from #342), which the bench keeps working against OpenAS2.
 7. **Hardened configuration**: Libredi sends with AES and SHA-2 only; the REST API is off, the
    health check answers on the loopback only, no example partners.
-8. **A delivery counts only on a complete receipt**: signed by the partner, naming the message, its
-   MIC the one of what was sent. Any other makes the delivery fail.
+8. **A delivery counts only on a complete receipt**: signed by the partner, naming the message,
+   saying it was processed, its MIC the one of what was sent. Any other makes the delivery fail.
 9. **Names are the gateway's**: a Message-ID is one nobody can guess, the same at every attempt,
    and a file is stored under a name made by the gateway, never one the message chose.
 10. **Behind the reverse proxy only**: it ends TLS and bounds the size and the rate of the
@@ -253,7 +259,7 @@ review of the cryptography), without the ten years of partners OpenAS2 has met.
   bench keeps working.
 - [ADR 3](0003-reuse-before-build.md) foresaw OpenAS2 "unless our own service passes the
   interoperability gate": this ADR closes that question in favour of OpenAS2.
-- phase2 and mendelson, also named by #167, are stations of the matrix since 2027-01-02.
+- phase2 and mendelson, also named by #167, are stations of the matrix since 2027-01-01.
 - `infra/as2-eval` stays in the repository as a documented tool. Its matrix runs in the CI when the
   AS2 files change, and by hand before each upgrade of OpenAS2; the measurements above were made
   once, by hand.

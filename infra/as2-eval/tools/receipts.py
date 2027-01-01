@@ -8,6 +8,7 @@ The path of the URL chooses the answer (MODES below).
 """
 import http.client
 import json
+import socket
 import sys
 import threading
 import time
@@ -29,12 +30,16 @@ MODES = {
     "good": signed_by(ME),
     "unsigned": lambda i, to, mic: as2kit.mdn(i, to, mic),
     "no-mic": lambda i, to, mic: as2kit.mdn(i, to, "", signer=ME),
+    "no-disposition": lambda i, to, mic: as2kit.mdn(i, to, mic, "", signer=ME),
     "other": lambda i, to, mic: as2kit.mdn("<another-message@libredi>", to, mic, signer=ME),
     "bad-mic": lambda i, to, mic: as2kit.mdn(i, to, as2kit.mic(b"another content"), signer=ME),
     "wrong-key": signed_by("stranger"),
     "expired": signed_by("expired"),
     "refused": lambda i, to, mic: as2kit.mdn(i, to, "", "processed/error: decryption-failed", signer=ME),
+    "duplicate": lambda i, to, mic: as2kit.mdn(i, to, mic, "processed/warning: duplicate-document", signer=ME),
+    "repeated": lambda i, to, mic: as2kit.mdn(i, to, "", "processed/error: unexpected-processing-error", signer=ME),
 }
+taken = set()
 
 
 class Handler(capture.Handler):
@@ -47,6 +52,14 @@ class Handler(capture.Handler):
         if mode == "silent":  # takes the message and never answers
             time.sleep(600)
             return
+        if mode == "lost":  # the first receipt is lost on its way; the same message again is refused
+            with lock:
+                known = message_id in taken
+                taken.add(message_id)
+            if not known:
+                self.close_connection = True
+                return self.connection.shutdown(socket.SHUT_RDWR)
+            return self.answer(200, *MODES["repeated"](message_id, self.headers.get("AS2-To", ""), ""))
         if mode == "http-500":
             return self.answer(500)
         if mode in ("empty", "silent-async"):  # accepted, and no receipt ever comes

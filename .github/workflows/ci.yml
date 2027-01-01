@@ -715,7 +715,8 @@ jobs:
       - name: Build the Go station
         working-directory: tools/as2-partner
         run: CGO_ENABLED=0 go build -o ../../infra/as2-eval/run/bin/as2-partner .
-      - run: python3 matrix.py
+      # mendelson is left to the runs by hand: its archive comes from SourceForge at each build.
+      - run: python3 matrix.py --stations openssl,go,phase2
       - name: The report and the end of OpenAS2's log
         if: always()
         run: |

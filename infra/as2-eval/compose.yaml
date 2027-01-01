@@ -133,6 +133,8 @@ services:
       COMPRESS: "0"
       SELF_HOST: mendelson
       PEER_URL: http://as2-gateway:10080
+      # The 50 MB files: it asks for 1 GB at least, and fails on them with its default of 512 MB here.
+      JAVA_XMX: 1536m
   mendelsona:
     <<: *mendelson
     environment:

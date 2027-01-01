@@ -66,6 +66,6 @@ Services may use different languages (ADR 2). The comparison is in
   as an active/passive exception to the scaling rules.
 
   **Gate result** (#167): OpenAS2 is the gateway ([ADR 13](0013-as2-gateway.md), decided by the
-  founder on 2026-12-04). The automated matrix of 2027-01-02 ran it against OpenSSL, the Go
+  founder on 2026-12-04). The automated matrix of 2027-01-01 ran it against OpenSSL, the Go
   prototype, phase2 and mendelson, both ways: [every case](../../infra/as2-eval/results/matrix.md)
   ended as expected. Our own gateway is not built.
