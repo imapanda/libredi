@@ -739,7 +739,7 @@ describe("the turn of a document", () => {
   });
 
   it("is a 503 when it does not come in time", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { working, archive, open } = gated(() => true);
     const replica = await startReplica(archive, { poolSize: 1, maxWaitMs: 100 });
     try {
@@ -752,6 +752,10 @@ describe("the turn of a document", () => {
       expect(await response.json()).toMatchObject({
         type: "urn:libredi:problem:overloaded",
         detail: "This replica is busy, and the call has waited as long as it may.",
+      });
+      expect(JSON.parse(String(logged.mock.calls[0]?.[0]))).toMatchObject({
+        level: "warn",
+        problem: "overloaded",
       });
       // Two that did not wait, and the one that waited for nothing.
       expect(replica.registry.render()).toMatch(/^libredi_translator_wait_seconds_count 3$/m);

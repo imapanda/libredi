@@ -139,7 +139,8 @@ function logFailure(problem: Problem, request: IncomingMessage, error?: unknown)
   console.error(
     JSON.stringify({
       time: new Date().toISOString(),
-      level: "error",
+      // A replica that is full says so, as it must: the metrics count it, and nothing is wrong with it.
+      level: problem.type === "overloaded" ? "warn" : "error",
       service: SERVICE,
       msg: "request failed",
       status: problem.status,
