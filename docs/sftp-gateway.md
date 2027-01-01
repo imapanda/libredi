@@ -159,7 +159,8 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
 
   ```json
   "filters": {
-    "denied_login_methods": ["password", "keyboard-interactive"],
+    "denied_login_methods": ["password-over-SSH", "keyboard-interactive"],
+    "allow_api_key_auth": true,
     "allowed_ip": ["198.51.100.10/32"]
   }
   ```

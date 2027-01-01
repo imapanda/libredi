@@ -40,6 +40,10 @@ shown under this item, and its problems count here, except the failed or stuck m
 `test`, which are notes: trying files that fail is what test is for. Fix them first: the other
 items assume a healthy stack.
 
+Every container runs as `compose.yaml` sets it: not root, read-only, without capabilities, within
+limits ([how the containers run](operations.md#how-the-containers-run)). CI checks `compose.yaml`
+only: read your `compose.override.yaml` for a `user`, `read_only`, `cap_add` or mount it changes.
+
 ## 2. DNS, HTTPS and published ports
 
 With `install.sh --domain` (`LIBREDI_DOMAIN` in `.env`), the command checks from the machine that
@@ -100,6 +104,9 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer backup-signing.key
 ```
 
 and scheduling it every week ([schedule](backup.md#schedule), [verify](backup.md#verify)).
+
+Know, too, how this machine is rebuilt from its backups: [disaster recovery](disaster-recovery.md)
+says what to keep off the machine and the steps on a new one, drilled and timed.
 
 ## 5. Alerts
 
