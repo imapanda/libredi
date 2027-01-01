@@ -7,7 +7,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MIGRATIONS, readMigrations } from "../migrate.ts";
 
 const COMMAND = fileURLToPath(new URL("./main.ts", import.meta.url));
-const COUNT = (await readMigrations()).length;
+const MERGED = await readMigrations();
+const COUNT = MERGED.length;
+/** Not the count: migrations may be merged out of order, and leave numbers free for a while. */
+const LAST = Math.max(...MERGED.map((migration) => migration.version));
 
 describe("pnpm lint:migrations", () => {
   let folder: string;
@@ -29,7 +32,7 @@ describe("pnpm lint:migrations", () => {
 
   it("numbers the files given after the last migration, and fails on what is to fix", () => {
     const run = lint("add_table.sql", "add_index.sql");
-    const file = `${String(COUNT + 2).padStart(4, "0")}_add_index.sql`;
+    const file = `${String(LAST + 2).padStart(4, "0")}_add_index.sql`;
     expect(run.stderr).toMatch(new RegExp(`^${file}:1 large-index: a `));
     expect(run.stdout).toBe(`${COUNT + 2} migrations, 1 to fix\n`);
     expect(run.status).toBe(1);
