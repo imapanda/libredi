@@ -38,15 +38,15 @@ registry for is acknowledged as rejected.
 
 - **Out, for the interchanges a partner sends you**: import the inbound flow with an
   acknowledgement endpoint, `libredi flow import ... --acknowledgements <the partner's endpoint>`
-  ([partner onboarding](partner-onboarding.md)). For each interchange that asks for one (UNB
-  0031 = 1), the worker writes a CONTRL from its validation (accepted, or rejected with the
-  segments and codes at fault), numbers it with the interchange counter of the partner, and sends
-  it. An interchange that does not ask gets none. In the test environment every CONTRL is marked as
-  a test (UNB 0035), as every interchange you send is; in production, only that of a test.
+  ([partner onboarding](partner-onboarding.md)). For each interchange that asks for one (UNB 0031 =
+  1), the worker writes a CONTRL from its validation (accepted, or rejected with the segments and
+  codes at fault), numbers it with the interchange counter of the partner, and sends it. An
+  interchange that does not ask gets none. In the test environment every CONTRL is marked as a test
+  (UNB 0035), as every interchange you send is; in production, only that of a test.
 - **In, for the interchanges you send**: ask for it in the outbound flow's envelope
   (`acknowledgementRequest`, [flow files](../examples/README.md#flow-files)), and let the
   partner's CONTRL arrive through one of its endpoints. The worker matches it with the
-  interchanges sent and delivered to that partner (by reference and parties, once its sender is
+  interchanges sent to that partner (by reference and parties, once its sender is
   one of the partner's identifiers): accepted, the message moves to `acknowledged`; rejected, to
   `failed` with the partner's reasons in plain words. A CONTRL that names nothing sent, or says the
   contrary of an earlier one, fails with `CONTRL_NOT_MATCHED`
