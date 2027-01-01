@@ -112,11 +112,16 @@ export function registerAuth(app: FastifyInstance, tokens: TokenService): void {
   });
 }
 
-/** The environment a part of the request (path, query, body) names, whatever it is. */
+/**
+ * The environment a part of the request (path, query, body) names, whatever it is. One that is not
+ * a text (`environment` given twice in a query) is no environment of any token: refused here, not
+ * left to the schema of each route.
+ */
 function environmentIn(part: unknown): string | undefined {
   if (part === null || typeof part !== "object" || !("environment" in part)) return undefined;
   const value = (part as { environment: unknown }).environment;
-  return typeof value === "string" ? value : undefined;
+  if (value === undefined || typeof value === "string") return value;
+  return "an environment that is not one name";
 }
 
 function refuseEnvironment(
