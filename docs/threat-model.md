@@ -208,12 +208,15 @@ On `main`:
   (starting with `=`, `+`, `-`, `@`, a tab or a carriage return) gets an apostrophe in front by
   default (`formulaGuard: quote`), or refuses the document (`reject`); numbers are untouched.
 - **Mappings run in a sandbox** ([`@libredi/mapping`](../packages/mapping/README.md)): no
-  `$eval` or clock, limits on time, depth, sequences, strings, output size as JSON (#236) and heap;
-  a mapping is compiled once per worker however often it is parsed (#330). The pool can run its
-  workers as child processes, so that memory exhaustion ends a child, never the pool (#247), and the
-  translator does so by default, stopping them after 30 s without work (#381). The api runs the
-  fixtures of a promotion and the mapping runs in test in worker threads of its own, with limits
-  on time and heap.
+  `$eval` or clock, limits on time, depth, sequences, strings, the size and nesting of the values
+  an expression builds and of the output as JSON (#236), the size of the mapping itself, and heap;
+  a mapping is compiled once per worker however often it is parsed (#330), and a document that
+  fails leaves nothing running in the worker. The pool can run its workers as child processes, so
+  that memory exhaustion ends a child, never the pool (#247), without environment, files, network or
+  code from text (the permission model of Node.js). The translator does so by default, stopping them
+  after 30 s without work (#381), and so does the api for the fixtures of a promotion, a minute for
+  a mapping at most, and for the mapping runs in test. The api also reads and checks a new mapping
+  in a process of its own, with 10 s and 256 MiB, 1 MiB of YAML at most.
 - **Queues**: jobs are taken with leases and fenced by the attempt read, poison and stuck jobs are
   given up to a dead-letter queue (#300, #312), and the chaos test kills consumers of the queue
   under load and checks that no job is lost or applied twice (#293, closing #101).
@@ -334,10 +337,10 @@ on `main` but its test partner (#342).
 | --- | --- | --- | --- |
 | T | A partner file makes the translation wrong without an error | Validation before and after conversion, positioned errors, round-trip tests, strict ERP readers fuzzed with damaged files (#259); numbers read with the interchange's decimal mark (#235, #387) | |
 | T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet | `formulaGuard` of each CSV format (#352): an apostrophe in front by default, or the document refused, or `none` for an ERP without a spreadsheet. The XML writer escapes every value, and nothing in Libredi reads XML, so there are no external entities | |
-| I | A mapping reads what it should not | Runs in the sandbox without network, file system or database; the service has no database access | |
+| I | A mapping reads what it should not | Runs in the sandbox without network, file system or database, which Node.js refuses to its process too; the service has no database access | |
 | I | Any holder of a file's hash can read it through the translator | The translator is on the internal network only | Scope archive references to an environment (#671) |
-| D | A mapping or a file exhausts CPU or memory | Sandbox limits, output size bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381) | |
-| E | A mapping escapes the sandbox | No `$eval`, JSONata looks up own properties only; an audit found no escape (#231 to #234); a child process also contains an engine bug (#247, #381) | |
+| D | A mapping or a file exhausts CPU or memory | Sandbox limits, values and output bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381) | |
+| E | A mapping escapes the sandbox | No `$eval`, JSONata looks up own properties only; an audit found no escape (#231 to #234); a child process also contains an engine bug (#247, #381): it has no environment, and may open no file, connection or process | |
 
 ### `mcp` and the local MCP server
 
