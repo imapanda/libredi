@@ -256,14 +256,17 @@ type Received struct {
 	Name string
 	Ref  archive.Ref
 	Size int64
+	// ModTime is the time the file was written: with its name and Ref, the same when it is
+	// delivered again, another when the ERP writes the same file again.
+	ModTime time.Time
 }
 
 // Watcher scans a drop folder and hands complete files over.
 type Watcher struct {
 	Config  Config
 	Archive archive.Archive
-	// Deliver hands a file over. It must be idempotent on Ref: a crash between Deliver
-	// and the move to the done folder delivers the file again.
+	// Deliver hands a file over. It must be idempotent on Name, ModTime and Ref: a crash between
+	// Deliver and the move to the done folder delivers the file again.
 	Deliver func(ctx context.Context, r Received) error
 	// Leases, when set, lets replicas that share the folder scan it one at a time.
 	Leases lease.Leaser
@@ -280,8 +283,9 @@ type Watcher struct {
 	// or that the intake refuses for good (#275), to the error folder, where a person sees it.
 	Quarantine *quarantine.Policy
 
-	mu   sync.Mutex
-	seen map[string]observation
+	mu      sync.Mutex
+	seen    map[string]observation
+	stopped map[string]bool // the files earlier scans stopped at: they go last
 }
 
 type observation struct {
@@ -338,7 +342,24 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	for _, e := range entries {
 		names[e.Name()] = true
 	}
-	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	// The files earlier scans stopped at go last: if one of them is the cause after all, it does not
+	// hold the others back.
+	stopped := map[string]bool{}
+	for name := range w.stopped {
+		if names[name] {
+			stopped[name] = true
+		}
+	}
+	w.stopped = stopped
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
+		if stopped[a.Name()] != stopped[b.Name()] {
+			if stopped[b.Name()] {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name(), b.Name())
+	})
 
 	seen := map[string]observation{}
 	var got []Received
@@ -393,6 +414,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
 			// not the file's failure, and the next file would get the same. The scan stops here.
 			errs = append(errs, err)
+			w.stopped[name] = true
 			w.observe(seen, entries[i+1:])
 			break
 		}
@@ -471,7 +493,7 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 	if size != listed.size || !unchanged(root, name, listed) {
 		return Received{}, nil
 	}
-	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size}
+	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size, ModTime: listed.modTime}
 	if err := w.Deliver(ctx, r); err != nil {
 		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
 	}

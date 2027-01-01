@@ -45,8 +45,8 @@ type Poller struct {
 	MoveTo  string
 	Archive archive.Archive
 	// Deliver hands a received file over, for example by enqueuing a job. It must be
-	// idempotent on Ref: a crash between Deliver and the removal of the remote file
-	// downloads that file again on the next poll.
+	// idempotent on RemotePath, ModTime and Ref: a crash between Deliver and the removal of the
+	// remote file downloads that file again on the next poll.
 	Deliver func(ctx context.Context, r Received) error
 
 	// TakeUnstable turns off the stability check. By default a file is taken only once
@@ -82,7 +82,7 @@ type Poller struct {
 	seen     map[string]Entry // previous listing, for the stability check
 	tooLarge map[string]Entry // files over MaxSize already reported
 	longer   map[string]Entry // files the server sent more of than it listed, already reported
-	broke    string           // the file the server stopped answering on, in the last poll
+	stopped  map[string]bool  // the files earlier polls stopped at: they go last
 	next     string           // the poll that took MaxFiles files stopped after this name
 }
 
@@ -174,13 +174,20 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		entries = append(entries[i:len(entries):len(entries)], entries[:i]...)
 		p.next = ""
 	}
-	// A file the server stopped answering on, in the last poll, goes last: if it is what breaks
-	// the session, it no longer holds the others back.
-	if p.broke != "" {
+	// The files earlier polls stopped at (the server answered no more, or the intake did not take
+	// the file for a reason it says is not the file's) go last: if one of them is the cause after
+	// all, it no longer holds the others back.
+	stopped := p.stopped
+	p.stopped = map[string]bool{}
+	for _, e := range entries {
+		if stopped[e.Name] {
+			p.stopped[e.Name] = true
+		}
+	}
+	if len(p.stopped) > 0 {
 		slices.SortStableFunc(entries, func(a, b Entry) int {
-			return cmpBool(a.Name == p.broke, b.Name == p.broke)
+			return cmpBool(p.stopped[a.Name], p.stopped[b.Name])
 		})
-		p.broke = ""
 	}
 
 	previous, reported, longer := p.seen, p.tooLarge, p.longer
@@ -251,6 +258,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
 			// not the file's failure, and the next file would get the same. The poll stops here.
 			errs = append(errs, err)
+			p.stopped[e.Name] = true
 			break
 		}
 		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
@@ -266,7 +274,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			continue
 		} else if statErr != nil && !errors.Is(statErr, fs.ErrPermission) {
 			errs = append(errs, err, fmt.Errorf("the server no longer answers: %w", statErr))
-			p.broke = e.Name
+			p.stopped[e.Name] = true
 			break
 		}
 		errs = append(errs, p.failed(ctx, s, key, e, err))
