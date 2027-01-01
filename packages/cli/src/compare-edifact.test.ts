@@ -149,7 +149,7 @@ describe("libredi compare-edifact", () => {
               .replaceAll(":", ";")
               .replaceAll("+", "*")
               .replaceAll(/\.(?=[0-9])/g, ",")
-              .replace("'", "|"),
+              .replace(/'$/, "|"),
           ),
         "UNZ*1*000000000000877|",
       ],
