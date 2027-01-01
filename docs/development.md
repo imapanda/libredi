@@ -249,7 +249,9 @@ Some tests need servers, and are skipped without them: PostgreSQL with pgmq
 SFTP and FTP server for the replicas that poll them under leases (#109):
 `LIBREDI_TEST_SFTP_ADDR`, `LIBREDI_TEST_FTP_ADDR` (plain FTP), `LIBREDI_TEST_SERVER_USER` and
 `LIBREDI_TEST_SERVER_PASSWORD`, a user of both. The Go job of the CI starts SFTPGo, the image
-of `compose.yaml`, for them.
+of `compose.yaml` (in memory, with one fictitious user), for them. The test of a replica that
+dies ends its PostgreSQL session with `pg_terminate_backend`, which needs a superuser or
+`pg_signal_backend`: point it at a test database, never a production one.
 
 ## TypeScript conventions
 

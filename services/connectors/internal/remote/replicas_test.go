@@ -28,7 +28,7 @@ import (
  * #109 against real servers: replicas of the connectors, each with its own PostgreSQL lease
  * (an advisory lock on a connection of its own, as separate processes have), poll one SFTP
  * directory and one FTP directory of an SFTPGo server, and no file is downloaded twice. They
- * run when the CI's Go job (or scripts/test-connectors-servers.sh) gives:
+ * run when the CI's Go job (or a run as docs/development.md says) gives:
  *
  *   LIBREDI_TEST_DATABASE_URL  PostgreSQL, for the leases
  *   LIBREDI_TEST_SFTP_ADDR     host:port of SFTPGo's SFTP server
@@ -125,6 +125,7 @@ func replicasPoll(t *testing.T, env serverEnv, kind string, dial Dialer) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { removePrefixed(t, dial, dir, prefix) }) // before: a failed upload leaves files
 	for i := range files {
 		w, err := s.Create(fmt.Sprintf("/%s-order-%02d.edi", prefix, i))
 		if err != nil {
@@ -138,16 +139,19 @@ func replicasPoll(t *testing.T, env serverEnv, kind string, dial Dialer) {
 		}
 	}
 	closeSession()
-	t.Cleanup(func() { removePrefixed(dial, dir, prefix) })
 
 	endpoint := "replicas-" + kind + strconv.FormatInt(time.Now().UnixNano(), 36)
 	var mu sync.Mutex
 	delivered := map[string]int{}
 	var held atomic.Int32
 	// The replica that takes the lease first delivers only once another has found the lease
-	// held: the replicas do poll at the same time, whatever the speed of the machine.
+	// held: the replicas do poll at the same time, whatever the speed of the machine. Or after
+	// two seconds: a lease that does not keep the others out then shows as files delivered
+	// twice, not as a poll that waits for the timeout.
 	contended := make(chan struct{})
 	var contendedOnce sync.Once
+	gate := time.AfterFunc(2*time.Second, func() { contendedOnce.Do(func() { close(contended) }) })
+	defer gate.Stop()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	a := &archive.Memory{}
@@ -184,7 +188,7 @@ func replicasPoll(t *testing.T, env serverEnv, kind string, dial Dialer) {
 				if done {
 					return
 				}
-				time.Sleep(10 * time.Millisecond)
+				time.Sleep(50 * time.Millisecond)
 			}
 		})
 	}
@@ -198,9 +202,9 @@ func replicasPoll(t *testing.T, env serverEnv, kind string, dial Dialer) {
 	if n != files {
 		t.Fatalf("%d of %d files delivered before the timeout", n, files)
 	}
-	for path, n := range delivered {
-		if n != 1 {
-			t.Errorf("%s downloaded and delivered %d times", path, n)
+	for name, times := range delivered {
+		if times != 1 {
+			t.Errorf("%s downloaded and delivered %d times", name, times)
 		}
 	}
 	if held.Load() == 0 {
@@ -237,6 +241,7 @@ func TestAReplicaThatDiesFreesItsLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { removePrefixed(t, dial, "/", name) })
 	w, err := s.Create("/" + name)
 	if err == nil {
 		_, _ = w.Write([]byte("UNB+UNOA:3'"))
@@ -246,26 +251,34 @@ func TestAReplicaThatDiesFreesItsLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { removePrefixed(dial, "/", name) })
 
 	endpoint := "dies-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	stuck := make(chan struct{})
+	var stuckOnce sync.Once
+	// A lease of a few seconds: renewed every second, so that a slow runner does not lose it
+	// before the kill, and the kill is seen within a second or two.
 	dying := &Poller{Endpoint: endpoint, Dial: dial, Dir: "/", Pattern: name, Archive: &archive.Memory{}, TakeUnstable: true,
-		Leases: &lease.Postgres{Config: env.db}, Owner: "dying", LeaseTTL: 300 * time.Millisecond,
+		Leases: &lease.Postgres{Config: env.db}, Owner: "dying", LeaseTTL: 3 * time.Second,
 		Deliver: func(ctx context.Context, _ Received) error {
-			close(stuck)
+			stuckOnce.Do(func() { close(stuck) })
 			<-ctx.Done() // hangs until its lease is found lost
 			return ctx.Err()
 		}}
 	dyingDone := make(chan error, 1)
 	go func() { _, err := dying.PollOnce(t.Context()); dyingDone <- err }()
-	<-stuck
+	select {
+	case <-stuck:
+	case err := <-dyingDone:
+		t.Fatalf("the dying replica's poll ended before its delivery: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the dying replica never started its delivery")
+	}
 	// The process dies: its sessions end. Here, PostgreSQL ends the dying replica's session,
 	// the one that holds the endpoint's lease, and no other.
 	killLeaseSession(t, env.db, "remote:"+endpoint)
 	select {
 	case <-dyingDone:
-	case <-time.After(10 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("the dying replica kept running after its lease was lost")
 	}
 
@@ -283,7 +296,9 @@ func TestAReplicaThatDiesFreesItsLease(t *testing.T) {
 
 // killLeaseSession ends the session that holds the lease key: the replica owning it is gone.
 // The lock is found as the lease package takes it (lease/postgres.go: the first 8 bytes of a
-// SHA-256, as a bigint advisory lock), so that the other tests sharing the database keep theirs.
+// SHA-256, as a bigint advisory lock), in this database only, so that the other tests sharing
+// the database, and the other databases of the server, keep theirs. Ending a session needs a
+// superuser or pg_signal_backend: a test database, never a production one.
 func killLeaseSession(t *testing.T, cfg *pgx.ConnConfig, key string) {
 	t.Helper()
 	sum := sha256.Sum256([]byte("libredi.connectors.lease:" + key))
@@ -296,23 +311,35 @@ func killLeaseSession(t *testing.T, cfg *pgx.ConnConfig, key string) {
 	var n int
 	err = conn.QueryRow(t.Context(), `SELECT count(pg_terminate_backend(pid)) FROM pg_locks
 		WHERE locktype = 'advisory' AND granted AND classid = $1::bigint::oid AND objid = $2::bigint::oid
-			AND objsubid = 1`, int64(uint64(lock)>>32), int64(uint32(lock))).Scan(&n)
+			AND objsubid = 1 AND pid <> pg_backend_pid()
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+		int64(uint64(lock)>>32), int64(uint32(lock))).Scan(&n)
 	if err != nil || n != 1 {
 		t.Fatalf("ended %d sessions holding the lease, want 1: %v", n, err)
 	}
 }
 
-// removePrefixed removes what a failed test left on the server: the files of its prefix.
-func removePrefixed(dial Dialer, dir, prefix string) {
-	s, closeSession, err := open(context.Background(), dial)
+// removePrefixed removes what a failed test left on the server: the files of its prefix. It
+// says what it could not do, and gives up after 10 seconds.
+func removePrefixed(t *testing.T, dial Dialer, dir, prefix string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s, closeSession, err := open(ctx, dial)
 	if err != nil {
+		t.Logf("could not remove the files %s* left on the server: %v", prefix, err)
 		return
 	}
 	defer closeSession()
-	entries, _ := s.List(dir)
+	entries, err := s.List(dir)
+	if err != nil {
+		t.Logf("could not list the files %s* left on the server: %v", prefix, err)
+		return
+	}
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name, prefix) {
-			_ = s.Remove(path.Join(dir, e.Name))
+			if err := s.Remove(path.Join(dir, e.Name)); err != nil {
+				t.Logf("could not remove %s: %v", e.Name, err)
+			}
 		}
 	}
 }

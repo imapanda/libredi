@@ -613,7 +613,12 @@ jobs:
             [ -n "$token" ] && break
             sleep 1
           done
-          [ -n "${token:-}" ] || { docker logs libredi-sftpgo-test; exit 1; }
+          if [ -z "${token:-}" ]; then
+            # Why: the last answer, with its error, then the server's log.
+            curl --silent --show-error --fail --user ci-admin:ci-admin-password http://127.0.0.1:18080/api/v2/token || true
+            docker logs libredi-sftpgo-test
+            exit 1
+          fi
           curl --silent --show-error --fail --header "Authorization: Bearer $token" \
             --header 'Content-Type: application/json' \
             --data '{"username":"ci-partner","password":"not-a-real-password","status":1,"home_dir":"/srv/sftpgo/data/ci-partner","permissions":{"/":["*"]}}' \
@@ -625,6 +630,10 @@ jobs:
           LIBREDI_TEST_FTP_ADDR: 127.0.0.1:2121
           LIBREDI_TEST_SERVER_USER: ci-partner
           LIBREDI_TEST_SERVER_PASSWORD: not-a-real-password
+      - name: The logs of the test servers, when a step failed
+        if: failure()
+        working-directory: .
+        run: docker logs libredi-sftpgo-test 2>&1 | tail -n 200 || true
       - name: Build the image, run it, check health, user and clean shutdown
         working-directory: .
         run: scripts/smoke-image.sh connectors
