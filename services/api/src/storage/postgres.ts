@@ -2,6 +2,7 @@ import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
+import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
@@ -38,8 +39,9 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
-import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
+import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 
 /*
@@ -134,10 +136,6 @@ export const PARTNER_USAGE_SQL = `SELECT count(*) FILTER (WHERE m.recorded_at >=
 
 /** Longest a file waits for the other files of its partner to be recorded (#480). */
 export const PARTNER_LOCK_TIMEOUT = "5s";
-
-/** Whether an id can be one of a bigint column: digits, at most 2^63 - 1. */
-const isRowId = (id: string) =>
-  /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
 
 /**
  * The partner a message is recorded with, as SQL over the parameters named: the intake's, or, for a
@@ -288,8 +286,11 @@ export class PgMessageRepository implements MessageRepository {
    * the mappings of the message's flow, in order, read from api.mapping_versions by mapping and
    * number; it writes `message.replay` to the audit log of the schema. In the intake's unit of
    * work (PgIntakeUnitOfWork), it runs in a savepoint of its transaction, with the job. A replay
-   * already made with the same idempotency key is given back as it is (`replayed`); two requests
-   * with the same key at the same moment get the same message from the function.
+   * already made with the same idempotency key is given back as it is (`replayed`). Two requests
+   * with the same key at the same moment (a double click, a client retrying a slow answer) are put
+   * in a row by a lock of the transaction on the key (#583): the second waits for the first to
+   * commit, then finds its replay and gives it back, so that one job is sent and one replay is
+   * recorded, never two.
    */
   async replay(record: ReplayRecord): Promise<{ message: StoredMessage; replayed: boolean }> {
     const original = await this.findById(record.originalId);
@@ -309,8 +310,26 @@ export class PgMessageRepository implements MessageRepository {
       }
     }
     let made: StoredMessage | undefined;
+    let earlier: StoredMessage | undefined;
     try {
       await atomically(this.#pool, async (client) => {
+        if (record.idempotencyKey !== null) {
+          // Held until the transaction ends: a request with the same key waits here, then sees
+          // the replay the first one committed (each statement reads what is committed).
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+            `libredi.replay.${record.environment}.${record.idempotencyKey}`,
+          ]);
+          const [row] = (
+            await client.query<MessageRow>(
+              `${SELECT} WHERE e.key = $1 AND m.idempotency_key = $2`,
+              [record.environment, record.idempotencyKey],
+            )
+          ).rows;
+          if (row !== undefined) {
+            earlier = toMessage(row);
+            return;
+          }
+        }
         const versions = (
           await client.query<{ id: string | null }>(
             `SELECT v.id::text AS id
@@ -351,6 +370,15 @@ export class PgMessageRepository implements MessageRepository {
         throw new ReplayRefused(status, `The replay is refused: ${message}.`);
       }
       throw error;
+    }
+    if (earlier !== undefined) {
+      if (earlier.replayOf !== original.id) {
+        throw new ReplayRefused(
+          409,
+          `This Idempotency-Key was used for message ${earlier.id}. Use a new key for a new replay.`,
+        );
+      }
+      return { message: earlier, replayed: true };
     }
     if (made === undefined) throw new Error("api.replay_message gave no message");
     return { message: made, replayed: false };
@@ -427,8 +455,10 @@ export class PgMessageRepository implements MessageRepository {
    * An advisory lock of the transaction on the partner of an environment: the intake's unit of
    * work takes it before it reads the partner's usage and records a file, and keeps it until it
    * commits (#480). The first key names the lock's purpose, the second the partner. A unit waits
-   * PARTNER_LOCK_TIMEOUT at most, holding its connection: past it, PartnerBusy (503), so that a
-   * burst of one partner's files cannot hold every connection of the pool.
+   * PARTNER_LOCK_TIMEOUT at most, holding its connection: past it, PartnerBusy (503). The wait
+   * alone does not spare the pool: what does is how many files come in at once, a few per replica
+   * through `POST /messages` (CONCURRENT_UPLOADS), as many as the connectors send through the
+   * archived route.
    */
   async lockPartner(environment: string, partnerId: string): Promise<void> {
     await this.#pool.query(`SET LOCAL lock_timeout = '${PARTNER_LOCK_TIMEOUT}'`);
@@ -815,9 +845,10 @@ export class PgEndpointDirectory implements EndpointDirectory {
       await this.#pool.query<{
         id: string;
         partner_id: string | null;
+        kind: string;
         settings: Record<string, unknown> | null;
       }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.settings
+        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.kind, en.settings
           FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
           WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
           ORDER BY en.name = $2 DESC LIMIT 1`,
@@ -829,6 +860,7 @@ export class PgEndpointDirectory implements EndpointDirectory {
       : {
           id: row.id,
           partnerId: row.partner_id,
+          kind: row.kind,
           maxFileBytes: endpointMaxFileBytes(row.settings ?? {}),
         };
   }
@@ -969,6 +1001,8 @@ export interface PostgresStorage {
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
   readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly alertMessages: AlertMessageSource;
+  readonly alertAcknowledgements: AcknowledgementStore;
   close(): Promise<void>;
 }
 
@@ -984,6 +1018,11 @@ export interface PostgresStorageOptions {
    * transaction open while the fixtures run. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
+  /**
+   * Connections of the pool, at most: each counts against PostgreSQL's max_connections, with
+   * those of the other replicas and services (docs/operations.md#connections). Default 10.
+   */
+  readonly maxConnections?: number;
 }
 
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
@@ -994,7 +1033,7 @@ export async function postgresStorage(
 ): Promise<PostgresStorage> {
   const pool = new pg.Pool({
     connectionString: databaseUrl,
-    max: 10,
+    max: options.maxConnections ?? 10,
     ...(options.statementTimeoutMs === undefined
       ? {}
       : { statement_timeout: options.statementTimeoutMs }),
@@ -1019,6 +1058,8 @@ export async function postgresStorage(
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    alertMessages: new PgAlertMessageSource(pool),
+    alertAcknowledgements: new PgAcknowledgementStore(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

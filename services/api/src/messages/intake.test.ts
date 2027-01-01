@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { type AddressInfo, connect } from "node:net";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
@@ -20,7 +21,12 @@ import {
   type MessageRepository,
   type StoredMessage,
 } from "./repository.ts";
-import { CONCURRENT_UPLOADS, UPLOADS_PER_MINUTE } from "./routes.ts";
+import {
+  attachment,
+  CONCURRENT_UPLOADS,
+  CONCURRENT_UPLOADS_PER_TOKEN,
+  UPLOADS_PER_MINUTE,
+} from "./routes.ts";
 import { uuidv7 } from "./uuid.ts";
 
 const FILE = new TextEncoder().encode(
@@ -338,10 +344,51 @@ describe("POST /messages and GET /messages/{id}", () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-type"]).toBe("application/octet-stream");
     expect(response.headers["content-disposition"]).toBe(
-      "attachment; filename*=UTF-8''Orders%20%C3%A9t%C3%A9.edi",
+      "attachment; filename=\"Orders _t_.edi\"; filename*=UTF-8''Orders%20%C3%A9t%C3%A9.edi",
     );
+    // Data, whatever the proxy: never run, sniffed, framed or read by another site.
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["content-security-policy"]).toBe(
+      "default-src 'none'; frame-ancestors 'none'; sandbox",
+    );
+    expect(response.headers["cross-origin-resource-policy"]).toBe("same-origin");
+    expect(response.headers["cache-control"]).toBe("private, no-store");
     expect(new Uint8Array(response.rawPayload)).toEqual(FILE);
+    // A list of messages, and a refusal, are kept by no cache either.
+    const list = await app.inject({
+      url: "/messages?environment=test",
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(list.headers["cache-control"]).toBe("no-store");
+    expect(list.headers["content-security-policy"]).toMatch(/default-src 'none'/);
+    const refused = await app.inject({ url: "/messages?environment=test" });
+    expect(refused.statusCode).toBe(401);
+    expect(refused.headers["x-content-type-options"]).toBe("nosniff");
+    expect(refused.headers["cache-control"]).toBe("no-store");
   });
+
+  it.each([
+    ['report".html', `attachment; filename="report_.html"; filename*=UTF-8''report%22.html`],
+    [
+      "../../evil;x=1",
+      `attachment; filename=".._.._evil_x=1"; filename*=UTF-8''..%2F..%2Fevil%3Bx%3D1`,
+    ],
+    [
+      "o'brien (1)*.edi",
+      `attachment; filename="o'brien (1)*.edi"; filename*=UTF-8''o%27brien%20%281%29%2A.edi`,
+    ],
+    [
+      "line\r\nX-Evil: 1",
+      `attachment; filename="line__X-Evil: 1"; filename*=UTF-8''line%0D%0AX-Evil%3A%201`,
+    ],
+    ["", `attachment; filename="file"; filename*=UTF-8''file`],
+    ["a\uD800b.edi", `attachment; filename="a_b.edi"; filename*=UTF-8''a%EF%BF%BDb.edi`],
+  ])(
+    "names a download %j as an attachment, in a header nothing can break out of",
+    (name, header) => {
+      expect(attachment(name)).toBe(header);
+    },
+  );
 
   it("refuses to serve bytes that no longer match their SHA-256", async () => {
     const archive = new MemoryIntakeArchive();
@@ -463,14 +510,17 @@ describe("POST /messages/archived", () => {
     ).secret;
     const testOnly = (await tokens.create({ name: "test connectors", role: "operator" })).secret;
     const archive = new MemoryIntakeArchive();
-    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's.
+    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's, and
+    // endpoint 9 ("erp-sftp") the ERP's on the SFTP gateway.
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7" || idOrName === "retailer sftp"
           ? { id: "7", partnerId: "p1" }
           : idOrName === "8" || idOrName === "erp out"
             ? { id: "8", partnerId: null }
-            : undefined,
+            : idOrName === "9" || idOrName === "erp-sftp"
+              ? { id: "9", partnerId: null, kind: "sftp-folder" }
+              : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });
     const app = buildApp({ tokens, intake });
@@ -592,6 +642,22 @@ describe("POST /messages/archived", () => {
       reference({ idempotencyKey: "e", endpointId: "8", partnerId: "p2" }),
     );
     expect(forPartner.json()).toMatchObject({ direction: "outbound", partnerId: "p2" });
+  });
+
+  it("refuses a partner on the ERP's endpoint of the SFTP gateway, and takes the ERP's own files (#546)", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    // A partner's SFTPGo user mapped to the ERP's endpoint by mistake: refused for good, so the
+    // gateway sets the file aside rather than send it on to partners as the ERP's.
+    const mapped = await record(
+      reference({ idempotencyKey: "m", endpointId: "erp-sftp", partnerId: "p2" }),
+    );
+    expect(mapped.statusCode).toBe(422);
+    expect(mapped.json().detail).toBe(
+      "Endpoint erp-sftp is the ERP's on the SFTP gateway: a file of partner p2 does not come through it.",
+    );
+    const own = await record(reference({ idempotencyKey: "o", endpointId: "erp-sftp" }));
+    expect(own.json()).toMatchObject({ direction: "outbound", partnerId: null, endpointId: "9" });
   });
 
   it("refuses an endpoint the environment does not have, with 422", async () => {
@@ -904,18 +970,22 @@ describe("who may send a file as a partner (#480)", () => {
 });
 
 describe("ids, cursors and uploads (#469)", () => {
-  async function setup(archive: IntakeArchive = new MemoryIntakeArchive()) {
-    const tokens = new TokenService(new InMemoryTokenRepository());
-    const operator = (
-      await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
-    ).secret;
+  async function setup(
+    archive: IntakeArchive = new MemoryIntakeArchive(),
+    repository = new InMemoryTokenRepository(),
+  ) {
+    const tokens = new TokenService(repository);
+    const operator = async (name: string) =>
+      (await tokens.create({ name, role: "operator", environments: ["test", "production"] }))
+        .secret;
+    const secrets = [await operator("erp"), await operator("other")];
     const app = buildApp({ tokens, intake: new IntakeService({ archive, endpoints: PARTNERS }) });
-    const call = (method: "GET" | "POST", url: string, payload?: unknown) =>
+    const call = (method: "GET" | "POST", url: string, payload?: unknown, as = 0) =>
       app.inject({
         method,
         url,
         headers: {
-          authorization: `Bearer ${operator}`,
+          authorization: `Bearer ${secrets[as]}`,
           // A replay needs its key (#439); a file sent does not.
           ...(url.endsWith("/replay") ? { "idempotency-key": "replay-1" } : {}),
           ...(payload instanceof Uint8Array ? { "content-type": "application/octet-stream" } : {}),
@@ -926,8 +996,31 @@ describe("ids, cursors and uploads (#469)", () => {
               payload: payload instanceof Uint8Array ? Buffer.from(payload) : (payload as object),
             }),
       });
-    return { call };
+    return { app, call, secret: secrets[0] as string };
   }
+
+  /** An archive whose writes wait for `release`; `waiting` counts the writes begun. */
+  function slowArchive() {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const inner = new MemoryIntakeArchive();
+    const state = { waiting: 0, release: () => release() };
+    const archive: IntakeArchive = {
+      put: async (bytes, options) => {
+        state.waiting += 1;
+        await gate;
+        return inner.put(bytes, options);
+      },
+      get: (sha256) => inner.get(sha256),
+      stat: (sha256) => inner.stat(sha256),
+    };
+    return { archive, state };
+  }
+  const until = async (condition: () => boolean) => {
+    while (!condition()) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
 
   it("answers an id that is no message's with 404, and a cursor that is none with 400", async () => {
     const { call } = await setup();
@@ -955,31 +1048,23 @@ describe("ids, cursors and uploads (#469)", () => {
   });
 
   it("receives a few files at once on a replica, and asks the others to come back", async () => {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const inner = new MemoryIntakeArchive();
-    let waiting = 0;
-    const slow: IntakeArchive = {
-      put: async (bytes, options) => {
-        waiting += 1;
-        await gate;
-        return inner.put(bytes, options);
-      },
-      get: (sha256) => inner.get(sha256),
-      stat: (sha256) => inner.stat(sha256),
-    };
-    const { call } = await setup(slow);
+    const { archive, state } = slowArchive();
+    const { call } = await setup(archive);
     const body = (n: number) => new TextEncoder().encode(`UNB+${n}'`);
+    // Two tokens, each at its own limit: together they fill the replica.
     const first = Array.from({ length: CONCURRENT_UPLOADS }, (_, n) =>
-      call("POST", "/messages?environment=test&partnerId=p1", body(n)),
+      call(
+        "POST",
+        "/messages?environment=test&partnerId=p1",
+        body(n),
+        Math.floor(n / CONCURRENT_UPLOADS_PER_TOKEN),
+      ),
     );
-    while (waiting < CONCURRENT_UPLOADS) await new Promise((resolve) => setTimeout(resolve, 5));
-    const busy = await call("POST", "/messages?environment=test&partnerId=p1", body(99));
+    await until(() => state.waiting >= CONCURRENT_UPLOADS);
+    const busy = await call("POST", "/messages?environment=test&partnerId=p1", body(99), 1);
     expect(busy.statusCode).toBe(503);
     expect(busy.headers["retry-after"]).toBe("5");
-    release();
+    state.release();
     expect((await Promise.all(first)).map((answer) => answer.statusCode)).toEqual(
       Array(CONCURRENT_UPLOADS).fill(201),
     );
@@ -987,5 +1072,85 @@ describe("ids, cursors and uploads (#469)", () => {
     expect(
       (await call("POST", "/messages?environment=test&partnerId=p1", body(100))).statusCode,
     ).toBe(201);
+  });
+
+  it("lets one token send only a part of the files a replica receives at once", async () => {
+    expect(CONCURRENT_UPLOADS_PER_TOKEN).toBeLessThan(CONCURRENT_UPLOADS);
+    const { archive, state } = slowArchive();
+    const { call } = await setup(archive);
+    const body = (n: number) => new TextEncoder().encode(`UNB+${n}'`);
+    const first = Array.from({ length: CONCURRENT_UPLOADS_PER_TOKEN }, (_, n) =>
+      call("POST", "/messages?environment=test&partnerId=p1", body(n)),
+    );
+    await until(() => state.waiting >= CONCURRENT_UPLOADS_PER_TOKEN);
+    // A token that trickles its bodies cannot take the places of the others.
+    const more = await call("POST", "/messages?environment=test&partnerId=p1", body(50));
+    expect(more.statusCode).toBe(503);
+    expect(more.json().detail).toContain("A token sends");
+    const other = call("POST", "/messages?environment=test&partnerId=p2", body(51), 1);
+    await until(() => state.waiting > CONCURRENT_UPLOADS_PER_TOKEN);
+    state.release();
+    expect((await other).statusCode).toBe(201);
+    expect((await Promise.all(first)).map((answer) => answer.statusCode)).toEqual(
+      Array(CONCURRENT_UPLOADS_PER_TOKEN).fill(201),
+    );
+    // The refused upload spent none of the token's files of the minute, and its places are back.
+    expect(
+      (await call("POST", "/messages?environment=test&partnerId=p1", body(52))).statusCode,
+    ).toBe(201);
+  });
+
+  it("takes no place for an upload whose client left while its token was checked", async () => {
+    // Token checks that wait until the test lets them go.
+    let hold: Promise<void> | undefined;
+    let checking = 0;
+    class SlowTokens extends InMemoryTokenRepository {
+      override async findById(id: string) {
+        checking += 1;
+        await hold;
+        return super.findById(id);
+      }
+    }
+    const { app, call, secret } = await setup(new MemoryIntakeArchive(), new SlowTokens());
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const { port } = app.server.address() as AddressInfo;
+      for (let n = 0; n < CONCURRENT_UPLOADS; n++) {
+        let letGo = () => {};
+        hold = new Promise<void>((resolve) => {
+          letGo = resolve;
+        });
+        const before = checking;
+        const socket = connect(port, "127.0.0.1");
+        socket.on("error", () => {});
+        socket.write(
+          `POST /messages?environment=test&partnerId=p1 HTTP/1.1\r\nhost: api\r\n` +
+            `authorization: Bearer ${secret}\r\ncontent-type: application/octet-stream\r\n` +
+            `content-length: 10\r\n\r\nUNB`,
+        );
+        await until(() => checking > before);
+        // Gone before the token is known: the api has nothing to answer it.
+        await new Promise<void>((resolve) => socket.destroy() && socket.once("close", resolve));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        letGo();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      hold = undefined;
+      // Had they kept their places, the token and the replica would be full.
+      const sent = await Promise.all(
+        Array.from({ length: CONCURRENT_UPLOADS_PER_TOKEN }, (_, n) =>
+          call(
+            "POST",
+            "/messages?environment=test&partnerId=p1",
+            new TextEncoder().encode(`UNB+${n}'`),
+          ),
+        ),
+      );
+      expect(sent.map((answer) => answer.statusCode)).toEqual(
+        Array(CONCURRENT_UPLOADS_PER_TOKEN).fill(201),
+      );
+    } finally {
+      await app.close();
+    }
   });
 });

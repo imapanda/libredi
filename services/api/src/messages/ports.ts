@@ -219,7 +219,7 @@ export class MemoryProcessingQueue implements ProcessingQueue {
 export interface EndpointDirectory {
   /**
    * The endpoint named by its id or, as the connectors name endpoints, by its name: its id, its
-   * partner (null for the ERP), and the largest file it takes when its settings say
+   * partner (null for the ERP), its kind, and the largest file it takes when its settings say
    * (`maxFileBytes`, #398). Undefined when it does not exist in that environment.
    */
   endpoint(environment: string, idOrName: string): Promise<KnownEndpoint | undefined>;
@@ -234,6 +234,7 @@ export interface EndpointDirectory {
 export interface KnownEndpoint {
   readonly id: string;
   readonly partnerId: string | null;
+  readonly kind?: string | undefined;
   readonly maxFileBytes?: number | undefined;
 }
 

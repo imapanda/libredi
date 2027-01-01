@@ -8,7 +8,7 @@ How to build, test and run Libredi on your machine. For how a change reaches `ma
 | Tool | Version | Notes |
 | --- | --- | --- |
 | Docker | Engine 28 or later, with Compose v2 | Runs the whole stack and builds the images. Older engines can expose a port published on `127.0.0.1` to other hosts of the same network. |
-| Node.js | 26.13.1 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
+| Node.js | 26.14.0 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
 | pnpm | 12.15.0 | Pinned in `package.json` (`packageManager`). Node.js no longer ships Corepack: `npm install --global pnpm@12.15.0`. |
 | Go | 1.27.4 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
 
@@ -200,8 +200,9 @@ against the partner's identifiers. So (#480):
 - `POST /messages/archived`, where an endpoint names the partner, is the route of the services of
   the deployment (the connectors, the SFTP gateway's hook): they call the api on the private
   network. The api refuses it through the reverse proxy, which always says the client's address
-  (`X-Forwarded-For`), and from outside the private networks (403). A `receivedAt` still to come is
-  recorded as the time the api received the file.
+  (`X-Forwarded-For`), and from outside the private networks (403). There an operator token may
+  name any endpoint of its environments, production's too: the route trusts the services that hold
+  one. A `receivedAt` still to come is recorded as the time the api received the file.
 
 ## Commands
 
@@ -310,7 +311,7 @@ repository root (the shared packages are in the context); `connectors` builds fr
 directory.
 
 - Multi-stage builds; the TypeScript images ship one bundled `dist/main.js` on
-  `node:26.13.1-alpine`, the Go image one static binary on distroless.
+  `node:26.14.0-alpine`, the Go image one static binary on distroless.
 - Non-root user, no write access needed (Compose runs them read-only, without capabilities).
 - Base images are pinned by tag **and digest**; Dependabot proposes updates. The runtime stage
   upgrades the Alpine packages (`apk upgrade`) and the Node.js images drop npm.

@@ -38,6 +38,12 @@ export const UPLOADS_PER_MINUTE = 60;
 /** Files one replica receives through `POST /messages` at once: each may be 50 MiB, read whole. */
 export const CONCURRENT_UPLOADS = 4;
 
+/**
+ * Of those, the files one token sends at once: a token that trickles its bodies holds its places
+ * for as long as a request may last, and would otherwise hold every place of the replica.
+ */
+export const CONCURRENT_UPLOADS_PER_TOKEN = 2;
+
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
 export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
 
@@ -119,7 +125,22 @@ function processedView(processing: Processing | null): z.input<typeof MessagePro
 }
 
 /** The Content-Disposition of a download: the name in UTF-8, as RFC 6266 and 5987 have it. */
-const attachment = (name: string) => `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
+/**
+ * The Content-Disposition of a download (RFC 6266): always an attachment, never shown in the
+ * browser. The name in UTF-8 (RFC 8187, which leaves `'`, `(`, `)` and `*` to be encoded too),
+ * and a plain ASCII name before it for clients that do not read that form: the name of a partner's
+ * file is the partner's, so neither may carry a quote, a separator or a control character.
+ */
+export function attachment(name: string): string {
+  // Well formed (a lone surrogate cannot be encoded) and bounded, as a file name can be.
+  const whole = [...name.toWellFormed()].slice(0, 200).join("") || "file";
+  const encoded = encodeURIComponent(whole).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  const plain = whole.replace(/[^\x20-\x7e]|["\\/;%]/g, "_");
+  return `attachment; filename="${plain}"; filename*=UTF-8''${encoded}`;
+}
 
 const IntakeQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -280,7 +301,17 @@ export function registerMessageRoutes(
     timeWindow: 60_000,
     keyGenerator: (request) => `uploads:${request.token?.id ?? ""}`,
   });
-  const uploading = new Set<FastifyRequest>();
+  // The uploads this replica is receiving, with the token of each, and how many each token sends.
+  const uploading = new Map<FastifyRequest, string>();
+  const uploadsOf = new Map<string, number>();
+  const endUpload = (request: FastifyRequest) => {
+    const token = uploading.get(request);
+    if (token === undefined) return;
+    uploading.delete(request);
+    const left = (uploadsOf.get(token) ?? 1) - 1;
+    if (left > 0) uploadsOf.set(token, left);
+    else uploadsOf.delete(token);
+  };
   /**
    * Who may say which partner a file comes from (#480). A partner's files come through its
    * endpoints, which name it; a token that names the partner itself sends a file as that partner,
@@ -350,28 +381,45 @@ export function registerMessageRoutes(
             if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
           }
           // Whatever the query, which is checked once the body is read: a file is up to 50 MiB,
-          // read whole, so uploads have a rate of their own per token, and a replica takes a few
-          // at once (#469).
-          const limited = await perToken(request);
-          if (!limited.isAllowed && limited.isExceeded) {
-            reply.header("retry-after", String(limited.ttlInSeconds));
-            return sendProblem(request, reply, 429, {
-              detail: `A token may send ${UPLOADS_PER_MINUTE} files a minute to the api. Retry in ${limited.ttlInSeconds} seconds.`,
-            });
+          // read whole, so a replica takes a few at once, a token a part of them, and uploads have
+          // a rate of their own per token (#469). The place is taken before anything is awaited,
+          // so that a request aborted meanwhile gives it back (onRequestAbort); one aborted before,
+          // while its token was checked, takes none.
+          if (request.raw.aborted || request.socket.destroyed) {
+            // Gone while its token was checked: nothing to answer, and no place to take.
+            reply.hijack();
+            request.raw.destroy();
+            return;
           }
+          const token = request.token?.id ?? "";
           if (uploading.size >= CONCURRENT_UPLOADS) {
             reply.header("retry-after", "5");
             return sendProblem(request, reply, 503, {
               detail: `This replica receives ${CONCURRENT_UPLOADS} files at once already. Retry in 5 seconds.`,
             });
           }
-          uploading.add(request);
+          if ((uploadsOf.get(token) ?? 0) >= CONCURRENT_UPLOADS_PER_TOKEN) {
+            reply.header("retry-after", "5");
+            return sendProblem(request, reply, 503, {
+              detail: `A token sends ${CONCURRENT_UPLOADS_PER_TOKEN} files at once to a replica. Retry in 5 seconds.`,
+            });
+          }
+          uploading.set(request, token);
+          uploadsOf.set(token, (uploadsOf.get(token) ?? 0) + 1);
+          const rate = await perToken(request);
+          if (!rate.isAllowed && rate.isExceeded) {
+            endUpload(request);
+            reply.header("retry-after", String(rate.ttlInSeconds));
+            return sendProblem(request, reply, 429, {
+              detail: `A token may send ${UPLOADS_PER_MINUTE} files a minute to the api. Retry in ${rate.ttlInSeconds} seconds.`,
+            });
+          }
         },
         onResponse: async (request) => {
-          uploading.delete(request);
+          endUpload(request);
         },
         onRequestAbort: async (request) => {
-          uploading.delete(request);
+          endUpload(request);
         },
       },
       async (request, reply) => {
