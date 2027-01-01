@@ -4,6 +4,8 @@
 # authority, to try the profile on a machine.
 {
 	admin off
+	# Nothing reads the copy that Caddy keeps of its configuration: these files are it.
+	persist_config off
 	# The limit of requests per client address (routes.caddy) runs before everything else.
 	order rate_limit before basic_auth
 	# What the proxy writes about a request, in its access log (routes.caddy) and in its errors: who

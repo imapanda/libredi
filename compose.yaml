@@ -475,12 +475,15 @@ services:
       # gives the address of the client; `private_ranges` covers one on this machine.
       LIBREDI_TRUSTED_PROXIES: ${LIBREDI_TRUSTED_PROXIES:-private_ranges}
     # Not root, and no capability: port 80 of its own network namespace is open to every user of
-    # the container, which is the proxy alone. Its state is in tmpfs.
+    # the container, which is the proxy alone. Its state is in tmpfs, which is this user's: Docker
+    # gives one to root otherwise, as the folder of the image.
     user: "65532:65532"
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
-    tmpfs: ["/data:noexec,nosuid,nodev", "/config:noexec,nosuid,nodev"]
+    tmpfs:
+      - /data:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700
+      - /config:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for

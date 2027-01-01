@@ -66,8 +66,10 @@ docker run --detach --name "$name-web" --network "$name" --network-alias web \
 
 # The plain proxy as compose.yaml runs it, with low limits.
 docker run --detach --name "$name-proxy" --network "$name" --network-alias proxy \
-  --read-only --tmpfs /data --tmpfs /config --cap-drop ALL --cap-add NET_BIND_SERVICE \
-  --security-opt no-new-privileges:true --publish 127.0.0.1::80 \
+  --user 65532:65532 --sysctl net.ipv4.ip_unprivileged_port_start=0 --read-only \
+  --tmpfs /data:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700 \
+  --tmpfs /config:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700 \
+  --cap-drop ALL --security-opt no-new-privileges:true --publish 127.0.0.1::80 \
   --env LIBREDI_PROXY_RATE_EVENTS=20 --env LIBREDI_PROXY_RATE_WINDOW=1m \
   --env LIBREDI_PROXY_HEADER_TIMEOUT=2s --env LIBREDI_PROXY_BODY_TIMEOUT=3s \
   --env LIBREDI_PROXY_IDLE_TIMEOUT=2s --env LIBREDI_PROXY_API_MAX_BODY=1KiB \
@@ -82,6 +84,10 @@ for _ in $(seq 1 50); do
   curl --silent --output /dev/null --max-time 1 "$base/healthz" && break
   sleep 0.2
 done
+
+# Nothing at its start is an error (#737): an operator reads this log first.
+docker logs "$name-proxy" >"$work/start" 2>&1
+! grep '"level":"error"' "$work/start" >&2 || fail "the proxy logs an error when it starts (above)"
 
 # status <curl arguments...>: the HTTP status of one request.
 status() {
@@ -220,7 +226,12 @@ tls_headers() {
   rm -f "$work/tls"
   for _ in $(seq 1 50); do
     curl --silent --insecure --dump-header "$work/tls" --output /dev/null --max-time 2 \
-      --resolve "$domain:$tls_port:127.0.0.1" "https://$domain:$tls_port/api/healthz" && return
+      --resolve "$domain:$tls_port:127.0.0.1" "https://$domain:$tls_port/api/healthz" && {
+      docker logs "$name-tls" >"$work/start" 2>&1
+      ! grep '"level":"error"' "$work/start" >&2 ||
+        fail "the tls profile logs an error when it starts (above)"
+      return
+    }
     sleep 0.2
   done
   fail "the tls profile did not answer for $domain"

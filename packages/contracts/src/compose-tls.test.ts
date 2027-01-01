@@ -17,6 +17,8 @@ interface Service {
   ports?: string[];
   environment?: Record<string, string>;
   volumes?: string[];
+  user?: string;
+  tmpfs?: string[];
   read_only?: boolean;
   cap_drop?: string[];
   security_opt?: string[];
@@ -260,9 +262,21 @@ describe("the Caddyfiles", () => {
     }
   });
 
-  it("have no admin endpoint", () => {
-    expect(plainFile).toMatch(/^\tadmin off$/m);
-    expect(tlsFile).toMatch(/^\tadmin off$/m);
+  it("have no admin endpoint, and keep no copy of the configuration", () => {
+    for (const file of [plainFile, tlsFile]) {
+      expect(globalOf(file)).toMatch(/^\tadmin off$/m);
+      expect(globalOf(file)).toMatch(/^\tpersist_config off$/m);
+    }
+  });
+
+  it("give the folders in memory of the plain proxy to its user, or it cannot write them (#737)", () => {
+    const [uid, gid] = String(plain.user).split(":");
+    expect(plain.tmpfs?.length).toBe(2);
+    for (const mount of plain.tmpfs ?? []) {
+      expect(mount.split(":")[1]?.split(",")).toEqual(
+        expect.arrayContaining([`uid=${uid}`, `gid=${gid}`, "mode=0700"]),
+      );
+    }
   });
 
   it("take the options of the operator inside the global block, where Caddy allows them", () => {
