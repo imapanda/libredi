@@ -298,8 +298,8 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
   retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
   at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
   it stays (of the message, or of one of its interchanges). The policy comes as a default and
-  message types, each with an ISO 8601 duration of a day at least, a year in an environment where
-  `is_production`: the clock is the database's, so the worker cannot reach a younger message. A
+  message types, each with an ISO 8601 duration at least the floor of the environment (`0029`): the
+  clock is the database's, so the worker cannot reach a younger message. A
   message's retention counts from `received_at`, in UTC, the longest of its types (its flow's and
   its documents'), the default otherwise, plus the grace of its state (`api.retention_grace`):
   none for `acknowledged` and `duplicate`, 30 days for `failed` and `delivered`, and a message in
@@ -339,6 +339,26 @@ a message (`clock_timestamp()` by default, the time of the insert): the count re
 messages recorded before the migration have no `recorded_at`: they are not in the index, and not
 counted, on the day of the upgrade only. The index is built in the migration's transaction, under
 its lock of the table: the api waits meanwhile.
+
+### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
+
+From the production review of `0021`:
+
+- `api.retention_floors`: the shortest retention of an environment, which only the database
+  owner sets, each change written in the audit log (`retention.floor-set`,
+  `retention.floor-removed`, with the floor before and after). Without a row, 6 years where
+  `is_production`, a day elsewhere.
+  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
+  duration must have the form of `contracts/retention` (a whole number of years, months or days)
+  and keep to the floor from any day of reception (a month from the 31st is shorter than from the
+  1st), and a policy has 200 message types at most. `api.worker_retention_floor_check` gives the
+  same answer, so that the worker says so before a sweep and removes no message; the files
+  already planned for removal still go.
+- `api.set_legal_hold(environment, message, hold, actor kind, actor)` sets or lifts a hold for the
+  api, which may not update the column itself; the audit entry names that person, as the api
+  says, and the role that called (`details.role`). An operator's `UPDATE` is still audited, under
+  its database role.
+- A policy without a default is compared on the types it names only.
 
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
