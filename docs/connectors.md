@@ -563,6 +563,9 @@ service restarted; this check then reads the key the server presents and alerts 
 - **PostgreSQL that stops answering** with its connections open holds nothing either:
   - each statement of the delivery queue ends within a third of the lease of a job (10 s), and
     the connectors take and give back jobs again once it answers;
+  - a replica that stops waits for it a second for a claim under way and five to give its jobs
+    back, past the grace period of the deliveries (8 s), then leaves them to their leases: the
+    log line `jobs stopped` counts them (`left`);
   - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
     another replica may have the job by then, and runs again. One that was sent and waits for
     its completion is not: it is completed with its claim once PostgreSQL answers.
