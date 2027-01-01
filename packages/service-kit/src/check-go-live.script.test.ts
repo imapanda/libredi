@@ -32,6 +32,9 @@ stub(
   `rows() { printf '%s' "$1" | tr '\\n' '\\000'; }
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
+  "compose config --format json")
+    [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1
+    printf '{"services":{"connectors":{"environment":{"LIBREDI_SEAL_PRIVATE_KEYS":"the-private-keys"%s}}}}' "\${STUB_SHADOW:-}" ;;
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
@@ -207,6 +210,7 @@ describe("scripts/check-go-live.sh", () => {
     expect(run.err).toBe("");
     expect(problems(run.out)).toEqual([]);
     expect(run.out).toContain("    ok       api: 1 running, healthy");
+    expect(run.out).toContain("ok       shadow mode is off");
     expect(run.out).toContain("ok       https://edi.pilot.invalid answers, with a certificate");
     expect(run.out).toContain("ok       HSTS is sent");
     expect(run.out).toContain("ok       http://edi.pilot.invalid is sent to HTTPS");
@@ -283,6 +287,17 @@ describe("scripts/check-go-live.sh", () => {
     expect(run.status).toBe(1);
     expect(run.out).not.toContain(AGE_KEY);
     expect(run.out).not.toContain("\u001b");
+  });
+
+  it("refuses a go-live in shadow mode, and one it cannot tell the mode of", () => {
+    const on = check({ STUB_SHADOW: ',"LIBREDI_SHADOW_DIR":"/var/lib/libredi/shadow"' });
+    expect(on.status).toBe(1);
+    expect(problems(on.out)).toEqual([expect.stringContaining("shadow mode is on")]);
+    expect(on.out + on.err).not.toContain("the-private-keys");
+    const unknown = check({ STUB_CONFIG_FAILS: "1" });
+    expect(problems(unknown.out)).toEqual([
+      expect.stringContaining("cannot tell whether shadow mode is on"),
+    ]);
   });
 
   it("says when the newest backup is not signed, has no encryption line, or is missing", () => {

@@ -443,8 +443,34 @@ whatever it resolves to, so name only hosts whose DNS you control. An address is
 without its IPv6 zone (`fe80::1%eth0` is `fe80::1`), so an entry cannot have one. An invalid
 entry stops the start-up like any other configuration error.
 
+In [shadow mode](#shadow-mode) the guard refuses every destination, `egress.allow` included.
+
 An error of a webhook delivery names its scheme and host, never its path, query or user
 information, where a receiver's secret often is: the endpoint's name says which one it is.
+
+## Shadow mode
+
+With `LIBREDI_SHADOW_DIR`, the absolute path of a folder, the connectors send nothing to anyone:
+the installation processes copies of real traffic next to the provider it would replace
+([shadow pilot](pilot.md#shadow-mode)). `compose.shadow.yaml` sets it, and takes their network to
+the Internet away.
+
+- A delivery to an endpoint of any kind is written into `<folder>/<environment>/<endpoint>/`
+  under the name it would have had, without a marker file. Its `transport.result` is the usual
+  one. A name already there with another content gets the start of the delivery's key before it. A
+  job that names no destination, or one of the other environment, fails as it always does.
+- The secrets of the endpoints are not read, so they need not be there; the rest of the
+  configuration is checked as usual.
+- Only folders are polled, and the hook and the sweeper of the SFTP gateway run: an `sftp`, `ftp`
+  or `imap` source is left alone, with a warning at the start.
+- No certificate or host key is checked. A connection test answers the code `SHADOW_MODE`; the one
+  of a folder still counts its files, and writes none.
+- The destination guard refuses every connection, whatever `egress.allow` says.
+
+It is read once, at the start, from the environment of the process: no flow, endpoint, job or call
+of the api can change it. A folder that is not there, or that cannot be written to, stops the
+start-up (exit code 2). The log says `shadow mode` at each start, and the gauge
+`libredi_connector_shadow_mode` is 1.
 
 ## Results
 
@@ -593,6 +619,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_shadow_mode` | gauge | 1 in [shadow mode](#shadow-mode), 0 otherwise |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
