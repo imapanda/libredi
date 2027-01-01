@@ -142,9 +142,13 @@ func sweepUsers(g *SFTPGatewayConfig) []string {
 type SweepConfig struct {
 	// URL is SFTPGo's REST API on the private network, such as http://sftp-gateway:8080.
 	URL string `json:"url"`
-	// APIKey is an SFTPGo API key of the user scope bound to no user; each user it acts as
-	// needs "allow_api_key_auth" (docs/sftp-gateway.md).
+	// APIKey is an SFTPGo API key of the user scope: of Account, when it is set; otherwise bound to
+	// no user, and each user it acts as needs "allow_api_key_auth" (docs/sftp-gateway.md).
 	APIKey secret.Ref `json:"apiKey"`
+	// Account is the sweeper's own SFTPGo user, whose home folder holds those of the users, each
+	// under the user's name (scripts/sftp-gateway.sh makes it). Without it, the sweeper acts as each
+	// user, and what limits a partner (its addresses, its sessions) limits the sweeper too (#660).
+	Account string `json:"account,omitempty"`
 	// Users whose in folder is swept besides those of partners (an ERP's user, for example).
 	Users    []string `json:"users,omitempty"`
 	After    Duration `json:"after,omitempty"`    // a file in /in this old is sent again; 10m
@@ -343,9 +347,17 @@ func (c *Config) Validate() error {
 			if sw.Interval != 0 && sw.Interval < Duration(10*time.Second) {
 				errs = append(errs, errors.New("sftpGateway.sweep.interval must be at least 10s"))
 			}
+			if strings.ContainsAny(sw.Account, "\x00\r\n/\\") {
+				errs = append(errs, errors.New("sftpGateway.sweep.account: an SFTPGo user name has no slash or control character"))
+			}
 			for _, user := range sweepUsers(g) {
-				if user == "" || strings.ContainsAny(user, ".\x00\r\n/") {
+				switch {
+				case sw.Account == "" && (user == "" || strings.ContainsAny(user, ".\x00\r\n/")):
 					errs = append(errs, fmt.Errorf("sftpGateway.sweep: user %q: SFTPGo user names for the sweep have no dot, slash or control character", user))
+				case sw.Account != "" && (user == "" || user == "." || user == ".." || strings.ContainsAny(user, "\x00\r\n/\\")):
+					errs = append(errs, fmt.Errorf("sftpGateway.sweep: user %q: with an account, a user's name is the name of its home folder, without slash or control character", user))
+				case user == sw.Account:
+					errs = append(errs, fmt.Errorf("sftpGateway.sweep: user %q is the sweeper's own account: no partner uploads with it", user))
 				}
 			}
 		}

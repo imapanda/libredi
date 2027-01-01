@@ -47,6 +47,15 @@ describe("authentication", () => {
     expect(response.statusCode).toBe(401);
   });
 
+  it("refuses an environment that is not one name, whatever the schema of the route", async () => {
+    const { app, as } = await setup();
+    const get = (query: string) =>
+      app.inject({ url: `/test/viewer?${query}`, headers: as("viewer") });
+    expect((await get("environment=test")).statusCode).toBe(200);
+    expect((await get("environment=production")).statusCode).toBe(403);
+    expect((await get("environment=test&environment=production")).statusCode).toBe(403);
+  });
+
   it("lets public routes through without a token", async () => {
     const { app } = await setup();
     expect((await app.inject("/healthz")).statusCode).toBe(200);
