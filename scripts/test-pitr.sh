@@ -183,7 +183,8 @@ ok "nothing in the repository can be read without the private key"
   refused "a time with its zone" scripts/pitr-restore.sh --to "2030-01-01 10:00:00" $signer $identity --no-advance
   refused "is in the future" scripts/pitr-restore.sh --to "2130-01-01T10:00:00Z" $signer $identity --no-advance
   refused "a recovery can go back to" scripts/pitr-restore.sh --to "2026-01-01T10:00:00Z" $signer $identity --no-advance
-  refused "would be given again" scripts/pitr-restore.sh --to "$before_mistake" $signer $identity
+  refused "would be given again" scripts/pitr-restore.sh --latest $signer $identity
+  refused "would be given again" scripts/pitr-restore.sh --to "$before_mistake" --forget $signer $identity
   refused "are in no list signed" scripts/pitr-restore.sh --to "$before_mistake" $signer $identity --no-advance
   refused "holds no base backup of the database" scripts/pitr-restore.sh --to "$before_mistake" --signer "$work/keys/other.pub" $identity --no-advance
   refused "nothing was changed" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --keep-numbering
@@ -216,10 +217,13 @@ sleep 1
 sql "SELECT pg_current_xact_id()" >/dev/null
 close_log
 # shellcheck disable=SC2086
-must scripts/pitr-restore.sh --to "$after_mistake" $signer $sign $identity --keep-numbering --yes
+refused "left the history of that time" scripts/pitr-restore.sh --to "$after_mistake" $signer $sign $identity --yes
+up
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --to "$after_mistake" $signer $sign $identity --forget --keep-numbering --yes
 expect_rows "150 51 200" "recovered to a time of the history that was left: what people saw then"
 # shellcheck disable=SC2086
-must scripts/pitr-restore.sh --to "$later" $signer $sign $identity --keep-numbering --yes
+must scripts/pitr-restore.sh --to "$later" $signer $sign $identity --forget --keep-numbering --yes
 expect_rows "110 1 310" "recovered to a time after the first recovery, from a base backup of before it"
 
 # The clean-up, with base backups of several histories: none that is kept may lose its log.
@@ -234,7 +238,7 @@ close_log
 must scripts/pitr-base.sh --sign-key "$work/keys/sign" --keep 2
 [ ! -d "$abandoned" ] || die "the base backup of the history that was left is still there"
 # shellcheck disable=SC2086
-must scripts/pitr-restore.sh --to "$between" $signer $sign $identity --keep-numbering --yes
+must scripts/pitr-restore.sh --to "$between" $signer $sign $identity --yes
 expect_rows "120 1 320" "after the clean-up, recovered from the oldest base backup that is left"
 
 # A server that hangs, which neither answers nor stops: it must be gone before its folder is changed.
@@ -465,5 +469,128 @@ close_log
 must scripts/pitr-restore.sh --latest $signer $sign $identity --keep-numbering --yes
 [ "$(sql "SELECT count(*) FROM probe WHERE id > 2000")" = 410 ] || die "the rows after the cleaning"
 ok "with the older backups and their log removed, the newest recovers everything"
+
+# --- What the gateway did after the time recovered ------------------------------------------------------------
+# With the functions the services call. A message arrives, and its first job waits.
+sql "
+CREATE FUNCTION public.arrives(p_name text, p_partner text, p_direction text, p_text text) RETURNS void LANGUAGE plpgsql AS \$\$
+DECLARE message uuid; hash bytea := sha256(convert_to(p_text, 'UTF8'));
+BEGIN
+  INSERT INTO api.archive_objects (sha256, size) VALUES (hash, length(p_text)) ON CONFLICT DO NOTHING;
+  INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, file_name)
+    SELECT p.environment_id, p_direction, p.id, hash, p_name FROM api.partners p WHERE p.name = p_partner RETURNING id INTO message;
+  PERFORM pgmq.send('messages', jsonb_build_object('type', 'message.parse', 'version', 1, 'messageId', message,
+    'environment', 'test', 'enqueuedAt', now(), 'payload', jsonb_build_object('fileSha256', encode(hash, 'hex'))));
+END \$\$;
+-- Its jobs are done: it is written under the next reference of its partner, and delivered.
+CREATE FUNCTION public.is_sent(p_name text) RETURNS text LANGUAGE plpgsql AS \$\$
+DECLARE m api.messages; reference text; file jsonb := jsonb_build_array(jsonb_build_object(
+  'sha256', encode(sha256(convert_to('sent ' || p_name, 'UTF8')), 'hex'), 'size', 10, 'fileName', p_name || '.out'));
+BEGIN
+  SELECT * INTO m FROM api.messages WHERE file_name = p_name;
+  PERFORM pgmq.archive('messages', q.msg_id) FROM pgmq.q_messages q WHERE q.message ->> 'messageId' = m.id::text;
+  PERFORM api.apply_transition(m.id, 'received', 'parsed', 'worker'), api.apply_transition(m.id, 'parsed', 'validated', 'worker'),
+    api.apply_transition(m.id, 'validated', 'mapped', 'worker');
+  PERFORM api.worker_record_output(m.id, '{}', file);
+  reference := api.allocate_reference(m.environment_id, m.partner_id, 'interchange');
+  PERFORM api.worker_record_sent(m.id, 'SELLER', '14', 'BUYER', '14', reference);
+  PERFORM api.worker_mark_delivered(m.id, file -> 0 ->> 'sha256', now());
+  PERFORM api.apply_transition(m.id, 'mapped', 'delivered', 'worker');
+  RETURN reference;
+END \$\$;"
+receive() { sql "SELECT public.arrives('$1', '${2:-Sample Retail}', '${3:-outbound}', '${4:-file $1}')" >/dev/null; }
+send() { sql "SELECT public.is_sent('$1')"; }
+# Everything Libredi knows of messages, with the ids: one line each.
+known() {
+  sql "SELECT m.file_name || '|' || m.id || '|' || m.state || '|' || encode(m.file_sha256, 'hex')
+    || '|' || coalesce((SELECT string_agg(t.id || t.from_state || '>' || t.to_state || t.at, ',' ORDER BY t.id) FROM api.transitions t WHERE t.message_id = m.id), '-')
+    || '|' || coalesce((SELECT string_agg(i.id || ':' || i.control_reference, ',' ORDER BY i.id) FROM api.interchanges i WHERE i.message_id = m.id), '-')
+    || '|' || coalesce((SELECT string_agg(o.id || ':' || o.idempotency_key || ':' || f.file_name || f.delivered_at, ',' ORDER BY o.id) FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id WHERE o.message_id = m.id), '-')
+    || '|' || coalesce((SELECT string_agg(j.msg_id || ':' || (j.message ->> 'type'), ',' ORDER BY j.msg_id) FROM pgmq.q_messages j WHERE j.message ->> 'messageId' = m.id::text), 'no job')
+    FROM api.messages m WHERE m.file_name = ANY ('{$1}') ORDER BY m.file_name"
+}
+audit() { sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id) VALUES ('user', 'sample-operator', '$1', '$2', '$3')"; }
+
+receive sent-before
+send sent-before >/dev/null
+receive on-its-way
+receive deleted-and-sent-again "Sample Retail" inbound
+receive deleted-after-its-step
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t1', 'sample-old-token', 'admin', repeat('a', 64), now())"
+partners=$(sql "SELECT count(*) FROM api.partners")
+sleep 1
+moment=$(clock)
+sleep 1
+before_moment=$(known sent-before)
+# Since: one message goes on, three arrive, of which one is sent; the partner Tomorrow is made.
+went_on=$(send on-its-way)
+receive arrived-since
+receive arrived-and-sent
+arrived_and_sent=$(send arrived-and-sent)
+sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Tomorrow' FROM api.environments WHERE key = 'sample'"
+tomorrow=$(sql "SELECT id FROM api.partners WHERE name = 'Sample Tomorrow'")
+audit partner.create partner "$tomorrow"
+receive from-tomorrow "Sample Tomorrow" inbound
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t2', 'sample-new-token', 'admin', repeat('b', 64), now())"
+audit token.create token t2
+sql "UPDATE api.tokens SET revoked_at = now() WHERE id = 't1'"
+# The mistakes: messages deleted, and a state written by hand. The file of one was sent again.
+sql "DELETE FROM api.messages WHERE file_name = 'deleted-and-sent-again'"
+receive sent-again "Sample Retail" inbound "file deleted-and-sent-again"
+send deleted-after-its-step >/dev/null
+sql "DELETE FROM api.messages WHERE file_name = 'deleted-after-its-step'"
+sql "UPDATE api.messages SET state = 'failed', error = '{\"code\": \"BY_HAND\"}' WHERE file_name = 'sent-before'"
+after_moment=$(known on-its-way,arrived-since,arrived-and-sent)
+next=$(counter)
+close_log
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --to "$moment" $signer $sign $identity --yes
+cp "$work/out" "$work/report"
+[ "$(known on-its-way,arrived-since,arrived-and-sent)" = "$after_moment" ] || { known on-its-way,arrived-since,arrived-and-sent >&2; die "what the gateway did since is not what it was"; }
+ok "the messages received or sent since ($went_on, $arrived_and_sent) are as they were, with their references, outputs and jobs: nothing is sent twice, nothing is lost"
+[ "$(known sent-before)" = "$before_moment" ] || die "a state written by hand since is carried over"
+ok "a message that was changed by hand is as it was before"
+[ "$(counter)" = "$next" ] || die "the counter is at $(counter), not $next"
+[ "$(sql "SELECT count(*) FROM api.partners")" = "$partners" ] || die "the partner made since is still there"
+for line in "partner.create partner $tomorrow" "token.create token t2"; do
+  grep -q "$line" "$work/report" || { cat "$work/report" >&2; die "the report does not list what was rolled back: $line"; }
+done
+[ "$(sql "SELECT state || coalesce(partner_id::text, ' without partner') FROM api.messages WHERE file_name = 'from-tomorrow'")" = "received without partner" ] || die "the message of a partner that is gone"
+grep -q "its partner was made after the time recovered, and is gone" "$work/report" || die "the report does not name the message whose partner is gone"
+[ "$(sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Third' FROM api.environments WHERE key = 'sample' RETURNING id")" -gt "$tomorrow" ] || die "the id of the partner that is gone is given again"
+ok "the configuration is what it was, and the report lists what was undone"
+[ "$(sql "SELECT (revoked_at IS NOT NULL)::text FROM api.tokens WHERE id = 't1'")$(sql "SELECT count(*) FROM api.tokens WHERE id = 't2'")" = true0 ] || die "a token revoked since is valid again"
+ok "a token revoked since stays revoked"
+[ "$(sql "SELECT count(*) FROM api.messages WHERE file_name IN ('deleted-and-sent-again', 'sent-again')")" = 1 ] || die "the file that was deleted and sent again is there twice"
+grep -q "is not carried over: its file is that of message" "$work/report" || die "the report does not name the file that was sent again"
+[ "$(sql "SELECT state || (error ->> 'code') || (SELECT count(*) FROM pgmq.q_messages j WHERE j.message ->> 'messageId' = m.id::text) FROM api.messages m WHERE file_name = 'deleted-after-its-step'")" = failedRECOVERED0 ] ||
+  die "a message whose step may have been done is run again"
+ok "messages that were deleted are back; those whose next step may have been done wait for a person"
+
+# The same with the disk of the database lost: what came after is read from the log.
+moment=$(clock)
+sleep 1
+went_on=$(send arrived-since)
+receive arrived-last
+object "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+LOST0001'a fictitious order that no message names'"
+after_moment=$(known arrived-since,arrived-last)
+next=$(counter)
+close_log
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign
+must docker compose down --volumes
+up
+# shellcheck disable=SC2086
+refused "whose last minute may be missing" scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $identity --yes
+up
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $identity --advance-numbering 7 --yes
+[ "$(known arrived-since,arrived-last)" = "$after_moment" ] || die "what the log says of the messages since is not what it was"
+[ "$(counter)" = $((next + 7)) ] || die "the counter is at $(counter), not $next + 7"
+ok "with the disk of the database lost, the same from the log, and the numbering 7 past its end"
+grep -qF "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+LOST0001" "$work/out" ||
+  { cat "$work/out" >&2; die "the report does not name the file of the archive that no message names"; }
+! grep -q "a fictitious order that no message names" "$work/out" || die "the report quotes the content of a file"
+ok "a file of the archive that no message names is in the report, by its interchange only"
 
 echo "OK: point-in-time recovery"
