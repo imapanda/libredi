@@ -232,6 +232,44 @@ tests:
               description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
+  - name: the api refusing the connectors' token is critical, once it lasts
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_intake_refused{service="connectors",endpoint="acme-sftp",environment="production"}'
+        values: '0x5 1x10'
+      - series: 'libredi_connector_intake_refused{service="connectors",endpoint="erp-out",environment="production"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LibrediIntakeRefused
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LibrediIntakeRefused
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: acme-sftp, environment: production }
+            exp_annotations:
+              summary: "The api refuses the connectors for the endpoint acme-sftp of production"
+              description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
+
+  - name: users the sweeper cannot look at for an hour are a warning
+    interval: 1m
+    input_series:
+      - series: 'libredi_sftp_gateway_unswept_users{service="connectors"}'
+        values: '3x30 2x60'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: LibrediSftpGatewayUsersNotSwept
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: LibrediSftpGatewayUsersNotSwept
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The SFTP gateway refuses the connectors' sweeper for 2 of its users"
+              description: "An upload whose hook call failed waits in their in folder. The connectors' log names them (SFTPGO_USER_REFUSED), or says that their address is banned (SFTPGO_ADDRESS_BANNED)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayusersnotswept"
+
   - name: failed messages and late acknowledgements alert once, whatever the number of api replicas
     interval: 1m
     input_series:

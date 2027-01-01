@@ -14,6 +14,7 @@
           "parts": [
             { "name": "user", "body": "{{.Name}}" },
             { "name": "path", "body": "{{.VirtualPath}}" },
+            { "name": "timestamp", "body": "{{.Timestamp}}" },
             { "name": "file", "filepath": "{{.VirtualPath}}" }
           ]
         }
@@ -57,6 +58,7 @@
           "parts": [
             { "name": "user", "body": "{{.Name}}" },
             { "name": "path", "body": "{{.VirtualTargetPath}}" },
+            { "name": "timestamp", "body": "{{.Timestamp}}" },
             { "name": "file", "filepath": "{{.VirtualTargetPath}}" }
           ]
         }

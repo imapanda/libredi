@@ -345,6 +345,34 @@ recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.
 echo "OK: a file uploaded under a temporary name is recorded once, under the name the client renames it to."
 
 echo
+echo "#579: the partner uploads the first order again, the same file under the same name..."
+printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' | partner_sftp
+again() {
+  query "SELECT count(*) FROM api.messages WHERE file_name = 'retail:/in/po-0100.edi' AND state = 'duplicate' AND duplicate_of = '$id'"
+}
+tries=0
+until [ "$(again)" = 1 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "The order uploaded again was not recorded as a duplicate" >&2; query "SELECT file_name, state FROM api.messages"; exit 1; }
+  sleep 1
+done
+recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'sftp-gateway'")
+[ "$recorded" = 4 ] || { echo "Expected 4 messages through sftp-gateway, got $recorded" >&2; exit 1; }
+echo "OK: #579, the same file uploaded again is recorded, as a duplicate of the first message."
+
+echo
+echo "#646: the connectors' configuration names a user the gateway does not have (zenith)..."
+# The sweeper runs every 10 seconds here: before #646, its second call as that user banned the
+# connectors. The line of the log shows that it did call as it.
+compose logs --no-color connectors | grep 'SFTPGO_USER_REFUSED' | grep -q 'zenith' ||
+  { echo "The connectors do not say that the gateway refuses the user zenith" >&2; exit 1; }
+if compose logs --no-color sftp-gateway | grep 'defender' | grep '"event":"banned"'; then
+  echo "The gateway banned an address" >&2
+  exit 1
+fi
+echo "OK: #646, reported once, and the connectors are not banned."
+
+echo
 echo "#546: a second partner and the ERP upload over SFTP, each as its own user..."
 user_sftp() {
   sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \

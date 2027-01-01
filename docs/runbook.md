@@ -97,6 +97,35 @@ needs someone now, even at night; `warning` the same day.
 - **Resolved when**: the connectors start the endpoint
   (`libredi_connector_endpoint_disabled` back at 0).
 
+### LibrediIntakeRefused
+
+- **Means**: the api refuses what the connectors send for an endpoint, for a reason that is not the
+  file's. Nothing is lost: the files wait at their source (the partner's server, `in/`, the mailbox,
+  the ERP's folder), and are taken once it is fixed.
+- **Confirm**: the code in the connectors' log, `docker compose logs connectors | grep INTAKE_`:
+  - `INTAKE_TOKEN_REFUSED`: the token of `intake.token` expired, was revoked, or does not have the
+    role or the environment of the endpoint (console, *API tokens*);
+  - `INTAKE_REFUSED`: the api does not have the endpoint or the partner that `connectors.json`
+    names, or the two services do not share one archive. The api's log says which.
+- **Do**: make a new token ([install](install.md#first-partner-over-sftp), step 4), write it to
+  `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint, or
+  correct `connectors.json`.
+- **Resolved when**: the api records a file of the endpoint again
+  (`libredi_connector_intake_refused` back at 0), at the next poll.
+
+### LibrediSftpGatewayUsersNotSwept
+
+- **Means**: for an hour, SFTPGo has refused the connectors' sweeper as one of the users of
+  `sftpGateway`, or has banned the connectors' address. Uploads still go through the hook; one whose
+  hook call fails waits in the user's `in/`.
+- **Confirm**: `docker compose logs connectors | grep SFTPGO_`: `SFTPGO_USER_REFUSED` names the user,
+  `SFTPGO_KEY_REFUSED` is the API key, `SFTPGO_ADDRESS_BANNED` a ban.
+- **Do**: create the user, give it `allow_api_key_auth`, or remove it from `connectors.json`
+  ([files left in in](sftp-gateway.md#files-left-in-in)); make a new API key. After a ban,
+  `docker compose restart sftp-gateway connectors` lifts it.
+- **Resolved when**: SFTPGo lets the sweeper look at every user
+  (`libredi_sftp_gateway_unswept_users` back at 0).
+
 ## Messages
 
 ### LibrediMessagesFailed
