@@ -49,6 +49,7 @@ case "${1:-}" in
     [ -n "$jobs" ] || fail "no job of $workflow needs \`changes\`"
     for job in $jobs; do
       condition=$(JOB=$job yq '.jobs[env(JOB)].if' "$workflow")
+      filter=$(sed -n 's/.*needs\.changes\.outputs\.\([a-z0-9-]*\).*/\1/p' <<<"$condition")
       # The matrix of the services passes each one's name: the text of the step, not a variable of this
       # script.
       # shellcheck disable=SC2016
