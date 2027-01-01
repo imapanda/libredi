@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -84,6 +85,9 @@ database() {
         *"max(version)"*) echo 0042 ;;
         *"FROM pg_catalog.pg_database"*) echo "$STUB_SFTPGO_DB" ;;
         *"to_regclass"*) echo f ;;
+        *pg_database_size*) echo 1000 ;;
+        *"datname = 'libredi_before_"*) echo 1 ;;
+        *pg_tables*) echo 12 ;;
         *"UPDATE api.reference_counters"*)
           if fails update; then echo "psql: error: stub failure" >&2; exit 1; fi ;;
       esac
@@ -108,6 +112,7 @@ database() {
       [ -n "$STUB_DUMP_EMPTY" ] || echo "PGDMP: a fictitious dump of the database, long enough to cut"
       exit 0 ;;
     postgres) echo "postgres (PostgreSQL) 17.0"; exit 0 ;;
+    df) printf 'Filesystem blocks used free\\n/dev/x 9 9 99000000 1%% /\\n'; exit 0 ;;
     *) keep "$tool"; exit 0 ;;
   esac
 }
@@ -143,7 +148,11 @@ runc() {
       done
       if fails tar-x; then keep tar-x; echo "tar: error: stub failure" >&2; exit 1; fi
       exec tar -x -C "$dir" ;;
-    sh) # pg_restore reading the objects that the database refers to, out of the dump
+    sh)
+      case "$*" in
+        *archive_objects*) ;; # pg_restore reading the objects that the database refers to
+        *) cat >/dev/null; if fails sftpgo-read; then exit 1; fi; exit 0 ;;
+      esac
       keep dump-read
       if fails dump-read; then echo "pg_restore: error: could not read from input file" >&2; exit 1; fi
       [ -z "$STUB_REFERENCED" ] || printf '%s' "$STUB_REFERENCED" ;;
@@ -185,6 +194,8 @@ case "$1" in
 esac
 `;
 
+const SCRIPTS = ["backup.sh", "restore.sh", "verify-backup.sh"];
+
 export interface Run {
   status: number | null;
   stdout: string;
@@ -216,6 +227,13 @@ export function createWorld(prefix: string): World {
   mkdirSync(bin);
   writeFileSync(join(bin, "docker"), DOCKER);
   chmodSync(join(bin, "docker"), 0o755);
+  // The scripts run from a copy of their own: restore.sh takes a lock on the compose.yaml beside
+  // them, which the other test files take too, and reads the .env of a checkout that runs a stack.
+  const repo = join(folder, "repo");
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  for (const file of ["compose.yaml", ...SCRIPTS.map((name) => `scripts/${name}`)]) {
+    copyFileSync(join(root, file), join(repo, file));
+  }
   const key = join(folder, "sign");
   const otherKey = join(folder, "other");
   if (toolsPresent) {
@@ -240,7 +258,7 @@ export function createWorld(prefix: string): World {
       // A fixed umask, so that the modes a test reads do not depend on the one that runs it.
       const result = spawnSync(
         "sh",
-        ["-c", 'umask 022; exec sh "$@"', "sh", join(root, "scripts", script), ...args],
+        ["-c", 'umask 022; exec sh "$@"', "sh", join(repo, "scripts", script), ...args],
         {
           cwd: folder,
           encoding: "utf8",
@@ -280,9 +298,13 @@ export function createWorld(prefix: string): World {
   };
 }
 
-/** Whether a call reached the database of the stack, or the throwaway one of verify-backup.sh. */
+/** Whether a call changed a database, or read one to back it up: a question with --command did not. */
 export const touchedDatabase = (calls: string[]): boolean =>
-  calls.some((call) => /^(compose )?exec .* (psql|pg_restore|pg_dump) /.test(call));
+  calls.some(
+    (call) =>
+      /^(compose )?exec .* (psql|pg_restore|pg_dump|dropdb) /.test(call) &&
+      (!call.includes("--command=") || /--command=(UPDATE|CREATE|DROP|REVOKE|COMMENT)/.test(call)),
+  );
 
 /** Whether a call restored a dump into a database, and not only read one. */
 export const restoredDatabase = (call: string): boolean =>

@@ -57,7 +57,7 @@ function go(script: Script, dir: string, o: Options = {}): Run {
   const args = [dir];
   if (o.signer !== null) args.push("--signer", o.signer ?? pub);
   if (o.identity !== undefined) args.push("--identity", o.identity);
-  if (script === "restore.sh") args.push("--yes");
+  if (script === "restore.sh") args.push("--no-advance", "--yes");
   return w.run(script, [...args, ...(o.extra ?? [])], o.env);
 }
 function identity(name: string): string {
@@ -331,7 +331,17 @@ describe.skipIf(!toolsPresent)("verify-backup.sh and the archive objects", () =>
 
 describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
   const restore = (dir: string, extra: string[] = [], env: Record<string, string> = {}) =>
-    w.run("restore.sh", [dir, "--signer", pub, ...extra], env);
+    w.run(
+      "restore.sh",
+      [
+        dir,
+        "--signer",
+        pub,
+        ...(extra.includes("--advance-numbering") ? [] : ["--no-advance"]),
+        ...extra,
+      ],
+      env,
+    );
   const identityOf = ["--identity", mine];
 
   describe.each([
@@ -349,13 +359,18 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
   });
 
   it("refuses to run with neither --signer nor --unsigned", () => {
-    const run = w.run("restore.sh", [makeBackup(w), "--yes"]);
+    const run = w.run("restore.sh", [makeBackup(w), "--no-advance", "--yes"]);
     refused(run, "give the public key of the server that signed the backup");
     expect(run.calls).toEqual([]);
   });
 
   it("restores an unsigned backup with --unsigned", () => {
-    const run = w.run("restore.sh", [makeBackup(w, { signWith: null }), "--unsigned", "--yes"]);
+    const run = w.run("restore.sh", [
+      makeBackup(w, { signWith: null }),
+      "--unsigned",
+      "--no-advance",
+      "--yes",
+    ]);
     expect(run.status).toBe(0);
     expect(run.calls.some(restoredDatabase)).toBe(true);
   });
@@ -399,34 +414,9 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
     const call = run.calls.find((line) => pattern.test(line));
     expect(call).toContain(flag);
     const order = run.calls.map((line) =>
-      line.includes(" psql ") ? "roles" : restoredDatabase(line) ? "data" : "",
+      / psql .*--single-transaction/.test(line) ? "roles" : restoredDatabase(line) ? "data" : "",
     );
     expect(order.filter((step) => step !== "")).toEqual(["roles", "data"]);
-  });
-
-  describe("the services that write", () => {
-    it.each(["api", "worker", "connectors"])("refuses while the %s runs", (service) => {
-      const archive = makeArchive(w, {});
-      const before = snapshot(archive);
-      const backup = makeBackup(w, { tree: objectTree(["one"]) });
-      const run = restore(backup, ["--archive", archive, "--yes"], { STUB_RUNNING: service });
-      refused(run, `docker compose stop ${service}`);
-      expect(run.stderr).toContain("Nothing was changed");
-      expect(snapshot(archive)).toEqual(before);
-    });
-
-    it("names them all, and goes on beside the ones that do not write", () => {
-      const all = restore(makeBackup(w), ["--yes"], { STUB_RUNNING: "worker api translator web" });
-      refused(all, "docker compose stop api worker)");
-      expect(restore(makeBackup(w), ["--yes"], { STUB_RUNNING: "translator web" }).status).toBe(0);
-    });
-
-    it("refuses when the database does not run", () => {
-      refused(
-        restore(makeBackup(w), ["--yes"], { STUB_NO_DATABASE: "1" }),
-        "start the stack first",
-      );
-    });
   });
 
   // A message whose file is gone can be neither read, sent again nor replayed (#610).
@@ -479,6 +469,22 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
       refused(run, "reading the dump of the database failed: nothing was changed");
     });
 
+    it("refuses the dump of the SFTP gateway that cannot be read, before anything changes", () => {
+      const run = restore(makeBackup(w, { sftpgo: true }), ["--yes"], { STUB_FAIL: "sftpgo-read" });
+      refused(run, "reading sftpgo.dump failed: nothing was changed");
+    });
+
+    // As root, chmod 000 does not stop a read.
+    it.skipIf(isRoot)("counts an object of the archive that cannot be read as missing", () => {
+      const archive = makeArchive(w, { intact: ["two", "three"] });
+      chmodSync(join(archive, "objects", objectRel("two")), 0o000);
+      const backup = makeBackup(w, { tree: objectTree(["one"]) });
+      const refusal = restore(backup, ["--archive", archive, "--yes"], env);
+      refused(refusal, "1 objects the database of the backup refers to");
+      const extra = ["--archive", archive, "--allow-missing-objects", "--yes"];
+      expect(restore(backup, extra, env).status).toBe(0);
+    });
+
     it("refuses when it cannot tell which they are", () => {
       const renamed = env.STUB_REFERENCED.replace("(sha256,", "(digest,");
       const run = restore(makeBackup(w), ["--yes"], { STUB_REFERENCED: renamed });
@@ -513,7 +519,7 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
       },
     );
     expect(run.status).toBe(1);
-    expect(run.stderr).toContain("the data is as it was before");
+    expect(run.stderr).toContain("the databases are as they were before");
     expect(run.calls.some((call) => call.includes("UPDATE"))).toBe(false);
     expect(snapshot(sandbox)).toEqual(before);
   });
@@ -562,7 +568,7 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
       expect(run.calls.some((call) => call.includes("next_value = next_value + 7"))).toBe(true);
     });
 
-    it("says the numbering is not advanced when its UPDATE fails, and restores no more", () => {
+    it("restores nothing when its UPDATE fails, and says so", () => {
       const archive = makeArchive(w, {});
       const before = snapshot(archive);
       const backup = makeBackup(w, { tree: objectTree(["one"]) });
@@ -570,7 +576,7 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
         STUB_FAIL: "update",
       });
       expect(run.status).toBe(1);
-      expect(run.stderr).toContain("numbering is not advanced");
+      expect(run.stderr).toContain("advancing the numbering failed: the databases are as they");
       expect(snapshot(archive)).toEqual(before);
     });
 

@@ -22,7 +22,6 @@ stack="$work/stack"
 
 cleanup() {
   status=$?
-  docker rm --force "$COMPOSE_PROJECT_NAME-writer" >/dev/null 2>&1 || true
   (cd "$stack" && docker compose down --volumes --rmi local --timeout 2) >/dev/null 2>&1 || true
   chmod -R u+w "$work" || true
   rm -rf "$work"
@@ -112,6 +111,7 @@ fingerprint >"$work/backed-up"
 restore() {
   backup=$1
   shift
+  case " $* " in *" --advance-numbering "*) ;; *) set -- --no-advance "$@" ;; esac
   "$stack/scripts/restore.sh" "$backup" --signer "$work/keys/sign-mine.pub" --archive "$archive" \
     --identity "$work/keys/mine.txt" "$@"
 }
@@ -124,7 +124,11 @@ verify() {
 
 # What is there before each attempt: data written since the backup, and one file lost.
 sql --command="INSERT INTO api.environments (key, name) VALUES ('since', 'Made since the backup')"
+# An object made by hand on a table of Libredi, which a restore over the database would stumble on.
+sql --command="CREATE VIEW public.by_hand AS SELECT id FROM api.messages"
 rm -f "$(object "$second")"
+databases() { sql --command="SELECT datname FROM pg_database ORDER BY 1"; }
+databases >"$work/databases"
 fingerprint >"$work/before"
 ! cmp -s "$work/backed-up" "$work/before" || fail "the fingerprint does not see a change"
 
@@ -137,6 +141,7 @@ refused() {
   [ "$status" = 1 ] || { cat "$work/out" >&2; fail "$what: exit status $status, not 1"; }
   grep -q -F -e "$message" "$work/out" || { cat "$work/out" >&2; fail "$what: does not say '$message'"; }
   fingerprint | diff "$work/before" - >&2 || fail "$what: the restore changed something (< before, > after)"
+  databases | diff "$work/databases" - >&2 || fail "$what: the restore left a database behind"
   echo "ok: $what"
 }
 # A copy of the good backup to break, and its checksums made and signed again after: only what reads
@@ -203,7 +208,7 @@ refused "a dump cut at its start, before it was encrypted" \
 broken
 rewrite database.dump half
 seal
-refused "a dump cut in the middle, before it was encrypted" "the data is as it was before" \
+refused "a dump cut in the middle, before it was encrypted" "the databases are as they were before" \
   restore "$work/broken" --yes
 refused "the same, checked" "pg_restore" verify "$work/broken"
 broken
@@ -214,23 +219,19 @@ refused "an archive cut before it was encrypted" "unpacking the archive failed: 
 broken
 rewrite database.dump scratched
 seal
-refused "a dump with damaged data" "as it was before" restore "$work/broken" --yes
+refused "a dump with damaged data" "the databases are as they were before" restore "$work/broken" --yes
 broken
 rewrite roles.sql sh -c 'cat; echo "CREATE ROLE half_made; SELECT no_such_function();"'
 seal
 refused "roles that cannot all be created" "the data is as it was before" restore "$work/broken" --yes
+# Seen before Libredi's database is replaced, not at the step after.
+broken
+printf 'not a dump' | tool age --encrypt --recipients-file /keys/mine.pub.txt >"$work/broken/sftpgo.dump.age"
+seal
+refused "a dump of the SFTP gateway that is none" "reading sftpgo.dump failed: nothing was changed" \
+  restore "$work/broken" --yes
 
-# 5. A restore that PostgreSQL refuses in the middle: an object made by hand on a table of Libredi
-# keeps the table from being replaced. Everything done before it is undone.
-sql --command="CREATE VIEW public.by_hand AS SELECT id FROM api.messages"
-cp "$work/before" "$work/before-view"
-fingerprint >"$work/before"
-refused "a table that something made by hand depends on" "the data is as it was before" \
-  restore "$good" --yes
-sql --command="DROP VIEW public.by_hand"
-mv "$work/before-view" "$work/before"
-
-# 6. A file that the database refers to and nothing has.
+# 5. A file that the database refers to and nothing has.
 broken
 rewrite archive.tar changed_archive rm "$(within "$second")"
 seal
@@ -250,14 +251,19 @@ rewrite archive.tar changed_archive linked
 seal
 refused "a link among the objects" "links or special files" restore "$work/broken" --yes
 
-# 7. A service that writes.
-docker run --detach --name "$COMPOSE_PROJECT_NAME-writer" --network none \
-  --label "com.docker.compose.project=$COMPOSE_PROJECT_NAME" --label com.docker.compose.service=worker \
-  --entrypoint sleep "$image" 600 >/dev/null
-refused "a worker that runs" "docker compose stop worker" restore "$good" --yes
-docker rm --force "$COMPOSE_PROJECT_NAME-writer" >/dev/null
+# 6. A service that is connected to the database.
+sql --command="SELECT pg_sleep(600)" >/dev/null 2>&1 &
+tries=0
+until [ "$(sql --command="SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'")" = 1 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 50 ] || fail "the session that stands for a service did not connect"
+  sleep 0.2
+done
+refused "a service that runs" "the database is in use (libredi)" restore "$good" --yes
+sql --command="SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event = 'PgSleep'" >/dev/null
+wait
 
-# 8. Without --yes, a good backup is sound, and nothing changes.
+# 7. Without --yes, a good backup is sound, and nothing changes.
 status=0
 restore "$good" >"$work/out" 2>&1 || status=$?
 if [ "$status" != 2 ] || ! grep -q "The backup is sound" "$work/out"; then
@@ -267,7 +273,7 @@ fi
 fingerprint | diff "$work/before" - >&2 || fail "without --yes, something changed"
 echo "ok: a good backup without --yes"
 
-# 9. The good backup, into an archive that lacks a file and has another one damaged.
+# 8. The good backup, into an archive that lacks a file and has another one damaged.
 chmod u+w "$(object "$first")"
 printf 'damaged' >"$(object "$first")"
 restore "$good" --yes >"$work/out" 2>&1 || { cat "$work/out" >&2; fail "a good backup does not restore"; }
@@ -276,17 +282,21 @@ grep -q "and 2 archive objects" "$work/out" || { cat "$work/out" >&2; fail "the 
 fingerprint | sed 's/ [0-7][0-7][0-7] / /' >"$work/after"
 sed 's/ [0-7][0-7][0-7] / /' "$work/backed-up" | diff - "$work/after" >&2 ||
   fail "the restored stack is not the one backed up (< backed up, > restored)"
+# What came in since the backup is not lost: the database that was in use is set aside.
+aside=$(sql --command="SELECT datname FROM pg_database WHERE datname LIKE 'libredi_before_%'")
+[ "$(sql --dbname="$aside" --command="SELECT count(*) FROM api.environments WHERE key = 'since'")" = 1 ] ||
+  fail "the database set aside ($aside) lacks what came in since the backup"
 verify "$good" >/dev/null 2>&1 || fail "the good backup does not verify"
 echo "ok: a good backup, into a damaged archive"
 
-# 10. The numbering past what was sent since the backup.
+# 9. The numbering past what was sent since the backup.
 restore "$good" --yes --advance-numbering 1000 >"$work/out" 2>&1 ||
   { cat "$work/out" >&2; fail "a good backup does not restore with --advance-numbering"; }
 next=$(sql --command="SELECT next_value FROM api.reference_counters")
 [ "$next" = 1041 ] || fail "the next reference is $next, not 1041"
 echo "ok: the numbering advanced"
 
-# 11. A check of an upgrade cannot write, whatever its SQL says.
+# 10. A check of an upgrade cannot write, whatever its SQL says.
 printf -- '-- Title: a check that writes\nDELETE FROM api.messages;\n' >"$stack/scripts/upgrade-checks/zz-writes.sql"
 status=0
 "$stack/scripts/check-upgrade.sh" >"$work/out" 2>&1 || status=$?
