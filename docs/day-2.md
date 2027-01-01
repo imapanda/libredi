@@ -24,7 +24,7 @@ polls go on from where they were.
 
 The commands run on the machine, in the folder of the installation, in one shell, with an admin
 token **of your own** ([sign in](install.md#sign-in)) read from a file, so that it is on no command
-line:
+line (they need `jq`, and `curl` 7.76 or later):
 
 ```bash
 cd ~/libredi && umask 077                                      # the files below are for you only
@@ -102,7 +102,7 @@ again: until the last block, both keys are in `.env`, and every secret opens wit
 set_env() { umask 077; grep -q "^$1=" .env && KEY=$1 VALUE=$2 awk 'index($0, ENVIRON["KEY"] "=") == 1 {
   print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next } { print }' .env >.env.new && mv .env.new .env; }
 keys=$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=//p' .env)
-set_env LIBREDI_SEAL_PRIVATE_KEYS "$(date +%Y-%m-%d):$(head -c 32 /dev/urandom | base64),$keys"
+set_env LIBREDI_SEAL_PRIVATE_KEYS "$(date +%Y-%m-%d-%H%M):$(head -c 32 /dev/urandom | base64),$keys"
 set_env LIBREDI_SEAL_PUBLIC_KEY "$(docker compose run --rm --no-deps -T connectors seal-public-key | cut -d= -f2-)"
 docker compose up --detach --wait api connectors
 docker compose run --rm connectors rewrap-secrets
