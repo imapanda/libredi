@@ -405,7 +405,7 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### Dates and statuses in order ([`NNNN`](migrations/NNNN_dates_and_statuses_in_order.sql))
+### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
 
 Two rules that only the code of the api held (#804). Triggers refuse, whoever asks:
 
