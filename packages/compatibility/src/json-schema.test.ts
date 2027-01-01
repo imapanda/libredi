@@ -204,6 +204,11 @@ describe("what users write (accepts)", () => {
     ["a new value", { enum: ["x"] }, { enum: ["x", "y"] }],
     ["an enumeration that opens", { enum: ["x"] }, text],
     ["a longer limit", { ...text, minLength: 2, maxLength: 3 }, { ...text, minLength: 1 }],
+    [
+      "a length that the pattern asked for already",
+      { ...text, pattern: "^[a-z]+$" },
+      { ...text, pattern: "^[a-z]+$", minLength: 1 },
+    ],
     ["a pattern that is gone", { ...text, pattern: "^a" }, text],
     [
       "a new alternative",

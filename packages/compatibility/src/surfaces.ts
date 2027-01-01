@@ -85,13 +85,18 @@ interface Setting {
   readonly required: boolean;
 }
 
-/** The settings of an installation: the variables that the Compose files read, and .env.example. */
-export function settings(tree: Tree): Map<string, Setting> {
+/**
+ * The settings of an installation: .env.example, and the variables that the Compose files read, or
+ * those of them that `chosen` takes.
+ */
+export function settings(tree: Tree, chosen = (_: string) => true): Map<string, Setting> {
   const found = new Map<string, Setting>();
   for (const match of tree.text(".env.example").matchAll(/^([A-Z][A-Z0-9_]*)=/gm)) {
     found.set(match[1] as string, { default: undefined, required: false });
   }
-  for (const path of tree.paths.filter((name) => /^compose(\.[a-z]+)?\.yaml$/.test(name))) {
+  for (const path of tree.paths.filter(
+    (name) => /^compose(\.[a-z]+)?\.yaml$/.test(name) && chosen(name),
+  )) {
     const text = tree.text(path).replace(/^\s*#.*$/gm, "");
     for (const match of text.matchAll(/(?<!\$)\$\{([A-Z][A-Z0-9_]*)(?::?([-?])([^{}]*))?\}/g)) {
       const [, name, operator, value] = match as unknown as [string, string, string?, string?];
@@ -214,13 +219,14 @@ export function compareSurfaces(before: Tree, after: Tree): string[] {
 
   const [settingsBefore, settingsAfter] = [settings(before), settings(after)];
   gone(settingsBefore.keys(), settingsAfter, "setting");
-  for (const [name, now] of settingsAfter) {
+  for (const [name, now] of settings(after, (path) => before.has(path))) {
     const was = settingsBefore.get(name);
     if (was?.default !== undefined && was.default !== now.default) {
       found.push(`setting ${name}: default ${was.default} becomes ${now.default ?? "none"}`);
     }
     // init-env.sh, which every upgrade runs, adds to .env what it knows.
     const added = new RegExp(`\\b${name}\\b`).test(after.text("scripts/init-env.sh"));
+    // A Compose file that is new asks nothing of an installation that does not use it.
     if (now.required && was?.required !== true && !added) {
       found.push(`setting ${name}: is now required, and scripts/init-env.sh does not add it`);
     }

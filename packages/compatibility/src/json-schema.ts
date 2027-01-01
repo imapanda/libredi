@@ -355,7 +355,12 @@ class Comparison {
 
   #strings(a: Facts, b: Facts, place: Place): string[] {
     const found: string[] = [];
-    if (this.#accepts) found.push(...this.#limits(a, b, place, "minLength", "maxLength", 0));
+    if (this.#accepts) {
+      // A pattern that refuses the empty text says already that there is a character.
+      const filled = textsOf(a, "pattern").some((pattern) => !new RegExp(pattern, "u").test(""));
+      const floor = filled ? 1 : 0;
+      found.push(...this.#limits(a, b, place, "minLength", "maxLength", floor));
+    }
     for (const keyword of ["pattern", "format"] as const) {
       const given = textsOf(a, keyword);
       for (const expected of textsOf(b, keyword)) {
