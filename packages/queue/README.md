@@ -96,8 +96,9 @@ removal of its job or rolled back with its failure, the delays of the retries, t
 queue after the last attempt, a permanent failure, a job that is not valid, a redrive of the dead
 letters chosen, the claims (`src/claims.test.ts`: the pages one reads while 20,000 jobs wait for
 their time, the turns between groups and between new and read jobs, a batch whose worker is killed),
-fencing (a worker whose job another one read keeps nothing, and cannot release it), a poison job, a handler past its time limit, a heartbeat that finds its lease lost, a property
-of the backoff, and leases: the job of a worker killed after reading it is taken by another once
+fencing (a worker whose job another one read keeps nothing, and cannot release it), a poison job, a
+handler past its time limit, a heartbeat that finds its lease lost, a property of the backoff, and
+leases: the job of a worker killed after reading it is taken by another once
 its lease ends, a stopped worker finishes its job and hands the others back, `consume` returns at
 once when stopped, and the heartbeat pushes the lease and stops with the handler.
 
