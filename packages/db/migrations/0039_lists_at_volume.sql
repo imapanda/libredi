@@ -117,4 +117,5 @@ CREATE STATISTICS api.audit_log_recorded_by ON (details->>'recordedBy') FROM api
 
 -- What PostgreSQL knows of the new indexes' expressions, now: on tables this size, it would analyze
 -- them by itself only once one row in ten is new.
+-- lint: allow unchecked-sql: ANALYZE reads a sample of each table
 ANALYZE api.messages, api.messages_in_progress, api.audit_log;
