@@ -1266,9 +1266,13 @@ type EndpointTestStepStep string
 
 // EndpointUpdate defines model for EndpointUpdate.
 type EndpointUpdate struct {
-	Enabled  *bool                   `json:"enabled,omitempty"`
-	Name     *string                 `json:"name,omitempty"`
-	Settings *map[string]interface{} `json:"settings,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
+	Name              *string                 `json:"name,omitempty"`
+	Settings          *map[string]interface{} `json:"settings,omitempty"`
 }
 
 // Environment defines model for Environment.
@@ -1344,11 +1348,15 @@ type FlowUpdate struct {
 	Acknowledgement       *FlowUpdateAcknowledgement `json:"acknowledgement,omitempty"`
 	DestinationEndpointId *string                    `json:"destinationEndpointId,omitempty"`
 	Enabled               *bool                      `json:"enabled,omitempty"`
-	Mappings              *[]FlowMapping             `json:"mappings,omitempty"`
-	Name                  *string                    `json:"name,omitempty"`
-	Settings              *map[string]interface{}    `json:"settings,omitempty"`
-	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
-	Validation            *FlowUpdateValidation      `json:"validation,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
+	Mappings          *[]FlowMapping          `json:"mappings,omitempty"`
+	Name              *string                 `json:"name,omitempty"`
+	Settings          *map[string]interface{} `json:"settings,omitempty"`
+	SourceEndpointId  *string                 `json:"sourceEndpointId,omitempty"`
+	Validation        *FlowUpdateValidation   `json:"validation,omitempty"`
 }
 
 // FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
@@ -1837,9 +1845,13 @@ type PartnerList struct {
 
 // PartnerUpdate defines model for PartnerUpdate.
 type PartnerUpdate struct {
-	Active      *bool                `json:"active,omitempty"`
-	Identifiers *[]PartnerIdentifier `json:"identifiers,omitempty"`
-	Name        *string              `json:"name,omitempty"`
+	Active *bool `json:"active,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time           `json:"expectedUpdatedAt,omitempty"`
+	Identifiers       *[]PartnerIdentifier `json:"identifiers,omitempty"`
+	Name              *string              `json:"name,omitempty"`
 }
 
 // Problem Problem details for HTTP APIs (RFC 9457).
@@ -1848,7 +1860,8 @@ type Problem struct {
 	// The intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),
 	// `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
 	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
-	// `PARTNER_DAILY_BYTES_REACHED` (429).
+	// `PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller
+	// read (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.
 	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
@@ -1879,11 +1892,21 @@ type ProblemErrorsLocation string
 
 // PromotionReport defines model for PromotionReport.
 type PromotionReport struct {
+	// Digest Names all that the promotion would put in production (the flow with its settings, the
+	// versions of its mappings, the endpoints found there, the partner) and the flow it would
+	// replace there. The promotion is asked for with it.
+	Digest   string         `json:"digest"`
 	Mappings []MappingCheck `json:"mappings"`
 	Passed   bool           `json:"passed"`
 
 	// Problems What else stops the promotion, such as an endpoint missing in production.
 	Problems []string `json:"problems"`
+}
+
+// PromotionRequest The promotion of what a report said, and of nothing else.
+type PromotionRequest struct {
+	// Reviewed The `digest` of the report that was read (`checkFlowPromotion`).
+	Reviewed string `json:"reviewed"`
 }
 
 // PromotionResult defines model for PromotionResult.
