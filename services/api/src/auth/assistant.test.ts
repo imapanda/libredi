@@ -182,7 +182,12 @@ describe("a token made for an assistant", () => {
     };
     const save = (secret: string, body: object) =>
       call(secret, "PUT" as "GET", "/environments/test/alert-settings", body);
-    expect((await save(assistant, alerts)).statusCode).toBe(403);
+    // Nor with the address there is by default, until a person saved one.
+    const byDefault = (await call(assistant, "GET", "/environments/test/alert-settings")).json();
+    expect(byDefault.savedAt).toBeNull();
+    for (const consoleUrl of [alerts.consoleUrl, byDefault.consoleUrl]) {
+      expect((await save(assistant, { ...alerts, consoleUrl })).statusCode).toBe(403);
+    }
     expect((await save(person, alerts)).statusCode).toBe(200);
     expect((await save(assistant, { ...alerts, stuckAfterMinutes: 30 })).statusCode).toBe(200);
     const elsewhere = { ...alerts, consoleUrl: "https://other.example.com" };
