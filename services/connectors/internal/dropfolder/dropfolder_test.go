@@ -48,6 +48,29 @@ func TestWriteIsAtomicAndNeverOverwrites(t *testing.T) {
 	}
 }
 
+// The longest name a delivery may have is written to a folder, its temporary name and its marker
+// included, within the 255 bytes a file system allows a name (#472).
+func TestTheLongestDeliveryNameIsWritten(t *testing.T) {
+	name := strings.Repeat("é", (MaxDeliveryNameBytes-4)/2) + ".edi"
+	if len(name) != MaxDeliveryNameBytes || CheckDeliveryName(name) != nil {
+		t.Fatalf("a name of %d bytes: %v", len(name), CheckDeliveryName(name))
+	}
+	for _, c := range []Config{{Dir: t.TempDir()}, {Dir: t.TempDir(), Pickup: PickupMarker, MarkerSuffix: ".ready"}} {
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if err := Write(t.Context(), c, name, strings.NewReader("UNH+1+ORDERS'")); err != nil {
+			t.Fatalf("pickup %q: %v", c.Pickup, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(c.Dir, name)); err != nil || string(b) != "UNH+1+ORDERS'" {
+			t.Fatalf("pickup %q: %q, %v", c.Pickup, b, err)
+		}
+	}
+	if CheckDeliveryName(strings.Repeat("a", MaxDeliveryNameBytes+1)) == nil {
+		t.Fatal("a name over MaxDeliveryNameBytes")
+	}
+}
+
 func TestWriteRejectsPathTraversal(t *testing.T) {
 	c := Config{Dir: t.TempDir()}
 	for _, name := range []string{"../escape.csv", "sub/x.csv", "..", ".hidden", "/etc/passwd", `a\b`} {

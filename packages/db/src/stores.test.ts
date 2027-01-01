@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "./migrate.ts";
@@ -340,6 +342,155 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await call("edifact", [{ sha256: "nope", size: 1 }])).toBe("22023");
     });
 
+    it("claims the interchanges of an inbound message once, all or none, and marks a repeat a duplicate (#556)", async () => {
+      const key = (reference: string) => ({
+        sender: "9520000000011",
+        senderQualifier: "14",
+        recipient: "9520000000035",
+        recipientQualifier: "14",
+        reference,
+      });
+      const claim = (id: string, references: string[]) =>
+        as("libredi_worker", (client) => store.claimInterchanges(client, id, references.map(key)));
+      const first = await message();
+      expect(await claim(first, ["IC1"])).toEqual([]);
+      // Claimed again by the same message (a step run again): it is its own original.
+      expect(await claim(first, ["IC1"])).toEqual([]);
+      const again = await message();
+      expect(await claim(again, ["IC1"])).toEqual([{ position: 1, originalMessageId: first }]);
+      // A file with a new interchange and a repeat claims neither: the new one stays free.
+      const mixed = await message();
+      expect(await claim(mixed, ["IC2", "IC1"])).toEqual([
+        { position: 2, originalMessageId: first },
+      ]);
+      expect(await claim(await message(), ["IC2"])).toEqual([]);
+      // The same interchange twice in one file repeats the file's own, and claims nothing.
+      const twice = await message();
+      expect(await claim(twice, ["IC3", "IC3"])).toEqual([
+        { position: 2, originalMessageId: twice },
+      ]);
+      expect(await claim(await message(), ["IC3"])).toEqual([]);
+      // A replay is a message of its own with the same interchanges: it claims nothing new.
+      const replay = String(
+        (
+          await one(
+            "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name, replay_of) SELECT environment_id, direction, partner_id, flow_id, file_sha256, file_name, id FROM api.messages WHERE id = $1 RETURNING id",
+            [first],
+          )
+        ).id,
+      );
+      expect(await claim(replay, ["IC1"])).toEqual([]);
+      // The repeat is a duplicate of the original, never processed, and audited.
+      expect(
+        await as("libredi_worker", (client) =>
+          store.record(client, again, move("received", "duplicate", { duplicateOf: first })),
+        ),
+      ).toBe(true);
+      expect(
+        (await pool.query("SELECT state, duplicate_of FROM api.messages WHERE id = $1", [again]))
+          .rows,
+      ).toEqual([{ state: "duplicate", duplicate_of: first }]);
+      expect(
+        (
+          await pool.query(
+            "SELECT actor, action, details FROM api.audit_log WHERE entity_id = $1",
+            [again],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          actor: "worker",
+          action: "message.duplicate-interchange",
+          details: {
+            transitionId: expect.any(Number),
+            duplicateOf: first,
+            partnerId: partner,
+            endpointId: null,
+          },
+        },
+      ]);
+      // The figure scripts/check-postgres.sh gives Prometheus, from its own query.
+      const script = readFileSync(
+        fileURLToPath(new URL("../../../scripts/check-postgres.sh", import.meta.url)),
+        "utf8",
+      );
+      const query = /psql_into "\$work\.messages" <<'SQL'; then\n([\s\S]*?)\nSQL\n/.exec(
+        script,
+      )?.[1];
+      if (query === undefined) throw new Error("the query of the figure is not in the script");
+      const figures = (await pool.query(query)).rows.map((row) => Object.values(row)[0]);
+      expect(figures).toContain('duplicate_interchanges_last_hour{environment="test"} 1');
+      // A duplicate is always of an original that claimed an interchange (#570 review).
+      const unclaimed = await message();
+      await expect(
+        as("libredi_worker", (client) =>
+          store.record(client, mixed, move("received", "duplicate", { duplicateOf: unclaimed })),
+        ),
+      ).rejects.toMatchObject({ code: "22023" });
+      await expect(
+        as("libredi_worker", (client) =>
+          store.record(client, mixed, move("received", "duplicate")),
+        ),
+      ).rejects.toThrow("names no original");
+      // Only from received.
+      expect(
+        await as("libredi_worker", (client) =>
+          store.record(client, again, move("received", "duplicate", { duplicateOf: first })),
+        ),
+      ).toBe(false);
+      // An outbound message claims nothing this way.
+      await expect(claim(await message("outbound"), ["IC9"])).rejects.toMatchObject({
+        code: "P0002",
+      });
+    });
+
+    it("makes one original of two copies of an interchange claimed at the same moment", async () => {
+      const [a, b] = [await message(), await message()];
+      const key = {
+        sender: "9520000000011",
+        senderQualifier: "14",
+        recipient: "9520000000035",
+        recipientQualifier: "14",
+        reference: "IC-SAME",
+      };
+      const left = await pool.connect();
+      const right = await pool.connect();
+      let done = false;
+      try {
+        const pid = (await right.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]
+          ?.pid;
+        for (const client of [left, right]) {
+          await client.query("BEGIN");
+          await client.query("SET LOCAL ROLE libredi_worker");
+        }
+        expect(await store.claimInterchanges(left, a, [key])).toEqual([]);
+        // The second waits on the unique index until the first commits: seen waiting for a lock
+        // before the first commits, so that the test proves the wait, not a claim made after it.
+        const waiting = store.claimInterchanges(right, b, [key]);
+        let blocked = false;
+        for (let i = 0; i < 100 && !blocked; i++) {
+          const { rows } = await pool.query<{ wait: string | null }>(
+            "SELECT wait_event_type AS wait FROM pg_stat_activity WHERE pid = $1",
+            [pid],
+          );
+          blocked = rows[0]?.wait === "Lock";
+          if (!blocked) await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(blocked).toBe(true);
+        await left.query("COMMIT");
+        expect(await waiting).toEqual([{ position: 1, originalMessageId: a }]);
+        await right.query("COMMIT");
+        done = true;
+      } finally {
+        if (!done) {
+          await left.query("ROLLBACK").catch(() => undefined);
+          await right.query("ROLLBACK").catch(() => undefined);
+        }
+        left.release();
+        right.release();
+      }
+    });
+
     it("reads a replay with the message it repeats and the mapping versions chosen for it", async () => {
       const original = await message();
       const replay = String(
@@ -532,6 +683,44 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         store.record(client, named, move("delivered", "acknowledged")),
       );
       expect(await of("test", partner, ["IC000951"])).toEqual([]);
+    });
+
+    it("counts the partners a sender could be in its environment, and names none (#sender)", async () => {
+      const count = (value: string, qualifier: string, key = "test") =>
+        as("libredi_worker", (client) => store.senderPartners(client, key, value, qualifier));
+      const partnerWith = async (name: string, qualifier: string, where = environment) => {
+        const id = (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, $2) RETURNING id",
+            [where, name],
+          )
+        ).id;
+        await pool.query(
+          "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'other', $3, 'SENDER-X')",
+          [where, id, qualifier],
+        );
+      };
+      await partnerWith("Sender One", "14");
+      expect(await count("SENDER-X", "14")).toBe(1);
+      // A qualifier that no identifier of that value has, and none without a qualifier.
+      expect(await count("SENDER-X", "ZZ")).toBe(0);
+      // An identifier recorded without a qualifier takes any: two partners could be the sender.
+      await partnerWith("Sender Two", "");
+      expect(await count("SENDER-X", "14")).toBe(2);
+      expect(await count("SENDER-X", "ZZ")).toBe(1);
+      expect(await count("SENDER-X", "")).toBe(1);
+      // Another environment's partners are not counted.
+      const other = Number(
+        (
+          await one(
+            "INSERT INTO api.environments (key, name) VALUES ('staging', 'Staging') RETURNING id",
+          )
+        ).id,
+      );
+      await partnerWith("Sender Three", "14", other);
+      expect(await count("SENDER-X", "14")).toBe(2);
+      expect(await count("SENDER-X", "14", "staging")).toBe(1);
+      expect(await count("SENDER-X", "14", "nowhere")).toBe(0);
     });
 
     it("gives the identifiers of a partner, and only its own", async () => {

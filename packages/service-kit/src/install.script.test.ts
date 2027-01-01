@@ -6,6 +6,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -549,6 +551,93 @@ describe("scripts/install.sh", () => {
     expect(retry.out).not.toContain("Backing up");
     expect(retry.out).toContain(
       "would download https://github.com/imapanda/libredi/releases/download/v1.0.0/libredi-1.0.0.tar.gz",
+    );
+  });
+
+  it("installs into a folder of only the .env and configuration kept from a lost machine", () => {
+    const kept = join(folder, "kept");
+    mkdirSync(join(kept, "config", "connectors"), { recursive: true });
+    writeFileSync(join(kept, ".env"), "POSTGRES_PASSWORD=x\nLIBREDI_ADMIN_TOKEN=libredi_kept\n");
+    writeFileSync(join(kept, "compose.override.yaml"), "services: {}\n");
+    chmodSync(join(kept, ".env"), 0o644);
+    const result = install(["--dir", kept, "--version", "v1.0.0", "--dry-run"]);
+    expect(result.status).toBe(0);
+    // A dry run changes nothing, not even the mode of .env.
+    expect(statSync(join(kept, ".env")).mode & 0o777).toBe(0o644);
+    expect(result.out).toContain(`would run: chmod 600 ${kept}/.env`);
+    expect(result.out).toContain("the .env and configuration of an earlier installation");
+    expect(result.out).toContain("keeps .env and adds the settings it lacks");
+    // Only PostgreSQL starts, for the restore: nothing takes partners' files into a database the
+    // restore replaces. Its tokens come back with its backup: no new one.
+    expect(result.out).toContain("docker compose up --detach --wait --wait-timeout 600 postgres");
+    expect(result.out).toContain("docker compose create");
+    expect(result.out).not.toMatch(/docker compose up --detach --wait --wait-timeout 600$/m);
+    expect(result.out).toContain("waits for the restore");
+    expect(result.out).not.toContain("would create an admin token");
+
+    // Until restore.sh marks it done, a run again prepares the restore again, and starts nothing.
+    writeFileSync(
+      join(kept, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=awaiting-restore\ntoken=kept\n",
+    );
+    expect(install(["--dir", kept, "--version", "v1.0.0", "--dry-run"]).out).toContain(
+      "waits for the restore",
+    );
+    // Once restored, the installation is like any other: its tokens are those of the backup.
+    writeFileSync(
+      join(kept, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=complete\ntoken=kept\n",
+    );
+    const restored = install(["--dir", kept, "--version", "v1.0.0", "--dry-run"]);
+    expect(restored.out).not.toContain("waits for the restore");
+    expect(restored.out).toContain("skipped: the .env is an earlier installation's");
+
+    const mixed = join(folder, "kept-and-more");
+    mkdirSync(mixed);
+    writeFileSync(join(mixed, ".env"), "POSTGRES_PASSWORD=x\n");
+    writeFileSync(join(mixed, "notes.txt"), "something else\n");
+    expect(install(["--dir", mixed, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "is not a Libredi installation",
+    );
+    const noEnv = join(folder, "config-only");
+    mkdirSync(join(noEnv, "config"), { recursive: true });
+    expect(install(["--dir", noEnv, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "is not a Libredi installation",
+    );
+    const emptyEnv = join(folder, "empty-env");
+    mkdirSync(emptyEnv);
+    writeFileSync(join(emptyEnv, ".env"), "");
+    expect(install(["--dir", emptyEnv, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "is not a Libredi installation",
+    );
+    // Links to elsewhere are refused: install.sh writes .env and reads the configuration.
+    const linked = join(folder, "linked-env");
+    mkdirSync(linked);
+    symlinkSync(join(kept, ".env"), join(linked, ".env"));
+    expect(install(["--dir", linked, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "hold links or special files",
+    );
+    // Nor a link as the override, which is code that Docker runs, or a special file anywhere.
+    const linkedOverride = join(folder, "linked-override");
+    mkdirSync(linkedOverride);
+    writeFileSync(join(linkedOverride, ".env"), "POSTGRES_PASSWORD=x\n");
+    symlinkSync(join(kept, "compose.override.yaml"), join(linkedOverride, "compose.override.yaml"));
+    expect(install(["--dir", linkedOverride, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "hold links or special files",
+    );
+    const fifo = join(folder, "fifo-in-config");
+    mkdirSync(join(fifo, "config"), { recursive: true });
+    writeFileSync(join(fifo, ".env"), "POSTGRES_PASSWORD=x\n");
+    expect(spawnSync("mkfifo", [join(fifo, "config", "pipe")]).status).toBe(0);
+    expect(install(["--dir", fifo, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "hold links or special files",
+    );
+    const linkInConfig = join(folder, "link-in-config");
+    mkdirSync(join(linkInConfig, "config"), { recursive: true });
+    writeFileSync(join(linkInConfig, ".env"), "POSTGRES_PASSWORD=x\n");
+    symlinkSync("/etc/hostname", join(linkInConfig, "config", "connectors.json"));
+    expect(install(["--dir", linkInConfig, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "hold links or special files",
     );
   });
 

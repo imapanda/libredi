@@ -274,8 +274,37 @@ if [ -f "$marker" ]; then
     fail "Libredi $installed ($installed_from) is installed in $dir: to replace it with the $origin, run again with --upgrade (docs/upgrades.md)"
   fi
 elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-  fail "$dir exists and is not a Libredi installation: choose another --dir"
+  # What an installation keeps apart to start again on another machine (docs/disaster-recovery.md):
+  # its .env, its configuration folder and its own changes. A folder of only those is installed
+  # with them, to restore a backup into; anything else is not an installation.
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    case "${entry##*/}" in
+      .env | config | compose.override.yaml | tls-extra.caddy) ;;
+      *) fail "$dir exists and is not a Libredi installation: choose another --dir" ;;
+    esac
+  done
+  if [ ! -f "$dir/.env" ] || ! grep -q '^POSTGRES_PASSWORD=.' "$dir/.env"; then
+    fail "$dir exists and is not a Libredi installation: choose another --dir"
+  fi
+  # Your own files and folders, nothing else: install.sh writes .env, the stack reads the rest,
+  # and compose.override.yaml is code that Docker runs.
+  odd=$(find "$dir" \( ! -type f ! -type d \) -o \( -type f -links +1 \) | head -n 3) ||
+    fail "cannot read $dir"
+  [ -z "$odd" ] ||
+    fail "the kept settings in $dir hold links or special files: copy the files themselves ($odd)"
+  foreign=$(find "$dir" ! -user "$(id -u)" | head -n 3) || fail "cannot read $dir"
+  [ -z "$foreign" ] ||
+    fail "the kept settings in $dir must be your own files: give them to $(id -un) first ($foreign)"
+  run chmod 600 "$dir/.env"
+  token_done=kept
+  echo "    $dir holds the .env and configuration of an earlier installation: installing with them"
 fi
+# The kept settings of a lost machine: only PostgreSQL starts, for the restore, until restore.sh
+# says it is done (state=complete). Anything that takes files would take partners' files into a
+# database that the restore then replaces.
+recovery=""
+if [ "$token_done" = kept ] && [ "$installed_state" != complete ]; then recovery=1; fi
 [ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
 # Whether version $1 comes before version $2, in the order of Semantic Versioning: 1.0.0-rc.1 comes
 # before 1.0.0, rc.2 before rc.10 (sort -V gets both wrong).
@@ -619,7 +648,18 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   [ -n "$build" ] || env_set LIBREDI_VERSION "$image_tag"
 fi
 
-if [ -n "$build" ]; then
+if [ -n "$recovery" ]; then
+  step "Preparing the restore: PostgreSQL only, nothing that takes files"
+  if [ -n "$build" ]; then
+    compose build --quiet || fail "the images did not build: the output above says why"
+  else
+    compose pull --quiet || fail "cannot pull the images of $version from $registry"
+  fi
+  compose up --detach --wait --wait-timeout 600 postgres ||
+    fail "PostgreSQL did not start: 'docker compose logs postgres', in $dir, says why"
+  # The other containers created, not started: the restore needs their volumes (the SFTP gateway's).
+  compose create || fail "cannot create the containers: 'docker compose config', in $dir, says why"
+elif [ -n "$build" ]; then
   step "Building the images and starting the stack (the first build takes several minutes)"
   compose up --build --detach --wait --wait-timeout 900 ||
     fail "the stack did not start: 'docker compose logs', in $dir, says why"
@@ -637,6 +677,18 @@ fi
 listen=$(env_get LIBREDI_PORT)
 listen=${listen:-${port:-8080}}
 base="http://127.0.0.1:$listen"
+if [ -n "$recovery" ]; then
+  if [ -z "$dry" ]; then write_marker awaiting-restore; fi
+  cat <<EOF
+
+Libredi ${version:-from $source_dir} is installed in $dir with the kept .env and configuration,
+and waits for the restore: PostgreSQL runs, nothing else. Next (docs/disaster-recovery.md):
+  - restore the backup with scripts/restore.sh, from $dir, with --advance-numbering;
+  - then start the stack: docker compose up --wait, and point the DNS here last.
+EOF
+  [ -z "$dry" ] || echo "Dry run: nothing was changed."
+  exit 0
+fi
 if [ -z "$dry" ]; then
   curl --fail --silent --show-error --max-time 10 "$base/api/healthz" >/dev/null ||
     fail "the stack started but the api does not answer on $base/api/healthz"
@@ -665,6 +717,8 @@ step "Creating the first admin token"
 bootstrap=$(env_get LIBREDI_ADMIN_TOKEN)
 if [ -f "$token_file" ]; then
   echo "    already created: $token_file"
+elif [ "$token_done" = kept ]; then
+  echo "    skipped: the .env is an earlier installation's, whose tokens come back with its backup (docs/disaster-recovery.md)"
 elif [ -n "$token_done" ]; then
   echo "    already created, and $token_file was removed: create other tokens in the console"
 elif [ -z "$bootstrap" ] && { [ -z "$dry" ] || [ -f "$dir/.env" ]; }; then

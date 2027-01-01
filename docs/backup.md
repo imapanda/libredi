@@ -27,9 +27,9 @@ clone of Libredi (no `.env` is needed: the image is built alone, not by Compose)
 ```bash
 docker build --quiet --tag libredi-postgres infra/postgres
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys" \
-  --entrypoint age-keygen libredi-postgres -o /keys/libredi-backup.key
+  --entrypoint age-keygen "$image" -o /keys/libredi-backup.key
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys:ro" \
-  --entrypoint age-keygen libredi-postgres -y /keys/libredi-backup.key >libredi-backup.pub
+  --entrypoint age-keygen "$image" -y /keys/libredi-backup.key >libredi-backup.pub
 ```
 
 Without a clone, the published image of your release does the same: replace `libredi-postgres`
@@ -43,6 +43,12 @@ with `ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the
   `restore.sh` only when they run.
 - **Rotation**: add the new public key to the file, then remove the old one once you no longer need
   the backups made with it. Old backups still open with the old private key.
+- **Post-quantum keys**: since age 1.4 (the image of PostgreSQL from January 2027), `age-keygen`
+  makes post-quantum keys (`age1pq1...`, a longer line), and `age` warns each time it encrypts to
+  a key made before (`age1...` without `pq`), as `backup.sh` then does: a backup that such a key
+  protects could be opened in the future by a quantum computer. Make a new key pair as above and
+  rotate to it. Backups made with the old key still open with the old private key
+  ([age and post-quantum cryptography](https://age-encryption.org/pq-warning)).
 
 age proves who can **read** a backup, not who **wrote** it: anyone with the public key can make a
 file it decrypts. A restore runs the SQL of the backup as the superuser, so a backup that someone
@@ -100,7 +106,8 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
   and `alertmanager/` of the configuration folder**: the passwords and private keys that the
   endpoints name by file, and those of Alertmanager's receivers. Keep them with `.env`, or add
   `--config-secrets` to put them in the encrypted backup (never in a `--plaintext` one), if the
-  holders of the backup key may also hold the partners' credentials.
+  holders of the backup key may also hold the partners' credentials
+  ([what to keep off the machine](disaster-recovery.md#what-to-keep-off-the-machine)).
 - **Who runs it.** The configuration folder belongs to `LIBREDI_UID`, and its files may be
   readable by that user only: run the backup as that user, or as root, or it stops and says which
   file it could not read. Keep every password and key in `secrets/` (or `alertmanager/`): only those
@@ -179,16 +186,12 @@ docker compose up --wait
    alone: an object never changes. If one cannot be written, the script says so and fails: run it
    again once the cause is fixed.
 
-To restore on a new machine:
-
-1. Install Libredi (`scripts/install.sh`, or `scripts/init-env.sh` in a checkout), then put back
-   `.env` and the `secrets/` (and `alertmanager/`) of the configuration folder from where you keep
-   them.
-2. Start the database alone, and the SFTP gateway once if you use it, so that its volumes exist:
-   `docker compose up --detach --wait postgres sftp-gateway`, then
-   `docker compose stop sftp-gateway`. Not the whole stack: the services that write must be
-   stopped during a restore, and they would start on a configuration without your endpoints.
-3. Restore (above), then `docker compose up --wait`.
+To restore on a new machine, follow [disaster recovery](disaster-recovery.md#on-the-new-machine),
+timed by its drill: put the kept `.env`, the `secrets/` (and `alertmanager/`) of the configuration
+folder and the installation's own files in an empty folder; `scripts/install.sh` installs there and
+starts PostgreSQL only, with the other containers created for their volumes; restore with
+`--advance-numbering`, then `docker compose up --wait`. Not the whole stack before the restore:
+its connectors would take partners' files into a database that the restore replaces.
 
 Backups made before the roles were saved (no `roles.sql`) restore on a cluster that has the roles
 already, such as the one they came from. Backups made before the configuration folder was saved
