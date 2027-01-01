@@ -39,10 +39,20 @@ export const pipelineJobs = new JobTypes([
     payloadSchema: {
       type: "object",
       required: ["documents"],
+      properties: { documents: { type: "array", minItems: 1, items: sha256 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    // The documents of a message that an earlier job left: a job maps for a few seconds, and sends
+    // the next with what was made of the first documents (`outputs`) by which mapping versions.
+    type: "message.map",
+    version: 2,
+    payloadSchema: {
+      type: "object",
+      required: ["documents", "outputs", "mappedWith"],
       properties: {
         documents: { type: "array", minItems: 1, items: sha256 },
-        // What earlier jobs of the message made of the first documents, with the versions of the
-        // mappings that did: a job maps for a few seconds, and leaves the rest to the next.
         outputs: { type: "array", items: sha256 },
         mappedWith: { type: "array", maxItems: 16, items: { type: "string", maxLength: 300 } },
       },

@@ -12,7 +12,7 @@ const READS_AT_ONCE = 8;
  * The JSON documents of a message as an array that holds them compressed: an element is parsed when
  * it is read, and only the last one read is kept as an object. What writes the files of a message
  * goes through its documents in order, several times for a format of several files, and needs them
- * one at a time; as objects, the documents of a 40 MB file take ten times its size. JSON with the
+ * one at a time, without changing them; as objects, the documents of a 40 MB file take ten times its size. JSON with the
  * same property names again and again compresses to a tenth of it or less, even at the fastest level.
  */
 export async function packedDocuments(

@@ -5,6 +5,7 @@ import { loadCsvFormat } from "@libredi/erp-formats";
 import { PermanentError } from "@libredi/queue";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MappingFailed, MemoryReferences, type OutboundFlow, type Translator } from "./index.ts";
+import type { Room } from "./room.ts";
 import {
   countingArchive,
   countingTranslator,
@@ -72,43 +73,59 @@ describe("a file of many orders", () => {
     expect(run.jobs.map((job) => job.type)).toEqual(["message.parse"]);
   });
 
-  it("is mapped by as many jobs as it takes, each going on from the one before", async () => {
-    const translator = countingTranslator(archive);
-    const states: string[] = [];
-    // A job does one document: the first is always done.
-    const run = await runFile(ordersFile(120, 1), archive, translator, {
-      mappingSliceMs: 0,
-      between: (job) => void states.push(job.type),
-    });
-    expect(run.transitions).toEqual(DONE);
-    expect(run.jobs.filter((job) => job.type === "message.map")).toHaveLength(120);
-    expect(translator.calls()).toBe(120);
-    expect(await csvOf(run.delivered)).toBe(expectedCsv(120, 1));
-  });
+  it("is mapped by several jobs, each going on from the one before, and no more than 64", async () => {
+    const queuedPerOrder: number[] = [];
+    for (const orders of [120, 1200]) {
+      const translator = countingTranslator(archive);
+      // The time of a job is over at once: each does its share only.
+      const run = await runFile(ordersFile(orders, 1), archive, translator, { mappingSliceMs: 0 });
+      expect(run.transitions).toEqual(DONE);
+      const maps = run.jobs.filter((job) => job.type === "message.map");
+      expect(maps.length).toBeGreaterThan(50);
+      expect(maps.length).toBeLessThanOrEqual(64);
+      expect(translator.calls()).toBe(orders);
+      expect(await csvOf(run.delivered)).toBe(expectedCsv(orders, 1));
+      queuedPerOrder.push(maps.reduce((sum, job) => sum + job.bytes, 0) / orders);
+    }
+    // What goes through the queue grows as the file does.
+    const [few, many] = queuedPerOrder as [number, number];
+    expect(many).toBeLessThan(few * 1.2);
+  }, 60_000);
 
   it("keeps what was mapped when the translator fails for a while", async () => {
-    let down = 3;
+    let down = 9;
     const translator = countingTranslator(archive, (call) =>
       call > 130 && down-- > 0 ? new Error("the translator answered 503") : undefined,
     );
     const run = await runFile(ordersFile(200, 1), archive, translator);
     expect(run.transitions).toEqual(DONE);
-    // The job that did 130 of them committed them; the next one starts after them.
+    // A call that fails is made again; then the job commits the 130 it did, for the next one.
     const maps = run.jobs.filter((job) => job.type === "message.map");
     expect(maps.length).toBeGreaterThan(1);
     expect(maps[0]?.failed).toBeUndefined();
-    expect(translator.calls()).toBeLessThan(200 + 12);
+    expect(translator.calls()).toBeLessThan(200 + 15);
     expect(await csvOf(run.delivered)).toBe(expectedCsv(200, 1));
   });
 
+  it("makes a call that failed once again, without stopping the others", async () => {
+    const translator = countingTranslator(archive, (call) =>
+      call % 50 === 0 ? new Error("the translator answered 503") : undefined,
+    );
+    const run = await runFile(ordersFile(200, 1), archive, translator);
+    expect(run.transitions).toEqual(DONE);
+    expect(run.jobs.map((job) => job.type)).toEqual([
+      "message.parse",
+      "message.map",
+      "message.render",
+    ]);
+    expect(translator.calls()).toBe(204);
+  });
+
   it("is retried whole, or given up, when it fails before enough is done", async () => {
-    let first = true;
-    const once = countingTranslator(archive, (call) => {
-      if (call !== 50 || !first) return undefined;
-      first = false;
-      return new Error("the translator answered 503");
-    });
-    const run = await runFile(ordersFile(200, 1), archive, once);
+    const atFirst = countingTranslator(archive, (call) =>
+      call <= 8 ? new Error("the translator answered 503") : undefined,
+    );
+    const run = await runFile(ordersFile(200, 1), archive, atFirst);
     expect(run.transitions).toEqual(DONE);
     expect(run.jobs.find((job) => job.failed !== undefined)?.type).toBe("message.map");
 
@@ -132,6 +149,7 @@ describe("a file of many orders", () => {
 
   it("is mapped by one set of versions: again from the start when the flow changes meanwhile", async () => {
     const used: (string | undefined)[] = [];
+    let before = 0;
     const inner = countingTranslator(archive);
     let version = 1;
     const run = await runFile(
@@ -151,14 +169,68 @@ describe("a file of many orders", () => {
         // A version promoted while the first documents are mapped, then a flow left alone.
         mappingSliceMs: 0,
         between: () => {
-          if (used.length === 3) version = 2;
+          if (used.length < 3 || version === 2) return;
+          before = used.length;
+          version = 2;
         },
       },
     );
     expect(run.transitions).toEqual(DONE);
-    expect(used.filter((id) => id === "1")).toHaveLength(3);
+    expect(before).toBeLessThan(10);
+    expect(used.filter((id) => id === "1")).toHaveLength(before);
     expect(used.filter((id) => id === "2")).toHaveLength(110);
     expect(run.versions).toEqual(["2"]);
+  });
+
+  it("fails for the mapping that refuses a document it is asked again about", async () => {
+    let refuse = false;
+    const translator = countingTranslator(archive, (_call, order) =>
+      refuse && order === "PO-1" ? new MappingFailed("TIMEOUT", null, "too long") : undefined,
+    );
+    const first = await archive.put(
+      Buffer.from(
+        '{"number":"PO-1","lines":[{"line":"1","gtin":"9520000010010","quantity":"10"}]}',
+      ),
+    );
+    const run = await runFile(ordersFile(105, 1), archive, translator, {
+      mappingSliceMs: 0,
+      between: async (job) => {
+        if (job.type !== "message.map" || refuse) return;
+        refuse = true;
+        await archive.remove(first);
+      },
+    });
+    expect(run.transitions.at(-1)).toEqual(["failed", "TIMEOUT"]);
+  });
+
+  it("comes back later when others have the room for large files, and is counted once tried", async () => {
+    let asked = 0;
+    const room = (found: (ask: number) => boolean): Room => ({
+      run: (job) => job(),
+      take: async () => found(++asked),
+    });
+    const run = await runFile(ordersFile(3, 1), archive, countingTranslator(archive), {
+      room: room((ask) => ask > 2),
+    });
+    expect(run.transitions).toEqual(DONE);
+    expect(run.jobs.map((job) => [job.type, job.failed])).toEqual([
+      ["message.parse", undefined],
+      ["message.parse", undefined],
+      ["message.parse", undefined],
+    ]);
+    // A translator that fails once: the second attempt of the job finds no room, and is an attempt.
+    asked = 0;
+    const calls: string[] = [];
+    await expect(
+      runFile(ordersFile(3, 1), archive, countingTranslator(archive), {
+        room: room(() => {
+          calls.push("asked");
+          if (calls.length === 1) throw new Error("the archive failed");
+          return false;
+        }),
+      }),
+    ).rejects.toThrow("no room for the file yet");
+    expect(calls).toHaveLength(3);
   });
 
   it("maps again a document whose output left the archive since", async () => {
@@ -172,7 +244,7 @@ describe("a file of many orders", () => {
     const run = await runFile(ordersFile(105, 1), archive, translator, {
       mappingSliceMs: 0,
       between: async (job) => {
-        if (job.type === "message.map" && ++maps === 50) await archive.remove(sha256);
+        if (job.type === "message.map" && ++maps === 20) await archive.remove(sha256);
       },
     });
     expect(run.transitions).toEqual(DONE);

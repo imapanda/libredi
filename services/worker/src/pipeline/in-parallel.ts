@@ -13,22 +13,22 @@ export interface Progress<R> {
 
 /**
  * Works on `items`, at most `atOnce` at a time, each taken when there is a place for it. No other
- * is started once one has failed, or once `goOn` says to stop (the first is started in any case);
- * those started are waited for. Items start in order, so the failure given is always that of the
+ * is started once one has failed, or once `goOn`, given how many were, says to stop (the first is
+ * started in any case); those started are waited for. Items start in order, so the failure given is always that of the
  * first item that fails, and every item before it has its result.
  */
 export async function advance<T, R>(
   items: Iterable<T>,
   atOnce: number,
   work: (item: T, index: number) => Promise<R>,
-  goOn: () => boolean = () => true,
+  goOn: (started: number) => boolean = () => true,
 ): Promise<Progress<R>> {
   const source = items[Symbol.iterator]();
   const results: R[] = [];
   const failures: { index: number; error: unknown }[] = [];
   let started = 0;
   const lane = async (): Promise<void> => {
-    while (failures.length === 0 && (started === 0 || goOn())) {
+    while (failures.length === 0 && (started === 0 || goOn(started))) {
       const index = started;
       try {
         const item = source.next();

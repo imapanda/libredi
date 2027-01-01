@@ -147,17 +147,20 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 - **A file of many messages.** A file of the 10,000 messages it may have goes through like any
   other, in a memory and a time that grow with its size and no faster:
   - a message of more than 100 documents does each step in a job of its own, and its
-    `message.map` jobs work for 10 s each (`MAPPING_SLICE_MS`): each commits what it mapped and
-    sends the next with the documents left, so that no time limit bounds the file, a crash redoes
-    one job, and the messages of other partners are taken in between. All are mapped by the same
-    versions: if the flow's change meanwhile, the new ones start from the first document. A job
-    whose translator stops answering keeps its work from 100 documents on;
+    `message.map` jobs work for about 10 s each (`MAPPING_SLICE_MS`; longer with a slow translator,
+    so that 64 jobs are enough): each commits what it mapped and sends the next (version 2 of the
+    job) with the documents left, so that no time limit bounds the file, a crash redoes one job, and
+    the messages of other partners are taken in between. All are mapped by the same versions: if
+    the flow's change meanwhile, the new ones start from the first document. A call to the
+    translator that fails is made once more; a job that then fails keeps its work if it did its
+    share;
   - 8 files are written or read and 4 documents mapped at a time (`src/pipeline/in-parallel.ts`);
   - what writes the files holds one document at a time as an object, the others compressed
     (`src/pipeline/packed-documents.ts`), and a job keeps the addresses of its files, not their
     bytes;
   - the jobs of a replica have at most 64 MiB of received files in hand together, those under
-    1 MiB not counted, and a larger one alone (`src/pipeline/room.ts`): the next waits.
+    1 MiB not counted, and a larger one alone (`src/pipeline/room.ts`): the next waits for 5 s,
+    then comes back 10 s later.
 - **Ports.** `MessageStore`, `Archive`, `Translator` and `Flows` (`src/pipeline/ports.ts`) are
   what the pipeline needs of the rest of Libredi; `LocalTranslator` runs the same evaluator as
   the translator service, in the process.

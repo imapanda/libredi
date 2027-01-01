@@ -44,6 +44,12 @@ run. So:
   until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
+**Version 2 of `message.map`**: the worker maps a file of many messages in several jobs, and those
+after the first are of version 2, which workers from before it do not know: one that reads such a
+job gives it up, and the message fails with `PROCESSING_STOPPED`. Only a file of more than about a
+thousand messages is concerned, and only while replicas of both versions run. Replace every
+replica of the worker together, or replay such a message once they all are.
+
 **The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
 connectors from before it refuse a job with a field they do not know. Upgrade the connectors
 before the worker, or both together, as a normal upgrade does.

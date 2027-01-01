@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   acknowledge,
   checkParties,
@@ -56,7 +57,7 @@ import {
   type StoredMessage,
   type Translator,
 } from "./ports.ts";
-import { createRoom } from "./room.ts";
+import { createRoom, type Room } from "./room.ts";
 
 /**
  * The message a job is about. Every job of the pipeline is (its job types keep the default
@@ -114,6 +115,8 @@ export interface PipelineDependencies {
    * unless a test says less.
    */
   readonly mostMessagesPerFile?: number;
+  /** The room for the large files in hand ({@link createRoom}), for a test to say less. */
+  readonly room?: Room;
   /** How long a job maps documents: {@link MAPPING_SLICE_MS}, unless a test says less. */
   readonly mappingSliceMs?: number;
 }
@@ -144,13 +147,24 @@ const MAPPINGS_AT_ONCE = 4;
  * How long a `message.map` job goes on with the documents of its message before it commits what it
  * has done and leaves the rest to another job: the time limit of a job then bounds no file, a
  * crash redoes the documents of one job, the messages of other partners are taken in between, and a
- * replica told to stop is done within the 20 s its container gives it.
+ * replica told to stop is done soon.
  */
 export const MAPPING_SLICE_MS = 10_000;
-/** Documents mapped that are worth keeping when one fails for a reason that may pass. */
-const WORTH_KEEPING = 100;
+/**
+ * The jobs that the documents of a message may take, when the translator is slow: a job does its
+ * share of them even past {@link MAPPING_SLICE_MS}. Each job carries the addresses of every
+ * document, so without it their number, and what is written to the queue for a file, would grow
+ * with the square of its size.
+ */
+const MAPPING_JOBS = 64;
+/** The longest a job goes on for its share: far from the time limit of a job (5 minutes). */
+const LONGEST_SLICE_MS = 60_000;
+/** Before a call to the translator that failed is made again, in a message of many documents. */
+const SECOND_CALL_MS = 500;
 /** Seconds before the documents that follow such a failure are tried again. */
 const AFTER_FAILURE_SECONDS = 5;
+/** Seconds before a job that found no room for its file comes back. */
+const WITHOUT_ROOM_SECONDS = 10;
 
 /** A mapping that fails on a document, with its name. */
 class DocumentNotMapped extends Error {
@@ -322,15 +336,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
   const guard = guardArchive(dependencies.archive);
   const archive = guard.archive;
   const component = dependencies.component ?? "worker";
-  const room = createRoom();
+  const room = dependencies.room ?? createRoom();
 
   const chainSteps = dependencies.chainSteps ?? true;
   const mappingSliceMs = dependencies.mappingSliceMs ?? MAPPING_SLICE_MS;
 
   /** A job about the message of another, which leads to it. */
-  const jobAfter = (from: Job, type: string, payload: Record<string, unknown>): Job => ({
+  const jobAfter = (
+    from: Job,
+    type: string,
+    payload: Record<string, unknown>,
+    version = 1,
+  ): Job => ({
     type,
-    version: 1,
+    version,
     messageId: messageIdOf(from),
     environment: from.environment,
     ...(from.correlationId === undefined ? {} : { correlationId: from.correlationId }),
@@ -339,9 +358,26 @@ export function createPipeline(dependencies: PipelineDependencies) {
     payload,
   });
 
-  /** Waits for room for the file of a message, before the file or what came of it is read. */
-  const takeRoomFor = async (fileSha256: string): Promise<void> =>
-    room.take((await archive.size?.(fileSha256)) ?? 0);
+  /**
+   * Waits for room for the file of a message, before the file or what came of it is read. False
+   * when other files have it for longer than a job waits: the job is then sent again, for later. A
+   * job sent again has all its attempts before it, so one that was tried already fails instead: a
+   * file that ends the process each time must be given up in the end.
+   */
+  const hasRoomFor = async (
+    client: SqlClient,
+    job: Job,
+    attempt: number,
+    fileSha256: string,
+  ): Promise<boolean> => {
+    if (await room.take((await archive.size?.(fileSha256)) ?? 0)) return true;
+    if (attempt > 1) throw new Error("no room for the file yet: others of its size are in hand");
+    const again = jobAfter(job, job.type, job.payload, job.version);
+    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, again, {
+      delaySeconds: WITHOUT_ROOM_SECONDS,
+    });
+    return false;
+  };
 
   /**
    * The next step of a message: run here, in the transaction of the job that leads to it, or sent
@@ -502,10 +538,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
-  async function parse(job: Job, client: SqlClient): Promise<void> {
+  async function parse(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
-    await takeRoomFor(message.fileSha256);
+    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
@@ -890,8 +926,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /**
-   * Maps the documents of a message, a few at a time, for {@link MAPPING_SLICE_MS} at most: when
-   * some are left, what is done goes with the job that does the rest. The documents of a message
+   * Maps the documents of a message, a few at a time, for about {@link MAPPING_SLICE_MS}: when some
+   * are left, what is done goes with the job that does the rest. The documents of a message
    * are all mapped by the same versions: when those of the flow have changed between two jobs, the
    * new ones map every document again.
    */
@@ -909,15 +945,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
       mappedWith: earlierVersions = [],
     } = job.payload as { documents: string[]; outputs?: string[]; mappedWith?: string[] };
     const done = sameList(earlierVersions, versions) ? earlier : [];
-    const end = performance.now() + mappingSliceMs;
-    const { results, failure } = await advance(
-      documents.slice(done.length),
-      MAPPINGS_AT_ONCE,
-      (document) => mapDocument(flow, document),
-      () => performance.now() < end,
-    );
-    if (failure !== null && failure.error instanceof DocumentNotMapped) {
-      const { mapping, reason } = failure.error;
+    const many = documents.length > MOST_DOCUMENTS_CHAINED;
+    const mapOne = async (document: string): Promise<string> => {
+      try {
+        return await mapDocument(flow, document);
+      } catch (error) {
+        const lasting = error instanceof DocumentNotMapped || error instanceof PermanentError;
+        if (!many || lasting) throw error;
+        // One call in thousands that fails must not stop the others.
+        await sleep(SECOND_CALL_MS);
+        return mapDocument(flow, document);
+      }
+    };
+    const notMapped = async ({ mapping, reason }: DocumentNotMapped): Promise<void> => {
       const field = reason.field === null ? "" : ` in ${reason.field}`;
       await moved(client, message.id, "validated", "failed", {
         component,
@@ -926,14 +966,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
           message: `The mapping "${mapping}" failed${field}: ${reason.message}`.slice(0, 2000),
         },
       });
-      return;
-    }
-    // A failure that may pass is the job's, retried, unless it did enough to be worth keeping.
-    if (
-      failure !== null &&
-      (failure.error instanceof PermanentError || results.length < WORTH_KEEPING)
-    ) {
-      throw failure.error;
+    };
+    const share = Math.ceil(documents.length / MAPPING_JOBS);
+    const start = performance.now();
+    const { results, failure } = await advance(
+      documents.slice(done.length),
+      MAPPINGS_AT_ONCE,
+      mapOne,
+      (started) => {
+        const spent = performance.now() - start;
+        return spent < mappingSliceMs || (started < share && spent < LONGEST_SLICE_MS);
+      },
+    );
+    if (failure !== null) {
+      if (failure.error instanceof DocumentNotMapped) return notMapped(failure.error);
+      // A failure that may pass is the job's, retried, unless the job has done its share.
+      const kept = many && results.length >= share;
+      if (failure.error instanceof PermanentError || !kept) throw failure.error;
     }
     const outputs = [...done, ...results];
     if (outputs.length < documents.length) {
@@ -941,25 +990,31 @@ export function createPipeline(dependencies: PipelineDependencies) {
         client,
         pipelineJobs,
         MESSAGES_QUEUE,
-        jobAfter(job, "message.map", { documents, outputs, mappedWith: versions }),
+        jobAfter(job, "message.map", { documents, outputs, mappedWith: versions }, 2),
         failure === null ? {} : { delaySeconds: AFTER_FAILURE_SECONDS },
       );
       return;
     }
     // What the mappings gave: canonical documents inbound, the EDIFACT messages' trees outbound.
-    const records = await inParallel(
+    const recorded = await advance(
       outputs,
       WRITES_AT_ONCE,
       async (output, i): Promise<DocumentRecord> => {
         const size = await sizeOf(archive, output);
         if (size !== undefined) return { sha256: output, size };
         // Retention removed it since the job that made it (the same bytes, of an expired message).
-        const sha256 = await mapDocument(flow, documents[i] as string);
+        const sha256 = await mapOne(documents[i] as string);
         const again = await sizeOf(archive, sha256);
         if (again === undefined) throw new Error("the archive does not hold what the mapping gave");
         return { sha256, size: again };
       },
     );
+    if (recorded.failure !== null) {
+      const { error } = recorded.failure;
+      if (error instanceof DocumentNotMapped) return notMapped(error);
+      throw error;
+    }
+    const records = recorded.results;
     await store.setDocuments(
       client,
       message.id,
@@ -1108,12 +1163,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
   }
 
-  async function render(job: Job, client: SqlClient): Promise<void> {
+  async function render(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "mapped" || message.outputs !== undefined) return;
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
-    await takeRoomFor(message.fileSha256);
+    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
     const documents = await packedDocuments(archive.get, job.payload["outputs"] as string[]);
     let files: { name: string; bytes: Uint8Array }[];
@@ -1290,7 +1345,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await moved(client, contrlMessage.id, "validated", "acknowledged", { component });
   }
 
-  const steps: Record<string, (job: Job, client: SqlClient) => Promise<void>> = {
+  /** The steps, by type of job; `attempt`: of the job, 1 for a step run with the one before it. */
+  const steps: Record<string, (job: Job, client: SqlClient, attempt?: number) => Promise<void>> = {
     "contrl.receive": receiveContrl,
     "message.parse": parse,
     "message.map": map,
@@ -1298,10 +1354,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
   };
 
   /** The handler of the messages queue, for `consume` of @libredi/queue. */
-  return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
+  return async (job: Job, client: SqlClient, { attempt }: Delivery): Promise<void> => {
     const step = steps[job.type];
     if (step === undefined) throw new PermanentError(`the worker has no step for ${job.type}`);
-    await room.run(() => guard.run(() => step(job, client)));
+    await room.run(() => guard.run(() => step(job, client, attempt)));
   };
 }
 

@@ -1,11 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createRoom } from "./room.ts";
 
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** A job that takes room for a file, then holds it until it is told to end. */
 function jobs(capacity: number, countedFrom = 1) {
-  const room = createRoom(capacity, countedFrom);
+  const room = createRoom({ capacity, countedFrom });
   const inside: string[] = [];
   const job = (name: string, ...sizes: number[]) => {
     let end = () => {};
@@ -90,6 +90,41 @@ describe("the room for the files that jobs have in hand", () => {
     await endB();
     await endC();
     expect(inside).toEqual([]);
+  });
+
+  it("lets a job go after a while, and the ones behind it take its place", async () => {
+    vi.useFakeTimers();
+    try {
+      const room = createRoom({ capacity: 100, countedFrom: 1, waitMs: 5000 });
+      const taken: [string, boolean][] = [];
+      let endFirst = () => {};
+      const first = room.run(async () => {
+        taken.push(["first", await room.take(80)]);
+        await new Promise<void>((resolve) => {
+          endFirst = resolve;
+        });
+      });
+      const ask = (name: string, bytes: number) =>
+        room.run(async () => void taken.push([name, await room.take(bytes)]));
+      const large = ask("large", 90);
+      await vi.advanceTimersByTimeAsync(1000);
+      const small = ask("small", 20);
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(taken).toEqual([["first", true]]);
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all([large, small]);
+      expect(taken.slice(1).toSorted()).toEqual([
+        ["large", false],
+        ["small", true],
+      ]);
+      endFirst();
+      await first;
+      await ask("again", 100);
+      expect(taken.at(-1)).toEqual(["again", true]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is free again after a job that fails, and counts nothing outside a job", async () => {
