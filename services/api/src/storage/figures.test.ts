@@ -110,13 +110,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     // Two failed, neither replayed: both wait for a person.
     expect(figures.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
     // One replayed: its replay carries it on, it no longer waits.
+    const replay = uuidv7(Date.now());
     await owner.query(
       `INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, replay_of)
         SELECT $1, environment_id, direction, file_sha256, 'received', id FROM api.messages WHERE id = $2`,
-      [uuidv7(Date.now()), replayed],
+      [replay, replayed],
     );
     const after = await new PgMessageFigures(api).read();
     expect(after.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(1);
+    // The replay fails in turn: it waits for a person, its original still does not.
+    let from = "received";
+    for (const to of ["parsed", "failed"]) {
+      await owner.query(
+        "SELECT api.record_transition($1, $2, $3, 'worker', NULL, NULL, NULL, $4)",
+        [replay, from, to, to === "failed" ? { code: "X" } : null],
+      );
+      from = to;
+    }
+    const chain = await new PgMessageFigures(api).read();
+    expect(chain.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
 
     // The message still `received`, a moment ago.
     const stuck = figures.inProgress.find((f) => f.environment === "test");
