@@ -65,7 +65,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 $$;
 
 -- When in the day a message comes, `p` being its place among those of the day (0 to 1): a fifth in
--- the batches of the night, two thirds in office hours.
+-- the batches of the night, two thirds in office hours. The days start at the time of day of `until`.
 CREATE FUNCTION seed.hour(p double precision) RETURNS interval
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT make_interval(secs => 3600 * CASE
@@ -456,7 +456,7 @@ BEGIN
   -- who said "I am on it".
   INSERT INTO worker.alert_sends (key, status, at, delivery_id, attempts, reason)
   SELECT encode(i.incident, 'hex') || ':' || md5('seeded-channel'),
-    CASE WHEN f.lost THEN 'failed' ELSE 'sent' END, v.at + interval '40 seconds',
+    CASE WHEN f.lost THEN 'failed' ELSE 'sent' END, least(v.at + interval '40 seconds', run.until),
     seed.uuid(v.at, 'alert', m.n, run.seed), CASE WHEN f.lost THEN 6 ELSE 1 END,
     CASE WHEN f.lost THEN 'the mail server refused the message' END
   FROM day_messages m
@@ -469,7 +469,7 @@ BEGIN
   SELECT m.env, encode(seed.sha('incident', m.n, 0, run.seed), 'hex'), v.at + interval '20 minutes',
     'seeded-' || 1 + m.n % 10, 'Seen with the partner.'
   FROM day_messages m JOIN moves v ON v.n = m.n AND v.to_state = 'failed'
-  WHERE seed.draw(m.n, 21, run.seed) < 0.6
+  WHERE seed.draw(m.n, 21, run.seed) < 0.6 AND v.at + interval '20 minutes' < run.until
   ORDER BY v.at;
 
   -- The dead letters of the jobs given up, a tenth of the failures, never taken out of their queue.
@@ -542,7 +542,7 @@ $$;
 CREATE FUNCTION seed.error(n bigint, reached integer, seed bigint) RETURNS jsonb
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT CASE reached
-    WHEN 0 THEN '{"code": "FLOW_NOT_CONFIGURED", "message": "No flow takes this message."}'::jsonb
+    WHEN 0 THEN '{"code": "EMPTY_INTERCHANGE", "message": "The file holds no message."}'::jsonb
     WHEN 1 THEN jsonb_build_object('code', 'VALIDATION_FAILED',
       'message', 'The file does not follow its message type.', 'issueCount', i.count,
       'issues', (SELECT jsonb_agg(jsonb_build_object('code', 'MISSING_ELEMENT', 'severity', 'error',
