@@ -9,12 +9,19 @@ import { parse } from "yaml";
  * What the pages of docs/ name exists: the variables, the files of the repository, the routes of
  * the api, the services of Compose, the scripts of the packages and the options of scripts/. A page
  * goes on naming what a pull request renamed or removed, and an operator finds out first. Links are
- * checked by lychee (ci.yml), what the pages say of these things by a reader.
+ * checked by lychee (ci.yml); whether the prose is right is for a reader to judge.
+ *
+ * A page that must name something the repository does not have writes it as a pattern
+ * (`examples/<partner>/order.edi`), or has it added to NOT_TRACKED below.
  */
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path), "utf8");
-const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
+const tracked = execFileSync(
+  "git",
+  ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+  { cwd: root, encoding: "utf8" },
+)
   .split("\0")
   .filter((path) => path !== "" && existsSync(join(root, path)));
 const files = new Set(tracked);
@@ -33,15 +40,30 @@ const pages = tracked.filter(
 );
 const text = new Map(pages.map((page) => [page, read(page)]));
 
-/** Every match of a pattern in a page that `known` does not accept, as `line: text`. */
-function unknown(page: string, pattern: RegExp, known: (...groups: string[]) => boolean) {
+/** Every match of a pattern in a page whose groups `known` does not accept, as `line: text`. */
+function misses(page: string, pattern: RegExp, known: (groups: string[]) => boolean) {
   return (text.get(page) ?? "")
     .split("\n")
     .flatMap((line, n) =>
       [...line.matchAll(pattern)]
-        .filter((match) => !known(...match.slice(1).map((group) => group ?? "")))
+        .filter((match) => !known(match.slice(1).map((group) => group ?? "")))
         .map((match) => `${page}:${n + 1}: ${match[0].trim()}`),
     );
+}
+
+/** The commands of a page: the lines of its code blocks, continued lines joined, and its code spans. */
+function commands(page: string): string[] {
+  let block = false;
+  return (text.get(page) ?? "")
+    .replace(/\\\n\s*/g, " ")
+    .split("\n")
+    .flatMap((line) => {
+      if (/^\s*```/.test(line)) {
+        block = !block;
+        return [];
+      }
+      return block ? [line] : [...line.matchAll(/`([^`]+)`/g)].map(([, span = ""]) => span);
+    });
 }
 
 it("has pages to check", () => {
@@ -51,17 +73,19 @@ it("has pages to check", () => {
 
 describe("the variables that the docs name", () => {
   const code = tracked
-    .filter((path) => !/\.(md|png|svg|ico|woff2|edi|lock)$/.test(path) && path !== "pnpm-lock.yaml")
+    .filter((path) => !/\.(md|png|svg|ico|woff2|edi)$/.test(path) && path !== "pnpm-lock.yaml")
+    .filter((path) => !path.endsWith("/docs.test.ts"))
     .map(read)
     .join("\n");
   const names = new Set(code.match(/\b(?:LIBREDI|CONNECTORS|MCP|OTEL|POSTGRES|E2E)_[A-Z0-9_]+/g));
-  /** `LIBREDI_PROXY_*` stands for the variables that begin so. */
-  const known = (name: string) =>
-    names.has(name) || (name.endsWith("_") && [...names].some((other) => other.startsWith(name)));
+  /** A name that ends with an underscore stands for the variables that begin so (`LIBREDI_PROXY_*`). */
+  const known = ([name = ""]: string[]) =>
+    names.has(name) ||
+    (/^[A-Z0-9]+_[A-Z0-9_]*_$/.test(name) && [...names].some((other) => other.startsWith(name)));
 
   it.each(pages)("%s", (page) => {
     expect(
-      unknown(page, /\b((?:LIBREDI|CONNECTORS|MCP|OTEL|POSTGRES|E2E)_[A-Z0-9_]+)/g, known),
+      misses(page, /\b((?:LIBREDI|CONNECTORS|MCP|OTEL|POSTGRES|E2E)_[A-Z0-9_]+)/g, known),
     ).toEqual([]);
   });
 });
@@ -78,7 +102,7 @@ describe("the files of the repository that the docs name", () => {
 
   it.each(pages)("%s", (page) => {
     expect(
-      unknown(page, new RegExp(`\`((?:${TOP})/[^\`\\s]+)\``, "g"), (quoted) => {
+      misses(page, new RegExp(`\`((?:${TOP})/[^\`\\s]+)\``, "g"), ([quoted = ""]) => {
         // `path:12`, `path#part`, `folder/` name a file too; `<id>`, `*`, `{a,b}`, `…` a pattern.
         const path = quoted.replace(/[:#].*$/, "").replace(/\/$/, "");
         if (/[*<>{}$…]/.test(path) || NOT_TRACKED.has(path)) return true;
@@ -108,11 +132,11 @@ describe("the routes of the api that the docs name", () => {
     ),
   );
   /** Those of SFTPGo, of the other services, and the health and metrics of every service. */
-  const ELSEWHERE = /^(\/api\/v2\/|\/v1\/|\/metrics|\/healthz|\/readyz|\/hooks\/)/;
+  const ELSEWHERE = /^(\/api\/v2\/|\/v1\/|\/hooks\/|\/(metrics|healthz|readyz)$)/;
 
   it.each(pages.filter((page) => page.startsWith("docs/")))("%s", (page) => {
     expect(
-      unknown(page, /`(GET|POST|PUT|PATCH|DELETE) (\/[^\s`]+)/g, (method, path) => {
+      misses(page, /`(GET|POST|PUT|PATCH|DELETE) (\/[^\s`]+)/g, ([method, path = ""]) => {
         const bare = path.replace(/^\/api(?=\/(?!v2\/))/, "");
         return (
           ELSEWHERE.test(path) || ELSEWHERE.test(bare) || routes.has(`${method} ${shape(path)}`)
@@ -141,16 +165,22 @@ describe("the commands that the docs give", () => {
 
   /** The services that the words after `docker compose` name. */
   function named(words: string[]): string[] {
+    // `-f` is a file before the command (`docker compose -f x logs`), and a flag after it (`logs -f`).
+    const BEFORE = /^(--(profile|file|project-name|project-directory|env-file)|-[fp])$/;
+    const AFTER =
+      /^(--(tail|since|until|format|timeout|wait-timeout|user|entrypoint|env|volume|workdir)|-[ntuevw])$/;
     const ONE_SERVICE = ["exec", "run"];
-    const SERVICES = [...ONE_SERVICE, "logs", "restart", "up", "stop", "start", "create"];
-    const WITH_VALUE =
-      /^(--(profile|file|tail|since|format|wait-timeout|user|entrypoint|env)|-[feuv])$/;
+    const SERVICES = [
+      ...ONE_SERVICE,
+      ...["logs", "restart", "up", "stop", "start", "create", "ps", "kill", "pull", "build", "rm"],
+    ];
     const found: string[] = [];
     let command = "";
     for (let n = 0; n < words.length; n++) {
       const word = words[n] ?? "";
-      if (word === "--scale") found.push((words[++n] ?? "").replace(/=.*/, ""));
-      else if (WITH_VALUE.test(word)) n++;
+      const scaled = /^--scale(?:=(.*))?$/.exec(word);
+      if (scaled !== null) found.push((scaled[1] ?? words[++n] ?? "").replace(/=.*/, ""));
+      else if ((command === "" ? BEFORE : AFTER).test(word)) n++;
       else if (word.startsWith("-")) continue;
       else if (command === "") command = word;
       else if (SERVICES.includes(command) && /^[a-z][a-z0-9-]*$/.test(word)) found.push(word);
@@ -160,35 +190,54 @@ describe("the commands that the docs give", () => {
     return found;
   }
 
+  it("finds the services of a command", () => {
+    const of = (command: string) => named(command.split(" "));
+    expect(of("logs -f --tail 20 api worker")).toEqual(["api", "worker"]);
+    expect(of("-f compose.yaml --profile tls up --wait --scale worker=3 proxy")).toEqual([
+      "worker",
+      "proxy",
+    ]);
+    expect(of("run --rm --no-deps -e A=b connectors seal-public-key")).toEqual(["connectors"]);
+    expect(of("exec -T postgres psql -U libredi")).toEqual(["postgres"]);
+    expect(of("config --images postgres")).toEqual([]);
+  });
+
   it.each(pages)("%s names services of Compose", (page) => {
-    expect(
-      unknown(page, /docker compose +([^`#|;&()]+)/g, (words) =>
-        named(words.trim().split(/ +/)).every((name) => services.has(name)),
+    const wrong = commands(page).flatMap((command) =>
+      [...command.matchAll(/docker +compose +([^#|;&()<>]+)/g)].flatMap(([, words = ""]) =>
+        named(words.trim().split(/ +/)).filter((name) => !services.has(name)),
       ),
-    ).toEqual([]);
+    );
+    expect(wrong).toEqual([]);
   });
 
   it.each(pages)("%s names packages and their scripts", (page) => {
     expect(
-      unknown(page, /--filter[ =](@libredi\/[a-z0-9-]+)(?: +(run +)?([a-z][\w:-]*))?/g, (...of) => {
-        const [name = "", , script = ""] = of;
-        const scripts = packages.get(name);
-        return scripts !== undefined && (["", "exec"].includes(script) || scripts.includes(script));
-      }),
+      misses(
+        page,
+        /--filter[ =](@libredi\/[a-z0-9-]+)(?: +(run +)?([a-z][\w:-]*))?/g,
+        ([name = "", , script = ""]) => {
+          const scripts = packages.get(name);
+          return (
+            scripts !== undefined && (["", "exec"].includes(script) || scripts.includes(script))
+          );
+        },
+      ),
     ).toEqual([]);
   });
 
   it.each(pages)("%s gives options that the scripts have", (page) => {
-    // A command may go on after a line that ends with a backslash.
-    const joined = (text.get(page) ?? "").replace(/\\\n\s*/g, " ");
-    const command = /((?:\.github\/)?scripts\/[a-z0-9-]+\.sh|\binstall\.sh)((?: +[^\s`|;&)]+)*)/g;
-    const wrong = [...joined.matchAll(command)].flatMap(([, script = "", args = ""]) => {
-      const path = script.includes("/") ? script : `scripts/${script}`;
-      if (!files.has(path)) return [`${page}: ${script}`];
-      return (args.match(/(?<= )--[a-z][a-z-]*/g) ?? [])
-        .filter((option) => !read(path).includes(option))
-        .map((option) => `${page}: ${script} ${option}`);
-    });
+    const pattern = /((?:\.github\/)?scripts\/[a-z0-9-]+\.sh|\binstall\.sh)((?: +[^\s`|;&)]+)*)/g;
+    const wrong = commands(page)
+      .flatMap((command) => [...command.matchAll(pattern)])
+      .flatMap(([, script = "", args = ""]) => {
+        const path = script.includes("/") ? script : `scripts/${script}`;
+        if (!files.has(path)) return [script];
+        const source = read(path);
+        return (args.match(/(?<= )--[a-z][a-z-]*/g) ?? [])
+          .filter((option) => !new RegExp(`${option}(?![\\w-])`).test(source))
+          .map((option) => `${script} ${option}`);
+      });
     expect(wrong).toEqual([]);
   });
 });
