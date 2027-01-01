@@ -1,0 +1,20 @@
+{{- define "libredi.translator.env" -}}
+- name: ARCHIVE_DIR
+  value: /var/lib/libredi/archive
+{{- if not (hasKey .Values.translator.env "TRANSLATOR_POOL_SIZE") }}
+# One process of the pool per CPU of the limit, whatever the machine has: each takes about 77 MiB.
+- name: TRANSLATOR_POOL_SIZE
+  valueFrom:
+    resourceFieldRef:
+      resource: limits.cpu
+      divisor: "1"
+{{- end }}
+{{- include "libredi.metricsEnv" . }}
+{{- include "libredi.extraEnv" .Values.translator.env }}
+{{- end -}}
+
+{{ include "libredi.deployment" (dict
+  "root" . "name" "translator" "metrics" true
+  "user" .Values.archiveUser "fsGroup" .Values.archiveUser
+  "env" (include "libredi.translator.env" .)
+  "mounts" (include "libredi.archiveMount" .) "volumes" (include "libredi.archiveVolume" .)) }}

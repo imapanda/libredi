@@ -20,6 +20,7 @@
 | [Research: AS2 spike](research/as2-spike.md) | The Go AS2 prototype of the M8 interop gate, now the AS2 test partner: what it does, how it was tested, the risks |
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | Production on one Linux machine: requirements, the install script, DNS and HTTPS, a first partner, backups, upgrades, troubleshooting |
+| [Kubernetes](kubernetes.md) | The Helm chart: what the cluster and PostgreSQL must have, the installation, the network rules, replicas, autoscaling on the queues with KEDA, upgrades. Ahead of milestone 10: 1.0 is for one machine |
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
 | [Monitoring and alerts](monitoring.md) | Prometheus, Alertmanager and node_exporter on the machine (`compose.monitoring.yaml`): the receivers, the dead man's switch, what tells you what |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |

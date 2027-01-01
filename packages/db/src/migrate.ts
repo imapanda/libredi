@@ -140,6 +140,10 @@ async function applyMissing(
     const started = performance.now();
     await client.query("BEGIN");
     try {
+      // The roles that a migration creates are for the runner to act as (SET ROLE libredi_owner). A
+      // superuser may always; an owner with CREATEROLE only, as managed servers give, is granted
+      // that on the roles it creates when it asks for it.
+      await client.query("SET LOCAL createrole_self_grant = 'set, inherit'");
       await client.query(migration.sql);
       // A migration may act as another role (SET LOCAL ROLE libredi_owner) or change a setting:
       // record it as the runner, and start the next one from the defaults. (A migration must not

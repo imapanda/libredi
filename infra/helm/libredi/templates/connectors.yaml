@@ -1,0 +1,63 @@
+{{- define "libredi.connectors.env" -}}
+- name: CONNECTORS_CONFIG
+  value: /etc/libredi/connectors/connectors.json
+{{ include "libredi.databaseEnv" (dict "root" . "role" "libredi_connectors_login" "password" "LIBREDI_CONNECTORS_DB_PASSWORD") }}
+{{ include "libredi.secretEnv" (dict "root" . "name" "CONNECTORS_API_SECRET" "optional" true) }}
+{{ include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_SEAL_PRIVATE_KEYS" "optional" true) }}
+{{ include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_SEAL_PUBLIC_KEY" "optional" true) }}
+{{- include "libredi.metricsEnv" . }}
+{{- include "libredi.extraEnv" .Values.connectors.env }}
+{{- end -}}
+
+{{- define "libredi.connectors.mounts" -}}
+{{ include "libredi.archiveMount" . }}
+- name: config
+  mountPath: /etc/libredi/connectors
+  readOnly: true
+{{- if .Values.connectors.secretFiles.existingSecret }}
+- name: secrets
+  mountPath: /etc/libredi/secrets
+  readOnly: true
+{{- end }}
+{{- range .Values.connectors.dropFolders }}
+- name: drop-{{ .name }}
+  mountPath: {{ .mountPath }}
+{{- end }}
+{{- include "libredi.databaseMounts" . }}
+{{- end -}}
+
+{{- define "libredi.connectors.volumes" -}}
+{{ include "libredi.archiveVolume" . }}
+- name: config
+  configMap:
+    name: {{ include "libredi.fullname" . }}-connectors
+{{- with .Values.connectors.secretFiles.existingSecret }}
+- name: secrets
+  secret:
+    secretName: {{ . }}
+    defaultMode: 0440
+{{- end }}
+{{- range .Values.connectors.dropFolders }}
+- name: drop-{{ .name }}
+  persistentVolumeClaim:
+    claimName: {{ .existingClaim }}
+{{- end }}
+{{- include "libredi.databaseVolumes" . }}
+{{- end -}}
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "libredi.fullname" . }}-connectors
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "connectors") | nindent 4 }}
+data:
+  connectors.json: |
+    {{- .Values.connectors.config | toPrettyJson | nindent 4 }}
+---
+{{ include "libredi.deployment" (dict
+  "root" . "name" "connectors" "metrics" true
+  "user" .Values.archiveUser "fsGroup" .Values.archiveUser
+  "config" (.Values.connectors.config | toJson)
+  "env" (include "libredi.connectors.env" .)
+  "mounts" (include "libredi.connectors.mounts" .) "volumes" (include "libredi.connectors.volumes" .)) }}

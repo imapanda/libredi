@@ -1,0 +1,65 @@
+{{- /*
+The files of infra/caddy, as Compose mounts them (files/caddy holds links to them). Only the names
+of the services behind the proxy change: here, the headless Services that give the address of each
+pod, so that Caddy balances between the pods and sets aside the one that does not answer.
+*/ -}}
+{{- define "libredi.proxy.routes" -}}
+{{- $routes := .Files.Get "files/caddy/routes.caddy" -}}
+{{- range $upstream := list "api" "mcp" "web" -}}
+{{- $from := printf "import upstream %s\n" $upstream -}}
+{{- if not (contains $from $routes) }}{{ fail (printf "routes.caddy has no upstream %s" $upstream) }}{{ end -}}
+{{- $routes = replace $from (printf "import upstream %s-%s-pods\n" (include "libredi.fullname" $) $upstream) $routes -}}
+{{- end -}}
+{{- $routes -}}
+{{- end -}}
+
+{{- define "libredi.proxy.env" -}}
+# `localhost` is the name that the probes use.
+- name: LIBREDI_HOSTS
+  value: {{ printf "localhost %s" (join " " .Values.proxy.hosts) | quote }}
+- name: LIBREDI_TRUSTED_PROXIES
+  value: {{ .Values.proxy.trustedProxies | quote }}
+{{- include "libredi.extraEnv" .Values.proxy.env }}
+{{- end -}}
+
+{{- define "libredi.proxy.mounts" -}}
+- name: config
+  mountPath: /etc/caddy
+  readOnly: true
+- name: caddy-data
+  mountPath: /data
+- name: caddy-config
+  mountPath: /config
+{{- end -}}
+
+{{- define "libredi.proxy.volumes" -}}
+- name: config
+  configMap:
+    name: {{ include "libredi.fullname" . }}-proxy
+{{ include "libredi.memoryVolume" (dict "name" "caddy-data" "size" "16Mi") }}
+{{ include "libredi.memoryVolume" (dict "name" "caddy-config" "size" "16Mi") }}
+{{- end -}}
+
+{{- $caddyfile := .Files.Get "files/caddy/Caddyfile" -}}
+{{- $server := .Files.Get "files/caddy/server.caddy" -}}
+{{- if or (not $caddyfile) (not $server) }}{{ fail "the files of infra/caddy are not in the chart: files/caddy holds links to them" }}{{ end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "libredi.fullname" . }}-proxy
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "proxy") | nindent 4 }}
+data:
+  Caddyfile: |
+    {{- $caddyfile | nindent 4 }}
+  server.caddy: |
+    {{- $server | nindent 4 }}
+  routes.caddy: |
+    {{- include "libredi.proxy.routes" . | nindent 4 }}
+---
+{{ include "libredi.deployment" (dict
+  "root" . "name" "proxy" "user" 65532 "port" 80 "hostHeader" "localhost"
+  "sysctls" (list (dict "name" "net.ipv4.ip_unprivileged_port_start" "value" "0"))
+  "config" (printf "%s%s%s" $caddyfile $server (include "libredi.proxy.routes" .))
+  "env" (include "libredi.proxy.env" .)
+  "mounts" (include "libredi.proxy.mounts" .) "volumes" (include "libredi.proxy.volumes" .)) }}

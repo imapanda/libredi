@@ -1,0 +1,14 @@
+{{- define "libredi.mcp.env" -}}
+- name: LIBREDI_API_URL
+  value: http://{{ include "libredi.fullname" . }}-api:8080
+- name: LIBREDI_TRUSTED_FORWARDERS
+  value: {{ include "libredi.fullname" . }}-proxy-pods
+{{- include "libredi.metricsEnv" . }}
+{{- include "libredi.extraEnv" .Values.mcp.env }}
+{{- end -}}
+
+{{ include "libredi.deployment" (dict
+  "root" . "name" "mcp" "metrics" true "user" 1000
+  "env" (include "libredi.mcp.env" .)
+  "mounts" (include "libredi.tmpMount" .)
+  "volumes" (include "libredi.memoryVolume" (dict "name" "tmp" "size" "64Mi"))) }}

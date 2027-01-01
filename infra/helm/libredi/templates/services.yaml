@@ -1,0 +1,38 @@
+{{- /*
+A Service with an address, for the callers that take the first address of a name (the services, an
+Ingress), and headless ones (-pods), which give the address of each pod: to the proxy, which
+balances by itself, and to the services that must recognize the pods of the proxy and of the MCP
+server (LIBREDI_TRUSTED_FORWARDERS).
+*/ -}}
+{{- define "libredi.service" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "libredi.fullname" .root }}-{{ .name }}{{ if .headless }}-pods{{ end }}
+  labels:
+    {{- include "libredi.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  {{- if .headless }}
+  clusterIP: None
+  {{- end }}
+  {{- if .early }}
+  # Its requests must be believed as soon as it sends one, before its first probe.
+  publishNotReadyAddresses: true
+  {{- end }}
+  selector:
+    {{- include "libredi.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ default 8080 .port }}
+      targetPort: http
+---
+{{ end -}}
+{{ include "libredi.service" (dict "root" . "name" "proxy" "port" 80) }}
+{{- include "libredi.service" (dict "root" . "name" "proxy" "port" 80 "headless" true "early" true) }}
+{{- include "libredi.service" (dict "root" . "name" "api") }}
+{{- include "libredi.service" (dict "root" . "name" "api" "headless" true) }}
+{{- include "libredi.service" (dict "root" . "name" "mcp" "headless" true) }}
+{{- include "libredi.service" (dict "root" . "name" "web" "headless" true) }}
+{{- include "libredi.service" (dict "root" . "name" "translator") }}
+{{- include "libredi.service" (dict "root" . "name" "connectors") }}

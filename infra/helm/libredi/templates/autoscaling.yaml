@@ -1,0 +1,86 @@
+{{- /* On the CPU, which metrics-server measures: the services that compute. */ -}}
+{{- range $name := list "api" "translator" }}
+{{- with (index $.Values $name).autoscaling }}
+{{- if .enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "libredi.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  minReplicas: {{ .minReplicas }}
+  maxReplicas: {{ .maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .targetCPU }}
+---
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+On the jobs that wait in the queues, which KEDA counts in PostgreSQL: the consumers. A job waits
+when it is visible: one that a replica is working on, or that is retried later, is not. The count
+stops at what the most replicas ask for, so that a long queue costs no more to look at.
+*/ -}}
+{{- $queues := dict "worker" (list "messages" "worker_events") "connectors" (list (default "connectors_deliver" (default dict .Values.connectors.config.deliver).queue)) }}
+{{- $scaled := false }}
+{{- range $name := list "worker" "connectors" }}
+{{- with (index $.Values $name).autoscaling }}
+{{- if .enabled }}
+{{- $scaled = true }}
+{{- $waiting := list }}
+{{- range index $queues $name }}
+{{- $waiting = append $waiting (printf "SELECT vt FROM pgmq.q_%s WHERE vt <= clock_timestamp()" .) }}
+{{- end }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "libredi.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  pollingInterval: 30
+  # Never 0: the worker also runs the alerts and the retention, the connectors poll the partners.
+  # Without `fallback`, a database that does not answer leaves the replicas as they are.
+  minReplicaCount: {{ .minReplicas }}
+  maxReplicaCount: {{ .maxReplicas }}
+  triggers:
+    - type: postgresql
+      metadata:
+        host: {{ $.Values.database.host | quote }}
+        port: {{ $.Values.database.port | quote }}
+        dbName: {{ $.Values.database.name | quote }}
+        userName: {{ $.Values.queueScaling.role | quote }}
+        sslmode: {{ default $.Values.database.sslMode $.Values.queueScaling.sslMode | quote }}
+        query: {{ printf "SELECT count(*) FROM (%s LIMIT %d) AS waiting" (join " UNION ALL " $waiting) (mul .maxReplicas .jobsPerReplica) | quote }}
+        targetQueryValue: {{ .jobsPerReplica | quote }}
+      authenticationRef:
+        name: {{ include "libredi.fullname" $ }}-queues
+---
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $scaled }}
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "libredi.fullname" . }}-queues
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "queues") | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: {{ .Values.existingSecret }}
+      key: LIBREDI_AUTOSCALER_DB_PASSWORD
+{{- end }}
