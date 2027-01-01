@@ -191,7 +191,9 @@ func (s *Sender) build(ctx context.Context, m Mail) ([]byte, string, error) {
 	return buf.Bytes(), id, nil
 }
 
-func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
+// connect opens a session as a submission needs it: TLS as configured, and logged in when the
+// endpoint has a user. release ends it, and with ctx so does the connection under it.
+func (s *Sender) connect(ctx context.Context) (client *smtp.Client, release func(), err error) {
 	c := s.Config
 	port := c.Port
 	if port == 0 {
@@ -199,16 +201,15 @@ func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
 	}
 	conn, err := dialIdle(ctx, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
+	release = func() { stop(); _ = conn.Close() }
 	tlsConfig, err := c.tlsConfig()
 	if err != nil {
-		_ = conn.Close()
-		return retry.Permanent(err)
+		release()
+		return nil, nil, retry.Permanent(err)
 	}
-	var client *smtp.Client
 	switch c.TLS {
 	case TLSImplicit:
 		client = smtp.NewClient(tls.Client(conn, tlsConfig))
@@ -216,17 +217,43 @@ func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
 		client = smtp.NewClient(conn)
 	default:
 		if client, err = smtp.NewClientStartTLS(conn, tlsConfig); err != nil {
-			_ = conn.Close()
-			return err
+			release()
+			return nil, nil, err
 		}
 	}
-	defer func() { _ = client.Close() }()
+	release = func() { stop(); _ = client.Close() }
 	if c.User != "" {
 		if err := client.Auth(sasl.NewPlainClient("", c.User, s.password)); err != nil {
-			return err
+			release()
+			return nil, nil, err
 		}
 	}
-	from, _ := mail.ParseAddress(c.From)
+	return client, release, nil
+}
+
+// Check opens a session as Send does, TLS and login included, and leaves without sending a mail.
+func (s *Sender) Check(ctx context.Context) error {
+	client, release, err := s.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	// Without a login, nothing was asked of the server yet: the greeting and the TLS handshake
+	// run on the first command.
+	if err := client.Noop(); err != nil {
+		return err
+	}
+	_ = client.Quit()
+	return nil
+}
+
+func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
+	client, release, err := s.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	from, _ := mail.ParseAddress(s.Config.From)
 	if err := client.SendMail(from.Address, addresses(to), bytes.NewReader(msg)); err != nil {
 		return err
 	}

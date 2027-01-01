@@ -6,6 +6,10 @@ from what you see. For the meaning of every validation code, see the
 [catalogue of validation errors](validation-errors.md); for the limits of the mapping sandbox, the
 [mapping runner](../packages/mapping/README.md#what-a-mapping-cannot-do).
 
+On an installation, start with `scripts/diagnose.sh`: it checks the services, the database, the
+networks, HTTPS, the SFTP gateway, the endpoints, the disks and the backups, and says what to do about
+each thing it finds ([diagnose an installation](operations.md#diagnose-an-installation)).
+
 ## Installing
 
 | You see | Cause | Fix |

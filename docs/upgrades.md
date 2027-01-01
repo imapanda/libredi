@@ -145,6 +145,10 @@ behind: its transaction is rolled back, `migrate` exits with an error that
 `docker compose logs migrate` shows, and the services do not start. Fix the cause and start again,
 or roll back.
 
+Once the services have started, `scripts/diagnose.sh` says whether the new version runs as it should:
+its images and its migrations in place, each service's role logging in, every endpoint answering
+([diagnose an installation](operations.md#diagnose-an-installation)).
+
 ## Rolling back
 
 Migrations never run backwards: going back to the earlier version is a restore of the backup taken

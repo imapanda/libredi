@@ -102,6 +102,10 @@ type Tester struct {
 	// destination.
 	Opener    Opener
 	Endpoints map[string]Destination
+	// trusted is for settings that come from the configuration file, never from a request
+	// (CheckConfigured, which alone sets it): the files and variables they name are read as the
+	// transfers read them.
+	trusted bool
 }
 
 // run collects the steps of one test.

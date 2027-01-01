@@ -191,3 +191,50 @@ func TestRewrapSecretsListensOnNoPortAndFailsWhenTheDatabaseIsDown(t *testing.T)
 		t.Errorf("%s", out.String())
 	}
 }
+
+// check-endpoints writes one line of four fields for each endpoint, and its exit code says whether
+// one failed; a configuration it cannot use is a line too.
+func TestCheckEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	check := func(config string) (int, []string) {
+		path := filepath.Join(dir, "connectors.json")
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		code := run([]string{"check-endpoints"}, func(key string) string {
+			if key == "CONNECTORS_CONFIG" {
+				return path
+			}
+			return ""
+		}, &out)
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		for _, line := range lines {
+			if line != "" && strings.Count(line, "\t") != 3 {
+				t.Errorf("not four fields: %q", line)
+			}
+		}
+		return code, lines
+	}
+
+	if code, lines := check(`{"archiveDir": "/archive", "endpoints": []}`); code != 0 || lines[0] != "" {
+		t.Errorf("no endpoint: exit code %d, %q", code, lines)
+	}
+	folder := `{"name": "erp", "kind": "folder", "environment": "test", "folder": {"dir": "` + dir + `"}}`
+	if code, lines := check(`{"archiveDir": "/archive", "endpoints": [` + folder + `]}`); code != 0 || !strings.HasPrefix(lines[0], "pass\ttest/erp\t") {
+		t.Errorf("a folder: exit code %d, %q", code, lines)
+	}
+	missing := strings.Replace(strings.Replace(folder, `"erp"`, `"gone"`, 1), dir, dir+"/gone", 1)
+	code, lines := check(`{"archiveDir": "/archive", "endpoints": [` + folder + `,` + missing + `]}`)
+	if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[1], "fail\ttest/gone\t") {
+		t.Errorf("a missing folder: exit code %d, %q", code, lines)
+	}
+	// Every problem of the configuration, on one line.
+	code, lines = check(`{"endpoints": [{"name": "x", "kind": "folder"}]}`)
+	if code != 2 || len(lines) != 1 || !strings.HasPrefix(lines[0], "fail\tconfiguration\t") || !strings.Contains(lines[0], "archiveDir is required") {
+		t.Errorf("a bad configuration: exit code %d, %q", code, lines)
+	}
+	if code := run([]string{"check-endpoints"}, func(string) string { return "" }, io.Discard); code != 2 {
+		t.Errorf("no configuration: exit code %d, want 2", code)
+	}
+}
