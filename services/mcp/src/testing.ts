@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { startTestApi, type TestApi } from "@libredi/api/testing";
+import { createApiClient, type LibrediApi } from "@libredi/api-client";
 import { openapi } from "@libredi/contracts/openapi";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { parse } from "yaml";
@@ -63,6 +64,8 @@ export interface TestInstance {
   readonly called: Map<string, Set<string>>;
   /** What a client that is no assistant sends, as it is, with a viewer's token. */
   post(body: string): Promise<Response>;
+  /** What a person does in the console: an administrator of both environments. */
+  person(): Promise<LibrediApi>;
   /** An assistant connected with a token. */
   connect(token: string): Promise<Assistant>;
   close(): Promise<void>;
@@ -103,6 +106,10 @@ export async function startInstance(
         },
         body,
       });
+    },
+    async person() {
+      const token = await api.token("admin", ["test", "production"]);
+      return createApiClient({ baseUrl: api.base, token });
     },
     async connect(token) {
       const client = new Client({ name: "test", version: "1.0.0" });
@@ -182,4 +189,13 @@ export const FORMAT = {
       records: [{ name: "order", columns: [{ name: "NO", field: "documentNumber" }] }],
     },
   ],
+};
+
+/** The first alert settings of an environment, which a person saves. */
+export const ALERTS: Parameters<LibrediApi["saveAlertSettings"]>[0]["body"] = {
+  failed: true,
+  stuckAfterMinutes: null,
+  acknowledgementWithinMinutes: null,
+  consoleUrl: "https://libredi.example.com",
+  channels: [],
 };

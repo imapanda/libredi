@@ -126,11 +126,14 @@ calls, and the api records each call in its audit log under that token.
   by the call or changed by a promotion, whatever the role of its token, and records the refusal.
   The api knows an assistant by its token, when it was made for one (`assistant`), or by the header
   this server sends (`Libredi-Client: mcp`). With a token made for an assistant, the rule holds
-  whatever program calls; with another, it holds for the calls of this server only.
-- **What is a person's is refused to an assistant in test too**: to promote a flow, to create, rotate
-  or revoke a token, to store or remove a secret. An operation that changes something is open to an
-  assistant only when the contract says so (`x-libredi-assistant`, the last column of the table
-  above); a new one is closed until it does.
+  whatever program calls; with another, it holds for the calls of this server only. Give an assistant
+  a token for test only, and another one to read production when it must: a single token for both can
+  carry a file of production into test.
+- **What is a person's is refused to an assistant in test too**: to promote a flow; to create, rotate
+  or revoke a token; to store or remove a secret, or to name one by a variable or a file of the
+  connectors; to save the first alert settings, or the address of the console they link to. An
+  operation that changes something is open to an assistant only when the contract says so
+  (`x-libredi-assistant`, the last column of the table above); a new one is closed until it does.
 - **A tool calls the operations it declares**: it gets an API client that has the operations of
   `services/mcp/src/permissions.ts` and nothing else, however its code reaches them.
   `services/mcp/src/access.test.ts` calls every tool against the api with every role and set of
@@ -179,7 +182,7 @@ calls, and the api records each call in its audit log under that token.
 | `get_flow` | `listFlows` | viewer | The one the call names | No |
 | `create_flow` | `listFlows`, `listPartners`, `listEndpoints`, `getMappingVersion`, `createFlow` | admin | The one the call names | Creates a flow, in a test environment only |
 | `update_flow` | `listFlows`, `listEndpoints`, `getMappingVersion`, `updateFlow` | admin | The one the call names | Changes a flow, in a test environment only |
-| `check_promotion` | `checkFlowPromotion` | admin | The one the call names, and production too | Nothing: the checks of a promotion, without promoting |
+| `check_promotion` | `checkFlowPromotion`, `listMappingVersions`, `getMappingVersion` | admin | The one the call names, and production too | Nothing: the checks of a promotion, without promoting |
 | `validate_sample` | `getSampleLibrary`, `validateSample` | operator | The one the call names | Nothing kept: a try in a test environment |
 | `ingest_specification` | `listSpecifications`, `ingestSpecification` | operator | The one the call names | Keeps a specification or sample, in a test environment only |
 | `list_specifications` | `listSpecifications` | operator | The one the call names | No |
@@ -222,9 +225,9 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `runMappingVersion` | `run_mapping` | - |
 | `listMappings` | `list_mappings`, `create_mapping` | - |
 | `createMapping` | `create_mapping` | - |
-| `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` | - |
+| `listMappingVersions` | `list_mapping_versions`, `create_mapping_version`, `check_promotion` | - |
 | `createMappingVersion` | `create_mapping_version` | - |
-| `getMappingVersion` | `replay_messages`, `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
+| `getMappingVersion` | `replay_messages`, `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow`, `check_promotion` | - |
 | `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` | - |
 | `createFlow` | `create_flow` | - |
 | `updateFlow` | `update_flow` | - |

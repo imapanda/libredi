@@ -50,19 +50,11 @@ const unknownUrls = (settings: Settings) =>
 const UNKNOWN_URL = say`a webhook has a masked address that is none of the saved ones`;
 
 /**
- * Whether a first save would lose what alerts today: until settings are saved, the worker alerts from
- * its own file, which this server does not read and which saved settings take the place of.
+ * Until settings are saved, the worker alerts from its own file, which this server does not read and
+ * which saved settings take the place of; and every alert links to the address of the console, where
+ * people sign in. Both are a person's to say, once.
  */
-const losesFile = (current: Saved, patch: Partial<Settings>) =>
-  current.savedAt === null && (patch.channels === undefined || patch.consoleUrl === undefined);
-const FIRST_SAVE = say`no settings are saved yet, and those saved take the place of the worker's file: channels and consoleUrl are both needed`;
-
-/** As the api checks it (packages/alerts), so that a dry run says what the call would. */
-function consoleProblem(address: string): boolean {
-  const url = URL.parse(address);
-  if (url === null || !["http:", "https:"].includes(url.protocol)) return true;
-  return url.search !== "" || url.hash !== "";
-}
+const FIRST_SAVE = say`no settings are saved yet, and those saved take the place of the worker's file`;
 
 // The alerts belong to the two environments of an instance, by name.
 const environment = z
@@ -212,7 +204,7 @@ export function registerAlertTools(tools: Toolbox): void {
     name: "save_alert_settings",
     title: "Change the alert settings of test",
     description:
-      "Changes the alert settings of a test environment. Use it when the user asks to change who is alerted, or when; the worker uses them within a minute. What is not given stays as it is, once settings were saved: the first time, `channels` and `consoleUrl` are needed, for they take the place of the worker's file. `channels`, when given, replaces all of them: read them with get_alert_settings first, and give a webhook back as you read it to keep its address. Each channel names an endpoint of the connectors, which holds the credentials: no secret is given here. Check it with send_test_alert. In production a person saves them, in the console.",
+      "Changes the alert settings of a test environment. Use it when the user asks to change who is alerted, or when; the worker uses them within a minute. What is not given stays as it is; `channels`, when given, replaces all of them: read them with get_alert_settings first, and give a webhook back as you read it to keep its address. Each channel names an endpoint of the connectors, which holds the credentials: no secret is given here. Check it with send_test_alert. A person saves the first settings of an environment, and the address of the console that alerts link to; and in production, all of them.",
     input: {
       environment: testEnvironment,
       failed: z.boolean().optional().describe("Alert when a message fails."),
@@ -222,13 +214,6 @@ export function registerAlertTools(tools: Toolbox): void {
       acknowledgementWithinMinutes: minutes(
         "Alert when a delivered message has no acknowledgement after so many minutes; null, never.",
       ),
-      consoleUrl: z
-        .string()
-        .min(1)
-        .max(2000)
-        .optional()
-        .describe("The address of the console, which alerts link to.")
-        .meta({ examples: ["https://edi.example.com"] }),
       channels: channels.optional(),
     },
     role: "admin",
@@ -244,10 +229,7 @@ export function registerAlertTools(tools: Toolbox): void {
         details: changesOf(masked(current), masked(wanted as unknown as Saved)),
         problems: [
           ...(unknownUrls(wanted) ? [UNKNOWN_URL] : []),
-          ...(losesFile(current, patch as Partial<Settings>) ? [FIRST_SAVE] : []),
-          ...(consoleProblem(wanted.consoleUrl)
-            ? [say`consoleUrl is an http or https address, without a query or a fragment`]
-            : []),
+          ...(current.savedAt === null ? [FIRST_SAVE] : []),
         ],
       };
     },
@@ -261,11 +243,11 @@ export function registerAlertTools(tools: Toolbox): void {
       }
       const current = await api.getAlertSettings({ params: { environment } });
       const body = merged(current, patch as Partial<Settings>);
-      if (losesFile(current, patch as Partial<Settings>)) {
+      if (current.savedAt === null) {
         return refusal(
-          "INVALID_ARGUMENTS",
+          "PERSON_ONLY",
           say`Nothing was saved: ${FIRST_SAVE}.`,
-          say`Ask the user who is alerted today, and give channels and consoleUrl too.`,
+          say`Ask a person to save them once, in the console (Alerts): who is alerted, and the address alerts link to.`,
         );
       }
       if (unknownUrls(body)) {

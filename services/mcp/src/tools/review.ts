@@ -40,15 +40,69 @@ export function fieldsOf(document: Readonly<Record<string, unknown>>): Map<strin
 
 const written = (value: unknown) => typeof value === "string" && value.trim() !== "";
 
-/** What a field says of the input and of itself: two fields with the same say the same. */
-const claimOf = (field: Field) =>
+type Document = Readonly<Record<string, unknown>>;
+
+/** The lookup tables of a document, by name; each is the codes it translates. */
+const tablesOf = (document: Document): Readonly<Record<string, unknown>> =>
+  isObject(document["lookups"]) ? document["lookups"] : {};
+
+/** The codes of a table, whatever the order they are written in. */
+const codesOf = (table: unknown): string =>
+  JSON.stringify(
+    isObject(table) ? Object.entries(table).sort(([a], [b]) => (a < b ? -1 : 1)) : null,
+  );
+
+/** What a field reads of the lookup tables: those it names, or all of them when it names none. */
+function tablesRead(field: Field, document: Document): string[] {
+  const written = `${field.expression ?? ""} ${field.forEach ?? ""}`;
+  const named = [...written.matchAll(/\$lookups(?:\s*\.\s*`?([A-Za-z_][A-Za-z0-9_]*))?/g)];
+  if (named.length === 0) return [];
+  const tables = tablesOf(document);
+  const names = named.some(([, name]) => name === undefined)
+    ? Object.keys(tables).sort()
+    : [...new Set(named.map(([, name]) => name as string))].sort();
+  return names.map((name) => `${name}: ${codesOf(tables[name])}`);
+}
+
+/**
+ * What a field says of the input and of itself, the codes of the tables it reads included: two fields
+ * with the same say the same.
+ */
+const claimOf = (field: Field, document: Document) =>
   JSON.stringify([
     field.expression ?? null,
     field.forEach ?? null,
     field.confidence ?? null,
     field.specRef?.source ?? null,
     field.specRef?.location ?? null,
+    tablesRead(field, document),
   ]);
+
+/** Codes of the tables that changed, given at most. */
+const CHANGED_CODES = 50;
+
+/**
+ * What changed in the lookup tables from one version to another, a line a code: a table changes the
+ * output of every line, and no field of the document shows it.
+ */
+export function tableChanges(before: Document, after: Document): string[] {
+  const [old, now] = [tablesOf(before), tablesOf(after)];
+  const changes = [...new Set([...Object.keys(old), ...Object.keys(now)])]
+    .sort()
+    .flatMap((name) => {
+      const [from, to] = [old[name], now[name]].map((table) => (isObject(table) ? table : {}));
+      return [...new Set([...Object.keys(from ?? {}), ...Object.keys(to ?? {})])]
+        .filter((code) => from?.[code] !== to?.[code])
+        .sort()
+        .map((code) => {
+          const said = (value: unknown) =>
+            value === undefined ? "nothing" : JSON.stringify(value);
+          return `${name}: ${JSON.stringify(code)} gave ${said(from?.[code])}, and gives ${said(to?.[code])}`;
+        });
+    });
+  const more = changes.length - CHANGED_CODES;
+  return more > 0 ? [...changes.slice(0, CHANGED_CODES), `and ${more} more`] : changes;
+}
 
 /**
  * Why a draft is not one an assistant may keep as a new version: one line per field. `versions`
@@ -75,6 +129,7 @@ export function draftProblems(
     // The last thing said of this field, even if a version in between left it out.
     const last = earlier.find((fields) => fields.has(path))?.get(path);
     const before = earlier[0]?.get(path);
+    const newest = versions[0];
     if (last?.confidence === "low" && field.confidence !== "low") {
       problems.push(
         `${path}: its confidence is low in an earlier version, and only a person raises or removes it`,
@@ -84,7 +139,11 @@ export function draftProblems(
     const reads =
       field.forEach !== undefined ||
       (typeof field.expression === "string" && !LITERAL.test(field.expression));
-    if (!reads || (before !== undefined && claimOf(before) === claimOf(field))) continue;
+    const same =
+      before !== undefined &&
+      newest !== undefined &&
+      claimOf(before, newest) === claimOf(field, document);
+    if (!reads || same) continue;
     if (!written(field.confidence)) {
       problems.push(`${path}: no confidence (high, medium or low)`);
     } else if (!written(field.specRef?.source) || !written(field.specRef?.location)) {
@@ -138,16 +197,17 @@ export function doubtsLost(runs: readonly Step[], wanted: readonly Step[]): stri
  * partner, but for the doubt: the same expression, from the same place of the specification.
  */
 export function doubtsCopied(others: readonly Step[], wanted: readonly Step[]): string[] {
-  const reads = (field: Field) => claimOf({ ...field, confidence: undefined });
+  const reads = (field: Field, { document }: Step) =>
+    claimOf({ ...field, confidence: undefined }, document);
   const doubts = new Map<string, Step>();
   for (const step of others) {
-    for (const [path, field] of lowIn(step)) doubts.set(`${path} ${reads(field)}`, step);
+    for (const [path, field] of lowIn(step)) doubts.set(`${path} ${reads(field, step)}`, step);
   }
   return wanted.flatMap((step) =>
     step.status !== "draft"
       ? []
       : [...fieldsOf(step.document)].flatMap(([path, field]) => {
-          const from = doubts.get(`${path} ${reads(field)}`);
+          const from = doubts.get(`${path} ${reads(field, step)}`);
           const raised = from?.mappingId === step.mappingId && step.version >= from.version;
           return from === undefined || raised || field.confidence === "low"
             ? []
