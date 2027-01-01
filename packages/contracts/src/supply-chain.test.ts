@@ -77,7 +77,7 @@ describe("the supply chain", () => {
       );
     expect(tracked.length).toBeGreaterThan(20);
     const otherwise =
-      /minimum-?release-?age|dangerously-?allow|ignore-?scripts[= ]+false|onlyBuiltDependencies|allowBuilds/i;
+      /minimum[-_]?release[-_]?age|dangerously[-_]?allow|ignore[-_]?scripts["']?[=: ]+["']?false|only[-_]?built[-_]?dependencies|allow[-_]?builds/i;
     expect(
       tracked.filter((path) => otherwise.test(readFileSync(join(root, path), "utf8"))),
       "the wait and the scripts are settings of pnpm-workspace.yaml only",

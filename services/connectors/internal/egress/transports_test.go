@@ -183,8 +183,11 @@ func connects(path, name string) bool {
 	switch path {
 	case "net":
 		return strings.HasPrefix(name, "Dial")
-	case "crypto/tls", "golang.org/x/crypto/ssh", "net/smtp", "github.com/emersion/go-smtp",
-		"github.com/emersion/go-imap/v2/imapclient", "github.com/jlaffaye/ftp":
+	case "net/smtp", "github.com/emersion/go-smtp":
+		// SendMail and SendMailTLS connect too, to the address they are given.
+		return strings.HasPrefix(name, "Dial") || strings.HasPrefix(name, "SendMail")
+	case "crypto/tls", "golang.org/x/crypto/ssh", "github.com/emersion/go-imap/v2/imapclient",
+		"github.com/jlaffaye/ftp":
 		// ftp's DialWithDialFunc and the others are options, one of which gives it the guard.
 		return strings.HasPrefix(name, "Dial") && !strings.HasPrefix(name, "DialWith") && name != "DialOption"
 	case "github.com/jackc/pgx/v5":
