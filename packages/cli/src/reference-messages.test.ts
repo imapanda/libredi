@@ -25,7 +25,13 @@ interface MessageType {
   /** A segment of the fixture that its message cannot do without. */
   readonly mandatory: string;
   /** What is wrong in a message: what to write in place of what, and what is said. */
-  readonly wrong: readonly (readonly [from: string, to: string, says: RegExp])[];
+  readonly wrong: readonly (readonly [
+    from: string,
+    to: string,
+    says: RegExp,
+    /** Another fixture of the folder than `fixture`. */
+    of?: string,
+  ])[];
   /** The same in the ERP file of the outbound flow's fixture. */
   readonly wrongFile: readonly (readonly [from: string, to: string, says: RegExp])[];
   /** The segments of one occurrence of a group that repeats, for the n-th one. */
@@ -51,10 +57,17 @@ const TYPES: readonly MessageType[] = [
       ["RFF+AAK:", "RFF+QQQ:", /unknown reference QQQ/],
       ["QVR+6:124+AF'", "QVR+6:124+QQQ'", /unknown discrepancy code QQQ/],
       ["QVR+4:119'", "QVR+4:999'", /nor a known qualifier 999/],
-      ["QTY+48:48:PCE", "QTY+46:48:PCE", /line 1 has no quantity received \(QTY 48\)/],
+      ["QTY+48:48:PCE'\n", "", /line 1 has no quantity received \(QTY 48\)/],
+      // Received and not accepted: to be returned, to be destroyed. Never "all accepted".
+      ["QTY+194:42:PCE", "QTY+195:6:PCE", /line 1 gives a quantity .* not read: QTY 195/],
+      ["QTY+194:20:PCE", "QTY+196:20:PCE", /line 2 gives a quantity .* not read: QTY 196/],
+      ["QTY+194:42:PCE", "QTY+48:42:PCE", /line 1 gives the same quantity more than once/],
+      ["GIN+BJ+395200000000000012'", "GIN+BJ+395200000000000012:395200000000000029'", /a range/],
+      ["GIN+BX+LOT-0001'", "GIN+BX+LOT-0001+LOT-0002'", /line 1 gives several batches/],
+      ["LIN+2++", "LIN+++", /a line of REC-0001 has no number/],
       ["CPS+1'", "CPS+2+1'", /the level 2 is in a level that is not there: 1/],
       ["DTM+50:20301021:102", "DTM+50:20301020-20301022:718", /is in format 718/],
-      ["LIN+2++", "CPS+2'\nLIN+1++", /REC-0001 is given more than once, on several levels/],
+      ["LIN+2++", "CPS+2'\nLIN+1++", /a line of REC-0001 .* is given more than once/],
       // What the ERP file could not say, and would get wrong without a word.
       ["BGM+632+REC-0001+9", "BGM+632+REC-0001+1", /is a cancellation, and the ERP only books/],
       ["QTY+12:48:PCE", "QTY+12:4:CT", /line 1 is in several units \(PCE, CT\)/],
@@ -89,6 +102,18 @@ const TYPES: readonly MessageType[] = [
       ["RFF+ON:", "RFF+CT:", /does not name its order \(RFF\+ON\)/],
       ["LIN+3+2+", "LIN+3+7+", /line 3 does not say what changes.*: 7/],
       ["LIN+3+2+", "LIN+3++", /line 3 does not say what changes/],
+      ["BGM+230+POC-0101+1", "BGM+230+POC-0101+5", /POC-0101 has no line/, "poc-0101"],
+      ["BGM+230+POC-0101+1", "BGM+230+POC-0101+4", /POC-0101 changes nothing/, "poc-0101"],
+      ["QTY+21:36:PCE'\n", "", /line 1 is ordered without a quantity/, "poc-0102"],
+      ["QTY+21:10:PCE'\n", "", /line 4 is ordered without a quantity/],
+      [
+        "LIN+3+2+9520000010034:EN'\nPIA+1+SUP-003:SA'\nFTX+AAI+++NO LONGER IN THE RANGE'",
+        "LIN+3+3+9520000010034:EN'",
+        /line 3 is changed, and nothing of it changes/,
+      ],
+      ["LIN+3+2+", "LIN+1+2+", /a line of the change POC-0100 .* is given more than once/],
+      ["QTY+21:18:PCE", "QTY+1:18:PCE", /line 1 gives a quantity .* not read: QTY 1 /],
+      ["PRI+AAA:1.00", "PRI+AAA:1.00:::1:KGM", /the price is for KGM, and the quantity is in PCE/],
       ["DTM+2:20301024:102", "DTM+2:203010240700:203", /is in format 203/],
       // What the ERP file could not say, and would get wrong without a word.
       ["QTY+18:12:PCE", "QTY+18:2:CT", /line 1 is in several units \(PCE, CT\)/],
@@ -165,9 +190,10 @@ describe.each(TYPES)("$type", (tested) => {
     );
   });
 
-  it.each(wrong)("is refused with %s changed to %s", async (from, to, says) => {
-    expect(edi).toContain(from);
-    await expect(read(counted(edi.replace(from, to)))).rejects.toThrow(says);
+  it.each(wrong)("is refused with %s changed to %s", async (from, to, says, of = fixture) => {
+    const message = readFileSync(`${flows}${inbound}/fixtures/${of}.edi`, "latin1");
+    expect(message).toContain(from);
+    await expect(read(counted(message.replace(from, to)))).rejects.toThrow(says);
   });
 
   it.each(wrongFile)(

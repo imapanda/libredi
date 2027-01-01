@@ -6,8 +6,9 @@ description: >-
   canonical receiving advice: the dates, the despatch advice and the order it answers, the parties,
   and per line the quantities despatched, received and accepted, with the reason of each
   difference. The retailer counts per line, so the hierarchy levels (CPS) are not kept, but a line
-  keeps the SSCC of the units it arrived on, given with the line or with its level. A line on
-  several levels is refused: its quantities would have to be added up.
+  keeps the SSCC of the units it arrived on, given with the line or with its level. Refused: a line
+  on several levels, whose quantities would have to be added up, and a quantity that is not read,
+  since what was received and not accepted (QTY 195, 196) would count as accepted.
 version: 1
 flow:
   direction: inbound
@@ -46,7 +47,7 @@ fields:
   documentNumber:
     expression: >-
       $count($keys(SG16.SG22.LIN{e1: true})) < $count(SG16.SG22.LIN)
-        ? $error("a line of " & BGM.e2 & " is given more than once, on several levels: not supported")
+        ? $error("a line of " & BGM.e2 & " has no number, or is given more than once, on several levels: not supported")
         : BGM.e2
   issueDate:
     expression: >-
@@ -83,7 +84,11 @@ fields:
     forEach: >-
       (
         $levels := $merge(SG16.{CPS.e1: $});
-        $numbers := function($gin) { $gin[e1 = "BJ"].[e2, e3, e4, e5, e6].c1 };
+        $numbers := function($gin) {
+          $gin[e1 = "BJ"].[e2, e3, e4, e5, e6].(
+            c2 ? $error("the SSCC are given as a range, " & c1 & " to " & c2 & ": not supported") : c1
+          )
+        };
         $units := function($level) {(
           $own := $numbers($level.SG17.SG18.SG20.GIN);
           $exists($own) ? $own : $level.CPS.e2 ? $units(
@@ -117,8 +122,16 @@ fields:
         fields:
           value:
             expression: >-
-              line.QTY.e1[c1 = "48"].c2
-              ?? $error("line " & line.LIN.e1 & " has no quantity received (QTY 48)")
+              (
+                $quantities := line.QTY.e1;
+                $unread := $quantities[$not(c1 in ["12", "48", "194"])];
+                $exists($unread)
+                  ? $error("line " & line.LIN.e1 & " gives a quantity that this mapping does not read: QTY " & $unread[0].c1)
+                  : $count($distinct($quantities.c1)) < $count($quantities)
+                    ? $error("line " & line.LIN.e1 & " gives the same quantity more than once")
+                    : $quantities[c1 = "48"].c2
+                      ?? $error("line " & line.LIN.e1 & " has no quantity received (QTY 48)")
+              )
           unit: { expression: 'line.QTY.e1[c1 = "48"].c3' }
       acceptedQuantity:
         fields:
@@ -148,7 +161,11 @@ fields:
       sscc:
         expression: sscc
       batchNumber:
-        expression: 'line.SG26.GIN[e1 = "BX"].e2.c1'
+        expression: >-
+          ($batches := line.SG26.GIN[e1 = "BX"];
+          $count($batches) > 1 or $exists($batches.e3) or $exists($batches.e2.c2)
+            ? $error("line " & line.LIN.e1 & " gives several batches: not supported")
+            : $batches.e2.c1)
 fixtures:
   - name: a line accepted in part, and a line that is short
     input:

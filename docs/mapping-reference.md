@@ -146,13 +146,15 @@ What the receiver counted, against what was announced.
 | `SG16.SG22.LIN`, and its `PIA` `SA` | One of `lines`; the levels (`CPS`) are not kept, and a line on several levels is refused |
 | `QTY` 12, 48, 194 | `despatchedQuantity`, `receivedQuantity` (required), `acceptedQuantity` |
 | `QVR` | One of `discrepancies`: its quantity, and its reason from the discrepancy code (`AC` `excess`, `AE` `notAnnounced`, `AF` `damaged`, `AG` `late`) or else from the quantity qualifier (119 `missing`, 121 `excess`, 124 `damaged`) |
-| `SG26.GIN` `BX`, `BJ` | `batchNumber`, `sscc`. A line without an SSCC takes those of the packages of its level (`SG17.SG18.SG20.GIN`), else of the level that holds it |
+| `SG26.GIN` `BX`, `BJ` | `batchNumber` (one: several are refused), `sscc`. A line without an SSCC takes those of the packages of its level (`SG17.SG18.SG20.GIN`), else of the level that holds it |
 
 - **No accepted quantity means that all of it is accepted**: the ERP mapping writes the quantity
   received in its place, and refuses a line that is damaged, expired or of another product without
   saying how much of it is accepted.
 - **An ERP file has less room than the message.** The ERP mapping refuses what its file cannot say:
   an advice that replaces or cancels an earlier one, a line in several units, a note.
+- **A quantity that the table does not name is refused.** QTY 195 and 196 are received and not
+  accepted, to be returned or destroyed: left unread, the whole of the line would count as accepted.
 - **QVR gives no unit**: its quantity is in the unit of the quantity received. A document that has
   a discrepancy in another unit is refused on the way out.
 - **Refused on the way out**: a reason without an agreed code (`expired`, `wrongProduct`, `other`),
@@ -180,6 +182,9 @@ What changes in an order that was already sent, or the whole order again.
   ordered. Ask your partner which of the two it sends.
 - **A cancellation cancels the whole order.** One that has lines is refused: partners write it to
   cancel those lines only, which is a change with action 2.
+- **Refused on the way in**: a change that changes nothing, as a whole or in a line; a replacement
+  without lines; a line number given twice; a quantity the table does not name; a price for another
+  unit than that of the quantity (`C509`, sixth component).
 - **Refused on the way out**: a note longer than one line of `FTX` (70 characters), rather than
   cut. Refused by the ERP mapping, whose file has no column for it: an invoicee, a reference to
   something else than the order, a price for several units and a line in several units.

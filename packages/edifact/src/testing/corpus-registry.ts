@@ -145,7 +145,7 @@ const composites: RegistryView["composites"] = {
   },
   C186: { name: "Test quantity details", components: [M("6063"), M("6060"), C("6411")] },
   C202: { name: "Test package type", components: [C("7065")] },
-  C208: { name: "Test identity numbers", components: [M("7402")] },
+  C208: { name: "Test identity numbers", components: [M("7402"), C("7402")] },
   C212: { name: "Test item number identification", components: [C("7140"), C("7143")] },
   C270: { name: "Test control", components: [M("6069"), C("6066")] },
   C273: {
