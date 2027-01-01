@@ -93,9 +93,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
   the settings of its flows before you upgrade
   ([flow](../contracts/flow/README.md#in-the-database)).
-- **Interchanges sent twice** (#847) are now recognised for a partner whose identifier has no
-  qualifier too. Those received before the upgrade were not recorded, so a copy of one is still
-  processed.
+- **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
+  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  upgrade were not recorded, so a copy of one is still processed.
 - **What goes to partners** (#604, #608): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
