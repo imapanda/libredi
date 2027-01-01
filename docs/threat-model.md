@@ -49,7 +49,7 @@ flowchart LR
     subgraph Edge[Edge: published ports]
       PX[reverse proxy]
       SG[sftp-gateway]
-      AS[as2-gateway: OpenAS2]
+      AS[as2-gateway: OpenAS2, after v1.0]
     end
     subgraph Core[No published port]
       WEB[web]
@@ -64,13 +64,13 @@ flowchart LR
     ERP[ERP]
     MB[Mail servers]
     P -- SFTP --> SG
-    P -- AS2 --> PX --> AS
+    P -. AS2 .-> PX -. after v1.0 .-> AS
     P -- email --> MB
     U -- HTTPS --> PX --> API
     PX --> WEB
     PX --> MCP --> API
     SG -- upload hook --> CN -- intake --> API
-    AS --> API
+    AS -.-> API
     API --- DB
     API --- AR
     API -- connection test --> CN
@@ -101,9 +101,10 @@ On `main`:
   and the `translator` cannot reach the database. Only `connectors` connect to partners, through
   the guard below. The network does not force that on the others yet: the proxies, `api`, `mcp`,
   `web` and `sftp-gateway` share `edge`, which is not internal, so their containers could open
-  connections to the Internet (#612). `scripts/smoke-compose.sh` checks in CI the published ports,
-  and that the `translator` and the `mcp` service cannot reach PostgreSQL;
-  `packages/contracts/src/compose-claims.test.ts` checks the networks of every service.
+  connections to the Internet (#612). In CI, `scripts/smoke-compose.sh` checks which services
+  publish a port, and that the `translator` and the `mcp` service cannot reach PostgreSQL; two tests
+  of `packages/contracts` check the address of the ports (`compose-tls.test.ts`) and the networks of
+  every service (`compose-claims.test.ts`).
 - **Hardened containers**: every container, PostgreSQL and the proxy included, runs on a read-only
   file system, with no capability, `no-new-privileges`, Docker's default seccomp profile (unless the
   daemon sets another; AppArmor only on hosts that have it, SELinux hosts use their own policy), a
@@ -281,7 +282,7 @@ on `main` but its test partner (#342).
 | I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309); TLS 1.2 and 1.3 only (Caddy's defaults); HSTS for a real domain, a year, no `includeSubDomains` (#396) | Run the checks of `docs/operations.md` on the pilot's domain |
 | D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
 | D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
-| E | A route exposes an internal service | Only `/api/*`, `/mcp/*` and the console (every other path, `GET` and `HEAD` only) are routed; `worker`, `translator`, `connectors` and PostgreSQL never are (`infra/caddy/routes.caddy`, checked by `scripts/smoke-compose.sh`) | |
+| E | A route exposes an internal service | Only `/api/*`, `/mcp/*` and the console (every other path, `GET` and `HEAD` only) are routed; `worker`, `translator`, `connectors` and PostgreSQL never are: `infra/caddy/routes.caddy` has no other route (`scripts/smoke-compose.sh` checks that the worker's own answer never comes through) | |
 
 ### `sftp-gateway`, `as2-gateway`, `connectors` (partner transports)
 
@@ -299,7 +300,7 @@ on `main` but its test partner (#342).
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2, after v1.0: MDNs only to the configured URL (ADR 13) | |
 | T, I | A test delivery reaches a production partner, or a production file is recorded in test | Flows, partners and tokens of an environment never name another's (#361, #389); each endpoint of the connectors serves one environment, the intake's when it names none, a delivery goes only through an endpoint of its job's environment, and a received file is recorded in its endpoint's (#459) | |
 | S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485). One partner only of an environment may own a sender: the api refuses two identifiers that one sender could carry (the same value, with the same qualifier or none on either side), one registration at a time, and a sender that identifiers recorded before could name for two partners fails with `SENDER_AMBIGUOUS`, for whichever of them the file came from | |
-| E | Someone else becomes the administrator of the SFTP gateway | Its REST API is published on the machine only, while the operator sets it up ([install](install.md#first-partner-over-sftp)), and the go-live check reports one left open | Until its first administrator exists, its set-up page answers the other containers of its networks (#611) |
+| E | Someone else becomes the administrator of the SFTP gateway | Its REST API is published on the machine only, while the operator sets it up ([install](install.md#first-partner-over-sftp)), and the go-live check reports one left open | The time between the start of the gateway and its first administrator (#611) |
 
 ### `api`
 
@@ -356,7 +357,7 @@ on `main` but its test partner (#342).
 | S, E | Cross-site request forgery, token theft | Bearer token in a header, not a cookie, so no CSRF; kept in session storage unless the user asks to stay signed in; the environments a page offers are the token's (#361; the filter of the audit page lists both, and the api answers for the token's only) | |
 | I | Partner data shown in the browser runs as script (XSS) | React renders text, and no page writes HTML (no `dangerouslySetInnerHTML`, `innerHTML` or `eval`); strict Content Security Policy, no inline script (#265); a link from a mapping is followed only when it is an http or https address | Trusted Types, now that the console is tested in a real browser (#636, #673) |
 | T | The console is framed, or another site's window drives it (clickjacking, `window.opener`) | `frame-ancestors 'none'` and `X-Frame-Options: DENY`; `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`, sent by the console's own server as well as the proxy | |
-| I, E | A partner's file runs when it is downloaded or opened from the api | Downloads are `application/octet-stream`, `attachment`, with `nosniff`; every answer of the api has `Content-Security-Policy: default-src 'none'; sandbox`, whatever proxy is in front; the file name is encoded so that nothing breaks out of the header, and saved without separators or control characters | |
+| I, E | A partner's file runs when it is downloaded or opened from the api | Downloads are `application/octet-stream`, `attachment`, with `nosniff`; every answer of the api has `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox`, whatever proxy is in front; the file name is encoded so that nothing breaks out of the header, and saved without separators or control characters | |
 
 ### PostgreSQL and the archive
 

@@ -14,6 +14,8 @@ import { parse } from "yaml";
 
 interface Service {
   environment?: Record<string, string>;
+  env_file?: unknown;
+  secrets?: unknown;
   image?: string;
   networks?: string[];
 }
@@ -65,6 +67,12 @@ describe("the networks of compose.yaml", () => {
 });
 
 describe("the secrets of compose.yaml", () => {
+  // The two others read `environment` only: a whole .env given to a service would pass them by.
+  it.each(services)("%s gets its settings by name, never a whole file of them", (_, service) => {
+    expect(service.env_file).toBeUndefined();
+    expect(service.secrets).toBeUndefined();
+  });
+
   it("gives the password of the database's owner to PostgreSQL and migrate only", () => {
     expect(holders("POSTGRES_PASSWORD")).toEqual(["migrate", "postgres"]);
   });
