@@ -12,8 +12,8 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "./testing.t
 /*
  * The dead letters by the thousand: the functions of the migration, and scripts/dead-letters.sh that
  * runs them, on PostgreSQL. In place of `docker compose exec`, the script gets a stand-in for docker
- * that runs the same SQL: what it says and its exit status are those of the real script. Skipped
- * without LIBREDI_TEST_DATABASE_URL (scripts/test-database.sh sets it).
+ * that runs the psql of this machine: what it says and its exit status are those of the real script.
+ * Skipped without LIBREDI_TEST_DATABASE_URL (scripts/test-database.sh sets it).
  */
 
 const DELIVER = "connectors_deliver";
@@ -171,22 +171,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     expect(rows).toEqual([{ may: false }]);
   });
 
-  describe("scripts/dead-letters.sh", () => {
+  describe.skipIf(spawnSync("psql", ["--version"]).status !== 0)("scripts/dead-letters.sh", () => {
     let folder: string;
     beforeAll(() => {
       folder = mkdtempSync(join(tmpdir(), "libredi-dead-letters-"));
-      // `docker compose exec -T postgres psql ...`: the psql of this machine or of its image, with
-      // the options and the SQL the script gives.
+      // `docker compose exec -T postgres psql ...` becomes the psql of this machine, on the test's
+      // database, with the options and the SQL the script gives.
       const url = new URL(database.url);
       writeFileSync(
         join(folder, "docker"),
         `#!/bin/sh
 shift 5
-if command -v psql >/dev/null; then
-  PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.port}' "$@" --dbname='${database.name}'
-fi
-container=$(${"`which -a docker | grep -v '" + folder + "' | head -n 1`"} ps --filter "publish=${url.port}" --format '{{.Names}}' | head -n 1)
-exec ${"`which -a docker | grep -v '" + folder + "' | head -n 1`"} exec -i "$container" psql "$@" --dbname='${database.name}'
+PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.port}' "$@" --dbname='${database.name}'
 `,
       );
       chmodSync(join(folder, "docker"), 0o755);

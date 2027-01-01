@@ -1,14 +1,15 @@
 /*
  * One worker replica of the chaos test (chaos.ts): consumes the queue `chaos` on a real PostgreSQL,
  * recording the effect of each job in the transaction that removes it, until it is stopped with
- * SIGTERM (it then finishes its job and hands the others back) or killed with SIGKILL.
+ * SIGTERM (it then finishes its job and hands the others back) or killed with SIGKILL, by the test
+ * or by a job that is a poison.
  *
  *   LIBREDI_CHAOS_DATABASE_URL=postgres://... node chaos/consumer.ts
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
-import { consume, type SqlClient } from "../src/queue.ts";
-import { CHAOS_QUEUE, chaosTypes, LEASE_SECONDS } from "./shared.ts";
+import { consume, PermanentError, type SqlClient } from "../src/queue.ts";
+import { CHAOS_QUEUE, chaosTypes, LEASE_SECONDS, MAX_ATTEMPTS } from "./shared.ts";
 
 const url = process.env["LIBREDI_CHAOS_DATABASE_URL"];
 if (url === undefined) throw new Error("LIBREDI_CHAOS_DATABASE_URL is not set");
@@ -43,6 +44,14 @@ await consume(
       delivery.attempt,
       process.pid,
     ]);
+    const kind = job.payload["kind"];
+    if (kind === "touch") return;
+    const { rows } = await tx.query("SELECT to_regclass('chaos_fixed') IS NOT NULL AS fixed");
+    if (rows[0]?.["fixed"] === true) return;
+    // Each fails after its effect was written: none of it may be kept.
+    if (kind === "poison") process.kill(process.pid, "SIGKILL");
+    if (kind === "refused") throw new PermanentError("refused");
+    throw new Error("always fails");
   },
   {
     signal: stop.signal,
@@ -53,7 +62,7 @@ await consume(
     onOutcome: (outcome) => {
       if (outcome.result === "lost") lost++;
     },
-    retry: { maxAttempts: 1000 },
+    retry: { maxAttempts: MAX_ATTEMPTS, baseDelaySeconds: 1, maxDelaySeconds: 2 },
   },
 );
 if (lost > 0)
