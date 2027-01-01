@@ -72,7 +72,7 @@ export function deferralNotice(
     if (now() - last.at < NOTICE_MS) return;
     log({
       level: "warn",
-      msg: "jobs wait for something that is down: nothing is lost, and they go on once it works again (docs/failure-modes.md)",
+      msg: "jobs wait for something that cannot serve them now: nothing is lost, and they go on once it can (docs/failure-modes.md)",
       queue,
       errorName,
       ...(errorCode === undefined ? {} : { errorCode }),

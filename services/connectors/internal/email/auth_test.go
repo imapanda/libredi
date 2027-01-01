@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -65,9 +66,102 @@ func TestAuthenticated(t *testing.T) {
 		{"a pass, and a fail of another signer", []string{mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=esp.example"}, "partner.test", AuthDKIM, true},
 	}
 	for _, c := range cases {
-		if got := Authenticated(c.headers, c.domain, mx, c.method); got != c.want {
+		if got := Authenticated(resultFields(c.headers...), c.domain, mx, c.method); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func resultFields(values ...string) []Field {
+	var fields []Field
+	for _, v := range values {
+		fields = append(fields, Field{"Authentication-Results", v})
+	}
+	return fields
+}
+
+// #662: a receiving server may write one header per check, one on top of the other (RFC 8601,
+// section 2.2), as OpenDKIM and OpenDMARC behind Postfix do. The block at the top counts, whatever
+// else the filters write between them, down to another server's header or the next Received. A
+// header of our id below, or the same check twice, is refused: a sender may have written it.
+func TestAuthenticatedReadsOneHeaderPerCheck(t *testing.T) {
+	const mx, ar = "mx.libredi.test", "Authentication-Results"
+	dmarc := Field{ar, mx + "; dmarc=pass (p=none dis=none) header.from=partner.test"}
+	dkim := Field{ar, mx + "; dkim=pass (2048-bit key) header.d=partner.test header.i=@partner.test"}
+	spf := Field{"authentication-results", mx + "; spf=pass smtp.mailfrom=partner.test"}
+	relay := Field{ar, "relay.partner.test; dkim=pass header.d=partner.test"}
+	received := Field{"Received", "from smtp.partner.test by mx.libredi.test"}
+	filter := Field{"DKIM-Filter", "OpenDKIM Filter v2.11.0 mx.libredi.test"}
+	for _, c := range []struct {
+		name        string
+		fields      []Field
+		dmarc, dkim bool
+	}{
+		{"dmarc above dkim", []Field{dmarc, dkim, received}, true, true},
+		{"dkim above dmarc", []Field{dkim, dmarc, received}, true, true},
+		{"three checks, and other fields between", []Field{{"Return-Path", "<orders@partner.test>"}, received, dmarc, spf, filter, dkim, received}, true, true},
+		{"another server's below ours", []Field{dmarc, dkim, relay, received}, true, true},
+		{"another server's above ours", []Field{relay, dmarc, dkim}, false, false},
+		{"ours below the next Received", []Field{dmarc, received, dkim}, false, false},
+		{"ours below another server's", []Field{dmarc, relay, dkim}, false, false},
+		{"a check that failed, in its own header", []Field{{ar, mx + "; dmarc=fail header.from=partner.test"}, dkim}, false, true},
+		{"a check twice, both passing", []Field{dmarc, dkim, dkim}, true, false},
+		{"a check our server did not pass, then a pass for it", []Field{dmarc, {ar, mx + "; dkim=none"}, dkim}, true, false},
+		{"none of ours", []Field{received, filter}, false, false},
+	} {
+		if got := Authenticated(c.fields, "partner.test", mx, AuthDMARC); got != c.dmarc {
+			t.Errorf("%s: dmarc %v, want %v", c.name, got, c.dmarc)
+		}
+		if got := Authenticated(c.fields, "partner.test", mx, AuthDKIM); got != c.dkim {
+			t.Errorf("%s: dkim %v, want %v", c.name, got, c.dkim)
+		}
+	}
+}
+
+// The same over IMAP: a genuine mail with a header per check is taken.
+func TestIMAPTakesAMailWithOneHeaderPerCheck(t *testing.T) {
+	cfg, _ := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test",
+		[]string{"mx.libredi.test; dmarc=pass header.from=partner.test", "mx.libredi.test; dkim=pass header.d=partner.test"}, "genuine"))
+	cfg.RequireAuthentication, cfg.AuthServID = "", "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	p.Rejected = func(reason, _, _ string) { t.Errorf("refused: %s", reason) }
+	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 1 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// Two mails that hold the same file, neither with a Message-ID: the place of each in the mailbox
+// tells them apart, as their Message-ID would (#579).
+func TestIMAPNamesEachMailItTakesAFileFrom(t *testing.T) {
+	verdict := []string{"mx.libredi.test; dmarc=pass header.from=partner.test"}
+	strip := func(raw []byte) []byte {
+		return regexp.MustCompile(`(?m)^Message-Id:.*\r\n`).ReplaceAll(raw, nil)
+	}
+	cfg, _ := startIMAP(t,
+		strip(signedMessage(t, "orders@partner.test", "gone@partner.test", verdict, "same")),
+		strip(signedMessage(t, "orders@partner.test", "gone@partner.test", verdict, "same")),
+		signedMessage(t, "orders@partner.test", "3@partner.test", verdict, "same"))
+	cfg.RequireAuthentication, cfg.AuthServID = "", "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	got, err := p.PollOnce(t.Context())
+	if err != nil || len(got) != 3 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if got[0].MessageID != "" || got[1].MessageID != "" || got[2].MailID != "3@partner.test" {
+		t.Fatalf("got %+v", got)
+	}
+	if got[0].MailID == "" || got[0].MailID == got[1].MailID {
+		t.Fatalf("the two mails are named %q and %q", got[0].MailID, got[1].MailID)
 	}
 }
 
@@ -326,5 +420,33 @@ func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
 	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
 	if err != nil || *st.NumMessages != 1 {
 		t.Fatalf("Errors holds %v (%v)", st, err)
+	}
+}
+
+// A mail the intake does not take for a reason it says is not the file's stops the poll, but not
+// the mails after it for ever: the next polls try it last.
+func TestIMAPTriesTheMailItStoppedAtLast(t *testing.T) {
+	verdict := []string{"mx.libredi.test; dmarc=pass header.from=partner.test"}
+	cfg, _ := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "1@partner.test", verdict, "stuck"),
+		signedMessage(t, "orders@partner.test", "2@partner.test", verdict, "two"),
+		signedMessage(t, "orders@partner.test", "3@partner.test", verdict, "three"))
+	cfg.RequireAuthentication, cfg.AuthServID = "", "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(_ context.Context, r Received) error {
+		if r.MessageID == "1@partner.test" {
+			return retry.Later(errors.New("intake answered 422"))
+		}
+		return nil
+	}
+	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 0 {
+		t.Fatalf("first poll: got %+v, %v; want it to stop at the first mail", got, err)
+	}
+	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 2 {
+		t.Fatalf("second poll: got %+v, %v; want the two others, then the first again", got, err)
 	}
 }

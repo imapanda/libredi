@@ -42,14 +42,47 @@ export class PermanentError extends Error {
 
 /**
  * What the job needs is down (a service that does not answer, a disk that is full): nothing is
- * known against the job itself. It is delayed for as long as it has waited already, from
- * `baseDelaySeconds` up to {@link LONGEST_DEFERRAL_SECONDS}, and the attempt is not counted, until
- * the job is `unavailableForSeconds` old; after that the attempts count, and run out as for any
- * failure. Throw it only for a failure that any other job would meet too: a job that alone brings
- * a service down would wait for days before anyone is told.
+ * known against the job itself. It is delayed for as long as the outage has lasted
+ * (`downForSeconds`), or as the job has waited when that is not known, from `baseDelaySeconds` up to
+ * {@link LONGEST_DEFERRAL_SECONDS}, and the attempt is not counted, until the job is
+ * `unavailableForSeconds` old; after that the attempts count, and run out as for any failure. Throw
+ * it only for a failure that any other job would meet too: a job that alone brings a service down
+ * would wait for days before anyone is told.
  */
 export class UnavailableError extends Error {
   override readonly name: string = "UnavailableError";
+  /**
+   * How long what is down has been so, for whoever throws it: a service that restarts in front of an
+   * old backlog must not send each job of it away for minutes.
+   */
+  readonly downForSeconds: number | undefined;
+
+  constructor(message: string, options: ErrorOptions & { readonly downForSeconds?: number } = {}) {
+    super(message, options);
+    this.downForSeconds = options.downForSeconds;
+  }
+}
+
+/** How long something has been down, for the jobs that need it: since its first failure in a row. */
+export class Outage {
+  readonly #now: () => number;
+  #since: number | undefined;
+
+  /** `now` in milliseconds, of a clock that never jumps. */
+  constructor(now: () => number = () => performance.now()) {
+    this.#now = now;
+  }
+
+  /** It works. */
+  over(): void {
+    this.#since = undefined;
+  }
+
+  /** It failed again: for how many seconds it has. */
+  lasts(): number {
+    this.#since ??= this.#now();
+    return Math.max(0, (this.#now() - this.#since) / 1000);
+  }
 }
 
 export interface RetryPolicy {
@@ -125,18 +158,19 @@ export function retryDelaySeconds(
 }
 
 /**
- * How long a job whose dependency is down waits: as long as it has waited since it was sent, so that
- * a short outage is over soon and a long one costs little, however many jobs wait.
+ * How long a job whose dependency is down waits: as long as the outage has lasted (never longer than
+ * the job's age), so that a short outage is over soon and a long one costs little, however many
+ * jobs wait.
  */
 export function deferralSeconds(
-  ageSeconds: number,
+  outageSeconds: number,
   policy: RetryPolicy = DEFAULT_RETRY,
   random: () => number = Math.random,
 ): number {
   const exact = Math.min(
     LONGEST_DEFERRAL_SECONDS,
     policy.maxDelaySeconds,
-    Math.max(policy.baseDelaySeconds, ageSeconds),
+    Math.max(policy.baseDelaySeconds, outageSeconds),
   );
   return Math.max(1, Math.round(exact + exact * policy.jitter * (2 * random() - 1)));
 }
@@ -632,7 +666,8 @@ export async function processJobs(
         continue;
       }
       if (error instanceof UnavailableError && row.age < policy.unavailableForSeconds) {
-        const delaySeconds = deferralSeconds(row.age, policy, options.random);
+        const outage = Math.min(row.age, error.downForSeconds ?? row.age);
+        const delaySeconds = deferralSeconds(outage, policy, options.random);
         outcomes.push(
           (await fencedDefer(client, queue, row, delaySeconds))
             ? { msgId: row.msg_id, result: "deferred", delaySeconds, ...reasonOf(error) }

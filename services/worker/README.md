@@ -253,7 +253,7 @@ are logged by level: a dead letter at `error`, a retry or a lost lease at `warn`
 
 The jobs of that queue are tried 16 times, 5 s apart and doubling up to 300 s: about 50 minutes.
 A job that fails because the translator does not answer, or because the archive cannot be read or
-written, spends no attempt: it waits for as long as it has waited already, 5 minutes at most, for
+written, spends no attempt: it waits for as long as the outage has lasted, 5 minutes at most, for
 up to three days (`UnavailableError` of `@libredi/queue`), so that an outage needs no person. A file
 that the archive has lost is given up at the third attempt: the message fails with
 `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. What the worker does for each thing that can fail

@@ -154,9 +154,10 @@ spans still waiting are sent before the service exits, for at most two seconds.
   stays inside `service-kit`.
 - **Calls to other services are not traced for you**: add `propagationHeaders()` to the headers of
   the call. There is no span for the client side of a call yet.
-- **The depth of the queues** is read in two places: the connectors export `libredi_queue_depth`
-  and `libredi_queue_oldest_message_age_seconds` for the queues they consume, and
-  `scripts/check-postgres.sh` writes the length and age of every pgmq queue for node_exporter
+- **The depth of the queues** is read in three places: the connectors and the worker export
+  `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` for the queues they
+  consume, and `scripts/check-postgres.sh` writes the length and age of every pgmq queue for
+  node_exporter
   ([health dashboards](health-dashboards.md)).
 - **No collector, Prometheus or Grafana in `compose.yaml`.** The dashboards, the alert rules and
   the Prometheus configuration are in `infra/observability`

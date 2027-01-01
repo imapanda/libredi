@@ -1,5 +1,5 @@
 import { ArchiveError, storageFault } from "@libredi/archive";
-import { PermanentError, UnavailableError } from "@libredi/queue";
+import { Outage, PermanentError, UnavailableError } from "@libredi/queue";
 import type { Archive } from "./ports.ts";
 
 /*
@@ -18,10 +18,10 @@ export class ArchiveUnavailable extends UnavailableError {
   override readonly name = "ArchiveUnavailable";
   readonly code: string;
 
-  constructor(code: string, cause?: unknown) {
+  constructor(code: string, cause?: unknown, downForSeconds?: number) {
     super(
       `the archive cannot be used (${code})${cause instanceof Error ? `: ${cause.message}` : ""}`,
-      { cause },
+      { cause, ...(downForSeconds === undefined ? {} : { downForSeconds }) },
     );
     this.code = code;
   }
@@ -62,9 +62,10 @@ export const LOST_FILE_ATTEMPT = 3;
 export const afterTries = (error: unknown, attempt: number): unknown =>
   error instanceof ArchiveFileLost && attempt >= LOST_FILE_ATTEMPT ? new FileGivenUp(error) : error;
 
-function meaningOf(error: unknown): unknown {
-  const fault = storageFault(error);
-  if (fault !== undefined) return new ArchiveUnavailable(fault, error);
+function meaningOf(error: unknown, outage: Outage): unknown {
+  const fault = error instanceof ArchiveUnavailable ? error.code : storageFault(error);
+  if (fault !== undefined) return new ArchiveUnavailable(fault, error, outage.lasts());
+  outage.over(); // it answered: about this file
   return error instanceof ArchiveError && (error.code === "NOT_FOUND" || error.code === "CORRUPTED")
     ? new ArchiveFileLost(error)
     : error;
@@ -77,18 +78,22 @@ function meaningOf(error: unknown): unknown {
  * job looks for what it stored before it commits.
  */
 export function jobArchive(archive: Archive, signal: () => AbortSignal | undefined): Archive {
-  const step = async <T>(call: () => Promise<T>): Promise<T> => {
+  // Of writing and of reading apart: a full disk still gives its files.
+  const outages = { write: new Outage(), read: new Outage() };
+  const step = async <T>(call: () => Promise<T>, outage = outages.read): Promise<T> => {
     try {
-      return await call();
+      const result = await call();
+      outage.over();
+      return result;
     } catch (error) {
-      throw meaningOf(error);
+      throw meaningOf(error, outage);
     }
   };
   const { has } = archive;
   return {
     put: async (bytes) => {
       signal()?.throwIfAborted();
-      return step(() => archive.put(bytes));
+      return step(() => archive.put(bytes), outages.write);
     },
     get: async (sha256) => {
       signal()?.throwIfAborted();

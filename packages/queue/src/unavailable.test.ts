@@ -9,6 +9,7 @@ import {
   deferralSeconds,
   JobTimeoutError,
   LONGEST_DEFERRAL_SECONDS,
+  Outage,
   processJobs,
   type SqlClient,
   sendJob,
@@ -85,6 +86,42 @@ describe("a job that cannot be done now", () => {
     expect(outcomes).toEqual([{ msgId: "1", result: "done" }]);
     expect((await db.query("SELECT * FROM handled")).rows).toEqual([{ attempt: 1 }]);
     expect(await letters()).toBe(0);
+  });
+
+  it("waits as long as the outage has lasted, when that is known, whatever its own age", async () => {
+    await sendJob(db, types, QUEUE, job());
+    for (const [age, downForSeconds, delay] of [
+      ["2 hours", 0, 5], // a service that restarts, in front of an old backlog
+      ["2 hours", 30, 30],
+      ["2 hours", 7_200, LONGEST_DEFERRAL_SECONDS],
+      ["10 seconds", 7_200, 10], // sent during a long outage that may end at any moment
+    ] as const) {
+      await sentAgo(age);
+      const [outcome] = await processJobs(
+        db,
+        types,
+        QUEUE,
+        async () => {
+          throw new UnavailableError("down", { downForSeconds });
+        },
+        steady,
+      );
+      expect(outcome).toMatchObject({ result: "deferred" });
+      const waits = (outcome as { delaySeconds: number }).delaySeconds;
+      expect(Math.abs(waits - delay)).toBeLessThanOrEqual(1);
+      await now();
+    }
+  });
+
+  it("knows how long an outage has lasted from its first failure in a row", () => {
+    let clock = 5_000;
+    const outage = new Outage(() => clock);
+    expect(outage.lasts()).toBe(0);
+    clock += 40_000;
+    expect(outage.lasts()).toBe(40);
+    outage.over();
+    clock += 60_000;
+    expect(outage.lasts()).toBe(0);
   });
 
   it("waits as long as it has waited already, up to five minutes", async () => {
