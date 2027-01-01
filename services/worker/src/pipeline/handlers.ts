@@ -1,6 +1,7 @@
 import {
   acknowledge,
   buildInterchange,
+  type CorrelationProblem,
   checkParties,
   correlate,
   DocumentError,
@@ -30,7 +31,7 @@ import {
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { MAPPING_ENGINE } from "@libredi/mapping";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
-import { refusal } from "./acknowledgements.ts";
+import { printable, refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
 import {
@@ -41,6 +42,8 @@ import {
   pipelineJobs,
 } from "./jobs.ts";
 import {
+  type AcknowledgementReceived,
+  type AcknowledgementSent,
   type Archive,
   type DocumentRecord,
   type Flow,
@@ -178,8 +181,26 @@ const versionsOf = (flow: Flow): string[] =>
 const mappedWith = (job: Job): readonly string[] | undefined =>
   job.payload["mappingVersionIds"] as string[] | undefined;
 
+/** The most characters of an interchange's reference that the record of its CONTRL keeps. */
+const MOST_REFERENCE = 35;
+
+/** A reference of a partner's file, which may be refused for it, as the database can hold it. */
+const referenceOf = (written: string): string =>
+  Array.from(printable(written)).slice(0, MOST_REFERENCE).join("");
+
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
 const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
+
+/** Why an answer of a CONTRL matches nothing that was sent, in plain words. */
+const UNMATCHED: Readonly<Record<CorrelationProblem, string>> = {
+  UNKNOWN_INTERCHANGE:
+    "no interchange sent to this partner has this reference (or retention removed it since)",
+  PARTIES_DIFFER: "the interchange of this reference was sent between other parties",
+  DUPLICATE_ACKNOWLEDGEMENT: "the CONTRL answers it twice",
+  // Of a matched interchange: the messages of what was sent are not kept, so these never come.
+  UNKNOWN_MESSAGE: "it names a message the interchange did not have",
+  MESSAGE_NOT_ACKNOWLEDGED: "it does not name each message of the interchange",
+};
 
 /** The code of a message whose interchange the partner rejected, by CONTRL. */
 const CONTRL_REJECTED = "CONTRL_REJECTED";
@@ -625,17 +646,26 @@ export function createPipeline(dependencies: PipelineDependencies) {
       refusedMessage,
       refusedInterchange,
     });
-    let sent = 0;
-    for (const interchange of answered.interchanges) {
-      if (interchange.contrl === null) continue;
-      const reference = references[sent++] as string;
-      const output: OutputFile = {
+    const sent: AcknowledgementSent[] = [];
+    for (const { summary, contrl, outcome } of answered.interchanges) {
+      if (contrl === null) continue;
+      const reference = references[sent.length] as string;
+      const output = {
         name: partnerFileName(reference, "contrl", message, flow.acknowledgements.fileNames),
-        sha256: await archive.put(interchange.contrl),
-        size: interchange.contrl.length,
+        sha256: await archive.put(contrl),
+        size: contrl.length,
       };
       await deliver(client, job, flow.acknowledgements.endpoint, output, "application/EDIFACT");
+      sent.push({
+        ...output,
+        position: summary.index + 1,
+        interchange: referenceOf(summary.reference ?? ""),
+        outcome,
+        reference,
+      });
     }
+    // With their delivery jobs: what became of each is known, and retention removes the files.
+    await store.recordAcknowledgementsSent(client, message.id, sent);
   }
 
   /**
@@ -1029,7 +1059,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     };
     if (!(await store.setOutputs(client, message.id, [output], mappedWith(job)))) return;
     // What the partner's CONTRL will name: the reference, the parties and the messages.
-    await store.setSent(client, message.id, {
+    const sent: SentInterchange = {
       reference,
       sender: flow.envelope.sender.id,
       recipient: flow.envelope.recipient.id,
@@ -1040,7 +1070,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ? {}
         : { recipientQualifier: flow.envelope.recipient.qualifier }),
       messages: documents.map((_, i) => String(i + 1)),
-    });
+    };
+    const { acknowledgementRequest = false } = flow.envelope;
+    await store.setSent(client, message.id, sent, acknowledgementRequest);
     await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
   }
 
@@ -1099,7 +1131,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * result that comes later finds its file marked, and changes nothing.
    *
    * An answer given twice changes nothing either. Undefined, or why the answer cannot be applied:
-   * it is the contrary of the one the message has.
+   * it is the contrary of the one the message has, or it is not one. A person then decides, with
+   * the partner: the files of two answers can arrive in another order than they were written.
    */
   async function applyAnswer(
     client: SqlClient,
@@ -1107,7 +1140,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
     acknowledgement: InterchangeAcknowledgement,
   ): Promise<string | undefined> {
     const { outcome } = acknowledgement;
-    if (outcome === "unknown") return undefined;
+    // Its action (0083) is none Libredi knows: taken for an acceptance, it could hide a refusal.
+    if (outcome === "unknown" || acknowledgement.messages.some((m) => m.status === "unknown")) {
+      return "this CONTRL does not say whether it is accepted, in an action code that is known";
+    }
     const refused = outcome === "rejected" || outcome === "partially_rejected";
     if (sent.state === "acknowledged") {
       return refused ? "acknowledged already, and this CONTRL rejects it" : undefined;
@@ -1222,17 +1258,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       client,
       contrlMessage.environment,
       partner,
-      reading.acknowledgements.map((acknowledgement) => acknowledgement.reference),
+      reading.acknowledgements.map((acknowledgement) => printable(acknowledgement.reference)),
     );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
     const problems: string[] = [];
+    const answers: AcknowledgementReceived[] = [];
     for (const correlation of correlations) {
       const { acknowledgement } = correlation;
       if (correlation.sent === null) {
-        problems.push(
-          `interchange ${acknowledgement.reference}: ${correlation.problems.join(", ") || "not sent"}`,
-        );
+        const why = correlation.problems.map((problem) => UNMATCHED[problem]).join(", ");
+        problems.push(`interchange ${acknowledgement.reference}: ${why}`);
         continue;
       }
       const sent = bySent.get(correlation.sent) as StoredMessage;
@@ -1240,17 +1276,35 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (problem !== undefined) {
         problems.push(`interchange ${acknowledgement.reference}: ${problem}`);
       }
+      const { outcome } = acknowledgement;
+      if (outcome !== "unknown") {
+        answers.push({ messageId: sent.id, outcome, applied: problem === undefined });
+      }
+    }
+    if (answers.length > 0) {
+      await store.recordAcknowledgementsReceived(client, contrlMessage.id, answers);
     }
     if (problems.length > 0) {
       await moved(client, contrlMessage.id, "parsed", "failed", {
         component,
         error: {
           code: "CONTRL_NOT_MATCHED",
-          message:
+          message: printable(
             `The CONTRL answers what was not sent, or was answered already: ${problems.join("; ")}.`.slice(
               0,
               2000,
             ),
+          ),
+        },
+      });
+      return;
+    }
+    if (!reading.complete) {
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_INCOMPLETE",
+          message: `The file can be read only up to an error: the ${reading.acknowledgements.length} answer(s) before it were applied, and what comes after is lost. Ask the partner to send the CONTRL again.`,
         },
       });
       return;
@@ -1283,8 +1337,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
  *   A message already `failed` whose delivery was resent by hand from the dead-letter queue moves
  *   `failed` → `delivered` the same way (ADR 12; the database writes it in the audit log);
  * - failed: `mapped` → `failed` with the connectors' error;
- * - a result for a file that is not an output of the message (the CONTRL sent back), or for a
- *   message already past `mapped`, changes no state; a result given twice is applied once.
+ * - a result for the CONTRL sent back is kept with the record of that CONTRL, and changes no state;
+ * - a result for a file the message does not have, or for a message already past `mapped`, changes
+ *   no state; a result given twice is applied once.
  */
 /** What became of the delivery of an alert (#315): to log it, or to try the alert again. */
 export type AlertResult = (
@@ -1324,16 +1379,21 @@ export function createEventHandler(
       error?: { code: string; message: string };
     };
     const at = new Date(result.at);
+    const error = result.error ?? {
+      code: "DELIVERY_FAILED",
+      message: "The connectors could not deliver the file.",
+    };
+    if (!message.outputs?.some((file) => file.sha256 === result.archiveSha256)) {
+      // The CONTRL sent back: the message goes on without it, and its record says what became of it.
+      await store.acknowledgementResult(client, message.id, {
+        sha256: result.archiveSha256,
+        at,
+        ...(result.outcome === "failed" ? { error } : {}),
+      });
+      return;
+    }
     if (result.outcome === "failed") {
-      if (
-        message.state !== "mapped" ||
-        !message.outputs?.some((file) => file.sha256 === result.archiveSha256)
-      )
-        return;
-      const error = result.error ?? {
-        code: "DELIVERY_FAILED",
-        message: "The connectors could not deliver the file.",
-      };
+      if (message.state !== "mapped") return;
       await store.record(client, message.id, move("mapped", "failed", { component, at, error }));
       return;
     }
