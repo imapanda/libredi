@@ -411,37 +411,43 @@ pilot_rejected() { printf '%s\n' 'ls -1 in/.rejected' | partner_sftp 2>/dev/null
 pilot_daily_limit() {
   echo
   echo "A partner reaches its daily limit..."
-  # Room for one file more today (UTC, as the api counts).
-  pilot_today=$(query "SELECT count(*) FROM api.messages WHERE partner_id = $pilot_ftp_partner AND direction = 'inbound'
-    AND recorded_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'")
-  LIBREDI_PARTNER_FILES_PER_DAY=$((pilot_today + 1)) compose up --detach --wait --no-deps api
+  # The day is the api's, in UTC: one that ends in the middle would free the partner.
+  pilot_evening=$((86400 - $(date +%s) % 86400))
+  [ "$pilot_evening" -gt 600 ] || { echo "  The day ends in $pilot_evening s (UTC): waiting for the next"; sleep $((pilot_evening + 5)); }
+  # Room for one file more today. The limit is every partner's: the SFTP partner has sent the most
+  # files, so the other stays far from it.
+  pilot_today=$(query "SELECT count(*) FROM api.messages WHERE partner_id = $pilot_partner AND direction = 'inbound'
+    AND replay_of IS NULL AND recorded_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'")
+  export LIBREDI_PARTNER_FILES_PER_DAY=$((pilot_today + 1))
+  compose up --detach --wait --no-deps api
+  unset LIBREDI_PARTNER_FILES_PER_DAY
   for pilot_n in 6 7; do
-    pilot_order $pilot_ftp_gln "PF000$pilot_n" "PO-PF-$pilot_n"
-    pilot_put pilot/ftp/out "po-PF-$pilot_n.edi" "$work/pilot/PF000$pilot_n.edi"
+    pilot_order $pilot_gln "PS000$pilot_n" "PO-PS-$pilot_n"
+    pilot_put pilot/sftp/out "po-PS-$pilot_n.edi" "$work/pilot/PS000$pilot_n.edi"
   done
-  pilot_until 90 "the last file of the day recorded" pilot_recorded po-PF-6.edi
-  pilot_until 60 "the last file of the day delivered" pilot_reached "$(pilot_message po-PF-6.edi)" delivered
+  pilot_until 90 "the last file of the day recorded" pilot_recorded po-PS-6.edi
+  pilot_until 60 "the last file of the day delivered" pilot_reached "$(pilot_message po-PS-6.edi)" delivered
   pilot_until 60 "the refusal in the audit log" pilot_limit_audited
-  # The other partner, far from its own limit, goes on.
-  pilot_order $pilot_gln PS0006 PO-PS-6
-  pilot_put pilot/sftp/out po-PS-6.edi "$work/pilot/PS0006.edi"
-  pilot_until 90 "the other partner's order recorded" pilot_recorded po-PS-6.edi
-  pilot_until 60 "the other partner's order delivered" pilot_reached "$(pilot_message po-PS-6.edi)" delivered
-  pilot_exists pilot/ftp/out/po-PF-7.edi || pilot_fail "The file over the daily limit left the partner's server"
-  pilot_not_recorded po-PF-7.edi
+  # The other partner goes on.
+  pilot_order $pilot_ftp_gln PF0006 PO-PF-6
+  pilot_put pilot/ftp/out po-PF-6.edi "$work/pilot/PF0006.edi"
+  pilot_until 90 "the other partner's order recorded" pilot_recorded po-PF-6.edi
+  pilot_until 60 "the other partner's order delivered" pilot_reached "$(pilot_message po-PF-6.edi)" delivered
+  pilot_exists pilot/sftp/out/po-PS-7.edi || pilot_fail "The file over the daily limit left the partner's server"
+  pilot_not_recorded po-PS-7.edi
   echo "  The next file waits on its server, the audit log says why, and the other partner goes on."
 
   echo "The operator raises the limit..."
   compose up --detach --wait --no-deps api
   # The connectors wait until the day ends, as the api told them: a restart makes them ask again.
   compose restart connectors >/dev/null 2>&1
-  pilot_until 120 "the waiting file recorded" pilot_recorded po-PF-7.edi
-  pilot_until 60 "the waiting file delivered" pilot_reached "$(pilot_message po-PF-7.edi)" delivered
+  pilot_until 120 "the waiting file recorded" pilot_recorded po-PS-7.edi
+  pilot_until 60 "the waiting file delivered" pilot_reached "$(pilot_message po-PS-7.edi)" delivered
   echo "OK: a partner at its daily limit keeps its next file on its server, and it goes through once the limit is raised."
 }
 pilot_limit_audited() {
   call "$api/audit?environment=test&action=message.refused" >"$work/pilot/refusals.json"
-  ENDPOINT=$(query "SELECT id FROM api.endpoints WHERE environment_id = 1 AND name = 'pilot-ftp'") node -e "
+  ENDPOINT=$(query "SELECT id FROM api.endpoints WHERE environment_id = 1 AND name = 'pilot-sftp'") node -e "
     const { items } = JSON.parse(require('node:fs').readFileSync('$work/pilot/refusals.json', 'utf8'));
     process.exit(items.some((entry) => JSON.stringify(entry).includes('PARTNER_DAILY_FILES_REACHED') &&
       JSON.stringify(entry).includes('\"' + process.env.ENDPOINT + '\"')) ? 0 : 1);
@@ -506,9 +512,9 @@ test erp-ftp-despatch acknowledged 1
 test erp-pilot-despatch acknowledged 2
 test erp-pilot-despatch failed 1
 test pilot-ftp acknowledged 1
-test pilot-ftp delivered 3
+test pilot-ftp delivered 2
 test pilot-sftp acknowledged 3
-test pilot-sftp delivered 4
+test pilot-sftp delivered 5
 test pilot-sftp duplicate 1
 test pilot-sftp failed 1
 END
