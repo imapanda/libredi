@@ -72,8 +72,7 @@ export interface DuplicateIntake {
 
 /** The `Verdict` of @libredi/duplicates. */
 export type DuplicateVerdict =
-  | { readonly duplicate: false }
-  | { readonly duplicate: true; readonly duplicateOf: string };
+  { readonly duplicate: false } | { readonly duplicate: true; readonly duplicateOf: string };
 
 export interface DuplicateCheck {
   /** Claims the keys of the message, atomically: the first message to claim a key is the original. */
