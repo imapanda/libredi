@@ -2,9 +2,9 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { type Archive, ArchiveError } from "@libredi/archive";
 import {
   CANONICAL_INVALID,
+  canonicalProblemText,
   canonicalSide,
   outputProblem,
-  problemText,
 } from "@libredi/contracts/canonical-check";
 import { MappingError } from "@libredi/mapping";
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
@@ -276,7 +276,7 @@ async function runMapping(app: App, request: IncomingMessage): Promise<RunMappin
       type: "mapping-failed",
       title: "The mapping failed",
       status: 422,
-      detail: problemText(invalid),
+      detail: canonicalProblemText(invalid),
       code: CANONICAL_INVALID,
       field: invalid.path === "" ? null : invalid.path,
       position: null,

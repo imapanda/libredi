@@ -1,8 +1,8 @@
 import {
   CANONICAL_INVALID,
+  canonicalProblemText,
   inputProblem,
   outputProblem,
-  problemText,
   withCanonicalType,
 } from "@libredi/contracts/canonical-check";
 import {
@@ -102,7 +102,7 @@ async function mapped(flow: Flow, pool: MappingPool, documents: readonly unknown
           const field = invalid.path === "" ? "" : ` in ${invalid.path}`;
           throw new ConvertError(
             "mapping",
-            `The mapping "${mapping.name}" failed${which}: ${CANONICAL_INVALID}${field}: ${problemText(invalid)}`,
+            `The mapping "${mapping.name}" failed${which}: ${CANONICAL_INVALID}${field}: ${canonicalProblemText(invalid)}`,
           );
         }
       } catch (error) {
@@ -211,7 +211,7 @@ export async function convertOutbound(
       const field = invalid.path === "" ? "" : ` in ${invalid.path}`;
       throw new ConvertError(
         "input",
-        `The ERP file does not give a valid canonical document${which}: ${CANONICAL_INVALID}${field}: ${problemText(invalid)}`,
+        `The ERP file does not give a valid canonical document${which}: ${CANONICAL_INVALID}${field}: ${canonicalProblemText(invalid)}`,
       );
     }
   }

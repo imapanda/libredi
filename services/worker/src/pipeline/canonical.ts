@@ -1,7 +1,7 @@
 import {
   CANONICAL_INVALID,
+  canonicalProblemText,
   inputProblem,
-  problemText,
   withCanonicalType,
 } from "@libredi/contracts/canonical-check";
 import type { OutboundFlow } from "./ports.ts";
@@ -27,7 +27,7 @@ export function documentsOfErpFile(
     if (problem === null) continue;
     const at = problem.path === "" ? "" : ` in ${problem.path}`;
     const which = whichDocument(index, documents.length);
-    const message = `The ERP file does not give a valid canonical document${which}${at}: ${problemText(problem)}`;
+    const message = `The ERP file does not give a valid canonical document${which}${at}: ${canonicalProblemText(problem)}`;
     return { documents, error: { code: CANONICAL_INVALID, message: message.slice(0, 2000) } };
   }
   return { documents };

@@ -1,11 +1,11 @@
 import { ApiError, type LibrediApi } from "@libredi/api-client";
 import {
   CANONICAL_INVALID,
+  canonicalProblemText,
   canonicalSide,
   chainProblem,
   inputProblem,
   outputProblem,
-  problemText,
   withCanonicalType,
 } from "@libredi/contracts/canonical-check";
 import { MappingError } from "@libredi/mapping";
@@ -74,7 +74,7 @@ async function refusalOf(
   }
   if (problem === null) return null;
   const at = problem.path === "" ? "" : ` in ${problem.path}`;
-  return `${CANONICAL_INVALID}${at}: ${problemText(problem)}`;
+  return `${CANONICAL_INVALID}${at}: ${canonicalProblemText(problem)}`;
 }
 
 /** What an instance answers for what its retention removed since the list was read. */

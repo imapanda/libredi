@@ -292,5 +292,5 @@ export function chainProblem(
 }
 
 /** A problem in one line: what is wrong, then the schema and the rule that say so. */
-export const problemText = (problem: CanonicalProblem): string =>
+export const canonicalProblemText = (problem: CanonicalProblem): string =>
   `${problem.message} (${problem.schema}, rule ${problem.rule})`;

@@ -1,4 +1,4 @@
-import { canonicalChecker, canonicalSide, problemText } from "./canonical-check.ts";
+import { canonicalChecker, canonicalProblemText, canonicalSide } from "./canonical-check.ts";
 
 /*
  * What running the fixtures of a mapping cannot show (contracts/mapping, "Fixtures", #537): a
@@ -100,7 +100,7 @@ export function fixtureProblems(mapping: MappingFixtures): Map<string, string> {
       const at = problem.path.startsWith("[") || problem.path === "" ? "" : ".";
       problems.set(
         fixture.name,
-        `${side}${at}${problem.path}: ${problemText(problem)}. The ${side} of the fixture is not a valid canonical ${canonical.documentType}.`,
+        `${side}${at}${problem.path}: ${canonicalProblemText(problem)}. The ${side} of the fixture is not a valid canonical ${canonical.documentType}.`,
       );
     }
   }

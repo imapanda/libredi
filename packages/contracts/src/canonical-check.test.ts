@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { CANONICAL_DOCUMENTS, loadCanonicalExample } from "./canonical.ts";
 import {
   CanonicalChecker,
+  canonicalProblemText,
   canonicalSide,
   chainProblem,
   outputProblem,
-  problemText,
   withCanonicalType,
 } from "./canonical-check.ts";
 import { canonicalSchemas } from "./generated/canonical-schemas.ts";
@@ -122,7 +122,7 @@ describe("the check of a canonical document (#638)", () => {
       rule,
     });
     expect(problem?.message).toMatch(message);
-    expect(problemText(problem as NonNullable<typeof problem>)).toBe(
+    expect(canonicalProblemText(problem as NonNullable<typeof problem>)).toBe(
       `${problem?.message} (contracts/canonical/v1/invoice.schema.json, rule ${rule})`,
     );
   });
