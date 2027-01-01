@@ -48,11 +48,11 @@ sent a valid one; the answer never says more than the table does.
 ## Who calls it
 
 The `worker` runs the mappings of the messages through it, and the `api` runs the fixtures of a
-promotion through it when `TRANSLATOR_URL` is set on the api (see the
-[development guide](development.md)): the api puts the input of each fixture in the archive, calls
-`POST /v1/mappings/run` with the mapping, and reads the output back from the same archive, so the two
-must share `ARCHIVE_DIR`. A 503 of the translator is tried again, up to three times, and a
-translator that stays unavailable makes the promotion answer 503 with the reason, never a pass.
+promotion through it when `TRANSLATOR_URL` is set on the api (see the [development
+guide](development.md)): the api puts the input of each fixture in the archive, calls `POST
+/v1/mappings/run` with the mapping, and reads the output back from the same archive, so the two must
+share `ARCHIVE_DIR`. A 503 of the translator is tried again, up to three times, and a translator
+that stays unavailable makes the promotion answer 503 with the reason, never a pass.
 
 ## Settings
 
@@ -78,8 +78,8 @@ also share 25 s. The request body is limited to 1 MiB.
 
 A mapping is written by a user or an assistant, and a file comes from a partner. Whatever they hold,
 a document that goes past a limit **fails alone**: the other calls of the replica are answered, its
-memory does not grow, its place in the pool is free again, and its caller is told which limit it was,
-in a 422 that says not to send it again.
+memory does not grow, its place in the pool is free again, and its caller is told which limit it
+was, in a 422 that says not to send it again.
 
 | The document | What stops it | Answer |
 | --- | --- | --- |
@@ -102,18 +102,18 @@ each, with ordinary documents going through at the same time.
 
 ## Workers in processes
 
-Each worker is a child process of the replica, started when a document needs one, with its own
-heap limit (`--max-old-space-size`, `TRANSLATOR_MEMORY_MB`) and the only environment it needs: no
-secret. V8 aborts the process that holds a heap that has run out of memory, and a worker thread
-shares its process with the replica: a document that needed more memory than the limit aborted a
-whole replica in two runs out of six ([#233](https://github.com/imapanda/libredi/issues/233)), and
-a hostile mapping could do it every time, with `$count($keys($merge([1..999999].{$string($): 1})))`
-for example. In a process, the abort ends the worker, the document is answered with the code
+Each worker is a child process of the replica, started when a document needs one, with its own heap
+limit (`--max-old-space-size`, `TRANSLATOR_MEMORY_MB`) and the only environment it needs: no secret.
+V8 aborts the process that holds a heap that has run out of memory, and a worker thread shares its
+process with the replica: a document that needed more memory than the limit aborted a whole replica
+in two runs out of six ([#233](https://github.com/imapanda/libredi/issues/233)), and a hostile
+mapping could do it every time, with `$count($keys($merge([1..999999].{$string($): 1})))` for
+example. In a process, the abort ends the worker, the document is answered with the code
 `OUT_OF_MEMORY` (a 422), the next one starts a new worker, and the replica and its other documents
-go on. `services/translator/src/bundle.process.test.ts` runs the bundle that
-the image runs and shows it: the worker is `dist/worker-process.js` with the heap limit of the settings,
-a document that exhausts it is answered and the next one works, a worker that nothing uses is stopped
-after `TRANSLATOR_IDLE_MS`, and none of the processes it started is left when the replica stops.
+go on. `services/translator/src/bundle.process.test.ts` runs the bundle that the image runs and
+shows it: the worker is `dist/worker-process.js` with the heap limit of the settings, a document
+that exhausts it is answered and the next one works, a worker that nothing uses is stopped after
+`TRANSLATOR_IDLE_MS`, and none of the processes it started is left when the replica stops.
 
 What it costs, measured on 2026-12-01 (Node.js 26.13.1, AMD EPYC 9R45, 4 workers, a shared machine):
 
@@ -151,70 +151,73 @@ wrong:
 memory = 192 MiB for the service + workers × (TRANSLATOR_MEMORY_MB + 160 MiB)
 ```
 
-With the defaults that is 768 MiB for 2 workers, the figures of `compose.yaml`, and 288 MiB more for each
-other worker. `TRANSLATOR_POOL_SIZE` follows from the two limits of the container unless it is set; the
-service writes its capacity at start (`"msg":"capacity"`), as a warning when the setting needs more
-memory than there is. The service's own 192 MiB are 85 at rest and the bytes of the documents that
-have a place (twice the workers: one in each worker, and one being read or written), each held two or
-three times on its way to a worker.
+With the defaults that is 768 MiB for 2 workers, the figures of `compose.yaml`, and 288 MiB more for
+each other worker. `TRANSLATOR_POOL_SIZE` follows from the two limits of the container unless it is
+set; the service writes its capacity at start (`"msg":"capacity"`), as a warning when the setting
+needs more memory than there is. The service's own 192 MiB are 85 at rest and the bytes of the
+documents that have a place (twice the workers: one in each worker, and one being read or written),
+each held two or three times on its way to a worker.
 
-**What happens beyond.** A call waits for its turn with its mapping only: its file is not read before.
-It is refused with a 503 and `Retry-After` when the replica already holds `TRANSLATOR_MAX_IN_FLIGHT`
-calls, or once it has waited `TRANSLATOR_MAX_WAIT_MS`, so that its caller tries another replica, or
-later, rather than wait for an answer that would come too late. A call whose caller has left is
-dropped, and its file is not read.
+**What happens beyond.** A call waits for its turn with its mapping only: its file is not read
+before. It is refused with a 503 and `Retry-After` when the replica already holds
+`TRANSLATOR_MAX_IN_FLIGHT` calls, or once it has waited `TRANSLATOR_MAX_WAIT_MS`, so that its caller
+tries another replica, or later, rather than wait for an answer that would come too late. A call
+whose caller has left is dropped, and its file is not read.
 
 **Whose turn it is.** The flows share the time of the workers, a flow being told by its mapping (two
-versions of one count as two): the next place goes to the one that has used the least. A flow that sends ten thousand documents, or
-documents that each run to the time limit, makes its own wait; a document of another flow goes before
-them, after the documents that already have a place. And large files (more than 512 KiB) never have
-every worker: with two workers or more, one is always there for the small ones, of the same flow too.
+versions of one count as two): the next place goes to the one that has used the least. A flow that
+sends ten thousand documents, or documents that each run to the time limit, makes its own wait; a
+document of another flow goes before them, after the documents that already have a place. And large
+files (more than 512 KiB) never have every worker: with two workers or more, one is always there for
+the small ones, of the same flow too.
 
 | A small document waits at most for | With 2 workers and the default limits |
 | --- | --- |
 | the documents that had their place before it: one in each worker, one behind it | about 2 s if all of them run to the time limit, a few milliseconds otherwise |
 
 **What is kept between calls.** Each worker keeps the last 32 mappings compiled, 2,000 expressions
-in all. They are named by the SHA-256 of their content, not by their name or version: a new version of a
-mapping is another mapping, and an old one can never answer for it.
+in all. They are named by the SHA-256 of their content, not by their name or version: a new version
+of a mapping is another mapping, and an old one can never answer for it.
 
-`services/translator/src/places.test.ts` checks the turns, and `services/translator/src/mappings.test.ts`
-the same through the service, with a flood, large files, callers that leave and a wait that is too long.
+`services/translator/src/places.test.ts` checks the turns, and
+`services/translator/src/mappings.test.ts` the same through the service, with a flood, large files,
+callers that leave and a wait that is too long.
 
 ## Starting, stopping and failing
 
-**Ready** is not the same as running. `GET /healthz` answers as long as the process runs; `GET /readyz`
-is a 200 when the replica can map a document, and a 503 otherwise, with what is missing:
+**Ready** is not the same as running. `GET /healthz` answers as long as the process runs; `GET
+/readyz` is a 200 when the replica can map a document, and a 503 otherwise, with what is missing:
 
 ```json
 { "status": "not_ready", "service": "translator", "checks": { "archive": "failed", "workers": "ok" } }
 ```
 
 - `archive`: it is set, and answers within 2 s.
-- `workers`: a worker has started and answered. It is checked with a small document at start, and again
-  when three workers in a row end by themselves. Otherwise no worker is woken up for it.
+- `workers`: a worker has started and answered. It is checked with a small document at start, and
+  again when three workers in a row end by themselves. Otherwise no worker is woken up for it.
 
-The health check of the container reads `/readyz`, so `docker compose up --wait` and `docker compose ps`
-tell a translator that cannot work from one that can. Compose restarts nothing for it; on Kubernetes,
-`/readyz` is the readiness probe and `/healthz` the liveness probe.
+The health check of the container reads `/readyz`, so `docker compose up --wait` and `docker compose
+ps` tell a translator that cannot work from one that can. Compose restarts nothing for it; on
+Kubernetes, `/readyz` is the readiness probe and `/healthz` the liveness probe.
 
-**Stopping** (`SIGTERM`): `/readyz` turns to 503; the calls that wait for their turn, and the new ones, get a
-503 at once, for another replica; the documents that have a place are mapped and answered, each
-answer closing its connection; then the workers are stopped and the service exits with 0. It takes as
-long as those documents, a few milliseconds most often. What is not over after 8 s is cut, well before
-the 20 s of `stop_grace_period`.
+**Stopping** (`SIGTERM`): `/readyz` turns to 503; the calls that wait for their turn, and the new
+ones, get a 503 at once, for another replica; the documents that have a place are mapped and
+answered, each answer closing its connection; then the workers are stopped and the service exits
+with 0. It takes as long as those documents, a few milliseconds most often. What is not over after 8
+s is cut, well before the 20 s of `stop_grace_period`.
 
-**Dying** in the middle of a document leaves nothing to repair. The output is written under the name of
-its content, whole or not at all; the worker service sees its connection end and sends the document again,
-to another replica or to the same one once restarted, and gets the same file. The worker processes
-end with the service. `services/worker/src/runtime/translator.process.test.ts` stops and kills a translator
-that has documents, with the client of the worker service at the other end.
+**Dying** in the middle of a document leaves nothing to repair. The output is written under the name
+of its content, whole or not at all; the worker service sees its connection end and sends the
+document again, to another replica or to the same one once restarted, and gets the same file. The
+worker processes end with the service. `services/worker/src/runtime/translator.process.test.ts`
+stops and kills a translator that has documents, with the client of the worker service at the other
+end.
 
-**Several replicas.** The worker service calls `http://translator:8080`, and the DNS of Compose gives the
-address of every running replica, in a changing order, each time a connection is opened. A replica that dies
-is no longer among them, and the calls it had are sent again. A replica that is full or stopping says so
-with a 503, and the call goes back to the queue of the worker service. Nothing is shared between
-replicas but the archive.
+**Several replicas.** The worker service calls `http://translator:8080`, and the DNS of Compose
+gives the address of every running replica, in a changing order, each time a connection is opened. A
+replica that dies is no longer among them, and the calls it had are sent again. A replica that is
+full or stopping says so with a 503, and the call goes back to the queue of the worker service.
+Nothing is shared between replicas but the archive.
 
 **What it says of itself**, with `METRICS_PORT` set ([observability](observability.md#metrics)):
 
