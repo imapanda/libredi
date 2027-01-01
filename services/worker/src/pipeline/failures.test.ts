@@ -31,7 +31,9 @@ import {
   MemoryArchive,
   MemoryFlows,
   MemoryMessageStore,
+  MemoryReferences,
   pipelineJobs,
+  type References,
   type Translator,
 } from "./index.ts";
 import { createDeadLetterHandler } from "./stopped.ts";
@@ -77,14 +79,14 @@ beforeEach(async () => {
 afterEach(() => db.close());
 
 /** An order received, with an interchange reference of its own, and its first job. */
-async function receive(): Promise<string> {
+async function receive(change = (file: string) => file): Promise<string> {
   const id = randomUUID();
   const file = await readFile(
     new URL("examples/flows/orders-to-csv/fixtures/po-0100.edi", repo),
     "utf8",
   );
   const fileSha256 = await archive.put(
-    new TextEncoder().encode(file.replaceAll("IC000101", `IC${++interchange}`)),
+    new TextEncoder().encode(change(file.replaceAll("IC000101", `IC${++interchange}`))),
   );
   store.add({
     id,
@@ -118,12 +120,17 @@ function snapshot(): () => void {
 }
 
 /** Handles the jobs that can be read now, those they lead to included. */
-async function work(translator: Translator, options: ProcessOptions = {}): Promise<Outcome[]> {
+async function work(
+  translator: Translator,
+  options: ProcessOptions = {},
+  references?: References,
+): Promise<Outcome[]> {
   const pipeline = createPipeline({
     store,
     archive,
     translator,
     flows: new MemoryFlows([flow]),
+    ...(references === undefined ? {} : { references }),
   });
   const handler: typeof pipeline = async (job, client, delivery) => {
     const rollBack = snapshot();
@@ -253,7 +260,7 @@ describe("the translator fails", () => {
     void new LocalTranslator(archive)
       .runMapping(mapping, input.sha256)
       .then((sha256) => respond(response, 200, { output: { sha256 } }))
-      .catch((error: unknown) => respond(response, 422, { detail: String(error) }));
+      .catch(() => respond(response, 422, { detail: "The mapping failed." }));
   };
   let now = 0;
   const translator = (timeoutMs = 2_000) =>
@@ -484,6 +491,24 @@ describe("the translator fails", () => {
       expect(outcome).toMatchObject({ result: "deferred", errorName: "TranslatorUnavailable" });
       expect((outcome as { delaySeconds: number }).delaySeconds).toBeLessThanOrEqual(6);
     }
+  });
+
+  it("is slow with a file that wants a CONTRL: the CONTRL goes, and the mapping has a job of its own", async () => {
+    await receive((file) => file.replace(/^(UNA.{6}\r?\n?)?(UNB[^']*)'/, "$1$2++++1'"));
+    flow = { ...flow, acknowledgements: { endpoint: "distributor-sftp" } };
+    answer = () => undefined;
+    const outcomes = await work(
+      translator(),
+      { timeoutMs: 60, graceMs: 5_000 },
+      new MemoryReferences({ prefix: "CT", first: 1 }),
+    );
+    expect(outcomes).toMatchObject([
+      { result: "done" },
+      { result: "retry", errorName: "JobTooLongError" },
+    ]);
+    expect(states()).toEqual(["validated"]);
+    // The CONTRL, committed with the reading of the file: it is not sent again with the mapping.
+    expect(await deliveries()).toBe(1);
   });
 
   it("does not see the archive of the worker: the messages wait for the two to share one", async () => {

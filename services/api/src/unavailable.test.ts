@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArchiveError } from "@libredi/archive";
@@ -201,6 +202,52 @@ describe("the intake on an archive that fails", () => {
   );
 });
 
+describe("a request that its client leaves unfinished", () => {
+  it("is not told as a dependency that is unavailable", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const { secret } = await tokens.create({
+      name: "erp",
+      role: "operator",
+      environments: ["test"],
+    });
+    const lines: string[] = [];
+    const app = buildApp({
+      tokens,
+      logger: { level: "info", stream: { write: (line: string) => lines.push(line) } },
+    });
+    const answered = new Promise<void>((resolve) => {
+      app.addHook("onRequestAbort", (_request, done) => {
+        resolve();
+        done();
+      });
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      const { port } = app.server.address() as AddressInfo;
+      const socket = connect(port, "127.0.0.1");
+      socket.on("error", () => undefined);
+      socket.write(
+        [
+          "POST /messages?environment=test&partnerId=1 HTTP/1.1",
+          "host: localhost",
+          `authorization: Bearer ${secret}`,
+          "content-type: application/octet-stream",
+          "content-length: 1000",
+          "",
+          "UNB+UNOC:3",
+        ].join("\r\n"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      socket.resetAndDestroy();
+      await answered;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      await app.close();
+    }
+    expect(lines.join("")).not.toContain("a dependency is unavailable");
+  });
+});
+
 describe("unavailable", () => {
   it("is not about a file that is missing, a bug or a refusal", () => {
     for (const error of [
@@ -211,6 +258,16 @@ describe("unavailable", () => {
     ]) {
       expect(unavailable(error)).toBeUndefined();
     }
+  });
+
+  it("is the database, not the archive, when a connection is lost to silence", () => {
+    // What TCP keepalive gives, in the middle of a COMMIT for example: the change may be recorded.
+    const lost = Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT", syscall: "read" });
+    expect(unavailable(lost)).toMatchObject({
+      dependency: "database",
+      fault: "timeout",
+      detail: expect.stringContaining("may or may not have been recorded"),
+    });
   });
 
   it("asks the callers refused together to come back at different times", () => {

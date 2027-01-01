@@ -110,8 +110,15 @@ const DRIVER: readonly (readonly [RegExp, DatabaseFault])[] = [
 /** The fault of the database an error tells, or undefined when it is about something else. */
 export function databaseFault(error: unknown): DatabaseFault | undefined {
   if (typeof error !== "object" || error === null) return undefined;
-  const { code, message } = error as { code?: unknown; message?: unknown };
+  const { code, message, syscall } = error as {
+    code?: unknown;
+    message?: unknown;
+    syscall?: unknown;
+  };
   if (typeof code === "string") {
+    // A client of the service that leaves in the middle of its request gives the code of a lost
+    // connection too, without a call to the system.
+    if (NETWORK[code] === "lost" && syscall === undefined) return undefined;
     return NETWORK[code] ?? SQLSTATES[code] ?? (/^08[0-9A-Z]{3}$/.test(code) ? "lost" : undefined);
   }
   return typeof message === "string" ? DRIVER.find(([text]) => text.test(message))?.[1] : undefined;

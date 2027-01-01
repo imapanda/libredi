@@ -149,6 +149,10 @@ describe("a connection to PostgreSQL", () => {
     expect(databaseFault(new Error("the mapping failed"))).toBeUndefined();
     expect(databaseFault(Object.assign(new Error("x"), { code: "ENOSPC" }))).toBeUndefined();
     expect(databaseFault(undefined)).toBeUndefined();
+    // What Node.js throws when a client leaves in the middle of its request.
+    expect(
+      databaseFault(Object.assign(new Error("aborted"), { code: "ECONNRESET" })),
+    ).toBeUndefined();
     expect(databaseFault("Query read timeout")).toBeUndefined();
   });
 });

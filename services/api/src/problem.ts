@@ -66,7 +66,12 @@ export function registerProblemHandlers(app: FastifyInstance): void {
           "An archived file of this request is being removed by retention: send the request again.",
       });
     }
-    const down = unavailable(error);
+    const status = error.statusCode ?? 500;
+    if (status >= 400 && status < 500) {
+      return sendProblem(request, reply, status, { detail: error.message });
+    }
+    // Not for a client that is gone: what it left unfinished is no failure of a dependency.
+    const down = request.socket?.destroyed === true ? undefined : unavailable(error);
     if (down !== undefined) {
       const { dependency, fault, detail } = down;
       request.log.error(
@@ -76,10 +81,6 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       request.log.debug(errorDetails(error), "request refused: a dependency is unavailable");
       reply.header("retry-after", String(retryAfterSeconds()));
       return sendProblem(request, reply, 503, { detail });
-    }
-    const status = error.statusCode ?? 500;
-    if (status >= 400 && status < 500) {
-      return sendProblem(request, reply, status, { detail: error.message });
     }
     // A refusal that says what to do (the translator is down, too many promotions at once) is not a
     // fault of the api: its message is for the caller, and it is logged as a warning.
