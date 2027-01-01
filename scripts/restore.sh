@@ -6,7 +6,8 @@
 # replace those of the folder, and the others (its secrets/, kept apart) are left as they are.
 #
 #   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
-#                      [--archive <archive folder>] [--config <folder> | --no-config]
+#                      [--archive <archive folder>] [--allow-missing-objects]
+#                      [--config <folder> | --no-config]
 #                      [--advance-numbering <n> | --no-advance] --yes
 #
 # --signer    the SSH public key of the machine that made the backup (backup.sh --sign-key), default
@@ -15,6 +16,11 @@
 #             about who wrote a file.
 # --unsigned  restore a backup without checking where it comes from (an old or unsigned backup).
 # --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
+# --archive   the folder of the archive: it gets back the objects it lacks. Every object that the
+#             database of the backup refers to must be in the backup or there already; without
+#             --archive, nothing checks them.
+# --allow-missing-objects  restore although some are in neither: the files of their messages are
+#             lost, and the rest is not.
 # --config    where the configuration folder of the backup goes; default LIBREDI_CONFIG_PATH (of
 #             .env), or ./config, beside compose.yaml, which scripts/init-env.sh creates. Restored
 #             as root, its files are given to the owner of the folder (LIBREDI_UID).
@@ -24,8 +30,9 @@
 #             sent to partners after the backup is never numbered twice (docs/disaster-recovery.md).
 #             An installation waiting for the restore of a lost machine needs it, or --no-advance.
 #
-# Everything is checked, decrypted and unpacked before anything changes. The stack must be running
-# (docker compose up); stop the services that write first (api, worker, connectors, sftp-gateway).
+# Everything is checked, decrypted and unpacked before anything changes. PostgreSQL must be running
+# (docker compose up), and the services that write stopped (api, worker, connectors, sftp-gateway):
+# the restore refuses while one runs.
 # See docs/backup.md.
 set -eu
 
@@ -40,9 +47,10 @@ unsigned=""
 yes=""
 advance=""
 no_advance=""
+allow_missing=""
 
 usage() {
-  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--config <folder> | --no-config] [--advance-numbering <n> | --no-advance] --yes" >&2
+  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--allow-missing-objects] [--config <folder> | --no-config] [--advance-numbering <n> | --no-advance] --yes" >&2
   exit 2
 }
 fail() {
@@ -57,6 +65,7 @@ while [ $# -gt 0 ]; do
     --no-config) no_config=1; shift ;;
     --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
     --no-advance) no_advance=1; shift ;;
+    --allow-missing-objects) allow_missing=1; shift ;;
     --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
     --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
@@ -183,11 +192,31 @@ quiet_sql() {
 
 # 2. Decrypt everything once before changing anything: the wrong key, or a damaged file, stops here.
 if [ -n "$encrypted" ]; then
-  for file in roles.sql database.dump sftpgo.dump sftpgo-keys.tar sftpgo-folders.tar config.tar; do
+  for file in roles.sql sftpgo.dump sftpgo-keys.tar sftpgo-folders.tar config.tar; do
     if has "$file"; then open_file "$file" >/dev/null; fi
   done
-  check_failed "nothing was changed"
 fi
+# The dump is read to its end too, for the objects of the archive that its database refers to: a
+# dump that PostgreSQL cannot read stops here as well.
+open_file database.dump | contained --entrypoint sh "$image" -c \
+  'pg_restore --data-only --schema=api --table=archive_objects --file=-
+   status=$?; cat >/dev/null; exit "$status"' >"$work/objects.sql" ||
+  echo "reading the dump of the database" >>"$work/failed"
+check_failed "nothing was changed"
+# The column sha256 of its COPY, in hexadecimal. A database where no migration ran has none.
+awk -F '\t' '
+  /^COPY api\.archive_objects \(/ {
+    columns = $0; sub(/^[^(]*\(/, "", columns); sub(/\).*/, "", columns)
+    n = split(columns, name, ", ")
+    for (i = 1; i <= n; i++) if (name[i] == "sha256") at = i
+    reading = 1; next
+  }
+  $0 == "\\." { reading = 0 }
+  reading { value = $at; sub(/^\\\\x/, "", value); print value }
+' "$work/objects.sql" | sort >"$work/referenced"
+rm "$work/objects.sql"
+! grep -q -v -E '^[0-9a-f]{64}$' "$work/referenced" ||
+  fail "cannot tell which objects of the archive the database of the backup refers to"
 if [ -n "$archive" ]; then
   [ -d "$archive" ] || fail "$archive does not exist"
   archive=$(absolute "$archive")
@@ -217,6 +246,21 @@ if [ -n "$archive" ]; then
       echo "$file"
   done)
   [ -z "$bad" ] || fail "damaged or misplaced objects in the backup: $(echo "$bad" | head -n 5 | tr '\n' ' ')"
+  # Every object the database refers to is in the backup, or intact in the archive already: a
+  # message without its file can be neither read, sent again nor replayed, and nobody would know.
+  (cd "$objects" && find . -type f | sed 's|.*/||' | sort) >"$work/held"
+  comm -23 "$work/referenced" "$work/held" | while read -r hash; do
+    file="$archive/objects/$(echo "$hash" | cut -c1-2)/$(echo "$hash" | cut -c3-4)/$hash"
+    { [ -f "$file" ] && [ "$(sha256sum <"$file" | cut -d' ' -f1)" = "$hash" ]; } || echo "$hash"
+  done >"$work/missing-objects"
+  if [ -s "$work/missing-objects" ]; then
+    missing="$(wc -l <"$work/missing-objects" | tr -d ' ') objects the database of the backup refers to are neither in the backup nor intact in $archive ($(head -n 5 "$work/missing-objects" | tr '\n' ' ' | sed 's/ $//'))"
+    [ -n "$allow_missing" ] ||
+      fail "$missing: nothing was changed. Put them back from another backup, or give --allow-missing-objects to restore without the files of their messages"
+    echo "restore: $missing: the files of their messages are lost" >&2
+  fi
+elif [ -s "$work/referenced" ]; then
+  echo "restore: --archive is not given: nothing checks that the archive has the $(wc -l <"$work/referenced" | tr -d ' ') objects the database refers to" >&2
 fi
 
 # The configuration folder: unpacked by the tar of a container that sees nothing but a staging
@@ -252,9 +296,13 @@ fi
 # labels Compose gives them), which must exist and not be in use.
 keys=""
 data=""
+project=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' \
+  "$(compose ps --quiet postgres)") || fail "the database does not run: start the stack first"
+runs() {
+  [ -n "$(docker ps --quiet --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.service=$1")" ]
+}
 if has sftpgo.dump || has sftpgo-keys.tar || has sftpgo-folders.tar; then
-  project=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' \
-    "$(compose ps --quiet postgres)") || fail "the database does not run: start the stack first"
   volume() {
     found=$(docker volume ls --quiet --filter "label=com.docker.compose.project=$project" \
       --filter "label=com.docker.compose.volume=$1")
@@ -264,16 +312,21 @@ if has sftpgo.dump || has sftpgo-keys.tar || has sftpgo-folders.tar; then
   }
   if has sftpgo-keys.tar; then keys=$(volume sftpgo-keys); fi
   if has sftpgo-folders.tar; then data=$(volume sftpgo-data); fi
-  [ -z "$(docker ps --quiet --filter "label=com.docker.compose.project=$project" \
-    --filter label=com.docker.compose.service=sftp-gateway)" ] ||
-    fail "the SFTP gateway runs: stop it first (docker compose stop sftp-gateway)"
+  ! runs sftp-gateway || fail "the SFTP gateway runs: stop it first (docker compose stop sftp-gateway)"
 fi
 
 if [ -z "$yes" ]; then
   echo "The backup is sound. Restoring REPLACES the database of the stack$([ -n "$config_files" ] && echo ", the $config_files files of the configuration in $config,")$([ -n "$archive" ] && echo " and adds the missing objects of $archive")." >&2
-  echo "Run again with --yes to do it." >&2
+  echo "Stop the services that write (docker compose stop api worker connectors sftp-gateway), then run again with --yes to do it." >&2
   exit 2
 fi
+# What they write during the restore would be lost, or stay beside the restored rows.
+running=""
+for service in api worker connectors; do
+  if runs "$service"; then running="$running $service"; fi
+done
+[ -z "$running" ] ||
+  fail "these services run, and would write during the restore:$running. Nothing was changed: stop them first (docker compose stop$running)"
 
 # 3. The roles, each created only when it is missing (a backup older than the roles file has none).
 if has roles.sql; then

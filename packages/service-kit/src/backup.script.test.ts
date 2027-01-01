@@ -256,8 +256,25 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh, when a step fails half-way,",
       { age: true, env: { STUB_FAIL: "pg_dump" }, message: "pg_dump failed" },
     ],
     [
-      "pg_dump writes nothing",
-      { age: false, env: { STUB_DUMP_EMPTY: "1" }, message: "pg_dump wrote nothing" },
+      "pg_dump writes nothing (plaintext)",
+      { age: false, env: { STUB_DUMP_EMPTY: "1" }, message: "it wrote no dump" },
+    ],
+    // Encrypted, an empty dump is a file like the others: age writes its header all the same.
+    [
+      "pg_dump writes nothing (encrypted)",
+      { age: true, env: { STUB_DUMP_EMPTY: "1" }, message: "it wrote no dump" },
+    ],
+    [
+      "pg_dump writes something else than a dump",
+      { age: true, env: { STUB_FAIL: "pg_dump-other" }, message: "it wrote no dump" },
+    ],
+    [
+      "the dump of the SFTP gateway's database is empty",
+      {
+        age: true,
+        env: { STUB_SFTPGO_DB: "1", STUB_FAIL: "pg_dump-sftpgo" },
+        message: "pg_dump of sftpgo (it wrote no dump)",
+      },
     ],
     [
       "the dump cannot be read back",
@@ -465,7 +482,9 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh, when it succeeds,", () => {
     ]);
     const dump = readFileSync(join(c.out, "database.dump.age"));
     expect(dump.subarray(0, 19).toString()).toBe("fake-age age1alpha ");
-    expect(fakeDecrypt(dump).toString()).toContain("a fictitious dump of the database");
+    expect(fakeDecrypt(dump).toString()).toBe(
+      "PGDMP: a fictitious dump of the database, long enough to cut\n",
+    );
     expect(tarList(fakeDecrypt(readFileSync(join(c.out, "archive.tar.age"))))).toContain(
       `objects/${objectRel("one")}`,
     );

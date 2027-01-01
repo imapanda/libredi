@@ -19,6 +19,8 @@ import {
   makeBackup,
   objectRel,
   objectTree,
+  referencedObjects,
+  restoredDatabase,
   seal,
   sha256,
   snapshot,
@@ -75,7 +77,7 @@ describe.skipIf(!toolsPresent)("restore.sh and verify-backup.sh", () => {
       const run = go(script, makeBackup(w));
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
-      expect(run.calls.some((call) => call.includes(" pg_restore "))).toBe(true);
+      expect(run.calls.some(restoredDatabase)).toBe(true);
     });
 
     it("goes on with a sound encrypted backup, given its identity", () => {
@@ -187,7 +189,7 @@ describe.skipIf(!toolsPresent)("restore.sh and verify-backup.sh", () => {
         const run = go(script, makeBackup(w, { age: "alpha" }), { identity: identity("beta") });
         expect(run.status).toBe(1);
         expect(run.stderr).toContain("decrypting");
-        expect(run.calls.some((call) => call.includes(" pg_restore "))).toBe(false);
+        expect(run.calls.some(restoredDatabase)).toBe(false);
         if (script === "restore.sh") {
           expect(run.stderr).toContain("nothing was changed");
           expect(touchedDatabase(run.calls)).toBe(false);
@@ -352,11 +354,13 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
   it("restores an unsigned backup with --unsigned", () => {
     const run = w.run("restore.sh", [makeBackup(w, { signWith: null }), "--unsigned", "--yes"]);
     expect(run.status).toBe(0);
-    expect(run.calls.some((call) => call.includes(" pg_restore "))).toBe(true);
+    expect(run.calls.some(restoredDatabase)).toBe(true);
   });
 
   it("refuses while the SFTP gateway runs, with nothing changed", () => {
-    const run = restore(makeBackup(w, { sftpgo: true }), ["--yes"], { STUB_SFTP_RUNNING: "1" });
+    const run = restore(makeBackup(w, { sftpgo: true }), ["--yes"], {
+      STUB_RUNNING: "sftp-gateway",
+    });
     refused(run, "the SFTP gateway runs");
   });
 
@@ -373,7 +377,7 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("creating the roles");
     expect(run.stderr).toContain("the data is as it was before");
-    expect(run.calls.some((call) => call.includes(" pg_restore "))).toBe(false);
+    expect(run.calls.some(restoredDatabase)).toBe(false);
   });
 
   // The flags that make each step all or nothing.
@@ -384,17 +388,109 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
       / psql .*--single-transaction/,
       "--set=ON_ERROR_STOP=1",
     ],
-    ["the database in one transaction", / pg_restore /, "--single-transaction"],
-    ["the database stopping at the first error", / pg_restore /, "--exit-on-error"],
+    ["the database in one transaction", /^compose exec .* pg_restore /, "--single-transaction"],
+    ["the database stopping at the first error", /^compose exec .* pg_restore /, "--exit-on-error"],
   ];
   it.each(flags)("restores %s", (_name, pattern, flag) => {
     const run = restore(makeBackup(w), ["--yes"]);
     const call = run.calls.find((line) => pattern.test(line));
     expect(call).toContain(flag);
     const order = run.calls.map((line) =>
-      line.includes(" psql ") ? "roles" : line.includes(" pg_restore ") ? "data" : "",
+      line.includes(" psql ") ? "roles" : restoredDatabase(line) ? "data" : "",
     );
     expect(order.filter((step) => step !== "")).toEqual(["roles", "data"]);
+  });
+
+  describe("the services that write", () => {
+    it.each(["api", "worker", "connectors"])("refuses while the %s runs", (service) => {
+      const archive = makeArchive(w, {});
+      const before = snapshot(archive);
+      const backup = makeBackup(w, { tree: objectTree(["one"]) });
+      const run = restore(backup, ["--archive", archive, "--yes"], { STUB_RUNNING: service });
+      refused(run, `docker compose stop ${service}`);
+      expect(run.stderr).toContain("Nothing was changed");
+      expect(snapshot(archive)).toEqual(before);
+    });
+
+    it("names them all, and goes on beside the ones that do not write", () => {
+      const all = restore(makeBackup(w), ["--yes"], { STUB_RUNNING: "worker api translator web" });
+      refused(all, "docker compose stop api worker)");
+      expect(restore(makeBackup(w), ["--yes"], { STUB_RUNNING: "translator web" }).status).toBe(0);
+    });
+
+    it("refuses when the database does not run", () => {
+      refused(
+        restore(makeBackup(w), ["--yes"], { STUB_NO_DATABASE: "1" }),
+        "start the stack first",
+      );
+    });
+  });
+
+  // A message whose file is gone can be neither read, sent again nor replayed (#610).
+  describe("the objects that the database of the backup refers to", () => {
+    const env = { STUB_REFERENCED: referencedObjects(["one", "two", "three"]) };
+    describe.each([
+      ["plaintext", undefined],
+      ["encrypted", "alpha"],
+    ] as const)("%s backup", (_mode, age) => {
+      const go3 = (archive: string, extra: string[] = []) =>
+        restore(
+          makeBackup(w, { tree: objectTree(["one"]), ...(age === undefined ? {} : { age }) }),
+          ["--archive", archive, "--yes", ...extra, ...(age === undefined ? [] : identityOf)],
+          env,
+        );
+
+      it("refuses when some are neither in the backup nor intact in the archive", () => {
+        const archive = makeArchive(w, { intact: ["two"], damaged: ["three"] });
+        const before = snapshot(archive);
+        const run = go3(archive);
+        refused(run, "1 objects the database of the backup refers to");
+        expect(run.stderr).toContain(sha256("three"));
+        expect(run.stderr).not.toContain(sha256("two"));
+        expect(run.stderr).toContain("nothing was changed");
+        expect(snapshot(archive)).toEqual(before);
+      });
+
+      it("restores when the archive has those that the backup lacks", () => {
+        const run = go3(makeArchive(w, { intact: ["two", "three"] }));
+        expect(run).toMatchObject({ status: 0, stderr: "" });
+      });
+
+      it("restores without them, and says so, with --allow-missing-objects", () => {
+        const run = go3(makeArchive(w, {}), ["--allow-missing-objects"]);
+        expect(run.status).toBe(0);
+        expect(run.stderr).toContain("2 objects the database of the backup refers to");
+        expect(run.stderr).toContain("are lost");
+      });
+    });
+
+    it("says that nothing checks them without --archive", () => {
+      const run = restore(makeBackup(w), ["--yes"], env);
+      expect(run.status).toBe(0);
+      expect(run.stderr).toContain("--archive is not given");
+      expect(run.stderr).toContain("the 3 objects");
+    });
+
+    it("refuses a dump it cannot read, before anything changes", () => {
+      const run = restore(makeBackup(w), ["--yes"], { STUB_FAIL: "dump-read" });
+      refused(run, "reading the dump of the database failed: nothing was changed");
+    });
+
+    it("refuses when it cannot tell which they are", () => {
+      const renamed = env.STUB_REFERENCED.replace("(sha256,", "(digest,");
+      const run = restore(makeBackup(w), ["--yes"], { STUB_REFERENCED: renamed });
+      refused(run, "cannot tell which objects");
+    });
+
+    it("reads them in another order of the columns, and through the whole dump", () => {
+      const swapped = `COPY api.archive_objects (size, sha256) FROM stdin;\n3\t\\\\x${sha256("one")}\n\\.\n`;
+      const backup = makeBackup(w, { tree: objectTree(["one"]) });
+      const run = restore(backup, ["--archive", makeArchive(w, {}), "--yes"], {
+        STUB_REFERENCED: swapped,
+      });
+      expect(run).toMatchObject({ status: 0, stderr: "" });
+      expect(run.kept("dump-read")).toEqual([readFileSync(join(backup, "database.dump"))]);
+    });
   });
 
   it("leaves the archive and the configuration as they were when pg_restore fails", () => {
@@ -424,13 +520,17 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
     ["encrypted", "alpha"],
   ] as const)("a half-filled archive, %s backup", (_mode, age) => {
     it("keeps the intact object, replaces the damaged one, writes the missing one", () => {
-      const [intact, damaged, missing] = ["intact object", "damaged object", "missing object"];
+      const [intact, damaged, missing] = [
+        "intact object",
+        "damaged object",
+        "missing object",
+      ] as const;
       const backup = makeBackup(w, {
-        tree: objectTree([intact ?? "", damaged ?? "", missing ?? ""]),
+        tree: objectTree([intact, damaged, missing]),
         ...(age === undefined ? {} : { age }),
       });
-      const archive = makeArchive(w, { intact: [intact ?? ""], damaged: [damaged ?? ""] });
-      const kept = join(archive, "objects", objectRel(intact ?? ""));
+      const archive = makeArchive(w, { intact: [intact], damaged: [damaged] });
+      const kept = join(archive, "objects", objectRel(intact));
       const before = statSync(kept);
       const run = restore(backup, [
         "--archive",
@@ -441,7 +541,7 @@ describe.skipIf(!toolsPresent)("restore.sh before it changes anything", () => {
       expect(run.status).toBe(0);
       expect(run.stdout).toContain("and 2 archive objects");
       for (const content of [intact, damaged, missing]) {
-        const file = join(archive, "objects", objectRel(content ?? ""));
+        const file = join(archive, "objects", objectRel(content));
         expect(readFileSync(file, "utf8")).toBe(content);
         expect(statSync(file).mode & 0o777).toBe(0o440);
       }

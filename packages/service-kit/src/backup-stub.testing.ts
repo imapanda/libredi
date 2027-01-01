@@ -102,8 +102,10 @@ database() {
       if fails pg_restore; then echo "pg_restore: error: stub failure" >&2; exit 1; fi
       exit 0 ;;
     pg_dump)
-      if fails pg_dump; then printf 'PARTIAL'; echo "pg_dump: error: stub failure" >&2; exit 1; fi
-      [ -n "$STUB_DUMP_EMPTY" ] || echo "a fictitious dump of the database, long enough to cut"
+      if fails pg_dump; then printf 'PGDMP, cut'; echo "pg_dump: error: stub failure" >&2; exit 1; fi
+      case "$*" in *--dbname=sftpgo*) ! fails pg_dump-sftpgo || exit 0 ;; esac
+      if fails pg_dump-other; then echo "a notice, and no dump"; exit 0; fi
+      [ -n "$STUB_DUMP_EMPTY" ] || echo "PGDMP: a fictitious dump of the database, long enough to cut"
       exit 0 ;;
     postgres) echo "postgres (PostgreSQL) 17.0"; exit 0 ;;
     *) keep "$tool"; exit 0 ;;
@@ -141,14 +143,21 @@ runc() {
       done
       if fails tar-x; then keep tar-x; echo "tar: error: stub failure" >&2; exit 1; fi
       exec tar -x -C "$dir" ;;
+    sh) # pg_restore reading the objects that the database refers to, out of the dump
+      keep dump-read
+      if fails dump-read; then echo "pg_restore: error: could not read from input file" >&2; exit 1; fi
+      [ -z "$STUB_REFERENCED" ] || printf '%s' "$STUB_REFERENCED" ;;
     *) unexpected "$@" ;;
   esac
 }
 
 case "$1" in
   image | rm | logs | build | volume) exit 0 ;;
-  inspect) echo stubproject ;;
-  ps) [ -z "$STUB_SFTP_RUNNING" ] || echo abc123 ;;
+  inspect) [ -n "$4" ] || { echo "no such object" >&2; exit 1; }; echo stubproject ;;
+  ps)
+    for service in $STUB_RUNNING; do
+      case "$*" in *"com.docker.compose.service=$service") echo "id-of-$service" ;; esac
+    done ;;
   run) shift; runc "$@" ;;
   exec)
     shift
@@ -168,7 +177,7 @@ case "$1" in
     shift
     case "$1" in
       config) echo libredi-postgres:stub ;;
-      ps) echo stubdatabase ;;
+      ps) [ -n "$STUB_NO_DATABASE" ] || echo stubdatabase ;;
       exec) shift; [ "$1" != -T ] || shift; shift; database "$@" ;;
       *) unexpected "$@" ;;
     esac ;;
@@ -243,7 +252,9 @@ export function createWorld(prefix: string): World {
             STUB_DIR: stubDir,
             STUB_PRIV_PREFIX: PRIVATE_PREFIX,
             STUB_FAIL: "",
-            STUB_SFTP_RUNNING: "",
+            STUB_RUNNING: "",
+            STUB_NO_DATABASE: "",
+            STUB_REFERENCED: "",
             STUB_DUMP_EMPTY: "",
             STUB_SFTPGO_DB: "0",
             STUB_ARCHIVE_OUT: "objects 0\nreferenced 0",
@@ -271,10 +282,23 @@ export function createWorld(prefix: string): World {
 
 /** Whether a call reached the database of the stack, or the throwaway one of verify-backup.sh. */
 export const touchedDatabase = (calls: string[]): boolean =>
-  calls.some((call) => / (psql|pg_restore|pg_dump) /.test(call));
+  calls.some((call) => /^(compose )?exec .* (psql|pg_restore|pg_dump) /.test(call));
+
+/** Whether a call restored a dump into a database, and not only read one. */
+export const restoredDatabase = (call: string): boolean =>
+  /^(compose )?exec .* pg_restore /.test(call);
 
 export const sha256 = (data: Buffer | string): string =>
   createHash("sha256").update(data).digest("hex");
+
+/** What pg_restore prints of api.archive_objects for a database that refers to these objects. */
+export const referencedObjects = (contents: string[]): string =>
+  [
+    "COPY api.archive_objects (sha256, size, stored_at) FROM stdin;",
+    ...contents.map((c) => `\\\\x${sha256(c)}\t${c.length}\t2027-01-01 00:00:00+00`),
+    "\\.",
+    "",
+  ].join("\n");
 
 /** A fake age file, as the stand-in reads it. */
 export function fakeEncrypt(payload: Buffer, name: string): Buffer {
