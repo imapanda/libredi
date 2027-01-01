@@ -42,32 +42,28 @@ const record = <Columns extends z.ZodType>(columns: Columns) =>
     columns: z.array(columns).min(1),
   });
 
-const csv = z
-  .strictObject({
-    ...common,
-    format: z.literal("csv"),
-    encoding,
-    bom: z.boolean().optional(),
-    lineEnding,
-    separator: z.string().length(1).optional(),
-    quote: z.string().length(1).optional(),
-    quoting: z.enum(["minimal", "all", "none"]).optional(),
-    decimalMark,
-    formulaGuard: z.enum(["quote", "reject", "none"]).optional(),
-    unquoteFormulaGuard: z.boolean().optional(),
-    files: z
-      .array(
-        z.strictObject({
-          name: label,
-          header: z.boolean().optional(),
-          records: z.array(record(z.strictObject(column))).min(1),
-        }),
-      )
-      .min(1),
-  })
-  .describe(
-    'Such as {"formatVersion": 1, "format": "csv", "separator": ";", "files": [{"name": "orders.csv", "header": true, "records": [{"name": "line", "source": "lines", "columns": [{"name": "ORDER_NO", "documentField": "documentNumber"}, {"name": "QTY", "field": "quantity", "type": "decimal"}]}]}]}.',
-  );
+const csv = z.strictObject({
+  ...common,
+  format: z.literal("csv"),
+  encoding,
+  bom: z.boolean().optional(),
+  lineEnding,
+  separator: z.string().length(1).optional(),
+  quote: z.string().length(1).optional(),
+  quoting: z.enum(["minimal", "all", "none"]).optional(),
+  decimalMark,
+  formulaGuard: z.enum(["quote", "reject", "none"]).optional(),
+  unquoteFormulaGuard: z.boolean().optional(),
+  files: z
+    .array(
+      z.strictObject({
+        name: label,
+        header: z.boolean().optional(),
+        records: z.array(record(z.strictObject(column))).min(1),
+      }),
+    )
+    .min(1),
+});
 
 const fixedWidth = z.strictObject({
   ...common,
@@ -128,6 +124,29 @@ const xml = z.strictObject({
   items: z.record(z.string(), elementName).optional(),
   attributes: z.array(z.string().min(1)).optional(),
 });
+
+/** A CSV file of one line per order line. */
+export const FORMAT_EXAMPLE = {
+  formatVersion: 1,
+  format: "csv",
+  separator: ";",
+  files: [
+    {
+      name: "orders.csv",
+      header: true,
+      records: [
+        {
+          name: "line",
+          source: "lines",
+          columns: [
+            { name: "ORDER_NO", documentField: "documentNumber" },
+            { name: "QUANTITY", field: "quantity", type: "decimal" },
+          ],
+        },
+      ],
+    },
+  ],
+};
 
 /** The ERP file of a flow. */
 export const erpFormat = z.discriminatedUnion("format", [csv, fixedWidth, jsonFormat, xml]);

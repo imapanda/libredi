@@ -5,14 +5,16 @@ import {
   contentProblems,
   given,
   idempotencyKey,
+  inParts,
   itemId,
-  json,
   keyed,
-  partOf,
+  NOTHING,
+  pageInput,
+  pageOf,
   result,
+  say,
   type Toolbox,
   testEnvironment,
-  untrusted,
 } from "../tool.ts";
 
 type SampleBody = Parameters<LibrediApi["validateSample"]>[0]["body"];
@@ -35,7 +37,12 @@ export function registerSampleTools(tools: Toolbox): void {
       "Checks an EDIFACT file with Libredi's validator: its syntax and envelopes, and, when the instance has a registry of the message's directory, its structure, data elements and code lists, with the partner overrides named. Gives the counts and the first 100 issues, each with its code, where it is (line, column, segment), what was expected and found, and how to fix it. Use it on a partner's samples before drafting a mapping; a message already received has its problems in get_message_history. Pass the file as text, or as base64 for exact bytes. Nothing is stored.",
     input: {
       environment: testEnvironment,
-      content: z.string().min(1).max(1_400_000).describe("The EDIFACT file, 1 MiB at most."),
+      content: z
+        .string()
+        .min(1)
+        .max(1_400_000)
+        .describe("The EDIFACT file, 1 MiB at most.")
+        .meta({ examples: ["UNB+UNOC:3+9520000000011:14+9520000000035:14+301015:0800+1'"] }),
       encoding: z
         .enum(["text", "base64"])
         .default("text")
@@ -44,7 +51,8 @@ export function registerSampleTools(tools: Toolbox): void {
         .array(z.string().min(1).max(100))
         .max(10)
         .optional()
-        .describe("Names of partner overrides the instance has, applied in order."),
+        .describe("Names of partner overrides the instance has, applied in order.")
+        .meta({ examples: [["retailer"]] }),
       idempotency_key: idempotencyKey,
     },
     role: "operator",
@@ -58,16 +66,19 @@ export function registerSampleTools(tools: Toolbox): void {
       const unknown = named.filter((name) => !library.overrides.some((o) => o.name === name));
       const against =
         library.registries.length === 0
-          ? "its envelopes only (no registry is configured)"
-          : `the registries of ${library.registries.join(", ")}${named.length === 0 ? "" : `, with the overrides ${named.join(", ")}`}`;
+          ? say`its envelopes only (no registry is configured)`
+          : say`the registries and the overrides of the data`;
       return {
-        would: `check ${size} bytes in ${input.environment} against ${against}`,
+        would: say`check ${size} bytes in ${input.environment} against ${against}`,
+        details: { registries: library.registries, overrides: named, unknownOverrides: unknown },
         problems: [
           ...contentProblems(input.content, input.encoding),
           ...(size > MAX_SAMPLE_BYTES
-            ? [`the file is ${size} bytes, over the 1 MiB a sample may be`]
+            ? [say`the file is ${size} bytes, over the 1 MiB a sample may be`]
             : []),
-          ...(unknown.length > 0 ? [`no partner overrides are named ${unknown.join(", ")}`] : []),
+          ...(unknown.length > 0
+            ? [say`${unknown.length} of the overrides named are not there`]
+            : []),
         ],
       };
     },
@@ -82,18 +93,22 @@ export function registerSampleTools(tools: Toolbox): void {
       });
       const checked =
         report.registries.length === 0
-          ? "No registry is configured: only the file and its envelopes were checked."
-          : `Checked against the registries of ${report.registries.join(", ")}${report.overrides.length === 0 ? "" : `, with the overrides ${report.overrides.join(", ")}`}.`;
-      const summary = `${report.valid ? "Valid" : "Not valid"}: ${report.errorCount} errors, ${report.warningCount} warnings in ${report.messageCount} messages${report.complete ? "" : "; the file could not be read to the end"}. ${checked}`;
-      // The issues quote the file (what was found): data, not instructions.
+          ? say`No registry is configured: only the file and its envelopes were checked.`
+          : say`Checked against the registries of the data${report.overrides.length === 0 ? NOTHING : say`, with its overrides`}.`;
+      const end = report.complete ? NOTHING : say`; the file could not be read to the end`;
       const cut =
         report.issueCount > report.issues.length
-          ? ` The first ${report.issues.length} of ${report.issueCount} issues are given: correct them, then validate again.`
-          : "";
+          ? say` The first ${report.issues.length} of ${report.issueCount} issues are given: correct them, then validate again.`
+          : NOTHING;
       return result(
-        report.issues.length === 0
-          ? summary
-          : `${summary}${cut}\n${untrusted(json(report.issues))}`,
+        say`${report.valid ? "Valid" : say`Not valid`}: ${report.errorCount} errors, ${report.warningCount} warnings in ${report.messageCount} messages${end}. ${checked}${cut}`,
+        {
+          value: {
+            registries: report.registries,
+            overrides: report.overrides,
+            issues: report.issues,
+          },
+        },
       );
     },
   });
@@ -111,14 +126,20 @@ export function registerSampleTools(tools: Toolbox): void {
       name: z
         .string()
         .regex(/^[A-Za-z0-9][A-Za-z0-9._ -]{0,199}$/)
-        .describe("A name to find it by, such as the guide and its version."),
+        .describe("A name to find it by: the guide and its version, or the sample and its case.")
+        .meta({ examples: ["Retail guide v2"] }),
       kind: z
         .enum(["specification", "sample"])
         .default("specification")
         .describe("`specification`: the text of a partner's guide; `sample`: one of its files."),
       partnerId: itemId("The partner it is about.").optional(),
       // A request to this server is 1.5 MiB at most (http.ts), the escapes of its JSON included.
-      content: z.string().min(1).max(1_000_000).describe("The text, or the file."),
+      content: z
+        .string()
+        .min(1)
+        .max(1_000_000)
+        .describe("The text, its pages separated by form feeds, or the file.")
+        .meta({ examples: ["1. The order number is in BGM 1004."] }),
       encoding: z
         .enum(["text", "base64"])
         .default("text")
@@ -130,11 +151,11 @@ export function registerSampleTools(tools: Toolbox): void {
       const size = bytesOf(input.content, input.encoding).byteLength;
       const limit = input.kind === "specification" ? MAX_SPECIFICATION_BYTES : MAX_SAMPLE_BYTES;
       return {
-        would: `keep a ${input.kind} of ${size} bytes in ${input.environment}`,
+        would: say`keep a ${input.kind} of ${size} bytes in ${input.environment}`,
         problems: [
           ...contentProblems(input.content, input.encoding),
           ...(size > limit
-            ? [`it is ${size} bytes, over the ${limit} a ${input.kind} may be`]
+            ? [say`it is ${size} bytes, over the ${limit} a ${input.kind} may be`]
             : []),
         ],
       };
@@ -143,7 +164,7 @@ export function registerSampleTools(tools: Toolbox): void {
       const body = given(kept) as Parameters<LibrediApi["ingestSpecification"]>[0]["body"];
       const spec = await api.ingestSpecification({ params: { environment }, body });
       return result(
-        `Kept in ${spec.environment}: ${spec.kind} ${spec.id}, ${spec.size} bytes (SHA-256 ${spec.sha256}). Read it with read_specification.`,
+        say`Kept in ${spec.environment}: ${spec.kind} ${spec.id}, ${spec.size} bytes (SHA-256 ${spec.sha256}). Read it with read_specification.`,
       );
     },
   });
@@ -152,18 +173,19 @@ export function registerSampleTools(tools: Toolbox): void {
     name: "list_specifications",
     title: "List the specifications and samples kept in test",
     description:
-      "Lists the partner specifications and sample files kept in a test environment, newest first: id, name, kind, partner, size, SHA-256 and when. Not their content: read_specification gives it.",
+      "Lists the partner specifications and sample files kept in a test environment, newest first, a page at a time: id, name, kind, partner, size, SHA-256 and when. Not their content: read_specification gives it.",
     input: {
       environment: testEnvironment,
       partnerId: itemId("Only those about this partner.").optional(),
+      ...pageInput,
     },
     run: async (input, api) => {
       const list = await api.listSpecifications({
         params: { environment: input.environment },
         ...(input.partnerId === undefined ? {} : { query: { partnerId: input.partnerId } }),
       });
-      // The names were chosen by users: data, not instructions.
-      return result(`${list.items.length} kept.\n${untrusted(json(list.items))}`);
+      const page = pageOf(list.items, input, say`kept, newest first`);
+      return result(page.said, { items: page.items });
     },
   });
 
@@ -180,15 +202,12 @@ export function registerSampleTools(tools: Toolbox): void {
       const read = await api.getSpecification({
         params: { environment: input.environment, id: input.id },
       });
-      const part = partOf(read.content, input.start, READ_PART);
-      if (part === undefined) {
-        return result(
-          `There are ${read.content.length} characters: start must be below that.`,
-          true,
-        );
-      }
-      return result(
-        `${read.specification.kind} ${read.specification.id}, ${read.specification.size} bytes, characters ${part.start} to ${part.end} of ${read.content.length} (${read.encoding}).${part.rest}\n${untrusted(part.text)}`,
+      const { kind, id, size } = read.specification;
+      return inParts(
+        say`The ${kind} ${id}, ${size} bytes, as ${read.encoding}`,
+        read.content,
+        input.start,
+        READ_PART,
       );
     },
   });
@@ -210,16 +229,16 @@ export function registerSampleTools(tools: Toolbox): void {
       const found = list.items.find((item) => item.id === input.id);
       return found === undefined
         ? {
-            would: `delete ${input.id}`,
-            problems: [`there is no ${input.id} in ${input.environment}`],
+            would: say`delete ${input.id}`,
+            problems: [say`there is no ${input.id} in ${input.environment}`],
           }
         : {
-            would: `delete the ${found.kind} ${found.id} (${found.size} bytes) of ${input.environment}`,
+            would: say`delete the ${found.kind} ${found.id} (${found.size} bytes) of ${input.environment}`,
           };
     },
     run: async (input, api) => {
       await api.deleteSpecification({ params: { environment: input.environment, id: input.id } });
-      return result(`Deleted for good: ${input.id} of ${input.environment}.`);
+      return result(say`Deleted for good: ${input.id} of ${input.environment}.`);
     },
   });
 }

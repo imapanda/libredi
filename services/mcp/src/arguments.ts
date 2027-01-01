@@ -1,0 +1,102 @@
+import type { z } from "zod";
+
+/*
+ * The arguments of a call, checked against the schema the assistant was given, and what is wrong
+ * with them in words it can act on: one line per argument, with what it takes.
+ */
+
+/** Deeper values are refused before anything reads them: no file or mapping needs them. */
+export const MOST_DEPTH = 64;
+
+/** Whether a JSON value nests deeper than that, without recursion: a caller chose its depth. */
+function tooDeep(value: unknown): boolean {
+  let level: unknown[] = [value];
+  for (let depth = 0; level.length > 0; depth++) {
+    if (depth > MOST_DEPTH) return true;
+    level = level.flatMap((item) =>
+      item !== null && typeof item === "object" ? Object.values(item) : [],
+    );
+  }
+  return false;
+}
+
+/** The argument closest to one that does not exist, by its letters; none when none is close. */
+function closest(name: string, names: readonly string[]): string | undefined {
+  const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const wanted = plain(name);
+  if (wanted === "") return undefined;
+  return names.find((known) => {
+    const text = plain(known);
+    return text === wanted || text.startsWith(wanted) || wanted.startsWith(text);
+  });
+}
+
+type Issue = z.core.$ZodIssue;
+
+/** One line for what is wrong with an argument. */
+function line(issue: Issue, names: readonly string[]): string {
+  const at = issue.path.map(String).join(".");
+  if (issue.code === "unrecognized_keys") {
+    return issue.keys
+      .map((key) => {
+        const near = issue.path.length === 0 ? closest(key, names) : undefined;
+        const meant = near === undefined ? "" : `: did you mean ${near}?`;
+        return `${at === "" ? "" : `${at}: `}no argument is named ${key}${meant}`;
+      })
+      .join("\n");
+  }
+  if (issue.code === "invalid_type" && issue.input === undefined) return `${at}: it is needed`;
+  if (issue.code === "invalid_value") {
+    return `${at}: one of ${issue.values.map((value) => JSON.stringify(value)).join(", ")}`;
+  }
+  if (issue.code === "invalid_format" && issue.format === "regex") {
+    return `${at}: not of the form ${issue.pattern ?? "asked"}`;
+  }
+  // The shapes an argument may have: what is wrong with the closest one.
+  if (issue.code === "invalid_union") {
+    const nearest = [...issue.errors].sort((a, b) => a.length - b.length)[0] ?? [];
+    if (nearest.length > 0) {
+      return nearest
+        .map((inner) => line({ ...inner, path: [...issue.path, ...inner.path] } as Issue, names))
+        .join("\n");
+    }
+  }
+  return `${at === "" ? "" : `${at}: `}${issue.message}`;
+}
+
+/** Problems said of one call: enough to correct it. */
+const MOST = 20;
+
+/** The arguments as the tool takes them, its defaults filled in, or what is wrong with them. */
+export function argumentProblems(
+  schema: z.ZodObject,
+  given: unknown,
+):
+  | { readonly input: Record<string, unknown>; readonly problems?: undefined }
+  | { readonly problems: readonly string[] } {
+  if (tooDeep(given)) return { problems: [`An argument nests deeper than ${MOST_DEPTH} levels.`] };
+  // The input of an issue tells an argument left out from one of the wrong kind.
+  const checked = schema.safeParse(given, { reportInput: true });
+  if (checked.success) return { input: checked.data };
+  const names = Object.keys(schema.shape);
+  const lines = checked.error.issues.flatMap((issue) => line(issue, names).split("\n"));
+  return {
+    problems:
+      lines.length > MOST
+        ? [...lines.slice(0, MOST), `... and ${lines.length - MOST} more`]
+        : lines,
+  };
+}
+
+/** The arguments a tool takes, those it needs first. */
+export function needsOf(schema: z.ZodObject): string {
+  const needed = Object.entries(schema.shape).map(
+    ([name, type]) => [name, !(type as z.ZodType).safeParse(undefined).success] as const,
+  );
+  const named = (wanted: boolean) => needed.filter(([, is]) => is === wanted).map(([name]) => name);
+  const [all, optional] = [named(true), named(false)];
+  return [
+    all.length === 0 ? "It needs no argument" : `It needs ${all.join(", ")}`,
+    optional.length === 0 ? "." : `; it also takes ${optional.join(", ")}.`,
+  ].join("");
+}

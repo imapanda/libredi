@@ -43,6 +43,12 @@ export class Said {
 
 export const say = Said.say;
 export const join = Said.join;
+/** The plain ones of some values, as a list in a sentence. */
+export const listed = (values: readonly (string | number)[]): Said =>
+  Said.join(
+    values.map((value) => say`${value}`),
+    ", ",
+  );
 /** A sentence that says nothing. */
 export const NOTHING: Said = say``;
 
@@ -100,6 +106,13 @@ function bounded(text: string): string {
  */
 export const untrusted = (text: string): string => between(bounded(visible(text)));
 
+/** A value as JSON with nothing hidden in it: it reads back as the same value. */
+export const jsonText = (value: unknown, replacer?: (key: string, inner: unknown) => unknown) =>
+  (JSON.stringify(value, replacer, 2) ?? "null")
+    // Outside a string, JSON has neither: each is in one, where an escape is the same character.
+    .replace(INVISIBLE, escaped)
+    .replace(MARKER, "\\u003c");
+
 /**
  * A value that comes from outside, as JSON between the same markers: it reads back as the same
  * value. With `most`, a string longer than that many characters is cut, and says so: for the items
@@ -110,13 +123,7 @@ export function asData(value: unknown, { most }: { readonly most?: number } = {}
     most !== undefined && typeof inner === "string" && inner.length > most
       ? `${cut(inner, most)}... (cut: ${inner.length - most} characters more)`
       : inner;
-  const text = JSON.stringify(value, shorten, 2) ?? "null";
-  return between(
-    bounded(
-      // Outside a string, JSON has neither: each is in one, where an escape is the same character.
-      text.replace(INVISIBLE, escaped).replace(MARKER, "\\u003c"),
-    ),
-  );
+  return between(bounded(jsonText(value, shorten)));
 }
 
 /** The text between the markers of an answer, for the tests of the servers. */

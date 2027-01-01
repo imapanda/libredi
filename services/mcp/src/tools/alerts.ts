@@ -1,6 +1,16 @@
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
-import { changesOf, given, json, result, type Toolbox, untrusted } from "../tool.ts";
+import {
+  changesOf,
+  fitting,
+  given,
+  NOTHING,
+  namesOf,
+  refusal,
+  result,
+  say,
+  type Toolbox,
+} from "../tool.ts";
 
 type Saved = Awaited<ReturnType<LibrediApi["getAlertSettings"]>>;
 type Settings = Parameters<LibrediApi["saveAlertSettings"]>[0]["body"];
@@ -52,8 +62,7 @@ const unknownUrls = (settings: Settings) =>
   (settings.channels as unknown as Saved["channels"]).some(
     (channel) => channel.type === "webhook" && channel.url.includes("…"),
   );
-const UNKNOWN_URL =
-  "a webhook has a masked address (…) that no saved channel of its endpoint has: give the whole address, or leave the channel to a person";
+const UNKNOWN_URL = say`a webhook has a masked address that no saved channel of its endpoint has`;
 
 // The alerts belong to the two environments of an instance, by name.
 const environment = z
@@ -63,7 +72,15 @@ const testEnvironment = environment
   .default("test")
   .describe("A test environment, `test` by default. Production is refused.");
 
-const minutes = (what: string) => z.int().min(1).max(10_080).nullable().describe(what);
+const minutes = (what: string) =>
+  z
+    .int()
+    .min(1)
+    .max(10_080)
+    .nullable()
+    .optional()
+    .describe(what)
+    .meta({ examples: [60] });
 const endpoint = z
   .string()
   .regex(/^[a-z0-9][a-z0-9._-]{0,62}$/)
@@ -81,9 +98,10 @@ const channels = z
     ]),
   )
   .max(10)
-  .describe(
-    'Where alerts go, such as [{"type": "email", "to": ["edi-team@example.com"], "endpoint": "alerts-smtp"}]; an empty list turns the alerts of the environment off.',
-  );
+  .describe("Where alerts go; an empty list turns the alerts of the environment off.")
+  .meta({
+    examples: [[{ type: "email", to: ["edi-team@example.com"], endpoint: "alerts-smtp" }]],
+  });
 
 /** What waits for a person, and who is told. */
 export function registerAlertTools(tools: Toolbox): void {
@@ -101,12 +119,12 @@ export function registerAlertTools(tools: Toolbox): void {
         params: { environment: input.environment },
         query: { limit: String(input.limit) },
       });
-      const more = list.truncated
-        ? " There are more: the oldest are given; resolve them, or raise limit (100 at most)."
-        : "";
-      return result(
-        `${list.items.length} incidents in ${input.environment}.${more}\n${untrusted(json(list.items))}`,
-      );
+      const items = fitting(list.items);
+      const more =
+        list.truncated || items.length < list.items.length
+          ? say` There are more: the oldest are given; resolve them, or raise limit (100 at most).`
+          : NOTHING;
+      return result(say`${items.length} incidents in ${input.environment}.${more}`, { items });
     },
   });
 
@@ -120,8 +138,15 @@ export function registerAlertTools(tools: Toolbox): void {
       incident: z
         .string()
         .regex(/^[0-9a-f]{64}$/)
-        .describe("The incident id, from list_incidents (not the id of the message)."),
-      note: z.string().min(1).max(500).optional().describe("What is being done about it."),
+        .describe("The incident id, from list_incidents (not the id of the message).")
+        .meta({ examples: ["cd".repeat(32)] }),
+      note: z
+        .string()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("What is being done about it.")
+        .meta({ examples: ["Correcting the mapping of the date."] }),
     },
     role: "operator",
     idempotent: true,
@@ -134,12 +159,12 @@ export function registerAlertTools(tools: Toolbox): void {
       return {
         would:
           found !== undefined && found.acknowledged !== null
-            ? "change nothing: someone is on this incident already"
-            : `acknowledge the incident in ${input.environment}`,
+            ? say`change nothing: someone is on this incident already`
+            : say`acknowledge the incident in ${input.environment}`,
         ...(found === undefined ? {} : { details: found }),
         problems:
           found === undefined && !list.truncated
-            ? [`there is no such incident in ${input.environment} now`]
+            ? [say`there is no such incident in ${input.environment} now`]
             : [],
       };
     },
@@ -151,10 +176,11 @@ export function registerAlertTools(tools: Toolbox): void {
       const first = incident.acknowledged;
       const kept =
         input.note === undefined || first?.note === input.note
-          ? ""
-          : " It was acknowledged before: that stays, and your note is not kept.";
+          ? NOTHING
+          : say` It was acknowledged before: that stays, and your note is not kept.`;
       return result(
-        `Acknowledged at ${first?.at ?? "an unknown time"} by token ${first?.tokenId ?? "unknown"}.${kept}\n${untrusted(json(incident))}`,
+        say`Acknowledged at ${first?.at ?? "-"} by token ${first?.tokenId ?? "-"}.${kept}`,
+        { value: incident },
       );
     },
   });
@@ -165,12 +191,16 @@ export function registerAlertTools(tools: Toolbox): void {
     description:
       "Gives what alerts in one environment (failed messages, messages stuck in a step, missing acknowledgements, with their delays) and where alerts go. Use it to explain why an alert came or did not. No secret is given, and of a webhook only where it goes. `savedAt` is null when nothing was saved: the worker then alerts from its file.",
     input: { environment },
-    run: async (input, api) =>
-      result(
-        untrusted(
-          json(masked(await api.getAlertSettings({ params: { environment: input.environment } }))),
-        ),
-      ),
+    run: async (input, api) => {
+      const settings = await api.getAlertSettings({ params: { environment: input.environment } });
+      const saved =
+        settings.savedAt === null
+          ? say`never saved: these are the defaults, and the worker alerts from its file`
+          : say`saved at ${settings.savedAt}`;
+      return result(say`The alert settings of ${input.environment}, ${saved}.`, {
+        value: masked(settings),
+      });
+    },
   });
 
   tools.action({
@@ -182,17 +212,18 @@ export function registerAlertTools(tools: Toolbox): void {
       environment: testEnvironment,
       failed: z.boolean().optional().describe("Alert when a message fails."),
       stuckAfterMinutes: minutes(
-        "Alert when a message stays this long in a step; null, never.",
-      ).optional(),
+        "Alert when a message stays this many minutes in a step; null, never.",
+      ),
       acknowledgementWithinMinutes: minutes(
-        "Alert when a delivered message has no acknowledgement after this long; null, never.",
-      ).optional(),
+        "Alert when a delivered message has no acknowledgement after so many minutes; null, never.",
+      ),
       consoleUrl: z
         .string()
         .min(1)
         .max(2000)
         .optional()
-        .describe("The address of the console, which alerts link to."),
+        .describe("The address of the console, which alerts link to.")
+        .meta({ examples: ["https://edi.example.com"] }),
       channels: channels.optional(),
     },
     role: "admin",
@@ -200,24 +231,35 @@ export function registerAlertTools(tools: Toolbox): void {
     plan: async ({ environment, ...patch }, api) => {
       const current = await api.getAlertSettings({ params: { environment } });
       const wanted = merged(current, patch as Partial<Settings>);
-      const names = Object.keys(changesOf(current, wanted));
-      const off = wanted.channels.length === 0 ? ", whose alerts go nowhere: no channel" : "";
+      const off =
+        wanted.channels.length === 0 ? say`, whose alerts go nowhere: no channel` : NOTHING;
       return {
-        would: `change ${names.length === 0 ? "nothing" : names.join(", ")} in the alert settings of ${environment}${off}`,
+        would: say`change ${namesOf(changesOf(current, wanted))} in the alert settings of ${environment}${off}`,
         details: changesOf(masked(current), masked(wanted as unknown as Saved)),
         problems: unknownUrls(wanted) ? [UNKNOWN_URL] : [],
       };
     },
     run: async ({ environment, ...patch }, api) => {
       if (Object.keys(given(patch)).length === 0) {
-        return result("Nothing to change: give a setting, such as stuckAfterMinutes.", true);
+        return refusal(
+          "INVALID_ARGUMENTS",
+          say`There is nothing to change.`,
+          say`Give a setting, such as stuckAfterMinutes.`,
+        );
       }
       const current = await api.getAlertSettings({ params: { environment } });
       const body = merged(current, patch as Partial<Settings>);
-      if (unknownUrls(body)) return result(`Nothing was saved: ${UNKNOWN_URL}.`, true);
+      if (unknownUrls(body)) {
+        return refusal(
+          "PERSON_ONLY",
+          say`Nothing was saved: ${UNKNOWN_URL}.`,
+          say`Give the whole address if the user gave it to you, or leave the channel to a person.`,
+        );
+      }
       const saved = await api.saveAlertSettings({ params: { environment }, body });
       return result(
-        `The alert settings of ${environment} are saved. Check them with send_test_alert.\n${untrusted(json(masked(saved)))}`,
+        say`The alert settings of ${environment} are saved. Check them with send_test_alert.`,
+        { value: masked(saved) },
       );
     },
   });
@@ -235,15 +277,15 @@ export function registerAlertTools(tools: Toolbox): void {
       const settings = await api.getAlertSettings({ params: { environment: input.environment } });
       const none = settings.savedAt === null || settings.channels.length === 0;
       return {
-        would: `send a test alert to ${settings.channels.length} channels of ${input.environment}`,
+        would: say`send a test alert to ${settings.channels.length} channels of ${input.environment}`,
         details: masked(settings).channels,
-        problems: none ? ["no saved settings have a channel: save_alert_settings first"] : [],
+        problems: none ? [say`no saved settings have a channel: save_alert_settings first`] : [],
       };
     },
     run: async (input, api) => {
       const sent = await api.sendTestAlert({ params: { environment: input.environment } });
       return result(
-        `A test alert (${sent.id}) goes to ${sent.channels} channels within a minute. Ask the people who receive alerts whether it came.`,
+        say`A test alert (${sent.id}) goes to ${sent.channels} channels within a minute. Ask the people who receive alerts whether it came.`,
       );
     },
   });

@@ -5,19 +5,27 @@ import {
   given,
   isConflict,
   itemId,
-  json,
+  listed,
   mentions,
+  namesOf,
   pageInput,
   pageOf,
+  refusal,
   result,
   sameValue,
-  shown,
+  say,
+  searched,
+  shortened,
   type Toolbox,
   testEnvironment,
-  untrusted,
 } from "../tool.ts";
 
-const name = z.string().min(1).max(200);
+const name = z
+  .string()
+  .min(1)
+  .max(200)
+  .describe("Its name; production finds the partner by the same name.")
+  .meta({ examples: ["Sample Retail"] });
 
 const identifiers = z
   .array(
@@ -32,8 +40,9 @@ const identifiers = z
   )
   .max(50)
   .describe(
-    'How its messages name it, such as [{"scheme": "gln", "qualifier": "14", "value": "9520000000011"}]. Give the one its interchanges have as sender (UNB), with its qualifier: without it, its files are refused.',
-  );
+    "How its messages name it. Give the one its interchanges have as sender (UNB), with its qualifier: without it, its files are refused.",
+  )
+  .meta({ examples: [[{ scheme: "gln", qualifier: "14", value: "9520000000011" }]] });
 
 /** The partners of an environment. */
 export function registerPartnerTools(tools: Toolbox): void {
@@ -44,12 +53,7 @@ export function registerPartnerTools(tools: Toolbox): void {
       "Lists the trading partners of one environment, a page at a time, with their ids, their identifiers (GLN, SIRET, EDIFACT identifiers with their qualifiers) and whether they are active. Use it to find the id other tools ask for. Each environment has its own partners: the same partner in test and production is two partners with the same name.",
     input: {
       environment,
-      text: z
-        .string()
-        .min(1)
-        .max(200)
-        .optional()
-        .describe("Only partners with this text in their name or an identifier."),
+      text: searched("Only partners with this text in their name or an identifier.", "retail"),
       ...pageInput,
     },
     run: async (input, api) => {
@@ -57,8 +61,8 @@ export function registerPartnerTools(tools: Toolbox): void {
       const found = items.filter((partner) =>
         mentions(input.text, partner.name, ...partner.identifiers.map((i) => i.value)),
       );
-      const page = pageOf(found, input, `partners in ${input.environment}`);
-      return result(`${page.said}\n${untrusted(json(page.items))}`);
+      const page = pageOf(found, input, say`partners in ${input.environment}`);
+      return result(page.said, { items: page.items });
     },
   });
 
@@ -69,7 +73,7 @@ export function registerPartnerTools(tools: Toolbox): void {
       "Creates a trading partner in a test environment, with the identifiers its messages name it by. Look with list_partners first: a name and an identifier belong to one partner of an environment. The same partner asked again is given back. It reaches production with the first promotion of one of its flows, which a person does.",
     input: {
       environment: testEnvironment,
-      name: name.describe("Its name; production finds the partner by the same name."),
+      name,
       identifiers: identifiers.default([]),
     },
     role: "admin",
@@ -84,14 +88,16 @@ export function registerPartnerTools(tools: Toolbox): void {
       const asked = same?.active === true && sameValue(same.identifiers, input.identifiers);
       return {
         would: asked
-          ? `change nothing: partner ${same.id} of ${input.environment} is already as asked`
-          : `create a partner with ${input.identifiers.length} identifiers in ${input.environment}`,
+          ? say`change nothing: partner ${same.id} of ${input.environment} is already as asked`
+          : say`create a partner with ${input.identifiers.length} identifiers in ${input.environment}`,
         details: { name: input.name, identifiers: input.identifiers },
         problems: asked
           ? []
           : [
-              ...(same === undefined ? [] : [`partner ${same.id} already has this name`]),
-              ...taken.map((partner) => `partner ${partner.id} may have one of these identifiers`),
+              ...(same === undefined ? [] : [say`partner ${same.id} already has this name`]),
+              ...taken.map(
+                (partner) => say`partner ${partner.id} may have one of these identifiers`,
+              ),
             ],
       };
     },
@@ -102,14 +108,14 @@ export function registerPartnerTools(tools: Toolbox): void {
           params,
           body: { name: input.name, identifiers: input.identifiers as [] },
         });
-        return result(`Created partner ${partner.id} in ${partner.environment}.`);
+        return result(say`Created partner ${partner.id} in ${partner.environment}.`);
       } catch (error) {
         if (!isConflict(error)) throw error;
         const { items } = await api.listPartners({ params });
         const same = items.find((partner) => partner.name === input.name);
         if (same?.active !== true || !sameValue(same.identifiers, input.identifiers)) throw error;
         return result(
-          `Partner ${same.id} of ${same.environment} is already as asked: nothing was changed.`,
+          say`Partner ${same.id} of ${same.environment} is already as asked: nothing was changed.`,
         );
       }
     },
@@ -124,7 +130,7 @@ export function registerPartnerTools(tools: Toolbox): void {
       environment: testEnvironment,
       id: itemId("The id of the partner, from list_partners."),
       name: name.optional(),
-      active: z.boolean().optional(),
+      active: z.boolean().optional().describe("Whether its files are taken."),
       identifiers: identifiers.optional(),
     },
     role: "admin",
@@ -134,13 +140,13 @@ export function registerPartnerTools(tools: Toolbox): void {
       const partner = items.find((known) => known.id === id);
       if (partner === undefined) {
         return {
-          would: `change partner ${id}`,
-          problems: [`there is no partner ${id} in ${environment}`],
+          would: say`change partner ${id}`,
+          problems: [say`there is no partner ${id} in ${environment}`],
         };
       }
       const changes = changesOf(partner, patch);
       return {
-        would: `change ${Object.keys(changes).length === 0 ? "nothing" : Object.keys(changes).join(", ")} of partner ${id} in ${environment}`,
+        would: say`change ${namesOf(changes)} of partner ${id} in ${environment}`,
         details: changes,
       };
     },
@@ -148,15 +154,19 @@ export function registerPartnerTools(tools: Toolbox): void {
       const body = given(patch);
       const names = Object.keys(body);
       if (names.length === 0) {
-        return result("Nothing to change: give name, active or identifiers.", true);
+        return refusal(
+          "INVALID_ARGUMENTS",
+          say`There is nothing to change.`,
+          say`Give name, active or identifiers.`,
+        );
       }
       const partner = await api.updatePartner({
         params: { environment, id },
         body: body as Parameters<typeof api.updatePartner>[0]["body"],
       });
-      return result(
-        `Partner ${id} of ${environment} is changed (${names.join(", ")}).\n${untrusted(shown(partner))}`,
-      );
+      return result(say`Partner ${id} of ${environment} is changed (${listed(names)}).`, {
+        value: shortened(partner),
+      });
     },
   });
 }

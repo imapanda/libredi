@@ -9,23 +9,42 @@ import {
   isConflict,
   itemId,
   json,
+  listed,
   mentions,
+  NOTHING,
+  namesOf,
+  notThere,
   pageInput,
   pageOf,
+  refusal,
   result,
+  type Said,
   SLOW_API_TIMEOUT_MS,
+  say,
+  searched,
   startInput,
   type Toolbox,
   testEnvironment,
-  untrusted,
 } from "../tool.ts";
-import { flowSettings } from "./flow-settings.ts";
+import { FORMAT_EXAMPLE, flowSettings } from "./flow-settings.ts";
 
 type FlowBody = Parameters<LibrediApi["createFlow"]>[0]["body"];
 type FlowPatch = Parameters<LibrediApi["updateFlow"]>[0]["body"];
 
-const name = z.string().min(1).max(200);
-const endpointId = (what: string) => z.string().min(1).max(64).nullable().describe(what);
+const name = z
+  .string()
+  .min(1)
+  .max(200)
+  .describe("Its name, for people.")
+  .meta({ examples: ["Sample Retail orders"] });
+const endpointId = (what: string) =>
+  z
+    .string()
+    .min(1)
+    .max(64)
+    .nullable()
+    .describe(what)
+    .meta({ examples: ["12"] });
 const chain = z
   .array(
     z.strictObject({
@@ -35,8 +54,9 @@ const chain = z
   )
   .max(10)
   .describe(
-    'The mapping versions it runs, in order, such as [{"mappingId": "12", "version": 3}]: inbound, the partner mapping first; outbound, last.',
-  );
+    "The mapping versions it runs, in order: inbound, the partner mapping first; outbound, last.",
+  )
+  .meta({ examples: [[{ mappingId: "12", version: 3 }]] });
 
 const fields = {
   name,
@@ -50,8 +70,10 @@ const fields = {
   acknowledgement: z
     .enum(["none", "contrl"])
     .describe("`contrl`: answer the partner; then name settings.acknowledgements.endpoint."),
-  settings: flowSettings,
-  enabled: z.boolean(),
+  settings: flowSettings
+    .describe("The format of the ERP file, and what else the flow needs.")
+    .meta({ examples: [{ format: FORMAT_EXAMPLE }] }),
+  enabled: z.boolean().describe("Whether it takes messages."),
 };
 
 /** Failed fixtures of a promotion's report, and differences of each, given at most. */
@@ -66,7 +88,7 @@ export function registerFlowTools(tools: Toolbox): void {
       "Lists the flows of one environment, a page at a time: partner, direction, message type and version, endpoints, validation, acknowledgement, and the mapping versions they run; not their settings, which get_flow gives. Use it to find a flow's id, or which mapping versions run. Flows reach production by promotion from test only.",
     input: {
       environment,
-      text: z.string().min(1).max(200).optional().describe("Only those with this in their name."),
+      text: searched("Only those with this in their name or message type.", "ORDERS"),
       partnerId: itemId("Only the flows of this partner.").optional(),
       ...pageInput,
     },
@@ -77,9 +99,9 @@ export function registerFlowTools(tools: Toolbox): void {
           mentions(input.text, flow.name, flow.messageType) &&
           (input.partnerId === undefined || flow.partnerId === input.partnerId),
       );
-      const page = pageOf(found, input, `flows in ${input.environment}`);
+      const page = pageOf(found, input, say`flows in ${input.environment}`);
       const short = page.items.map(({ settings: _, createdAt: __, environment: ___, ...f }) => f);
-      return result(`${page.said}\n${untrusted(json(short))}`);
+      return result(page.said, { items: short });
     },
   });
 
@@ -93,11 +115,8 @@ export function registerFlowTools(tools: Toolbox): void {
       const { items } = await api.listFlows({ params: { environment: input.environment } });
       const flow = items.find((known) => known.id === input.id);
       return flow === undefined
-        ? result(
-            `There is no flow ${input.id} in ${input.environment}: list_flows gives the ids.`,
-            true,
-          )
-        : inParts(`Flow ${flow.id} of ${flow.environment}`, json(flow), input.start);
+        ? notThere(say`flow ${input.id} in ${input.environment}`, "list_flows")
+        : inParts(say`Flow ${flow.id} of ${flow.environment}`, json(flow), input.start);
     },
   });
 
@@ -115,8 +134,14 @@ export function registerFlowTools(tools: Toolbox): void {
       messageType: z
         .string()
         .regex(/^[A-Z0-9]{1,6}$/)
-        .describe("Such as `ORDERS`."),
-      messageVersion: z.string().min(1).max(17).describe("Such as `D.96A`."),
+        .describe("The type of its message (UNH 0065).")
+        .meta({ examples: ["ORDERS"] }),
+      messageVersion: z
+        .string()
+        .min(1)
+        .max(17)
+        .describe("Its directory, version and release (UNH 0052 and 0054).")
+        .meta({ examples: ["D.96A"] }),
       associationCode: z.string().max(35).default("").describe("UNH 0057, such as `EAN008`."),
       name: fields.name,
       sourceEndpointId: fields.sourceEndpointId.default(null),
@@ -143,18 +168,18 @@ export function registerFlowTools(tools: Toolbox): void {
       );
       return {
         would: asked
-          ? `change nothing: flow ${same.id} of ${environment} is already as asked`
-          : `create an ${wanted.direction} flow for ${wanted.messageType} ${wanted.messageVersion} in ${environment}${wanted.settings.format === undefined ? ", without the ERP format its messages need (settings.format)" : ""}`,
+          ? say`change nothing: flow ${same.id} of ${environment} is already as asked`
+          : say`create an ${wanted.direction} flow for ${wanted.messageType} ${wanted.messageVersion} in ${environment}${wanted.settings.format === undefined ? say`, without the ERP format its messages need (settings.format)` : NOTHING}`,
         problems: asked
           ? []
           : [
               ...(partners.items.some((partner) => partner.id === wanted.partnerId)
                 ? []
-                : [`there is no partner ${wanted.partnerId} in ${environment}`]),
-              ...missing.map((id) => `there is no endpoint ${id} in ${environment}`),
+                : [say`there is no partner ${wanted.partnerId} in ${environment}`]),
+              ...missing.map((id) => say`there is no endpoint ${id ?? ""} in ${environment}`),
               ...(same === undefined
                 ? []
-                : [`flow ${same.id} already handles this message: change it with update_flow`]),
+                : [say`flow ${same.id} already handles this message: change it with update_flow`]),
               ...(await missingVersions(wanted.mappings, (params) =>
                 api.getMappingVersion({ params }),
               )),
@@ -166,7 +191,7 @@ export function registerFlowTools(tools: Toolbox): void {
       try {
         const flow = await api.createFlow({ params, body: wanted as unknown as FlowBody });
         return result(
-          `Created flow ${flow.id} in ${environment}. Try it with send_test_file, then check_promotion.`,
+          say`Created flow ${flow.id} in ${environment}. Try it with send_test_file, then check_promotion.`,
         );
       } catch (error) {
         if (!isConflict(error)) throw error;
@@ -174,7 +199,7 @@ export function registerFlowTools(tools: Toolbox): void {
         const same = items.find((flow) => sameMessage(flow, wanted));
         if (same === undefined || Object.keys(changesOf(same, wanted)).length > 0) throw error;
         return result(
-          `Flow ${same.id} of ${environment} is already as asked: nothing was changed.`,
+          say`Flow ${same.id} of ${environment} is already as asked: nothing was changed.`,
         );
       }
     },
@@ -204,13 +229,13 @@ export function registerFlowTools(tools: Toolbox): void {
       const flow = items.find((known) => known.id === id);
       if (flow === undefined) {
         return {
-          would: `change flow ${id}`,
-          problems: [`there is no flow ${id} in ${environment}`],
+          would: say`change flow ${id}`,
+          problems: [say`there is no flow ${id} in ${environment}`],
         };
       }
       const changes = changesOf(flow, patch);
       return {
-        would: `change ${Object.keys(changes).length === 0 ? "nothing" : Object.keys(changes).join(", ")} of flow ${id} in ${environment}`,
+        would: say`change ${namesOf(changes)} of flow ${id} in ${environment}`,
         details: changes,
         problems: await missingVersions(patch.mappings ?? [], (params) =>
           api.getMappingVersion({ params }),
@@ -221,15 +246,19 @@ export function registerFlowTools(tools: Toolbox): void {
       const body = given(patch);
       const names = Object.keys(body);
       if (names.length === 0) {
-        return result("Nothing to change: give a field of the flow, such as mappings.", true);
+        return refusal(
+          "INVALID_ARGUMENTS",
+          say`There is nothing to change.`,
+          say`Give a field of the flow, such as mappings.`,
+        );
       }
       const flow = await api.updateFlow({
         params: { environment, id },
         body: body as unknown as FlowPatch,
       });
-      return result(
-        `Flow ${id} of ${environment} is changed (${names.join(", ")}).\n${untrusted(json({ ...flow, settings: Object.keys(flow.settings) }))}`,
-      );
+      return result(say`Flow ${id} of ${environment} is changed (${listed(names)}).`, {
+        value: { ...flow, settings: Object.keys(flow.settings) },
+      });
     },
   });
 
@@ -265,15 +294,19 @@ export function registerFlowTools(tools: Toolbox): void {
           })),
         lowConfidence: mapping.lowConfidence,
       }));
+      const value = { problems: report.problems, mappings };
+      if (report.passed) {
+        return result(
+          say`Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.`,
+          { value },
+        );
+      }
       const low = report.mappings.some((mapping) => mapping.lowConfidence.length > 0)
-        ? " A person reviews the fields of low confidence and raises them: not you."
-        : "";
+        ? say` A person reviews the fields of low confidence and raises them: not you.`
+        : NOTHING;
       return result(
-        `${
-          report.passed
-            ? "Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted."
-            : `Not ready.${low} At most ${DIFFERENCES} failures of a mapping are given, and ${DIFFERENCES} differences of each.`
-        }\n${untrusted(json({ problems: report.problems, mappings }))}`,
+        say`Not ready.${low} At most ${DIFFERENCES} failures of a mapping are given, and ${DIFFERENCES} differences of each.`,
+        { value },
       );
     },
   });
@@ -299,13 +332,13 @@ interface MessageOf {
 async function missingVersions(
   mappings: readonly { mappingId: string; version: number }[],
   read: (params: { id: string; version: string }) => Promise<unknown>,
-): Promise<string[]> {
+): Promise<Said[]> {
   const found = await Promise.all(
     mappings.map(({ mappingId, version }) =>
       ifThere(read({ id: mappingId, version: String(version) })),
     ),
   );
   return mappings.flatMap(({ mappingId, version }, at) =>
-    found[at] === undefined ? [`mapping ${mappingId} has no version ${version}`] : [],
+    found[at] === undefined ? [say`mapping ${mappingId} has no version ${version}`] : [],
   );
 }

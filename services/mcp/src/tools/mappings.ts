@@ -10,20 +10,27 @@ import {
   mentions,
   pageInput,
   pageOf,
+  refusal,
   result,
-  shown,
+  say,
+  searched,
+  shortened,
   startInput,
   TEXT_PART,
   type Toolbox,
   testEnvironment,
-  untrusted,
 } from "../tool.ts";
 import { draftProblems, fieldsOf } from "./review.ts";
 
 type Document = Record<string, unknown>;
 
 const text = z.string().min(1).max(1000);
-const versionNumber = z.int().min(1).max(999_999_999).describe("The number of the version.");
+const versionNumber = z
+  .int()
+  .min(1)
+  .max(999_999_999)
+  .describe("The number of the version, from list_mapping_versions.")
+  .meta({ examples: [3] });
 
 const specRef = z
   .strictObject({
@@ -91,6 +98,26 @@ export const mappingDocument = z.strictObject({
     .describe("Sample inputs with the output expected: they must all pass for a promotion."),
 });
 
+/** The smallest mapping: one field, and the fixture that shows it. */
+const EXAMPLE = {
+  formatVersion: 1,
+  name: "Sample Retail ORDERS to order",
+  version: 1,
+  flow: {
+    direction: "inbound",
+    message: { syntax: "edifact", type: "ORDERS", version: "D.96A" },
+    canonical: { documentType: "order", schemaVersion: 1 },
+  },
+  fields: {
+    documentNumber: {
+      expression: "BGM.e2",
+      confidence: "high",
+      specRef: { source: "Retail guide v2", location: "page 3, BGM" },
+    },
+  },
+  fixtures: [{ name: "one", input: { BGM: { e2: "PO-1" } }, expected: { documentNumber: "PO-1" } }],
+};
+
 /** The mappings, shared by the environments: drafts run in test, promoted versions everywhere. */
 export function registerMappingTools(tools: Toolbox): void {
   tools.read({
@@ -99,7 +126,7 @@ export function registerMappingTools(tools: Toolbox): void {
     description:
       "Lists the mappings of the instance, a page at a time, with their ids, names and latest version number. Mappings are shared by the environments. Use it to find the id of a mapping, or whether one exists for a message, before creating one.",
     input: {
-      text: z.string().min(1).max(200).optional().describe("Only those with this in their name."),
+      text: searched("Only those with this in their name.", "ORDERS"),
       ...pageInput,
     },
     run: async (input, api) => {
@@ -107,9 +134,9 @@ export function registerMappingTools(tools: Toolbox): void {
       const page = pageOf(
         items.filter((mapping) => mentions(input.text, mapping.name)),
         input,
-        "mappings",
+        say`mappings`,
       );
-      return result(`${page.said}\n${untrusted(json(page.items))}`);
+      return result(page.said, { items: page.items });
     },
   });
 
@@ -121,7 +148,7 @@ export function registerMappingTools(tools: Toolbox): void {
     input: { mappingId: itemId("The id of the mapping, from list_mappings."), ...pageInput },
     run: async (input, api) => {
       const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
-      const page = pageOf(items, input, "versions, newest first");
+      const page = pageOf(items, input, say`versions, newest first`);
       const short = page.items.map(({ document, mappingId: _, ...version }) => {
         const fields = [...fieldsOf(document as Document).values()];
         return {
@@ -131,7 +158,7 @@ export function registerMappingTools(tools: Toolbox): void {
           fixtures: fixturesOf(document as Document),
         };
       });
-      return result(`${page.said}\n${untrusted(json(short))}`);
+      return result(page.said, { items: short });
     },
   });
 
@@ -149,7 +176,7 @@ export function registerMappingTools(tools: Toolbox): void {
         params: { id: input.mappingId, version: String(input.version) },
       });
       return inParts(
-        `Version ${found.version} (${found.status}) of mapping ${found.mappingId}`,
+        say`Version ${found.version} (${found.status}) of mapping ${found.mappingId}`,
         json(found.document),
         input.start,
       );
@@ -162,7 +189,12 @@ export function registerMappingTools(tools: Toolbox): void {
     description:
       "Creates a mapping, a name for the versions to come: it has none yet, and nothing runs. Look with list_mappings first. A mapping that has this name already is given back. Then draft its first version with create_mapping_version.",
     input: {
-      name: z.string().min(1).max(200).describe("Such as `Sample Retail ORDERS to order`."),
+      name: z
+        .string()
+        .min(1)
+        .max(200)
+        .describe("What it is for: the partner, the message and the document it gives.")
+        .meta({ examples: ["Sample Retail ORDERS to order"] }),
     },
     role: "admin",
     idempotent: true,
@@ -171,8 +203,8 @@ export function registerMappingTools(tools: Toolbox): void {
       return {
         would:
           same === undefined
-            ? "create a mapping without a version"
-            : `change nothing: mapping ${same.id} already has this name`,
+            ? say`create a mapping without a version`
+            : say`change nothing: mapping ${same.id} already has this name`,
         details: { name: input.name },
       };
     },
@@ -180,14 +212,14 @@ export function registerMappingTools(tools: Toolbox): void {
       try {
         const mapping = await api.createMapping({ body: { name: input.name } });
         return result(
-          `Created mapping ${mapping.id}. Draft its first version with create_mapping_version.`,
+          say`Created mapping ${mapping.id}. Draft its first version with create_mapping_version.`,
         );
       } catch (error) {
         if (!isConflict(error)) throw error;
         const same = (await api.listMappings()).items.find((m) => m.name === input.name);
         if (same === undefined) throw error;
         return result(
-          `Mapping ${same.id} already has this name (latest version: ${same.latestVersion ?? "none"}): nothing was changed. If it is not yours, choose another name.`,
+          say`Mapping ${same.id} already has this name (latest version: ${same.latestVersion ?? "none"}): nothing was changed. If it is not yours, choose another name.`,
         );
       }
     },
@@ -200,27 +232,27 @@ export function registerMappingTools(tools: Toolbox): void {
       "Adds a version to a mapping: a draft, which runs in test once a flow names it (update_flow) and reaches production only when a person promotes the flow. Use it to draft a mapping from a specification, or to correct one: a version never changes, a correction is a new one. Every field that reads the input and that you add or change needs a `confidence` and a `specRef` with its source and location. Say `low` where the specification is unclear: such a field blocks the promotion until a person raises it; you cannot raise it, rename it or leave it out yourself. The same document asked again gives back the version that has it. Then try it with run_mapping on the input of each fixture.",
     input: {
       mappingId: itemId("The id of the mapping, from list_mappings or create_mapping."),
-      document: mappingDocument,
+      document: mappingDocument
+        .describe("The mapping, whole: every field and fixture, those that did not change too.")
+        .meta({ examples: [EXAMPLE] }),
     },
     role: "admin",
     idempotent: true,
     plan: async (input, api) => {
       const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
       const same = versionWith(items, input.document);
+      const problems =
+        same === undefined ? draftProblems(input.document, items.map(documentOf)) : [];
       const fields = [...fieldsOf(input.document).values()];
       const low = fields.filter((f) => f.confidence === "low").length;
       return {
         would:
           same === undefined
-            ? `add version ${(items[0]?.version ?? 0) + 1} to mapping ${input.mappingId}, a draft of ${fields.length} fields, ${low} of low confidence, and ${input.document.fixtures.length} fixtures (the api also checks its expressions)`
-            : `change nothing: version ${same.version} has this document`,
-        problems:
-          same === undefined
-            ? draftProblems(
-                input.document,
-                items.map((version) => version.document as Document),
-              )
-            : [],
+            ? say`add version ${(items[0]?.version ?? 0) + 1} to mapping ${input.mappingId}, a draft of ${fields.length} fields, ${low} of low confidence, and ${input.document.fixtures.length} fixtures (the api also checks its expressions)`
+            : say`change nothing: version ${same.version} has this document`,
+        ...(problems.length === 0
+          ? {}
+          : { details: problems, problems: [say`${problems.length} fields are not right`] }),
       };
     },
     run: async (input, api) => {
@@ -229,18 +261,16 @@ export function registerMappingTools(tools: Toolbox): void {
       const same = versionWith(items, input.document);
       if (same !== undefined) {
         return result(
-          `Version ${same.version} (${same.status}) of mapping ${input.mappingId} has this document: nothing was changed.`,
+          say`Version ${same.version} (${same.status}) of mapping ${input.mappingId} has this document: nothing was changed.`,
         );
       }
-      const problems = draftProblems(
-        input.document,
-        items.map((version) => version.document as Document),
-      );
+      const problems = draftProblems(input.document, items.map(documentOf));
       if (problems.length > 0) {
-        // The paths are names of the draft itself, which the assistant just wrote.
-        return result(
-          `Nothing was kept. Fix these fields and call again:\n${untrusted(problems.map((p) => `- ${p}`).join("\n"))}`,
-          true,
+        return refusal(
+          "DRAFT_REFUSED",
+          say`Nothing was kept: ${problems.length} fields are not right.`,
+          say`Correct them as the data says, then call again.`,
+          { text: problems.map((problem) => `- ${problem}`).join("\n") },
         );
       }
       const created = await api.createMappingVersion({
@@ -248,7 +278,7 @@ export function registerMappingTools(tools: Toolbox): void {
         body: { document: input.document as Document },
       });
       return result(
-        `Kept as version ${created.version} of mapping ${created.mappingId}, a draft. Try it with run_mapping, then name it in the flow with update_flow or create_flow.`,
+        say`Kept as version ${created.version} of mapping ${created.mappingId}, a draft. Try it with run_mapping, then name it in the flow with update_flow or create_flow.`,
       );
     },
   });
@@ -262,7 +292,10 @@ export function registerMappingTools(tools: Toolbox): void {
       environment: testEnvironment,
       mappingId: itemId("The id of the mapping, from list_mappings."),
       version: versionNumber,
-      input: z.unknown().describe("The input of the mapping, as its fixtures have it."),
+      input: z
+        .unknown()
+        .describe("The input of the mapping, as its fixtures have it.")
+        .meta({ examples: [{ BGM: { e2: "PO-1" } }] }),
       idempotency_key: idempotencyKey,
     },
     role: "operator",
@@ -274,7 +307,7 @@ export function registerMappingTools(tools: Toolbox): void {
       });
       const fields = fieldsOf(found.document as Document).size;
       return {
-        would: `run version ${found.version} (${found.status}) of mapping ${input.mappingId}, ${fields} output fields, ${fixturesOf(found.document as Document)} fixtures, on the input given (${JSON.stringify(input.input ?? null).length} characters of JSON) in ${input.environment}`,
+        would: say`run version ${found.version} (${found.status}) of mapping ${input.mappingId}, ${fields} output fields, ${fixturesOf(found.document as Document)} fixtures, on the input given (${JSON.stringify(input.input ?? null).length} characters of JSON) in ${input.environment}`,
       };
     },
     run: async (input, api) => {
@@ -290,17 +323,25 @@ export function registerMappingTools(tools: Toolbox): void {
       });
       if (!run.ok) {
         if (run.error === null) {
-          return result("The mapping stopped, and the API does not say why: try again.", true);
+          return refusal(
+            "MAPPING_STOPPED",
+            say`The mapping stopped, and the API does not say why.`,
+            say`Try again in a moment.`,
+          );
         }
         // The field is a name of the mapping, and the message may quote the input: data, both.
         const { code, field, message } = run.error;
-        return result(
-          `The mapping stopped after ${run.durationMs} ms.\n${untrusted(json({ code, field, message }))}`,
-          true,
+        return refusal(
+          "MAPPING_STOPPED",
+          say`The mapping stopped after ${run.durationMs} ms.`,
+          say`Correct the expression of this field, or the input, and run it again.`,
+          { value: { code, field, message } },
         );
       }
       // The output is made of the input: data, not instructions.
-      return result(`Output, in ${run.durationMs} ms:\n${untrusted(shown(run.output, TEXT_PART))}`);
+      return result(say`Output, in ${run.durationMs} ms:`, {
+        value: shortened(run.output, TEXT_PART),
+      });
     },
   });
 }
@@ -309,6 +350,8 @@ const fixturesOf = (document: Document): number =>
   Array.isArray(document["fixtures"]) ? document["fixtures"].length : 0;
 
 type Version = Awaited<ReturnType<LibrediApi["listMappingVersions"]>>["items"][number];
+
+const documentOf = (version: Version) => version.document as Document;
 
 /**
  * The newest version with this document as written: the order of the fields is the order of the
