@@ -1,0 +1,441 @@
+import {
+  DEFAULT_DELIMITERS,
+  type Delimiters,
+  delimitersProblem,
+  elementName,
+  ISA_FIELDS,
+  ISA_REPETITION,
+} from "./delimiters.ts";
+import { characterLength, type Encoding, encode, encodingOf } from "./encoding.ts";
+import {
+  describeByte,
+  X12ReadError,
+  X12ReadErrorCode,
+  X12WriteError,
+  X12WriteErrorCode,
+} from "./errors.ts";
+import {
+  type Component,
+  holdsDelimiter,
+  type Interchange,
+  type ReadOptions,
+  readSegments,
+  type Segment,
+} from "./segments.ts";
+import type { TransactionSet } from "./transaction-sets.ts";
+
+/*
+ * Writing X12: two ways, for two jobs.
+ *
+ * - `serialize` writes what was read: the bytes of a segment or of a transaction set, as they are in
+ *   the file.
+ * - `serializeData` writes an interchange described as plain data, and `readInterchanges` reads a file
+ *   as such data. Both directions keep every element, empty ones included, so that data that was read
+ *   and not changed is written as the same bytes.
+ *
+ * Neither knows what a segment means. X12 has no escape character, so a value that holds one of the
+ * delimiters cannot be written: it is refused, never changed.
+ */
+
+/** A value: text, which is encoded, or bytes, which are written as they are. */
+export type ValueData = string | Uint8Array;
+
+/**
+ * One element: a value, a list of components (a composite), or `{ repetitions }` with one list of
+ * components for each. Empty is `""` or `[]`.
+ */
+export type ElementData =
+  ValueData | readonly ValueData[] | { readonly repetitions: readonly (readonly ValueData[])[] };
+
+export interface SegmentData {
+  readonly tag: string;
+  /** The elements, the tag excluded. */
+  readonly elements?: readonly ElementData[];
+}
+
+/** A whole interchange, as data. */
+export interface InterchangeData {
+  /**
+   * The segments in order, ISA first. ISA has its 16 elements; they are filled to their widths, with
+   * zeros in front for the control number and spaces behind for the others.
+   */
+  readonly segments: readonly SegmentData[];
+  /**
+   * Default `*`, `:`, `^` and `~`. They are what ISA declares, whatever its data says: its sixteenth
+   * element is written with the component separator, and its eleventh with the repetition separator.
+   * Without one (`null`) the eleventh element is the one of the data, a letter in older versions.
+   */
+  readonly delimiters?: Delimiters;
+  /** CR and LF written after every segment. Default: none. */
+  readonly lineBreak?: string;
+  /** Default `utf-8`. */
+  readonly encoding?: Encoding;
+  /** Write a UTF-8 byte order mark first. Default false. */
+  readonly bom?: boolean;
+}
+
+export interface SerializeOptions {
+  /** Refuse a value that has a control character or is not in the encoding. Default true. */
+  readonly checkCharacters?: boolean;
+  /** Most bytes to write. Default 512 MiB. */
+  readonly maxBytes?: number;
+}
+
+export interface ReadInterchangesOptions extends ReadOptions {
+  /** `text` (default) decodes the values; `bytes` keeps them exactly, even when they are not text. */
+  readonly values?: "text" | "bytes";
+  /**
+   * Most values to keep: data costs many times the bytes it comes from. Default 1,000,000 elements
+   * and components, which is a file of about 10 MB.
+   */
+  readonly maxValues?: number;
+}
+
+const DEFAULT_MAX_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAX_VALUES = 1_000_000;
+const MAX_LINE_BREAK = 16;
+const TAG = /^[A-Z][A-Z0-9]{1,2}$/;
+const BOM = Uint8Array.of(0xef, 0xbb, 0xbf);
+
+/** The bytes of a segment or a transaction set as they were read. A copy. */
+export function serialize(item: Segment | TransactionSet): Uint8Array {
+  return new Uint8Array(item.interchange.source.subarray(item.start, item.end));
+}
+
+// --- File to data -----------------------------------------------------------------------------
+
+/** The line break that follows a segment, up to 16 characters of it. */
+function lineBreakAt(source: Uint8Array, offset: number): string {
+  let end = offset;
+  while (end - offset < MAX_LINE_BREAK && (source[end] === 0x0a || source[end] === 0x0d)) {
+    end++;
+  }
+  return String.fromCharCode(...source.subarray(offset, end));
+}
+
+/**
+ * Reads a file as data, one item for each interchange, to edit and write with
+ * {@link serializeData}. The line break is the one after ISA; a file that mixes line breaks, or has
+ * something after its last segment, is written with one line break and nothing after it.
+ */
+export function readInterchanges(
+  bytes: Uint8Array,
+  options: ReadInterchangesOptions = {},
+): InterchangeData[] {
+  const maxValues = options.maxValues ?? DEFAULT_MAX_VALUES;
+  if (!Number.isInteger(maxValues) || maxValues < 1) {
+    throw new RangeError(`maxValues must be a positive integer, not ${maxValues}`);
+  }
+  const read =
+    options.values === "bytes"
+      ? (component: Component): ValueData => component.bytes()
+      : (component: Component): ValueData => component.text();
+  const interchanges: InterchangeData[] = [];
+  let segments: SegmentData[] = [];
+  let current: Interchange | null = null;
+  let values = 0;
+
+  for (const segment of readSegments(bytes, options)) {
+    if (segment.interchange !== current) {
+      current = segment.interchange;
+      segments = [];
+      interchanges.push({
+        segments,
+        delimiters: current.delimiters,
+        lineBreak: lineBreakAt(bytes, segment.end),
+        encoding: current.encoding,
+        bom: current.index === 0 && BOM.every((byte, i) => bytes[i] === byte),
+      });
+    }
+    // Counted before anything is made: one segment can hold a million of them.
+    values += 1 + separatorsIn(segment);
+    if (values > maxValues) {
+      throw new X12ReadError(
+        X12ReadErrorCode.TooManyValues,
+        `The file has more than maxValues (${maxValues}) elements and components by the time it reaches this segment: read a file this size with readTransactionSets, or raise maxValues`,
+        {
+          offset: segment.start,
+          ...current.locate(segment.start),
+          segment: segment.number,
+          tag: segment.tag,
+          element: null,
+        },
+      );
+    }
+    segments.push({ tag: segment.tag, elements: segment.elements.map((e) => dataOf(e, read)) });
+  }
+  return interchanges;
+}
+
+function separatorsIn(segment: Segment): number {
+  const { source, delimiters } = segment.interchange;
+  let count = 0;
+  for (let i = segment.start; i < segment.end; i++) {
+    const byte = source[i];
+    if (
+      byte === delimiters.element ||
+      byte === delimiters.component ||
+      byte === delimiters.repetition
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function dataOf(
+  element: Segment["elements"][number],
+  read: (component: Component) => ValueData,
+): ElementData {
+  const repetitions = element.repetitions.map((components) => components.map(read));
+  return repetitions.length > 1 ? { repetitions } : (repetitions[0] as ValueData[]);
+}
+
+// --- Data to file -----------------------------------------------------------------------------
+
+type Where = X12WriteError["position"];
+
+/** Not `instanceof Uint8Array`, which a typed array from another realm is not. */
+const isValue = (element: ElementData): element is ValueData =>
+  typeof element === "string" || ArrayBuffer.isView(element);
+
+const repetitionsOf = (element: ElementData): readonly (readonly ValueData[])[] => {
+  if (isValue(element)) {
+    return [[element]];
+  }
+  return "repetitions" in element ? element.repetitions : [element];
+};
+
+class Writer {
+  #bytes = new Uint8Array(1024);
+  #length = 0;
+  readonly #encoding: Encoding;
+  readonly #check: boolean;
+  readonly #max: number;
+  /** 1 for a byte that is a delimiter, and that no value can hold. */
+  readonly #special = new Uint8Array(256);
+  where: Where = { segment: 0, tag: null, element: null, component: null };
+
+  constructor(delimiters: Delimiters, encoding: Encoding, check: boolean, max: number) {
+    this.#encoding = encoding;
+    this.#check = check;
+    this.#max = max;
+    for (const byte of Object.values(delimiters) as (number | null)[]) {
+      if (byte !== null) {
+        this.#special[byte] = 1;
+      }
+    }
+  }
+
+  error(code: X12WriteErrorCode, detail: string): X12WriteError {
+    return new X12WriteError(code, detail, this.where);
+  }
+
+  byte(value: number): void {
+    this.raw(Uint8Array.of(value));
+  }
+
+  raw(bytes: Uint8Array): void {
+    const length = this.#length + bytes.length;
+    if (length > this.#max) {
+      throw this.error(
+        X12WriteErrorCode.OutputTooLarge,
+        `The output is larger than maxBytes (${this.#max} bytes); raise maxBytes, or write fewer transaction sets in an interchange`,
+      );
+    }
+    if (length > this.#bytes.length) {
+      const grown = new Uint8Array(Math.max(length, Math.min(this.#bytes.length * 2, this.#max)));
+      grown.set(this.#bytes.subarray(0, this.#length));
+      this.#bytes = grown;
+    }
+    this.#bytes.set(bytes, this.#length);
+    this.#length = length;
+  }
+
+  /** A value as the bytes to write, once it is known that a reader gives it back. */
+  encoded(value: ValueData, check = this.#check): Uint8Array {
+    let bytes: Uint8Array;
+    if (typeof value === "string") {
+      const result = encode(value, this.#encoding);
+      if (typeof result === "number") {
+        const code = (value.codePointAt(result) as number).toString(16).toUpperCase();
+        throw this.error(
+          X12WriteErrorCode.InvalidCharacter,
+          `The character U+${code.padStart(4, "0")} cannot be written in ${this.#encoding}`,
+        );
+      }
+      bytes = result;
+    } else {
+      bytes = value;
+    }
+    for (let i = 0; i < bytes.length; ) {
+      const byte = bytes[i] as number;
+      if (this.#special[byte] === 1) {
+        throw this.error(
+          X12WriteErrorCode.DelimiterInValue,
+          `The value holds ${describeByte(byte)}, which is a delimiter of this interchange, and X12 has no escape character: change the value, or use other delimiters`,
+        );
+      }
+      const length = characterLength(bytes, i, bytes.length, this.#encoding);
+      if (length < 0 && check) {
+        throw this.error(
+          X12WriteErrorCode.InvalidCharacter,
+          `The value holds ${describeByte(byte)}, which is a control character or is not ${this.#encoding}`,
+        );
+      }
+      i += Math.abs(length);
+    }
+    return bytes;
+  }
+
+  done(): Uint8Array {
+    return this.#bytes.slice(0, this.#length);
+  }
+}
+
+/**
+ * Writes an interchange described as data. Every element is written, trailing empty ones included;
+ * nothing is added, trimmed or changed but the widths and the delimiters of ISA. Throws an
+ * {@link X12WriteError} for data that could not be read back as it is.
+ */
+export function serializeData(data: InterchangeData, options: SerializeOptions = {}): Uint8Array {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw new RangeError(`maxBytes must be a positive integer, not ${maxBytes}`);
+  }
+  const delimiters = data.delimiters ?? DEFAULT_DELIMITERS;
+  const lineBreak = data.lineBreak ?? "";
+  const writer = new Writer(
+    delimiters,
+    encodingOf(data.encoding),
+    options.checkCharacters ?? true,
+    maxBytes,
+  );
+  const problem = delimitersProblem(delimiters);
+  if (problem !== null) {
+    throw writer.error(
+      X12WriteErrorCode.InvalidDelimiters,
+      `The delimiters could not be read back: ${problem.reason}`,
+    );
+  }
+  if (!/^[\r\n]*$/.test(lineBreak)) {
+    throw writer.error(
+      X12WriteErrorCode.InvalidLineBreak,
+      "The line break must be made of CR and LF only, since a reader skips nothing else between segments",
+    );
+  }
+  if (data.segments[0]?.tag !== "ISA") {
+    throw writer.error(
+      X12WriteErrorCode.MissingIsa,
+      "The first segment must be ISA, which tells a reader what the delimiters are",
+    );
+  }
+
+  const after = Uint8Array.of(
+    delimiters.terminator,
+    ...Array.from(lineBreak, (character) => character.charCodeAt(0)),
+  );
+  if (data.bom === true) {
+    writer.raw(BOM);
+  }
+  data.segments.forEach((segment, index) => {
+    const at = { segment: index + 1, tag: segment.tag, element: null, component: null };
+    writer.where = at;
+    if (!TAG.test(segment.tag) || (segment.tag === "ISA" && index > 0)) {
+      throw writer.error(
+        X12WriteErrorCode.InvalidTag,
+        segment.tag === "ISA"
+          ? "A second ISA starts another interchange: write each interchange on its own"
+          : "A tag is a capital letter and one or two capital letters or digits",
+      );
+    }
+    writer.raw(Buffer.from(segment.tag, "latin1"));
+    if (index === 0) {
+      writeIsa(segment, delimiters, writer, at);
+    } else {
+      writeElements(segment, delimiters, writer, at);
+    }
+    writer.raw(after);
+  });
+  return writer.done();
+}
+
+function writeElements(
+  segment: SegmentData,
+  delimiters: Delimiters,
+  writer: Writer,
+  at: Where,
+): void {
+  segment.elements?.forEach((element, e) => {
+    writer.byte(delimiters.element);
+    repetitionsOf(element).forEach((components, r) => {
+      writer.where = { ...at, element: e + 1 };
+      if (r > 0) {
+        if (delimiters.repetition === null) {
+          throw writer.error(
+            X12WriteErrorCode.RepetitionNotAllowed,
+            "The element is repeated, and the delimiters have no repetition separator",
+          );
+        }
+        writer.byte(delimiters.repetition);
+      }
+      components.forEach((value, c) => {
+        writer.where = { ...at, element: e + 1, component: c + 1 };
+        if (c > 0) {
+          writer.byte(delimiters.component);
+        }
+        writer.raw(writer.encoded(value));
+      });
+    });
+  });
+}
+
+/** Position of the control number in ISA: a number, filled with zeros in front. */
+const ISA_CONTROL_NUMBER = 13;
+
+function writeIsa(segment: SegmentData, delimiters: Delimiters, writer: Writer, at: Where): void {
+  const elements = segment.elements ?? [];
+  if (elements.length !== ISA_FIELDS.length) {
+    throw writer.error(
+      X12WriteErrorCode.InvalidIsa,
+      `ISA has ${ISA_FIELDS.length} elements, and the data has ${elements.length}`,
+    );
+  }
+  ISA_FIELDS.forEach(({ width, name }, i) => {
+    const element = i + 1;
+    writer.where = { ...at, element };
+    writer.byte(delimiters.element);
+    if (holdsDelimiter(element, delimiters)) {
+      writer.byte(
+        element === ISA_REPETITION ? (delimiters.repetition as number) : delimiters.component,
+      );
+      return;
+    }
+    const components = repetitionsOf(elements[i] as ElementData)[0] ?? [];
+    if (components.length > 1) {
+      throw writer.error(
+        X12WriteErrorCode.InvalidIsa,
+        `${elementName("ISA", element)} (${name}) is a simple value, and the data has a composite`,
+      );
+    }
+    // Always checked: a line break inside ISA makes the whole file unreadable.
+    const value = writer.encoded(components[0] ?? "", true);
+    if (value.length > width) {
+      throw writer.error(
+        X12WriteErrorCode.ValueTooLong,
+        `${elementName("ISA", element)} (${name}) takes ${width} bytes, and the value has ${value.length}`,
+      );
+    }
+    if (element === ISA_REPETITION && !/^[A-Za-z0-9 ]?$/.test(String.fromCharCode(...value))) {
+      throw writer.error(
+        X12WriteErrorCode.InvalidDelimiters,
+        `${elementName("ISA", element)} holds ${describeByte(value[0] as number)}, which a reader would take for a repetition separator: give it in the delimiters, or write a letter`,
+      );
+    }
+    const filler = new Uint8Array(width - value.length).fill(
+      element === ISA_CONTROL_NUMBER ? 0x30 : 0x20,
+    );
+    writer.raw(element === ISA_CONTROL_NUMBER ? filler : value);
+    writer.raw(element === ISA_CONTROL_NUMBER ? value : filler);
+  });
+}
