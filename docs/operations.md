@@ -259,6 +259,22 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   file that the connectors try again each time: a Prometheus rule on its increase says so. The audit
   log says which partner.
 
+## What is turned off takes no file
+
+An administrator turns an endpoint off (`enabled: false`) or a partner (`active: false`), in the
+console or the api. From then on the api's intake refuses its files with 409
+(`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and records nothing of them: a file that came through the
+endpoint, a file through any endpoint of the partner, and a file sent with `POST /messages` as that
+partner. The connectors leave such a file where it is, on the partner's server, in the mailbox or in
+the gateway's `in/` folder, and try again at a later poll, so that it comes in once the endpoint or
+the partner is turned on again. The refusal is noted once a minute in the audit log
+(`message.refused`, with its code) and in the api's log.
+
+What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
+disable its flows (`enabled: false`, each message then fails with the reason until it is replayed)
+or remove its outbound endpoints from the connectors
+([a compromised partner account](security-operations.md#a-compromised-partner-account)).
+
 ## Health of the services and their logs
 
 On `main`.

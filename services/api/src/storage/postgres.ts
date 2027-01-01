@@ -8,10 +8,7 @@ import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
-import {
-  PartnerBusy,
-  type PartnerUsage,
-} from "../messages/partner-limits.ts";
+import { PartnerBusy, type PartnerUsage } from "../messages/partner-limits.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,

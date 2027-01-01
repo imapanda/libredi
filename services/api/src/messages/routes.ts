@@ -474,14 +474,14 @@ export function registerMessageRoutes(
           });
         }
         const result = await refusals.answer(request, reply, request.query.environment, () =>
-            intake.receive({
-              environment: request.query.environment,
-              partnerId: request.query.partnerId,
-              fileName: request.query.fileName,
-              idempotencyKey: request.headers["idempotency-key"],
-              traceparent: traceparentOf(request.traceContext),
-              bytes,
-            }),
+          intake.receive({
+            environment: request.query.environment,
+            partnerId: request.query.partnerId,
+            fileName: request.query.fileName,
+            idempotencyKey: request.headers["idempotency-key"],
+            traceparent: traceparentOf(request.traceContext),
+            bytes,
+          }),
         );
         if (result === undefined) return reply;
         request.log.info(

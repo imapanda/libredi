@@ -40,8 +40,7 @@ const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 /** A directory of the partners p1 and p2, in every environment, and of no endpoint. */
 const PARTNERS: EndpointDirectory = {
   endpoint: async () => undefined,
-  partner: async (_environment, id) =>
-    id === "p1" || id === "p2" ? { active: true } : undefined,
+  partner: async (_environment, id) => (id === "p1" || id === "p2" ? { active: true } : undefined),
 };
 
 function service() {

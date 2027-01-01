@@ -19,7 +19,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("an intake that an administrator close
   /** The bytes of a file of its own, already in the archive. */
   const archived = async () => {
     const bytes = new TextEncoder().encode(`UNB+CLOSED+${sent++}'`);
-    const first = await api.call("POST", `/messages?environment=test&partnerId=${ids.other}`, bytes);
+    const first = await api.call(
+      "POST",
+      `/messages?environment=test&partnerId=${ids.other}`,
+      bytes,
+    );
     expect(first.status).toBe(201);
     return { sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.byteLength };
   };

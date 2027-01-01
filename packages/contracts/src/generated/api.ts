@@ -1737,6 +1737,15 @@ export interface Problem {
   type: string;
   title: string;
   status: number;
+  /**
+   * A stable code, for programs, of a refusal they have to tell from the others of its status.
+   * The intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),
+   * `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
+   * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+   * `PARTNER_DAILY_BYTES_REACHED` (429).
+   *
+   */
+  code?: string;
   detail?: string;
   instance?: string;
   /**

@@ -1844,6 +1844,12 @@ type PartnerUpdate struct {
 
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
+	// Code A stable code, for programs, of a refusal they have to tell from the others of its status.
+	// The intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),
+	// `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
+	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+	// `PARTNER_DAILY_BYTES_REACHED` (429).
+	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
 	// Errors Each part of the request that does not match the schema (status 400).
@@ -2211,6 +2217,11 @@ type ClientInterface interface {
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
 	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2233,6 +2244,11 @@ type ClientInterface interface {
 	// production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
+	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2291,6 +2307,11 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
 //
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2323,6 +2344,11 @@ func (c *Client) ReceiveArchivedMessageWithBody(ctx context.Context, contentType
 // production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
+//
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2567,6 +2593,11 @@ type ClientWithResponsesInterface interface {
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
 	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2589,6 +2620,11 @@ type ClientWithResponsesInterface interface {
 	// production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
+	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2855,6 +2891,11 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
 //
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2883,6 +2924,11 @@ func (c *ClientWithResponses) ReceiveArchivedMessageWithBodyWithResponse(ctx con
 // production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
+//
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
