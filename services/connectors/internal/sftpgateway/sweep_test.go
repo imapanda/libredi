@@ -101,6 +101,9 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if f.whileRead != nil {
 				defer func() { f.whileRead(p) }()
 			}
+		} else if file.body == "" {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable) // as SFTPGo v2.8.0 does
+			return
 		}
 		w.Header().Set("Last-Modified", file.modified.UTC().Format(http.TimeFormat))
 		_, _ = io.WriteString(w, file.body)
@@ -153,6 +156,7 @@ type recordingIntake struct {
 	// before are the messages the api has already, for Recorded; lost makes Recorded fail.
 	before []recordedBefore
 	lost   error
+	asked  []time.Time        // since when it was asked
 	after  func(received int) // told of each file received
 }
 
@@ -165,6 +169,7 @@ type recordedBefore struct {
 func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.asked = append(r.asked, since)
 	if r.lost != nil {
 		return "", r.lost
 	}

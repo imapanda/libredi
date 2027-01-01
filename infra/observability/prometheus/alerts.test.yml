@@ -252,15 +252,21 @@ tests:
               description: "Its server is down or refuses the connectors for now. The deliveries wait and are tried again for a day (deliver.retryFor), then their messages fail: ask the partner, or look at the ERP's server or the mail relay."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointunreachable"
 
-  - name: the api refusing the connectors' token is critical, once it lasts
+  - name: the api refusing the connectors' token is critical once it lasts, and ends by itself
     interval: 1m
     input_series:
-      - series: 'libredi_connector_intake_refused{service="connectors",endpoint="acme-sftp",environment="production"}'
-        values: '0x5 1x10'
-      - series: 'libredi_connector_intake_refused{service="connectors",endpoint="erp-out",environment="production"}'
-        values: '0x15'
+      # Two replicas: the one the api refused files of from 5 to 20 minutes takes none after.
+      - series: 'libredi_connector_intake_refusals_total{service="connectors",instance="a",endpoint="acme-sftp",environment="production"}'
+        values: '0x5 1+1x15 16x60'
+      - series: 'libredi_connector_intake_refusals_total{service="connectors",instance="b",endpoint="acme-sftp",environment="production"}'
+        values: '0x80'
+      - series: 'libredi_connector_intake_refusals_total{service="connectors",instance="a",endpoint="erp-out",environment="production"}'
+        values: '0x80'
     alert_rule_test:
       - eval_time: 9m
+        alertname: LibrediIntakeRefused
+        exp_alerts: []
+      - eval_time: 55m
         alertname: LibrediIntakeRefused
         exp_alerts: []
       - eval_time: 12m

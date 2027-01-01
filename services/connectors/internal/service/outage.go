@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,15 @@ const DefaultRetryFor = 24 * time.Hour
 // probeTime is how long the other deliveries to an endpoint wait for the outcome of the one that
 // tries it again.
 const probeTime = time.Minute
+
+// quietOutage is how long after its next try was due an endpoint that is down is forgotten. The
+// deliveries that wait for it come back within some minutes of that time.
+const quietOutage = 30 * time.Minute
+
+// minWait is the least a delivery waits for an endpoint that is down without trying it: thousands of
+// them would otherwise come back every few seconds at the start of an outage, each for two
+// statements of the database.
+const minWait = 30 * time.Second
 
 // outages remembers the endpoints whose last delivery failed for what may pass, in this replica.
 // One delivery at a time tries such an endpoint again; the others wait, without a connection each.
@@ -64,6 +74,21 @@ func (o *outages) failed(endpoint string, now time.Time) {
 	o.down[endpoint] = e
 }
 
+// forget removes the endpoints no delivery tried for a while, and returns them: a delivery that
+// waits for an endpoint tries it within minutes of its next try, so none waits for these.
+func (o *outages) forget(now time.Time) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var forgotten []string
+	for endpoint, e := range o.down {
+		if now.Sub(e.next) > quietOutage {
+			forgotten = append(forgotten, endpoint)
+			delete(o.down, endpoint)
+		}
+	}
+	return forgotten
+}
+
 func (o *outages) over(endpoint string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -82,18 +107,28 @@ func (s *Service) waitsFor(job jobs.ClaimedJob, endpoint string) time.Duration {
 	if wait <= 0 {
 		return 0
 	}
-	return wait + rand.N(wait/5+time.Second)
+	wait = max(wait, minWait)
+	return wait + rand.N(wait/2)
 }
 
-// outcome notes what a delivery says of its endpoint. A refusal for good says nothing of it, nor do
-// the archive's failures and a delivery cut by the service stopping.
+// forgetOutages ends the outages no delivery tries any more.
+func (s *Service) forgetOutages() {
+	for _, key := range s.outages.forget(s.clock()) {
+		if environment, endpoint, ok := strings.Cut(key, "/"); ok && s.metrics != nil {
+			s.metrics.unreachable.Set(0, endpoint, environment)
+		}
+	}
+}
+
+// outcome notes what a delivery says of its endpoint. A refusal for good says that it answers, and
+// the archive's failures or a delivery cut by the service stopping say nothing of it.
 func (s *Service) outcome(ctx context.Context, environment, endpoint string, err error) {
 	key, unreachable := senderKey(environment, endpoint), 0.0
 	switch {
-	case err == nil:
-		s.outages.over(key)
-	case retry.IsPermanent(err), errors.Is(err, archive.ErrUnavailable), ctx.Err() != nil:
+	case errors.Is(err, archive.ErrUnavailable), ctx.Err() != nil:
 		return
+	case err == nil, retry.IsPermanent(err):
+		s.outages.over(key)
 	default:
 		s.outages.failed(key, s.clock())
 		unreachable = 1

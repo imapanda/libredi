@@ -179,6 +179,10 @@ func (a *API) Open(ctx context.Context, user, file string) (io.ReadCloser, error
 // read.
 func (a *API) Modified(ctx context.Context, user, file string) (time.Time, error) {
 	resp, err := a.callWith(ctx, "stat", user, http.MethodGet, "files", url.Values{"path": {file}}, http.Header{"Range": {"bytes=0-0"}})
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == http.StatusRequestedRangeNotSatisfiable {
+		return time.Time{}, nil // an empty file has no first byte
+	}
 	if err != nil {
 		return time.Time{}, err
 	}

@@ -451,7 +451,8 @@ func (s *sftpSession) Close() error {
 			// The connection first: closing the channel waits for the server to end it, which a
 			// server that hangs never does.
 			_ = s.conn.Close()
-			_, _ = s.c.Close(), s.ssh.Close()
+			_ = s.c.Close() // which the closed connection makes fail
+			_ = s.ssh.Close()
 			return
 		}
 		err = errors.Join(s.c.Close(), s.ssh.Close())

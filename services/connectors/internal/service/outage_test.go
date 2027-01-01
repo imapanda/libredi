@@ -12,6 +12,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -47,7 +48,7 @@ func TestOneDeliveryAtATimeTriesAnEndpointThatIsDown(t *testing.T) {
 		for range 10 {
 			err := deliver("partner")
 			if wait, later := retry.AfterOf(err); errors.Is(err, jobs.ErrBusy) {
-				if !later || wait <= 0 || wait > 12*time.Minute {
+				if !later || wait <= 0 || wait > 15*time.Minute {
 					t.Fatalf("a delivery waits %v", wait)
 				}
 				waits++
@@ -93,7 +94,8 @@ func TestWhatIsNotAnOutage(t *testing.T) {
 		return s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: clock.Add(-age), Message: envelope(t, "66666666-6666-4666-8666-666666666666",
 			map[string]any{"endpoint": "partner", "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
 	}
-	for _, err := range []error{retry.Permanent(errors.New("conflict")), fmt.Errorf("read: %w", archive.ErrUnavailable)} {
+	refusal := retry.Permanent(errors.New("conflict"))
+	for _, err := range []error{refusal, fmt.Errorf("read: %w", archive.ErrUnavailable)} {
 		answer, tries = err, 0
 		for range 2 {
 			if got := deliver(0); !errors.Is(got, err) {
@@ -114,6 +116,35 @@ func TestWhatIsNotAnOutage(t *testing.T) {
 	}
 	if tries != 2 {
 		t.Errorf("%d tries, want the first and the old one", tries)
+	}
+	// A server that refuses a file answers: the outage is over, and the next delivery is tried.
+	answer = refusal
+	clock = clock.Add(time.Hour)
+	if err := deliver(0); !errors.Is(err, refusal) {
+		t.Fatalf("the try after the outage: %v", err)
+	}
+	if err := deliver(0); !errors.Is(err, refusal) {
+		t.Errorf("a delivery after the server answered: %v, want it tried", err)
+	}
+}
+
+// An endpoint nobody delivers to any more is not said to be down for ever: its server may be back
+// for long, and no delivery tries it.
+func TestAnOutageNoDeliveryTriesIsForgotten(t *testing.T) {
+	clock := time.Unix(1_800_000_000, 0)
+	registry := obs.NewRegistry()
+	s := &Service{metrics: newServiceMetrics(registry), now: func() time.Time { return clock }}
+	s.outcome(t.Context(), "test", "partner", errors.New("connection refused"))
+	gauge := `libredi_connector_endpoint_unreachable{endpoint="partner",environment="test"} `
+	for _, step := range []struct {
+		after time.Duration
+		value string
+	}{{20 * time.Minute, "1"}, {time.Hour, "0"}} {
+		clock = clock.Add(step.after)
+		s.forgetOutages()
+		if text := registry.Render(); !strings.Contains(text, gauge+step.value) {
+			t.Errorf("after %v more, want %s in:\n%s", step.after, step.value, text)
+		}
 	}
 }
 
@@ -142,12 +173,20 @@ func TestAnEndpointThatRefusesItsPollerIsTriedAgain(t *testing.T) {
 		}
 		has("libredi_connector_endpoint_disabled" + labels + "1")
 		clock = clock.Add(time.Hour)
-		polled()
+		polled(nil)
 		has("libredi_connector_endpoint_disabled" + labels + "0")
 		has("libredi_connector_last_poll_timestamp_seconds" + labels + "1.8000036e+09")
 		cancel()
 		return nil
 	})
+	// Another replica polls the endpoint, or a file of it fails: it is no longer refused.
+	for _, err := range []error{lease.ErrHeld, errors.New("a file could not be read")} {
+		s.metrics.disabled.Set(1, "partner", "test")
+		polled(err)
+		has("libredi_connector_endpoint_disabled" + labels + "0")
+	}
+	polled(retry.Permanent(errors.New("refused again")))
+	has("libredi_connector_endpoint_disabled" + labels + "0") // keepPolling says it
 	if runs != 3 {
 		t.Errorf("%d runs, want the two refused and the one that went through", runs)
 	}

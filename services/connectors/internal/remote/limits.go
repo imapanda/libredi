@@ -16,8 +16,8 @@ const (
 	// more than a folder whose files are taken away ever holds.
 	MaxListedFiles = 100_000
 	// maxListingBytes is the size of a listing as the server sends it: room for MaxListedFiles
-	// names of 200 characters over SFTP, which sends each name twice.
-	maxListingBytes = 48 << 20
+	// names of 200 characters over SFTP, which sends each name twice, some 500 bytes in all.
+	maxListingBytes = 64 << 20
 	// maxAnswerBytes is the size of an FTP server's answer to one command.
 	maxAnswerBytes = 1 << 20
 )

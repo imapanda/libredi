@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -76,11 +78,19 @@ type Sweeper struct {
 type SweepIntake interface {
 	Intake
 	// Recorded returns the id of the message the api received for the same file (its user, its
-	// path and its content) at or after since, "" when there is none.
+	// path and its content) at or after since, "" when there is none. An error says nothing of
+	// whether there is one.
 	Recorded(ctx context.Context, u Upload, since time.Time) (messageID string, err error)
 }
 
 const (
+	// askedBack is how far back the sweeper asks the api whether it has a file: over a weekend of
+	// connectors stopped. askTimeout is how long it waits for the answer.
+	askedBack  = 72 * time.Hour
+	askTimeout = 10 * time.Second
+	// noteTimeout bounds a read or a write of what is known of the users: a database that does not
+	// answer must not hold the sweep, and its lease.
+	noteTimeout = 5 * time.Second
 	// refusalPause is how long after a refused call the sweeper calls again as a user SFTPGo is
 	// not known to accept: over the 10 minutes the defender counts for. SFTPGo v2.8.0 scores a
 	// user it does not have twice, 6 in all, of the 10 that ban an address (compose.yaml).
@@ -161,6 +171,10 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("user %q: %w", user, err))
 		}
+		var refused *intake.StatusError
+		if errors.As(err, &refused) && refused.StatusCode == http.StatusUnauthorized {
+			break // the token: the same for every user, whose files are not downloaded for nothing
+		}
 	}
 	report.Unswept = s.unswept()
 	return report, errors.Join(errs...)
@@ -183,7 +197,9 @@ func (s *Sweeper) recall(ctx context.Context) {
 	if s.Known == nil || recalled {
 		return
 	}
-	known, err := s.Known.Known(ctx)
+	readCtx, cancel := context.WithTimeout(ctx, noteTimeout)
+	defer cancel()
+	known, err := s.Known.Known(readCtx)
 	if err != nil {
 		obs.LogWarn(ctx, s.Log, "could not read which users the SFTP gateway accepts: read again at the next sweep", err)
 		return
@@ -212,7 +228,9 @@ func (s *Sweeper) note(ctx context.Context, user string, accepted bool) {
 	if s.Known == nil {
 		return
 	}
-	if err := s.Known.Note(context.WithoutCancel(ctx), user, accepted); err != nil {
+	noteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), noteTimeout)
+	defer cancel()
+	if err := s.Known.Note(noteCtx, user, accepted); err != nil {
 		obs.LogWarn(ctx, s.Log, "could not keep how the SFTP gateway takes a user: the sweeper learns it again after a restart", err, "user", user)
 	}
 }
@@ -547,9 +565,17 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	u := Upload{User: user, Path: file, FileName: e.Name, Ref: ref, Size: size,
 		IdempotencyKey: uploadKey(user, file, string(ref), leftSince(e.LastModified))}
 	// A message of this file, received since it was written: the hook did record it, or a sweep
-	// that could not move it. Without the answer, the file is recorded: a duplicate at worst.
-	id, err := s.Intake.Recorded(ctx, u, e.LastModified)
-	if errors.Is(err, ErrNotSaid) {
+	// that could not move it. A client that keeps the times of its files gives one written months
+	// ago: the question goes back askedBack at most, as the api reads every message since. Without
+	// the answer, the file is recorded: a duplicate at worst, where waiting for it could be for ever.
+	since := e.LastModified
+	if oldest := now.Add(-askedBack); since.Before(oldest) {
+		since = oldest
+	}
+	askCtx, cancel := context.WithTimeout(ctx, askTimeout)
+	id, err := s.Intake.Recorded(askCtx, u, since)
+	cancel()
+	if err != nil && !errors.Is(err, ErrUnnamedUser) {
 		say(slog.LevelWarn, "the api does not say whether it has the file already: recording it", obs.ErrorFields(err)...)
 		id, err = "", nil
 	}

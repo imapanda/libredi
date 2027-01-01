@@ -236,7 +236,8 @@ endpoint.
   - the intake refusing the connectors rather than the file (any 4xx but 413 and 429, #648): their
     token expired or was revoked, or the api does not have the endpoint or the partner the
     configuration names. The log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED`,
-    `libredi_connector_intake_refused` is 1, and the alert `LibrediIntakeRefused` fires;
+    `libredi_connector_intake_refusals_total` counts them, and the alert `LibrediIntakeRefused`
+    fires;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
@@ -560,7 +561,7 @@ service restarted; this check then reads the key the server presents and alerts 
   again. No goroutine stays stuck on the dead connection.
 - **A poll is bounded three times:**
   - by `PollTimeout` (10 minutes);
-  - by the listing of the folder: 100,000 entries or 48 MiB at most, over SFTP and FTP. Beyond, the
+  - by the listing of the folder: 100,000 entries or 64 MiB at most, over SFTP and FTP. Beyond, the
     poll fails with `LISTING_TOO_LARGE` and takes nothing: archive or remove the files that stay in
     the folder, or poll another one. An FTP server's answer to one command is bounded too, 1 MiB;
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
@@ -586,9 +587,10 @@ service restarted; this check then reads the key the server presents and alerts 
   24 hours by default and 7 days at most:
   - it waits a fifth of the time it has failed for, 2 seconds at least and 5 minutes at most, and as
     much again at random, so it goes out within 10 minutes of the server's return or so;
-  - one delivery at a time tries an endpoint that is down, per replica. The others wait for it
-    without a connection of their own, so a thousand messages cost a server that comes back no more
-    than one does;
+  - one delivery at a time tries an endpoint that is down, per replica. The others wait for it, 30
+    seconds at least, without a connection of their own, so a thousand messages cost a server that
+    comes back no more than one does. An endpoint is down once a delivery failed for what may pass,
+    and answers again once one went through or was refused for good;
   - `libredi_connector_endpoint_unreachable` is 1 meanwhile, and the alert
     `LibrediEndpointUnreachable` fires after 15 minutes: long before the messages fail;
   - after that time, five more tries, then the message is `failed` with `UNREACHABLE`.
@@ -650,7 +652,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_endpoint_unreachable` | gauge | `endpoint`, `environment`: 1 while the last delivery failed for what may pass (alert `LibrediEndpointUnreachable`) |
 | `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll without an error, or the start of the service |
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
-| `libredi_connector_intake_refused` | gauge | `endpoint`, `environment`: 1 while the api refuses the connectors rather than a file (alert `LibrediIntakeRefused`) |
+| `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users SFTPGo refuses the sweeper as (alert `LibrediSftpGatewayUsersNotSwept`) |

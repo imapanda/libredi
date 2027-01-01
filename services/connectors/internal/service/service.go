@@ -196,7 +196,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 
 type serviceMetrics struct {
 	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
-	disabled, unswept, intakeRefused, mailsRefused, unreachable, lastPoll, pollInterval               *obs.Metric
+	disabled, unswept, intakeRefusals, mailsRefused, unreachable, lastPoll, pollInterval              *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -205,23 +205,23 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 	}
 	// The endpoint label is the name from the configuration, a bounded set.
 	return &serviceMetrics{
-		received:      r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
-		delivered:     r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
-		pollErrors:    r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
-		depth:         r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
-		oldest:        r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
-		certDays:      r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
-		untrusted:     r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
-		swept:         r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
-		unreachable:   r.Gauge("libredi_connector_endpoint_unreachable", "1 while the last delivery to an endpoint failed for what may pass: its deliveries wait, and are tried again", "endpoint", "environment"),
-		lastPoll:      r.Gauge("libredi_connector_last_poll_timestamp_seconds", "Time of the last poll of a source endpoint without an error, or of the start of the service", "endpoint", "environment"),
-		pollInterval:  r.Gauge("libredi_connector_poll_interval_seconds", "Interval between two polls of a source endpoint", "endpoint", "environment"),
-		intakeRefused: r.Gauge("libredi_connector_intake_refused", "1 while the api refuses the connectors rather than the files of an endpoint: their token, or what the configuration says", "endpoint", "environment"),
-		mailsRefused:  r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
-		unswept:       r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it: an upload left in their in folder stays there"),
-		tooLarge:      r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
-		quarantined:   r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
-		disabled:      r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment"),
+		received:       r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
+		delivered:      r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
+		pollErrors:     r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
+		depth:          r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
+		oldest:         r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+		certDays:       r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
+		untrusted:      r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
+		swept:          r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
+		unreachable:    r.Gauge("libredi_connector_endpoint_unreachable", "1 while the last delivery to an endpoint failed for what may pass: its deliveries wait, and are tried again", "endpoint", "environment"),
+		lastPoll:       r.Gauge("libredi_connector_last_poll_timestamp_seconds", "Time of the last poll of a source endpoint without an error, or of the start of the service", "endpoint", "environment"),
+		pollInterval:   r.Gauge("libredi_connector_poll_interval_seconds", "Interval between two polls of a source endpoint", "endpoint", "environment"),
+		intakeRefusals: r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment"),
+		mailsRefused:   r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
+		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it: an upload left in their in folder stays there"),
+		tooLarge:       r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
+		quarantined:    r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
+		disabled:       r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment"),
 	}
 }
 
@@ -293,6 +293,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if in, err = newIntake(cfg.Intake, getenv, s.intakeAnswered); err != nil {
 			return nil, err
 		}
+		s.startRefusals(cfg)
 	}
 
 	if g := cfg.SFTPGateway; g != nil && in != nil {
@@ -596,35 +597,58 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 	return nil
 }
 
-// intakeAnswered notes whether the api refuses the files of an endpoint for a reason that is not
-// the files', such as the connectors' token expired: they wait at their source until a person fixes
-// it, and the gauge has an alert (#648).
+// intakeAnswered counts the files of an endpoint the api did not take for a reason that is not the
+// files', such as the connectors' token expired: they wait at their source until a person fixes it,
+// offered at each poll, and the count has an alert (#648). A count, not a gauge: another replica may
+// be the one that records the file in the end, and the alert must end all the same.
 func (s *Service) intakeAnswered(f intake.File, err error) {
 	if s.metrics == nil {
 		return
 	}
 	var refused *intake.StatusError
-	isStatus := errors.As(err, &refused)
-	switch {
-	case err == nil, isStatus && refused.RefusesTheFile():
-		s.metrics.intakeRefused.Set(0, f.EndpointID, f.Environment)
-	case isStatus && refused.RefusesTheCaller():
-		s.metrics.intakeRefused.Set(1, f.EndpointID, f.Environment)
+	if errors.As(err, &refused) && refused.RefusesTheCaller() {
+		s.metrics.intakeRefusals.Inc(f.EndpointID, f.Environment)
 	}
 }
 
-// source sets the gauges of a source endpoint, by which an alert tells that it has not been polled
-// without an error for a while (#650), and returns what to call at each such poll.
-func (s *Service) source(name, environment string, interval time.Duration) func() {
+// startRefusals starts the counts of every endpoint files come from at zero: Prometheus sees an
+// increase from a count it knows, not in the first one of a new series.
+func (s *Service) startRefusals(cfg *Config) {
 	if s.metrics == nil {
-		return func() {}
+		return
+	}
+	for _, e := range cfg.Endpoints {
+		if e.Poll != nil {
+			s.metrics.intakeRefusals.Add(0, e.Name, cfg.EndpointEnvironment(e))
+		}
+	}
+	if g := cfg.SFTPGateway; g != nil {
+		for user, endpoint := range g.Endpoints {
+			s.metrics.intakeRefusals.Add(0, endpoint, cfg.GatewayEnvironment(user))
+		}
+		if len(g.Endpoints) == 0 {
+			s.metrics.intakeRefusals.Add(0, sftpgateway.DefaultEndpoint, cfg.GatewayEnvironment(""))
+		}
+	}
+}
+
+// source starts the gauges of a source endpoint, for an alert on one that has not been polled
+// without an error for a while (#650), and returns what to call at the end of each poll.
+func (s *Service) source(name, environment string, interval time.Duration) func(error) {
+	if s.metrics == nil {
+		return func(error) {}
 	}
 	s.metrics.pollInterval.Set(interval.Seconds(), name, environment)
 	polled := func() { s.metrics.lastPoll.Set(float64(s.clock().Unix()), name, environment) }
 	polled() // the start: an endpoint that never answers has an age too
-	return func() {
-		polled()
-		s.metrics.disabled.Set(0, name, environment)
+	return func(err error) {
+		if err == nil {
+			polled()
+		}
+		if !retry.IsPermanent(err) {
+			// Not refused any more, or polled by another replica, which says how it goes.
+			s.metrics.disabled.Set(0, name, environment)
+		}
 	}
 }
 
@@ -659,16 +683,16 @@ func (s *Service) keepPolling(ctx context.Context, name, environment string, run
 }
 
 // every runs scan every interval until ctx is done; a lease held elsewhere is silent. polled is
-// called after each scan that ended without an error.
-func (s *Service) every(ctx context.Context, interval time.Duration, name string, scan func(context.Context) ([]dropfolder.Received, error), polled func()) {
+// told how each scan ended.
+func (s *Service) every(ctx context.Context, interval time.Duration, name string, scan func(context.Context) ([]dropfolder.Received, error), polled func(error)) {
 	for {
 		err := func() (err error) {
 			defer obs.Recovered(&err)
 			_, err = scan(ctx)
 			return err
 		}()
-		if err == nil {
-			polled()
+		if ctx.Err() == nil {
+			polled(err)
 		}
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, name)
@@ -907,8 +931,8 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	if !ok {
 		busy := fmt.Errorf("endpoint %s has all the deliveries it may take at once", d.Endpoint)
 		if fullFor > MaxBusyWait {
-			// No slot freed for that long: the endpoint is stuck. The job now fails as any other,
-			// its attempts counted, and is dead-lettered in the end: a person sees it.
+			// No slot freed for that long: the endpoint is stuck. The job now fails as any other for
+			// what may pass: tried again for retryFor, then dead-lettered.
 			return busy
 		}
 		// The job waits, its attempt not counted, and the worker goes to another endpoint's job:
@@ -1080,6 +1104,7 @@ func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
 		} else if ctx.Err() == nil {
 			obs.LogWarn(ctx, s.log, "could not read the queue", err, "queue", s.queueNm)
 		}
+		s.forgetOutages()
 		select {
 		case <-ctx.Done():
 			return
@@ -1129,7 +1154,7 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 	}
 	ttl := max(2*interval, time.Minute)
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
-		return nil, lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
+		err := lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
 			report, err := sweeper.Sweep(ctx)
 			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
 				for range n {
@@ -1141,8 +1166,12 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 			}
 			return err
 		})
+		if errors.Is(err, lease.ErrHeld) && s.metrics != nil {
+			s.metrics.unswept.Set(0) // the replica that sweeps says it
+		}
+		return nil, err
 	}
-	s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, interval, "sftp-gateway", sweep, func() {}) })
+	s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, interval, "sftp-gateway", sweep, func(error) {}) })
 	return nil
 }
 

@@ -2,9 +2,12 @@ package webhook
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -16,7 +19,7 @@ import (
 // The timeout of a webhook is for a receiver that does nothing (#725): one that reads a large file
 // slowly, or answers late after it, is waited for; one that stops is not.
 func TestTheTimeoutCountsWhileNothingMoves(t *testing.T) {
-	const idle = 300 * time.Millisecond
+	const idle = time.Second
 	body := bytes.Repeat([]byte("UNB+UNOA:3'"), 1<<20) // more than the buffers of the two sockets hold
 	var release chan struct{}                          // ends the handlers of a server that waits
 	for name, c := range map[string]struct {
@@ -29,7 +32,7 @@ func TestTheTimeoutCountsWhileNothingMoves(t *testing.T) {
 				if _, err := io.ReadFull(r.Body, buf); err != nil {
 					return
 				}
-				time.Sleep(idle / 3)
+				time.Sleep(idle / 4)
 			}
 		}, true},
 		"stops reading": {func(_ http.ResponseWriter, r *http.Request) {
@@ -63,10 +66,11 @@ func TestTheTimeoutCountsWhileNothingMoves(t *testing.T) {
 			if (err == nil) != c.sent {
 				t.Fatalf("after %v: %v", time.Since(started), err)
 			}
-			if took := time.Since(started); c.sent && took < idle {
-				t.Fatalf("sent in %v: the receiver was not slower than the timeout", took)
-			} else if !c.sent && took > 30*time.Second {
-				t.Fatalf("given up after %v", took)
+			switch took := time.Since(started); {
+			case took < idle:
+				t.Fatalf("ended in %v, before the timeout: %v", took, err)
+			case !c.sent && (!errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, net.ErrClosed) || took > 30*time.Second):
+				t.Fatalf("given up after %v: %v, want the timeout", took, err)
 			}
 		})
 	}

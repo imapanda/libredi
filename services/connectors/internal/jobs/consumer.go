@@ -519,7 +519,8 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		return
 	}
 	var panicked *obs.PanicError
-	if age := time.Since(job.EnqueuedAt); !retry.IsPermanent(err) && !errors.Is(err, errTimeout) && !errors.As(err, &panicked) &&
+	// A job sent by a database whose clock is ahead has just been sent.
+	if age := max(time.Since(job.EnqueuedAt), 0); o.RetryFor > 0 && !retry.IsPermanent(err) && !errors.Is(err, errTimeout) && !errors.As(err, &panicked) &&
 		!job.EnqueuedAt.IsZero() && age < o.RetryFor {
 		delay := RetryDelay(age)
 		switch ok, qerr := o.Queue.Defer(ctx, job.Claim, delay); {

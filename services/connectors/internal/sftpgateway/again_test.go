@@ -7,11 +7,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // formAt is the form of the upload rule, with the time of SFTPGo's event.
@@ -117,18 +119,61 @@ func TestSweepRecordsAnUploadLikeAnEarlierOne(t *testing.T) {
 	}
 }
 
-// When the api cannot say whether it has the file, the file waits for the next sweep; when it
-// refuses to say, the file is recorded all the same: at worst a duplicate, never a file lost.
+// When the api does not say whether it has the file (too busy to answer, a request it refuses), the
+// file is recorded all the same: at worst a duplicate, where waiting for the answer could be for ever.
 func TestSweepWhenTheEarlierMessagesCannotBeRead(t *testing.T) {
-	fake, in, s, _ := sweepSetup(t)
-	delete(fake.files["retail"], "/in/refused.edi")
-	in.lost = errors.New("api unavailable")
-	if report, err := s.Sweep(t.Context()); err == nil || report != (SweepReport{Failed: 1}) || len(in.received) != 0 {
-		t.Fatalf("unavailable: %+v, %v", report, err)
+	for _, lost := range []error{errors.New("intake answered 503"), retry.Later(errors.New("timeout")), ErrRejected} {
+		fake, in, s, _ := sweepSetup(t)
+		delete(fake.files["retail"], "/in/refused.edi")
+		in.lost = lost
+		if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) || len(in.received) != 1 {
+			t.Fatalf("%v: %+v, %v", lost, report, err)
+		}
 	}
-	in.lost = ErrNotSaid
-	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) || len(in.received) != 1 {
-		t.Fatalf("refused: %+v, %v", report, err)
+}
+
+// A client that keeps the times of its files gives files written months ago: the api, which reads
+// every message since the time it is asked about, is not asked about more than a few days.
+func TestSweepAsksTheApiAboutAFewDaysAtMost(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	fake.files["retail"] = map[string]fakeFile{"/in": {dir: true},
+		"/in/old.edi":    {body: "UNB+OLD'", modified: now.Add(-400 * 24 * time.Hour)},
+		"/in/recent.edi": {body: "UNB+RECENT'", modified: now.Add(-time.Hour)}}
+	// A message of a year ago for the same file says nothing of this upload.
+	in.before = []recordedBefore{{"msg-old", "retail", "/in/old.edi", "UNB+OLD'", now.Add(-365 * 24 * time.Hour)}}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 2}) || len(in.received) != 2 {
+		t.Fatalf("report %+v, %v", report, err)
+	}
+	want := []time.Time{now.Add(-72 * time.Hour), now.Add(-time.Hour)}
+	if !slices.EqualFunc(in.asked, want, time.Time.Equal) {
+		t.Fatalf("asked since %v, want %v", in.asked, want)
+	}
+}
+
+// A token the api refuses is the same for every user: the sweep ends at the first file, and the
+// files of the other users are not downloaded for nothing. What is refused for one user alone (an
+// environment the token does not have) does not stop the others.
+func TestSweepEndsWhenTheTokenIsRefused(t *testing.T) {
+	for status, downloads := range map[int]int{http.StatusUnauthorized: 1, http.StatusForbidden: 2} {
+		fake, _, s, _ := sweepSetup(t)
+		for _, user := range s.Users {
+			fake.files[user] = map[string]fakeFile{"/in": {dir: true}, "/in/po.edi": {body: "UNB+" + user, modified: now.Add(-time.Hour)}}
+		}
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		s.Intake = &APIIntake{Client: newIntakeClient(t, api.URL, "expired")}
+		if _, err := s.Sweep(t.Context()); err == nil {
+			t.Fatalf("%d: no error", status)
+		}
+		api.Close()
+		n := 0
+		for _, c := range fake.calls {
+			if strings.HasPrefix(c, "GET /api/v2/user/files ") {
+				n++
+			}
+		}
+		if n != downloads {
+			t.Errorf("%d: %d files downloaded, want %d", status, n, downloads)
+		}
 	}
 }
 
@@ -152,7 +197,9 @@ func TestSweepKeepsTheFilesWhileTheIntakeRefusesTheToken(t *testing.T) {
 		defer api.Close()
 		s.Intake = &APIIntake{Client: newIntakeClient(t, api.URL, "expired")}
 		for range 5 {
-			if report, err := s.Sweep(t.Context()); err == nil || report != (SweepReport{Failed: 1}) {
+			report, err := s.Sweep(t.Context())
+			report.Unswept = 0 // erp, whose turn does not come when the token is refused
+			if err == nil || report != (SweepReport{Failed: 1}) {
 				t.Fatalf("%d: report %+v, %v; want the sweep to stop at the first file", status, report, err)
 			}
 		}
@@ -241,5 +288,16 @@ func TestSweepLeavesTheUploadThatReplacedAFile(t *testing.T) {
 		if last := in.received[len(in.received)-1]; string(last.Ref) != sha256Hex("UNB+SECOND'") {
 			t.Fatalf("refused %v: the second upload was not recorded", refused)
 		}
+	}
+}
+
+// An empty upload is set aside as the intake refuses it: SFTPGo, which has no first byte of it to
+// give, does not keep it in the in folder.
+func TestSweepSetsAsideAnEmptyFile(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	fake.files["retail"] = map[string]fakeFile{"/in": {dir: true}, "/in/empty.edi": {modified: now.Add(-time.Hour)}}
+	in.refuse = map[string]bool{"empty.edi": true}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Rejected: 1}) {
+		t.Fatalf("report %+v, %v", report, err)
 	}
 }

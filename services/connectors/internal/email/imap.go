@@ -136,8 +136,9 @@ type Poller struct {
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
 	// for a later poll.
 	Deliver func(ctx context.Context, r Received) error
-	// Polled, when set, is told of each poll of Run that ended without an error.
-	Polled func()
+	// Polled, when set, is told how each poll of Run ended: lease.ErrHeld when another replica
+	// polls the endpoint.
+	Polled func(err error)
 	// Rejected, when set, is told about the mails refused, with the reason (RefusedSender or
 	// RefusedAuthentication). A mail from a sender not allowed is marked as done; one whose
 	// sender is not authenticated goes to the error mailbox, where a person can tell a partner
@@ -685,8 +686,8 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 	failedLogins := 0
 	for {
 		_, err := p.PollOnce(ctx)
-		if err == nil && p.Polled != nil {
-			p.Polled()
+		if p.Polled != nil && ctx.Err() == nil {
+			p.Polled(err)
 		}
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			if onError != nil {

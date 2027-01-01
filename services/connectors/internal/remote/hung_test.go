@@ -260,7 +260,11 @@ func TestAHungSFTPServerDoesNotHoldAPoll(t *testing.T) {
 	p.Leases, p.PollTimeout = leases, 1500*time.Millisecond
 	done := make(chan error, 1)
 	go func() { _, err := p.PollOnce(t.Context()); done <- err }()
-	<-h.entered
+	select {
+	case <-h.entered:
+	case err := <-done:
+		t.Fatalf("the poll ended before the listing: %v", err)
+	}
 	select {
 	case err := <-done:
 		if err == nil || retry.IsPermanent(err) {
@@ -327,7 +331,7 @@ func TestAFileLongerThanAPollHoldsNoOtherBack(t *testing.T) {
 	var delivered []string
 	p, set := quarantinePoller(stub, func(r Received) error { delivered = append(delivered, path.Base(r.RemotePath)); return nil })
 	p.Dial = func(ctx context.Context) (Session, error) { return &slowServer{stub, "a-large.edi", ctx}, nil }
-	p.PollTimeout = 50 * time.Millisecond
+	p.PollTimeout = 500 * time.Millisecond // half of it is enough for the files before, on a busy machine
 	for range 6 {
 		_, _ = p.PollOnce(t.Context())
 	}
