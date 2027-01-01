@@ -153,8 +153,9 @@ Everything that happened after the last backup that reached another machine:
   backup left them, so the rows written after it are numbered again, differently. The messages
   keep their ids, which are not numbers counted by the database.
 
-A backup every night loses up to a day. Backing up more often, or point-in-time recovery of
-PostgreSQL, loses less ([backup](backup.md#not-yet)).
+A backup every night loses up to a day. With [point-in-time recovery](point-in-time-recovery.md)
+copied to a bucket, what is lost is the last two minutes
+([a lost machine](point-in-time-recovery.md#a-lost-machine)).
 
 ## The drill
 
