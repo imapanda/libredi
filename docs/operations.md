@@ -217,14 +217,14 @@ connection to the Internet: the connectors, and the proxy of the `tls` profile.
 
 | Network | On it | Out to the Internet |
 | --- | --- | --- |
-| `edge` | `proxy`, for its port on `127.0.0.1` | No |
+| `edge-http` | `proxy`, for its port on `127.0.0.1` | No |
 | `edge-tls` | `proxy-tls`, for the ports 80 and 443 | Yes, for the certificates of Let's Encrypt |
 | `edge-sftp` | `sftp-gateway`, for its port | No |
 | `egress` | `connectors`: partners' servers, mail relays, webhooks, the alerts | Yes, checked ([connectors](connectors.md)) |
 | `app` | `proxy`, `proxy-tls`, `api`, `mcp`, `web` | Internal |
-| `db` | `postgres`, `migrate`, `api`, `worker`, `connectors` | Internal |
+| `data` | `postgres`, `migrate`, `api`, `worker`, `connectors` | Internal |
 | `sftp` | `sftp-gateway`, `postgres`, `connectors` | Internal |
-| `work` | `worker`, `translator` | Internal |
+| `translate` | `worker`, `translator` | Internal |
 
 [`compose.monitoring.yaml`](monitoring.md) adds `monitoring` and `metrics-mcp`, internal, and
 `alerting`, from which Alertmanager alone goes out.
@@ -233,13 +233,13 @@ connection to the Internet: the connectors, and the proxy of the `tls` profile.
   them (Docker's `isolated` gateway mode): their containers reach no service of the machine, and a
   process of the machine reaches PostgreSQL through `docker compose exec` only. Docker publishes no
   port on them, and says nothing of a `ports:` that it ignores.
-- **`edge` and `edge-sftp`** publish a port, so they are not internal, but they do not masquerade the
-  addresses of their containers: a connection opened from one leaves the machine with a private
-  source address, and no answer comes back from the Internet. That holds on a cloud network and on a
-  machine with a public address; behind a router that rewrites any source address (the NAT of some
-  hypervisors), add a rule that drops what those networks open (Docker's `DOCKER-USER` chain). Their
-  services resolve no outside name (`dns: 127.0.0.1`). They do reach the services that the machine
-  listens with on all its addresses (its SSH port, say).
+- **`edge-http` and `edge-sftp`** publish a port, so they are not internal, but they do not
+  masquerade the addresses of their containers: a connection opened from one leaves the machine with
+  a private source address, and no answer comes back from the Internet. That holds on a cloud
+  network and on a machine with a public address; behind a router that rewrites any source address
+  (the NAT of some hypervisors), add a rule that drops what those networks open (Docker's
+  `DOCKER-USER` chain). Their services resolve no outside name (`dns: 127.0.0.1`). They do reach the
+  services that the machine listens with on all its addresses (its SSH port, say).
 - **To give a service another way**, add a network in `compose.override.yaml`. A port of the
   api for a tool on the machine, and a collector of traces outside it:
 

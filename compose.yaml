@@ -18,17 +18,17 @@ name: libredi
 
 # Networks enforce who may talk to whom (docs/architecture.md, ADR 2), and who may reach the
 # Internet: `connectors` for the transports, `proxy-tls` for its certificates, nothing else.
-#   edge       the plain proxy alone, for its published port. No way out.
+#   edge-http  the plain proxy alone, for its published port. No way out.
 #   edge-tls   the HTTPS proxy alone: its published ports, and the Internet (Let's Encrypt).
 #   edge-sftp  the SFTP gateway alone, for its published port. No way out.
 #   egress     connectors alone, for outbound transports to partners and alert receivers.
 #   app        the proxies and the services they route to (api, mcp, web). Internal.
-#   db         PostgreSQL and the services allowed to use it. Internal. The api and the connectors
+#   data       PostgreSQL and the services allowed to use it. Internal. The api and the connectors
 #              share it (pgmq); the service secret authenticates their calls.
 #   sftp       the SFTP gateway, its database (PostgreSQL) and the connectors (its upload hook, and
 #              their sweeper). Internal. The gateway reaches no other service.
-#   work       worker and translator only. Internal.
-# The translator is on `work` alone: it cannot reach PostgreSQL, whatever its code does.
+#   translate  worker and translator only. Internal.
+# The translator is on `translate` alone: it cannot reach PostgreSQL, whatever its code does.
 #
 # An internal network has no route out, and is `isolated`: the machine has no address on it, so its
 # containers reach no service of the machine (its SSH port, say), and no process of the machine
@@ -37,6 +37,9 @@ name: libredi
 # its addresses, so that no answer comes back to a connection opened from it, and the service asks
 # no resolver for outside names (`dns: 127.0.0.1`, where nothing answers: Docker itself answers for
 # the names of the services).
+# A network whose options change takes a new name: `docker compose up` cannot replace one that the
+# containers of the version before are still on, and an older Compose keeps it as it was, without a
+# word. So no name here is one that an earlier version gave other options (edge, db and work were).
 # packages/contracts/src/compose-networks.test.ts says who is on what, and fails on any other
 # network or service; scripts/smoke-compose.sh tries the connections. To give a service another way
 # (a port for a tool, a collector of traces outside), add a network in compose.override.yaml
@@ -50,14 +53,14 @@ x-published-only: &published-only
     com.docker.network.bridge.enable_ip_masquerade: "false"
 
 networks:
-  edge: *published-only
+  edge-http: *published-only
   edge-tls:
   edge-sftp: *published-only
   egress:
   app: *internal
-  db: *internal
+  data: *internal
   sftp: *internal
-  work: *internal
+  translate: *internal
 
 # Limits of every container (ADR 10, section 7: a TypeScript service idles within 150 MiB, a Go one
 # within 50 MiB). A limit is the most a service may use at its busiest, so it is a multiple of the
@@ -134,7 +137,7 @@ services:
     memswap_limit: 1g
     cpus: 2
     pids_limit: 512
-    networks: [db, sftp]
+    networks: [data, sftp]
     environment:
       POSTGRES_USER: libredi
       POSTGRES_DB: libredi
@@ -157,7 +160,7 @@ services:
     <<: *service
     restart: "no"
     cpus: 0.5
-    networks: [db]
+    networks: [data]
     # The image of the api, which ships the runner and the migrations (services/api/Dockerfile).
     build:
       context: .
@@ -179,7 +182,7 @@ services:
   api:
     <<: *service
     user: *archive-user
-    networks: [app, db]
+    networks: [app, data]
     build:
       context: .
       dockerfile: services/api/Dockerfile
@@ -218,7 +221,7 @@ services:
   worker:
     <<: *service
     user: *archive-user
-    networks: [db, work]
+    networks: [data, translate]
     build:
       context: .
       dockerfile: services/worker/Dockerfile
@@ -268,7 +271,7 @@ services:
     memswap_limit: 768m
     cpus: 2
     pids_limit: 512
-    networks: [work]
+    networks: [translate]
     build:
       context: .
       dockerfile: services/translator/Dockerfile
@@ -314,7 +317,7 @@ services:
     mem_limit: 256m
     memswap_limit: 256m
     cpus: 1
-    networks: [db, sftp, egress]
+    networks: [data, sftp, egress]
     build: ./services/connectors
     environment:
       CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
@@ -439,7 +442,7 @@ services:
   proxy:
     build: ./infra/caddy
     restart: unless-stopped
-    networks: [edge, app]
+    networks: [edge-http, app]
     dns: 127.0.0.1
     environment:
       <<: *proxy-limits

@@ -640,7 +640,7 @@ What runs, and how it is protected:
   capability either ([operations](operations.md#how-the-containers-run)). Only the
   connectors, and the `tls` proxy for its certificates, open connections to the Internet
   ([networks](operations.md#networks)); the translator cannot reach the database. The `api` and the
-  `connectors` share the internal `db` network, and every call between them carries the shared
+  `connectors` share the internal `data` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).
 - **PostgreSQL** keeps its data in the volume `libredi_postgres-data`, and every service logs in
   with a role of its own.

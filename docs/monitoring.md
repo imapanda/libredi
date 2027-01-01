@@ -186,10 +186,10 @@ http://127.0.0.1:9090/api/v1/alerts`. Grafana is not part of the stack: import t
 
 ## Security and cost
 
-- Prometheus reaches the services on their internal networks only (`db`, `work`, and
+- Prometheus reaches the services on their internal networks only (`data`, `translate`, and
   `metrics-mcp`, which it shares with the MCP server alone), so it has no route to the Internet.
   It only scrapes: no admin API, no remote write, no port on the host. The translator, alone on
-  `work`, can reach Prometheus's API there, which holds figures and never a document value
+  `translate`, can reach Prometheus's API there, which holds figures and never a document value
   ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); it still cannot reach PostgreSQL.
 - The services serve their metrics on every network they are on, without a login: the proxies and
   the console, on `app`, could read those of the api and the MCP server, and the SFTP gateway, on

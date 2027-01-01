@@ -41,23 +41,23 @@ type Topology = Record<string, { kind: Kind; services: string[] }>;
 
 const STACK: Topology = {
   // One network per published port, so that none of them reaches another's container.
-  edge: { kind: "published", services: ["proxy"] },
+  "edge-http": { kind: "published", services: ["proxy"] },
   "edge-sftp": { kind: "published", services: ["sftp-gateway"] },
   // Certificates of Let's Encrypt.
   "edge-tls": { kind: "outbound", services: ["proxy-tls"] },
   // The transports of partners, and the mail relay and webhooks of the alerts.
   egress: { kind: "outbound", services: ["connectors"] },
   app: { kind: "internal", services: ["api", "mcp", "proxy", "proxy-tls", "web"] },
-  db: { kind: "internal", services: ["api", "connectors", "migrate", "postgres", "worker"] },
+  data: { kind: "internal", services: ["api", "connectors", "migrate", "postgres", "worker"] },
   sftp: { kind: "internal", services: ["connectors", "postgres", "sftp-gateway"] },
-  work: { kind: "internal", services: ["translator", "worker"] },
+  translate: { kind: "internal", services: ["translator", "worker"] },
 };
 
 /** What compose.monitoring.yaml adds to it. */
 const MONITORED: Topology = {
   ...STACK,
-  db: { kind: "internal", services: [...services("db"), "prometheus"].sort() },
-  work: { kind: "internal", services: [...services("work"), "prometheus"].sort() },
+  data: { kind: "internal", services: [...services("data"), "prometheus"].sort() },
+  translate: { kind: "internal", services: [...services("translate"), "prometheus"].sort() },
   monitoring: { kind: "internal", services: ["alertmanager", "node-exporter", "prometheus"] },
   "metrics-mcp": { kind: "internal", services: ["mcp", "prometheus"] },
   // The mail relay, the webhooks and the heartbeat of the alerts.
@@ -227,6 +227,27 @@ describe("the networks of compose.yaml", () => {
   });
 });
 
+/*
+ * What `docker compose up` does not change on an installation that upgrades: Docker refuses to
+ * remove a network that the containers of the version before are on, and Compose before 2.31 keeps
+ * it as it was. Add the networks of each release here, and never change one: a network with other
+ * options is another network, with another name.
+ */
+const RELEASED: Readonly<Record<string, Readonly<Record<string, Network | null>>>> = {
+  "1.0.0-rc.1": { edge: null, db: { internal: true }, work: { internal: true }, egress: null },
+};
+
+describe("an installation that upgrades", () => {
+  it.each(Object.entries(RELEASED))(
+    "from %s keeps no network of the same name with other options",
+    (_version, networks) => {
+      for (const [name, released] of Object.entries(networks)) {
+        if (name in compose.networks) expect(compose.networks[name], name).toEqual(released);
+      }
+    },
+  );
+});
+
 describe.each(["e2e/compose.e2e.yaml", "e2e/compose.sftp.yaml"])("the networks with %s", (file) => {
   const stack = merge(compose, read(file));
 
@@ -262,21 +283,21 @@ describe("the check of the networks", () => {
     return service;
   };
 
-  it.each(["app", "db", "sftp", "work"])("sees that %s is no longer internal", (name) => {
+  it.each(["app", "data", "sftp", "translate"])("sees that %s is no longer internal", (name) => {
     const copy = changed((c) => {
       c.networks[name] = { ...c.networks[name], internal: false };
     });
     expect(topology(copy)[name]?.kind).toBe("outbound");
   });
 
-  it.each(["app", "db", "sftp", "work"])("sees that the machine is on %s", (name) => {
+  it.each(["app", "data", "sftp", "translate"])("sees that the machine is on %s", (name) => {
     const copy = changed((c) => {
       c.networks[name] = { internal: true };
     });
     expect(() => topology(copy)).toThrow(`${name} is internal, but the machine has an address`);
   });
 
-  it.each(["edge", "edge-sftp"])("sees that %s reaches the Internet", (name) => {
+  it.each(["edge-http", "edge-sftp"])("sees that %s reaches the Internet", (name) => {
     const copy = changed((c) => {
       c.networks[name] = null;
     });
