@@ -9,10 +9,12 @@ import {
   type Environment,
   findIncidents,
   type Incident,
+  type MessageIncident,
   type MessageSnapshot,
   type MessageState,
   type Senders,
   sendAlerts,
+  tellTogether,
   testAlertEvent,
 } from "@libredi/alerts";
 import { ArchiveError } from "@libredi/archive";
@@ -438,7 +440,7 @@ export interface AlertRecord {
 /**
  * Whether the store claims an alert now, as PgAlertStore.claim decides: never tried, or failed with
  * attempts left and past the retry delay. The sweep leaves out the incidents none of whose alerts
- * can be claimed before it cuts its batch (#605); a test holds the two to the same answers.
+ * can be claimed (#605); a test holds the two to the same answers.
  */
 export function claimableNow(record: AlertRecord | undefined, now: Date): boolean {
   return (
@@ -490,8 +492,33 @@ function alertMetrics(registry: Registry = defaultRegistry) {
   return metrics;
 }
 
-/** The incidents a sweep sends at most; the others wait for the next minute. */
-export const SWEEP_INCIDENTS = 100;
+/**
+ * After an alert that tells of many incidents (tellTogether) went to a channel in this sweep,
+ * records them as told there, by its delivery: none is told again, unless that delivery fails. Not
+ * the stuck ones: one that stays once the others have moved on is an incident of its own.
+ */
+async function recordTold(
+  client: SqlClient,
+  group: MessageIncident,
+  of: readonly MessageIncident[],
+  channels: readonly Channel[],
+  now: Date,
+): Promise<void> {
+  if (group.kind === "stuck") return;
+  for (const channel of channels) {
+    const to = channelKey(channel);
+    const key = `${group.id}:${to}`;
+    await client.query(
+      `INSERT INTO worker.alert_sends AS sends (key, status, at, delivery_id)
+        SELECT told.key, 'sent', $2, $3 FROM unnest($1::text[]) AS told (key)
+          WHERE EXISTS (SELECT FROM worker.alert_sends WHERE key = $4 AND status = 'sent' AND at = $2)
+        ON CONFLICT (key) DO UPDATE SET status = 'sent', at = EXCLUDED.at,
+          delivery_id = EXCLUDED.delivery_id, attempts = sends.attempts + 1
+          WHERE sends.status = 'failed'`,
+      [of.map((incident) => `${incident.id}:${to}`), now, alertDeliveryIdOfKey(key), key],
+    );
+  }
+}
 
 /**
  * The settings a sweep of `environment` uses: those saved through the api, read now so that a
@@ -534,9 +561,9 @@ export async function sweepSettings(
  * in the job's transaction, with its settings ({@link sweepSettings}). An environment without
  * settings or channels sends nothing. One sweep
  * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
- * running leaves it the work. Before the batch is cut, the incidents left out are those that no
- * channel can be sent now: sent, given up, or failed and not yet due for a retry. A long list of old
- * ones never hides a new one (#605); a sweep that has more than it sends says so.
+ * running leaves it the work. The incidents left out are those that no channel can be sent now: sent,
+ * given up, or failed and not yet due for a retry. Many of a kind are told in one alert (#834), by
+ * partner, so that a long list never hides a new one (#605).
  */
 export function createAlertSweep(options: AlertSweepOptions) {
   // Whether each delivered message's interchange asked for a CONTRL, for the replica's lifetime.
@@ -600,28 +627,30 @@ export function createAlertSweep(options: AlertSweepOptions) {
     const recorded = new Map(records.map((row) => [row.key, row]));
     const claimable = (key: string) => claimableNow(recorded.get(key), now);
     const pending = incidents.filter((incident) => keys(incident).some(claimable));
-    const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
+    // Many of a kind are told together, once an hour: a few alerts a sweep, whatever waits.
+    const told = tellTogether(pending, now);
+    const report = await sendAlerts(told.incidents, settings, {
       store: new PgAlertStore(client),
       senders,
       now,
       retryAfterMs: ALERT_RETRY_MS,
     });
+    for (const incident of told.incidents) {
+      const of = told.groups.get(incident.id);
+      if (of !== undefined) await recordTold(client, incident, of, settings.channels, now);
+    }
     if (report.sent > 0) metrics.alerts.inc({ environment, outcome: "sent" }, report.sent);
     if (report.failed.length > 0) {
       metrics.alerts.inc({ environment, outcome: "failed" }, report.failed.length);
     }
-    const waiting = Math.max(0, pending.length - SWEEP_INCIDENTS);
-    if (report.sent > 0 || report.failed.length > 0 || waiting > 0) {
+    if (report.sent > 0 || report.failed.length > 0) {
       options.log({
-        level: report.failed.length > 0 || waiting > 0 ? "warn" : "info",
-        msg:
-          waiting > 0
-            ? `alerts sent; more incidents than a sweep sends (${SWEEP_INCIDENTS}): the others wait for the next sweeps`
-            : "alerts sent",
+        level: report.failed.length > 0 ? "warn" : "info",
+        msg: "alerts sent",
         environment,
+        incidents: pending.length,
         sent: report.sent,
         failed: report.failed,
-        ...(waiting > 0 ? { waiting } : {}),
       });
     }
     await client.query("DELETE FROM worker.alert_sends WHERE status = 'sent' AND at < $1", [

@@ -64,7 +64,26 @@ function oneLine(text: string, max: number): string {
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
 
+/** Many incidents told together: how many, of whom, and the oldest. */
+function groupSummaryOf(
+  incident: MessageIncident,
+  group: NonNullable<MessageIncident["group"]>,
+): string {
+  const { message } = incident;
+  const what = `${ENVIRONMENT[message.environment]}: ${group.messages} messages${group.partner === undefined ? "" : ` with ${oneLine(group.partner, 80)}`}`;
+  const since = message.since.toISOString();
+  switch (incident.kind) {
+    case "failed":
+      return `${what} failed, the first at ${since}${message.error === undefined ? "" : ` (${oneLine(message.error.code, 60)})`}.`;
+    case "stuck":
+      return `${what} are stuck, the oldest ${message.state} since ${since}.`;
+    case "missing-acknowledgement":
+      return `${what} have no acknowledgement, the first delivered at ${since}.`;
+  }
+}
+
 function summaryOf(incident: MessageIncident): string {
+  if (incident.group !== undefined) return groupSummaryOf(incident, incident.group);
   const { message } = incident;
   const what = [
     `${ENVIRONMENT[message.environment]}: message`,
