@@ -134,10 +134,15 @@ describe("the senders of a file", () => {
     expect(store.asked).toHaveLength(1);
   });
 
-  it("are as few in a file of too many messages, which is not validated", async () => {
-    const { to, error } = await receive(await file(qualifiers(MOST_SENDERS_PER_FILE + 1)), 10);
-    expect([to, error?.code]).toEqual(["failed", "TOO_MANY_SENDERS"]);
+  it("are as few in a file of too many messages, read no further than it takes to refuse it", async () => {
+    // Each interchange counts as two parts, its own and its message's.
+    const senders = await file(qualifiers(MOST_SENDERS_PER_FILE + 10));
+    const past = await receive(senders, 2 * MOST_SENDERS_PER_FILE + 1);
+    expect([past.to, past.error?.code]).toEqual(["failed", "TOO_MANY_SENDERS"]);
     expect(store.asked).toEqual([]);
+    const before = await receive(senders, 10);
+    expect([before.to, before.error?.code]).toEqual(["failed", "TOO_MANY_MESSAGES"]);
+    expect(store.asked.map((asked) => asked.length)).toEqual([6]);
   });
 
   it("name the first interchange whose sender two partners could own", async () => {
@@ -150,14 +155,27 @@ describe("the senders of a file", () => {
     expect(store.asked).toHaveLength(1);
   });
 
+  it("are refused for the first at fault, whether another partner could own it or none does", async () => {
+    store.identifiers.set("2", [{ value: GLN, qualifier: "ZZ" }]);
+    const stranger = "9520000000059:14";
+    const first = async (...senders: string[]) => (await receive(await file(senders))).error;
+    expect((await first(`${GLN}:14`, `${GLN}:ZZ`, stranger))?.code).toBe("SENDER_AMBIGUOUS");
+    const { code, message } = (await first(`${GLN}:14`, stranger, `${GLN}:ZZ`)) ?? {};
+    expect(code).toBe("SENDER_NOT_PARTNER");
+    expect(message).toContain("interchange 2 of the file");
+  });
+
   it.each([
     ["a control character", `${GLN}:\u00001`],
     ["a qualifier no identifier can have", `${GLN}:${"1".repeat(36)}`],
   ])("are refused at once with %s, which no query is given", async (_name, sender) => {
+    const alone = await receive(await file([sender]));
+    expect([alone.to, alone.error?.code]).toEqual(["failed", "SENDER_NOT_PARTNER"]);
+    expect(store.asked).toEqual([]);
     const { to, error } = await receive(await file([`${GLN}:14`, sender]));
     expect([to, error?.code]).toEqual(["failed", "SENDER_NOT_PARTNER"]);
     expect(error?.message).toContain("interchange 2 of the file");
-    expect(store.asked).toEqual([]);
+    expect(store.asked).toEqual([[{ value: GLN, qualifier: "14" }]]);
   });
 });
 

@@ -1,4 +1,5 @@
 import { bigintId, type SqlClient } from "./client.ts";
+import { recordableError } from "./errors.ts";
 
 /*
  * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
@@ -109,16 +110,6 @@ export interface WorkerMessage {
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
 
-/**
- * JSON for a jsonb column, which refuses the character U+0000: an error that quotes a file which
- * holds one would fail to be recorded, and its job be tried again for nothing. It is written as
- * U+FFFD, the character for what cannot be shown.
- */
-const jsonb = (value: unknown): string =>
-  JSON.stringify(value, (_key, item) =>
-    typeof item === "string" ? item.replaceAll("\0", "\uFFFD") : item,
-  );
-
 /** The mapping versions of a move: ids of api.mapping_versions, or kept as detail when they are not. */
 function configuration(transition: TransitionRecord) {
   const ids = transition.configuration?.mappingVersionIds ?? [];
@@ -213,7 +204,11 @@ export class PgMessageStore {
       ).rows;
       return row?.moved === true;
     }
-    const { flowId, mappingVersionIds, detail } = configuration(transition);
+    const error = transition.error === undefined ? undefined : recordableError(transition.error);
+    const { flowId, mappingVersionIds, detail } = configuration({
+      ...transition,
+      ...(error === undefined ? {} : { error }),
+    });
     const [row] = (
       await client.query<{ moved: boolean }>(
         "SELECT api.try_transition($1, $2, $3, $4, $5::jsonb, $6::bigint, $7::bigint[], $8::jsonb) AS moved",
@@ -222,10 +217,10 @@ export class PgMessageStore {
           transition.from,
           transition.to,
           transition.component,
-          jsonb(detail),
+          JSON.stringify(detail),
           flowId,
           mappingVersionIds,
-          transition.error === undefined ? null : jsonb(transition.error),
+          error === undefined ? null : JSON.stringify(error),
         ],
       )
     ).rows;
