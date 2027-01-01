@@ -172,7 +172,8 @@ the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI
 (both optional, checked at start-up: a document that does not pass leaves the api running, and every
 sample answers 503 with the reason), in a worker thread limited to 5 seconds and 192 MiB of heap per
 sample, stopped after a minute without one, 10 samples a minute per token.
-`POST /environments/test/mappings/{id}/versions/{version}/run` runs a mapping version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the
+`POST /environments/test/mappings/{id}/versions/{version}/run` runs a mapping version on an input in
+the workers of the mapping pool (with `TRANSLATOR_URL` set, the
 translator does not run single inputs yet, and this route answers 503), 10 runs a minute per token,
 and leaves one place of the pool to the fixtures of a promotion (503 beyond). Both refuse production
 (409), store nothing, and leave the outcome, not the content, in the audit log.
