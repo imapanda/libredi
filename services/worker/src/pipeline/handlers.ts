@@ -538,13 +538,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
       );
     }
     const senders = new DistinctSenders();
+    let stranger: number | undefined;
     for (const interchange of interchanges) {
       if (interchange.sender === null) continue;
       const [value = "", qualifier = ""] = interchange.sender;
       if (!isOneOf({ value, qualifier }, identifiers)) {
-        return notPartner(
-          `The sender of interchange ${interchange.index + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`,
-        );
+        stranger = interchange.index;
+        break;
       }
       if (!senders.add({ value, qualifier }, interchange.index)) {
         return { code: "TOO_MANY_SENDERS", message: TOO_MANY_SENDERS };
@@ -552,13 +552,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     // One partner only may own a sender: an identifier recorded without a qualifier takes any,
     // so that, with identifiers recorded before the api refused it (#485), two partners could
-    // each pass for the other. Neither is named: the operator has both.
+    // each pass for the other. Neither is named: the operator has both. Asked once, of the senders
+    // before the first stranger: the file is refused for the first at fault.
     const ambiguous = await senders.ambiguous(store, client, message.environment);
-    if (ambiguous === undefined) return null;
-    return {
-      code: "SENDER_AMBIGUOUS",
-      message: `The sender of interchange ${ambiguous + 1} of the file (UNB) is one that more than one partner of the environment could own: the file is not processed, and gets no acknowledgement. Give each partner identifiers of its own, each with its qualifier where two partners share a value.`,
-    };
+    if (ambiguous !== undefined) {
+      return {
+        code: "SENDER_AMBIGUOUS",
+        message: `The sender of interchange ${ambiguous + 1} of the file (UNB) is one that more than one partner of the environment could own: the file is not processed, and gets no acknowledgement. Give each partner identifiers of its own, each with its qualifier where two partners share a value.`,
+      };
+    }
+    if (stranger === undefined) return null;
+    return notPartner(
+      `The sender of interchange ${stranger + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`,
+    );
   }
 
   /**
