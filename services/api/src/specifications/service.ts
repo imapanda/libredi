@@ -22,6 +22,14 @@ export const MAX_SPECIFICATIONS_PER_ENVIRONMENT = 500;
 /** Their bytes per environment: what 64 large guides take. */
 export const MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT = 256 * 1024 * 1024;
 
+/** What an environment keeps at most, said when it is full. */
+export const LIMITS_MESSAGE = `An environment keeps ${MAX_SPECIFICATIONS_PER_ENVIRONMENT} specifications and samples, ${MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT / 1024 / 1024} MiB in all, at most: delete some first.`;
+
+/** Whether one more file of `size` bytes would go over what an environment keeps. */
+export const overLimits = (usage: { count: number; bytes: number }, size: number): boolean =>
+  usage.count >= MAX_SPECIFICATIONS_PER_ENVIRONMENT ||
+  usage.bytes + size > MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT;
+
 /** What is known of one kept file: never its content. */
 export interface SpecificationInfo {
   readonly id: string;
@@ -95,6 +103,9 @@ export class InMemorySpecificationRepository implements SpecificationRepository 
     if (await this.find(info.environment, info.kind, info.name)) {
       throw new SpecificationError(409, `A ${info.kind} named "${info.name}" is already kept.`);
     }
+    if (overLimits(await this.usage(info.environment), info.size)) {
+      throw new SpecificationError(409, LIMITS_MESSAGE);
+    }
     // A copy: what the caller does with its buffer afterwards changes nothing kept.
     this.#rows.set(info.id, { info, content: Uint8Array.from(content) });
   }
@@ -109,7 +120,8 @@ export class InMemorySpecificationRepository implements SpecificationRepository 
 /** UTF-8 that decodes and encodes back to the same bytes: shown as text, else in base64. */
 function asText(bytes: Uint8Array): string | undefined {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    // ignoreBOM: a leading byte order mark is part of the file, and is given back.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return undefined;
   }
@@ -174,18 +186,15 @@ export class SpecificationService {
       }
       throw new SpecificationError(
         409,
-        `A ${input.kind} named "${input.name}" is already kept, with another content: delete it first.`,
+        kept.sha256 === sha256
+          ? `A ${input.kind} named "${input.name}" is already kept for another partner: delete it first, or take it in under another name.`
+          : `A ${input.kind} named "${input.name}" is already kept, with another content: delete it first.`,
       );
     }
-    const usage = await this.#repository.usage(key);
-    if (
-      usage.count >= MAX_SPECIFICATIONS_PER_ENVIRONMENT ||
-      usage.bytes + input.content.byteLength > MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT
-    ) {
-      throw new SpecificationError(
-        409,
-        `An environment keeps ${MAX_SPECIFICATIONS_PER_ENVIRONMENT} specifications and samples, ${MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT / 1024 / 1024} MiB in all, at most: delete some first.`,
-      );
+    // Said before anything is written; the store checks again as it inserts, for requests that
+    // arrive together.
+    if (overLimits(await this.#repository.usage(key), input.content.byteLength)) {
+      throw new SpecificationError(409, LIMITS_MESSAGE);
     }
     const info: SpecificationInfo = {
       id: uuidv7(),
@@ -200,14 +209,11 @@ export class SpecificationService {
     try {
       await this.#repository.insert(info, input.content);
     } catch (error) {
-      // Another request kept the same name meanwhile: the same content is the same answer.
+      // Another request kept the same name meanwhile: the same content is the same answer. Any
+      // other failure is given as it is.
+      if (!(error instanceof SpecificationError && error.statusCode === 409)) throw error;
       const now = await this.#repository.find(key, input.kind, input.name);
-      if (
-        error instanceof SpecificationError &&
-        error.statusCode === 409 &&
-        now?.sha256 === sha256 &&
-        now.partnerId === info.partnerId
-      ) {
+      if (now?.sha256 === sha256 && now.partnerId === info.partnerId) {
         return { info: now, created: false };
       }
       throw error;

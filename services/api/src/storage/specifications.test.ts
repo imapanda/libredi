@@ -128,6 +128,51 @@ describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => 
     ).toBe("23514");
   });
 
+  it("keeps to the limits of an environment when ingests arrive together (review)", async () => {
+    // One short of the 500 an environment keeps, then five at once: one more, not five.
+    await owner.query(
+      `INSERT INTO api.specifications (id, environment_id, kind, name, size, sha256, content)
+        SELECT gen_random_uuid(), e.id, 'sample', 'filler-' || n, 1, sha256('x'::bytea), 'x'::bytea
+        FROM api.environments e, generate_series(1, 499) AS n WHERE e.key = 'test'`,
+    );
+    const kept = (await service.list("test")).length;
+    const room = 500 - kept;
+    const results = await Promise.allSettled(
+      Array.from({ length: room + 4 }, (_, i) =>
+        service.ingest("test", {
+          name: `together-${i}`,
+          kind: "sample",
+          content: Buffer.from(`${i}`),
+        }),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(room);
+    for (const refused of results.filter((r) => r.status === "rejected")) {
+      expect((refused as PromiseRejectedResult).reason).toMatchObject({ statusCode: 409 });
+    }
+    expect((await service.list("test")).length).toBe(500);
+    await owner.query("DELETE FROM api.specifications");
+  });
+
+  it("refuses to keep in an environment the database does not have (review)", async () => {
+    const repository = new PgSpecificationRepository(api);
+    await expect(
+      repository.insert(
+        {
+          id: "0190f0a0-0000-7000-8000-000000000002",
+          environment: "nowhere",
+          name: "x",
+          kind: "sample",
+          partnerId: null,
+          size: 1,
+          sha256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+          createdAt: new Date(),
+        },
+        Buffer.from("x"),
+      ),
+    ).rejects.toMatchObject({ statusCode: 404 });
+  });
+
   it("reports a content that is not what its info says as a fault, not as production refused", async () => {
     const repository = new PgSpecificationRepository(api);
     const info = {

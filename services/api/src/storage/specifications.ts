@@ -1,10 +1,15 @@
 import type pg from "pg";
 import {
+  LIMITS_MESSAGE,
+  overLimits,
   SpecificationError,
   type SpecificationInfo,
   type SpecificationKind,
   type SpecificationRepository,
 } from "../specifications/service.ts";
+
+/** The first key of the advisory lock an ingest takes per environment (the issue, #143). */
+const SPECIFICATIONS_LOCK = 143;
 
 const UNIQUE_VIOLATION = "23505";
 /** An id that cannot be a uuid names nothing: it never reaches a query that would refuse it. */
@@ -87,19 +92,49 @@ export class PgSpecificationRepository implements SpecificationRepository {
       [environment, id],
     );
     const row = rows[0];
-    return row === undefined ? undefined : { info: info(row), content: new Uint8Array(row.content) };
+    return row === undefined
+      ? undefined
+      : { info: info(row), content: new Uint8Array(row.content) };
   }
 
   async insert(spec: SpecificationInfo, content: Uint8Array): Promise<void> {
-    await this.#pool
-      .query(
+    const client = await this.#pool.connect();
+    try {
+      await client.query("BEGIN");
+      const environment = (
+        await client.query<{ id: number }>("SELECT id FROM api.environments WHERE key = $1", [
+          spec.environment,
+        ])
+      ).rows[0];
+      // No such environment in the database: nothing can be kept, which is not a success.
+      if (environment === undefined) {
+        throw new SpecificationError(404, "There is no such environment.");
+      }
+      // One ingest at a time per environment, until it commits: the limits hold for requests
+      // that arrive together, which would otherwise each see room for one more.
+      await client.query("SELECT pg_advisory_xact_lock($1, $2)", [
+        SPECIFICATIONS_LOCK,
+        environment.id,
+      ]);
+      const usage = (
+        await client.query<{ n: string; bytes: string }>(
+          `SELECT count(*) AS n, coalesce(sum(size), 0) AS bytes FROM api.specifications
+            WHERE environment_id = $1`,
+          [environment.id],
+        )
+      ).rows[0];
+      if (
+        overLimits({ count: Number(usage?.n ?? 0), bytes: Number(usage?.bytes ?? 0) }, spec.size)
+      ) {
+        throw new SpecificationError(409, LIMITS_MESSAGE);
+      }
+      await client.query(
         `INSERT INTO api.specifications
             (id, environment_id, partner_id, kind, name, size, sha256, content, created_at)
-          SELECT $1::uuid, e.id, $3::bigint, $4, $5, $6, decode($7, 'hex'), $8, $9
-            FROM api.environments e WHERE e.key = $2`,
+          VALUES ($1::uuid, $2, $3::bigint, $4, $5, $6, decode($7, 'hex'), $8, $9)`,
         [
           spec.id,
-          spec.environment,
+          environment.id,
           spec.partnerId,
           spec.kind,
           spec.name,
@@ -108,23 +143,28 @@ export class PgSpecificationRepository implements SpecificationRepository {
           Buffer.from(content),
           spec.createdAt,
         ],
-      )
-      .catch((error: unknown) => {
-        const code = (error as { code?: string }).code;
-        // Another request took the name first, or the partner went away since it was read.
-        if (code === UNIQUE_VIOLATION) {
-          throw new SpecificationError(409, `A ${spec.kind} named "${spec.name}" is already kept.`);
-        }
-        if (code === FOREIGN_KEY_VIOLATION) {
-          throw new SpecificationError(404, "There is no such partner in this environment.");
-        }
-        // The trigger of the table: a production environment, past the check of the routes. A
-        // check of a column (the size or the SHA-256 of the content) is a bug, not the caller's.
-        if (code === CHECK_VIOLATION && (error as { constraint?: string }).constraint === undefined) {
-          throw new SpecificationError(409, "Specifications are kept in a test environment only.");
-        }
-        throw error;
-      });
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      if (error instanceof SpecificationError) throw error;
+      const code = (error as { code?: string }).code;
+      // Another request took the name first, or the partner went away since it was read.
+      if (code === UNIQUE_VIOLATION) {
+        throw new SpecificationError(409, `A ${spec.kind} named "${spec.name}" is already kept.`);
+      }
+      if (code === FOREIGN_KEY_VIOLATION) {
+        throw new SpecificationError(404, "There is no such partner in this environment.");
+      }
+      // The trigger of the table: a production environment, past the check of the routes. A
+      // check of a column (the size or the SHA-256 of the content) is a bug, not the caller's.
+      if (code === CHECK_VIOLATION && (error as { constraint?: string }).constraint === undefined) {
+        throw new SpecificationError(409, "Specifications are kept in a test environment only.");
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async delete(environment: string, id: string): Promise<SpecificationInfo | undefined> {

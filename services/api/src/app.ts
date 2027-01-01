@@ -106,8 +106,8 @@ export interface AppOptions {
    */
   readonly endpointSecrets?: EndpointSecretService;
   /**
-   * A partner's specifications and samples, sealed (#143); in memory and without a master key by
-   * default, so that keeping one answers 503.
+   * A partner's specifications and samples (#143), kept as given behind the roles of their
+   * routes; in memory by default.
    */
   readonly specifications?: SpecificationService;
   /** More routes for the v1Routes plugin (tests use it for routes of their own). */

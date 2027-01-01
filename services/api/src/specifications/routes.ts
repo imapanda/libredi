@@ -104,6 +104,12 @@ export function registerSpecificationRoutes(
       ) {
         return sendProblem(request, reply, 422, { detail: "The content is not base64." });
       }
+      // A lone surrogate would be kept as U+FFFD: another text, with another size and SHA-256.
+      if (encoding !== "base64" && !content.isWellFormed()) {
+        return sendProblem(request, reply, 422, {
+          detail: "The content is not well-formed Unicode: send the file in base64.",
+        });
+      }
       const bytes =
         encoding === "base64" ? Buffer.from(content, "base64") : Buffer.from(content, "utf8");
       const { info, created } = await specifications.ingest(environment, {

@@ -779,6 +779,26 @@ describe("a partner's specification and samples, kept privately in test (#143)",
     await client.close();
   });
 
+  it("never starts a part on the second half of a character, and checks base64 in a dry run (review)", async () => {
+    const { client } = await connect();
+    kept.length = 0;
+    await call(client, "ingest_specification", { name: "emoji", content: "a\u{1F600}b" });
+    // Position 2 is the second half of the emoji: the part starts with the whole of it.
+    const part = await call(client, "read_specification", { id: SPEC_ID, start: 2 });
+    expect(part.text).toContain("characters 1 to 4 of 4");
+    expect(part.text).toContain("\u{1F600}b");
+    const planned = await call(client, "ingest_specification", {
+      name: "s",
+      kind: "sample",
+      content: "!!!!",
+      encoding: "base64",
+      dry_run: true,
+    });
+    expect(planned.isError).toBe(true);
+    expect(planned.text).toContain("the content is not base64");
+    await client.close();
+  });
+
   it("refuses production, and says in a dry run what would be kept or deleted", async () => {
     const { client } = await connect();
     kept.length = 0;

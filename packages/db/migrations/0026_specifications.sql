@@ -10,7 +10,11 @@
 -- - read back only by the api, for the caller's own assistant through its routes and the MCP
 --   server, never sent anywhere else;
 -- - deleted for good on request: the row goes, and its bytes with it. It also goes with its
---   partner; the api never deletes a partner, so that only happens by hand, as the owner.
+--   partner; the api never deletes a partner, so that only happens by hand, as the owner. The
+--   retention of messages (0021) does not reach them: they stay until they are deleted.
+--
+-- The trigger checks an insert: an environment made a production one later, by hand as the
+-- owner (the api cannot), keeps what it had; delete them first.
 
 SET LOCAL ROLE libredi_owner;
 

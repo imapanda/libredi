@@ -224,6 +224,57 @@ describe("a partner's specifications and samples, kept privately in test", () =>
     expect(mine.json().items.map((item: { name: string }) => item.name)).toEqual(["guide"]);
   });
 
+  it("gives back a byte order mark with the text, as the file had it (review)", async () => {
+    const configuration = new ConfigurationService();
+    const service = new SpecificationService({ configuration });
+    const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("UNA:+.? '")]);
+    const { info } = await service.ingest("test", { name: "bom", kind: "sample", content: bytes });
+    const read = await service.read("test", info.id);
+    expect(read.encoding).toBe("text");
+    expect(read.content.startsWith("﻿")).toBe(true);
+    expect(Buffer.byteLength(read.content)).toBe(info.size);
+  });
+
+  it("refuses a text with a lone surrogate, which would be kept as another text (review)", async () => {
+    const { app, call, repository } = await setup();
+    apps.push(app);
+    const response = await call("POST", "/environments/test/specifications", {
+      name: "half",
+      kind: "specification",
+      content: "Page 1 \ud800 end",
+    });
+    expect(response.statusCode).toBe(422);
+    expect(await repository.list("test")).toEqual([]);
+  });
+
+  it("gives a failure of the store as it is, not a lookup that hides it (review)", async () => {
+    const configuration = new ConfigurationService();
+    const repository = new InMemorySpecificationRepository();
+    repository.insert = async () => {
+      throw new Error("the database is down");
+    };
+    repository.find = async () => undefined;
+    const service = new SpecificationService({ configuration, repository });
+    await expect(
+      service.ingest("test", { name: "s", kind: "sample", content: Buffer.from("UNA") }),
+    ).rejects.toThrow("the database is down");
+  });
+
+  it("refuses the same content under a kept name for another partner, and says so (review)", async () => {
+    const configuration = new ConfigurationService();
+    const service = new SpecificationService({ configuration });
+    const partner = await configuration.createPartner("test", { name: "Sample Retail" });
+    await service.ingest("test", { name: "g", kind: "sample", content: Buffer.from("UNA") });
+    await expect(
+      service.ingest("test", {
+        name: "g",
+        kind: "sample",
+        partnerId: partner.id,
+        content: Buffer.from("UNA"),
+      }),
+    ).rejects.toThrow(/already kept for another partner/);
+  });
+
   it("keeps a copy of the content: what the caller does with its bytes afterwards changes nothing", async () => {
     const configuration = new ConfigurationService();
     const repository = new InMemorySpecificationRepository();
