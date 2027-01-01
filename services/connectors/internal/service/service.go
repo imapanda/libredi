@@ -1112,6 +1112,9 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 		Archive: s.archive,
 		Log:     s.log.With("component", "sftp-gateway-sweep"),
 	}
+	if kept, ok := s.failures.(*quarantine.Postgres); ok {
+		sweeper.Known = &sftpgateway.PostgresUsers{Pool: kept.Pool}
+	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {
 		interval = 5 * time.Minute
