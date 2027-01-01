@@ -184,7 +184,8 @@ export function checkSettings(settings: Readonly<Record<string, unknown>>): void
         const login = Object.entries(inner).filter(([part]) => LOGIN.has(part.toLowerCase()));
         walk(Object.fromEntries(login), path, depth + 1);
         for (const [part, value] of Object.entries(inner)) {
-          if (LOGIN.has(part.toLowerCase()) || value === null || typeof value === "boolean") continue;
+          if (LOGIN.has(part.toLowerCase()) || value === null || typeof value === "boolean")
+            continue;
           if (!isSecretReference(value)) throw holdsSecret(`${path}.${part}`);
         }
         continue;
