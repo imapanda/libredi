@@ -132,11 +132,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
     await owner.query("ANALYZE pgmq.q_messages");
     await owner.query("ALTER TABLE pgmq.q_messages SET (autovacuum_enabled = off)");
     await owner.query(
-      "INSERT INTO pgmq.q_messages (vt, message) SELECT now(), '{}' FROM generate_series(1, 40000)",
+      `INSERT INTO pgmq.q_messages (vt, message)
+        SELECT now(), jsonb_build_object('text', repeat('x', 400)) FROM generate_series(1, 40000)`,
     );
     const full = await state("libredi_api", "messages", 1000);
     expect(full?.estimated).toBe(true);
-    // Forty times the cap: not only "1,000 or more".
+    // Forty times the cap: not only "1,000 or more". PostgreSQL knows of one job in one page.
     expect(full?.ready).toBeGreaterThan(10_000);
   }, 20_000);
 });
