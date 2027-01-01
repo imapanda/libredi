@@ -17,7 +17,7 @@ import { versionLabels } from "../features/message-detail/versions.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
-import { decodeFile, splitSegments } from "../segments.ts";
+import { splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
 import { ReplayPanel } from "./ReplayPanel.tsx";
 
@@ -198,7 +198,7 @@ function MessageDetail({ id }: { id: string }) {
 
   // Kept across renders: a tab change must not split and mark 2,000 segments again.
   const segments = useMemo(
-    () => (content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1)),
+    () => (content.data === undefined ? [] : splitSegments(content.data, SHOWN + 1)),
     [content.data],
   );
   const rows = useMemo(

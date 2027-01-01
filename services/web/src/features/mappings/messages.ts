@@ -17,8 +17,10 @@ export const mappingsEn = {
   "mappings.file.download": "Download",
   "mappings.file.name": "File: {name}",
   "mappings.file.unsaved": "Changed since it was opened",
+  "mappings.file.discard":
+    "The mapping has changes that were not downloaded. Leave them? They will be lost.",
   "mappings.file.storage":
-    "Mappings are not stored by the API yet: open a file from this device, and download it when it is done.",
+    "This editor works on a file of this device: open it, and download it when it is done. Import the file with its flow (libredi flow import) to store it.",
   "mappings.file.notYaml": "This file is not valid YAML: {message}",
   "mappings.file.unreadable": "This file could not be read.",
   "mappings.empty": "No mapping is open.",

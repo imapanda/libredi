@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import type { Document } from "yaml";
 import { PageHeading } from "../../PageHeading.tsx";
+import { mayDiscard, useUnsavedGuard } from "../../unsaved.ts";
 import { contextValues, forEachChain, type PathTree, pathTree, suggest } from "./completion.ts";
 import {
   changeField,
@@ -50,6 +51,8 @@ export function MappingEditorPage({
   const [open, setOpen] = useState<Open | undefined>();
   const [fileError, setFileError] = useState<string | undefined>();
   const [selected, setSelected] = useState<string | undefined>();
+  // The only copy of the changes is in this page until they are downloaded (#591).
+  useUnsavedGuard(open?.changed === true ? mt("mappings.file.discard") : undefined);
 
   const data = useMemo(() => (open ? mappingData(open.document) : undefined), [open]);
   const problems = useMemo(() => (data ? validateMapping(data) : []), [data]);
@@ -91,6 +94,7 @@ export function MappingEditorPage({
       setFileError(mt("mappings.file.notYaml", { message: parsed.message }));
       return;
     }
+    if (!mayDiscard()) return;
     setFileError(undefined);
     setSelected(undefined);
     setOpen({ name, document: parsed.document, changed: false });
@@ -126,9 +130,15 @@ export function MappingEditorPage({
           <button
             type="button"
             onClick={() => {
+              const { name, document } = open;
+              // A change made while it was being saved is not in the file.
               void store
-                .save({ name: open.name, text: serializeMapping(open.document) })
-                .then(() => setOpen((current) => current && { ...current, changed: false }));
+                .save({ name, text: serializeMapping(document) })
+                .then(() =>
+                  setOpen((current) =>
+                    current?.document === document ? { ...current, changed: false } : current,
+                  ),
+                );
             }}
           >
             {mt("mappings.file.download")}
