@@ -1,4 +1,5 @@
 import { bigintId, type SqlClient } from "./client.ts";
+import { recordableError } from "./errors.ts";
 
 /*
  * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
@@ -203,7 +204,11 @@ export class PgMessageStore {
       ).rows;
       return row?.moved === true;
     }
-    const { flowId, mappingVersionIds, detail } = configuration(transition);
+    const error = transition.error === undefined ? undefined : recordableError(transition.error);
+    const { flowId, mappingVersionIds, detail } = configuration({
+      ...transition,
+      ...(error === undefined ? {} : { error }),
+    });
     const [row] = (
       await client.query<{ moved: boolean }>(
         "SELECT api.try_transition($1, $2, $3, $4, $5::jsonb, $6::bigint, $7::bigint[], $8::jsonb) AS moved",
@@ -215,7 +220,7 @@ export class PgMessageStore {
           JSON.stringify(detail),
           flowId,
           mappingVersionIds,
-          transition.error === undefined ? null : JSON.stringify(transition.error),
+          error === undefined ? null : JSON.stringify(error),
         ],
       )
     ).rows;
@@ -386,22 +391,23 @@ export class PgMessageStore {
   }
 
   /**
-   * How many partners of an environment could own a sender (api.worker_sender_partners, 0034): an
-   * identifier of the same value whose qualifier is the same or empty. A count, never who they are.
+   * How many partners of an environment could own each of these senders, in their order
+   * (api.worker_sender_partners, 0034): an identifier of the same value whose qualifier is the same
+   * or empty. Counts, never who they are. One query, which reads the index on the values once per
+   * sender: the worker bounds how many it asks about (MOST_SENDERS_PER_FILE).
    */
   async senderPartners(
     client: SqlClient,
     environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number> {
-    const [row] = (
-      await client.query<{ count: number }>(
-        "SELECT api.worker_sender_partners($1, $2, $3) AS count",
-        [environment, value, qualifier],
-      )
-    ).rows;
-    return Number(row?.count ?? 0);
+    senders: readonly { readonly value: string; readonly qualifier: string }[],
+  ): Promise<number[]> {
+    const { rows } = await client.query<{ count: number }>(
+      `SELECT api.worker_sender_partners($1, s.value, s.qualifier) AS count
+        FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS s(value, qualifier, position)
+        ORDER BY s.position`,
+      [environment, senders.map((s) => s.value), senders.map((s) => s.qualifier)],
+    );
+    return rows.map((row) => Number(row.count));
   }
 
   /** The delivered outbound messages of an environment, with the interchange they sent. */
