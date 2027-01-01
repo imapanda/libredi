@@ -22,6 +22,7 @@
 #   E2E_SCENARIOS=0 E2E_... scripts/e2e-compose.sh # without the scenarios of e2e/pilot.sh, which
 #                                          # every run goes through otherwise
 #   E2E_LOAD=600 scripts/e2e-compose.sh    # then ten minutes at the pilot's volume (e2e/load.sh)
+#   E2E_SCALE=500 scripts/e2e-compose.sh   # then 500 partners and 2,000 flows (e2e/scale.sh)
 #   E2E_DRILLS=all scripts/e2e-compose.sh  # then breaks each part in the middle of the traffic,
 #                                          # and counts every file (e2e/drills.sh)
 #   E2E_DRILL=1 scripts/e2e-compose.sh     # then backs up, destroys every volume and restores
@@ -111,6 +112,10 @@ E2E_API_PORT=$(free_port)
 # orders of one partner takes three minutes at the default of 120 a minute.
 if [ "${E2E_MEASURE:-}${E2E_CHAOS:-}${E2E_LOAD:-}" != "" ]; then
   export LIBREDI_PARTNER_FILES_PER_MINUTE=100000 LIBREDI_PARTNER_FILES_PER_DAY=1000000
+fi
+# Thousands of partners, endpoints and flows are made with one token in a minute or two.
+if [ "${E2E_SCALE:-}" != "" ]; then
+  export LIBREDI_API_REQUESTS_PER_MINUTE=100000 LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN=100000
 fi
 
 # The configuration folder, as scripts/init-env.sh makes it: the connectors' endpoints (the
@@ -453,6 +458,10 @@ fi
 
 if [ "${E2E_LOAD:-}" != "" ]; then
   . ./e2e/load.sh
+fi
+
+if [ "${E2E_SCALE:-}" != "" ]; then
+  . ./e2e/scale.sh
 fi
 
 if [ "${E2E_DRILLS:-}" != "" ]; then

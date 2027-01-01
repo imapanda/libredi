@@ -5,9 +5,25 @@
 //
 //   node e2e/scale.mjs make --api <url> --partners 500 --flows 4 --inbound <flow> --outbound <flow>
 //   node e2e/scale.mjs lists --api <url>
+//   node e2e/scale.mjs endpoints --partners 500 --work <folder of the run> --connectors <json>
+//     two folders a partner in the folder of the run, and their endpoints in the connectors' file:
+//     one polled every 10 seconds, one delivered to.
+//   node e2e/scale.mjs orders --partners 500 --work <folder of the run>
+//     an order of each partner in its folder; then waits until each is in its ERP folder, once.
 //
 // The token is LIBREDI_API_TOKEN. Prints one line of Markdown for each figure.
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { orderOf } from "./orders.mjs";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -17,6 +33,8 @@ const { positionals, values } = parseArgs({
     flows: { type: "string", default: "4" },
     inbound: { type: "string" },
     outbound: { type: "string" },
+    work: { type: "string" },
+    connectors: { type: "string" },
   },
 });
 const token = process.env.LIBREDI_API_TOKEN;
@@ -132,10 +150,65 @@ async function lists() {
   }
 }
 
-const commands = { make, lists };
+const folderOf = (n, side) => `erp/scale/${n}/${side}`;
+
+function endpoints() {
+  const config = JSON.parse(readFileSync(values.connectors, "utf8"));
+  for (let n = 0; n < Number(values.partners); n++) {
+    for (const side of ["partner", "erp"]) {
+      const folder = join(values.work, folderOf(n, side));
+      mkdirSync(folder, { recursive: true });
+      chmodSync(folder, 0o777);
+      config.endpoints.push({
+        name: `scale-${n}-${side}`,
+        kind: "folder",
+        folder: { dir: `/srv/${folderOf(n, side)}` },
+        ...(side === "partner" ? { poll: { interval: "10s" } } : {}),
+      });
+    }
+    chmodSync(join(values.work, `erp/scale/${n}`), 0o777);
+  }
+  writeFileSync(values.connectors, JSON.stringify(config));
+}
+
+async function orders() {
+  const partners = Number(values.partners);
+  const started = Date.now();
+  for (let n = 0; n < partners; n++) {
+    const folder = join(values.work, folderOf(n, "partner"));
+    const reference = `SC${String(n).padStart(6, "0")}`;
+    writeFileSync(
+      join(folder, ".order.part"),
+      orderOf({ sender: gln(n), reference, number: `PO-${reference}`, lines: 3 }),
+    );
+    chmodSync(join(folder, ".order.part"), 0o666);
+    renameSync(join(folder, ".order.part"), join(folder, `scale-${n}.edi`));
+  }
+  const received = () =>
+    Array.from({ length: partners }, (_, n) =>
+      readdirSync(join(values.work, folderOf(n, "erp"))).filter((name) => name.endsWith(".csv")),
+    );
+  let now = received();
+  while (now.some((files) => files.length === 0) && Date.now() - started < 600_000) {
+    await sleep(500);
+    now = received();
+  }
+  const seconds = (Date.now() - started) / 1000;
+  await sleep(15_000); // a poll more, for a file that would come twice
+  const wrong = received().filter((files) => files.length !== 1).length;
+  say(
+    `- An order of each of the ${partners} partners, dropped at once in its own polled folder: in its own ERP folder ${seconds.toFixed(0)} s later (a folder is polled every 10 s); ${wrong} partners without exactly one file`,
+  );
+  process.exitCode = wrong === 0 ? 0 : 1;
+}
+
+const commands = { make, lists, endpoints, orders };
 const command = commands[positionals[0]];
-if (command === undefined || values.api === undefined || token === undefined) {
-  process.stderr.write("Usage: LIBREDI_API_TOKEN=... node e2e/scale.mjs make|lists --api <url>\n");
+const needsApi = ["make", "lists"].includes(positionals[0]);
+if (command === undefined || (needsApi && (values.api === undefined || token === undefined))) {
+  process.stderr.write(
+    "Usage: LIBREDI_API_TOKEN=... node e2e/scale.mjs make|lists|endpoints|orders ...\n",
+  );
   process.exit(2);
 }
 await command();
