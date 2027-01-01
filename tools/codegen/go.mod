@@ -1,6 +1,6 @@
 module github.com/imapanda/libredi/tools/codegen
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/atombender/go-jsonschema

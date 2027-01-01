@@ -1,6 +1,6 @@
 module github.com/imapanda/libredi/infra/caddy
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/caddyserver/caddy/v2 v2.11.9
