@@ -94,12 +94,14 @@ On `main`:
   cannot reach the database; only `connectors` reach partners. `scripts/smoke-compose.sh` checks
   it in CI.
 - **Hardened containers**: every container, PostgreSQL and the proxy included, runs on a read-only
-  file system, with no capability, `no-new-privileges`, Docker's default seccomp profile, a
-  non-root user, a health check and limits on memory, CPU and processes; images are pinned by tag
-  and digest (#306). `packages/contracts/src/compose.test.ts` fails in CI for a service without
-  them. Two exceptions: the `tls` proxy still runs as root (without any capability), because its
-  certificates were written by root by the releases before; the one-shot `migrate` has no health
-  check.
+  file system, with no capability, `no-new-privileges`, Docker's default seccomp profile (unless
+  the daemon sets another; AppArmor only on hosts that have it, SELinux hosts use their own
+  policy), a non-root user, a health check and limits on memory, CPU and processes; images are
+  pinned by tag and digest (#306). `packages/contracts/src/compose.test.ts` fails in CI for a
+  service without them. Two exceptions: the `tls` proxy still runs as root (without any
+  capability), because its certificates were written by root by the releases before; root there
+  can write the certificates and the ACME account key of its volume, which is why moving it to a
+  user is the follow-up. The one-shot `migrate` has no health check.
 - **Images scanned** for vulnerabilities in CI (#245), the services, PostgreSQL and the proxy, which
   is now built from Caddy's sources (#346, closing #340).
 - **The proxy answers only the host names in `LIBREDI_HOSTS`** (HTTP 421 otherwise), against DNS

@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: the volumes of Compose hold ${NAME:-default}
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,14 +19,14 @@ interface Service {
   cpus?: number;
   pids_limit?: number;
   image?: string;
-  build?: string | { context?: string; dockerfile?: string };
-  user?: string;
+  build?: string | { context?: string; dockerfile?: string; target?: string };
+  user?: string | number;
   userns_mode?: string;
   devices?: unknown[];
   sysctls?: Record<string, unknown>;
-  volumes?: (string | { type?: string; source?: string; read_only?: boolean })[];
+  volumes?: (string | { type?: string; source?: string; target?: string; read_only?: boolean })[];
   read_only?: boolean;
-  tmpfs?: string[];
+  tmpfs?: string | string[];
   cap_drop?: string[];
   cap_add?: string[];
   security_opt?: string[];
@@ -34,7 +35,7 @@ interface Service {
   pid?: string;
   ipc?: string;
   restart?: string;
-  healthcheck?: { test?: unknown; disable?: boolean };
+  healthcheck?: { test?: string | string[]; disable?: boolean };
 }
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -122,9 +123,11 @@ describe("compose.yaml gives every container a limit", () => {
  * seccomp profile, with a health check. A service that cannot is listed here with the reason, and
  * a new one fails these tests until it does the same.
  */
-const EXCEPTIONS: Readonly<
-  Record<string, { root?: string; capabilities?: string[]; health?: string }>
-> = {
+interface Exceptions {
+  root?: string;
+  health?: string;
+}
+const EXCEPTIONS: Readonly<Record<string, Exceptions>> = {
   "proxy-tls": {
     root: "its volume of certificates was written by root by the releases before; moving it to a user is an upgrade step of its own",
   },
@@ -138,90 +141,193 @@ function dockerfileOf(service: Service): string | undefined {
   return join(root, service.build.context ?? ".", service.build.dockerfile ?? "Dockerfile");
 }
 
+/**
+ * Where a bind may come from: a path of the repository, or one of the variables of the
+ * installation whose default is such a path (LIBREDI_ARCHIVE_PATH for the archive,
+ * LIBREDI_CONFIG_PATH for the configuration folder and LIBREDI_TLS_EXTRA for the extra file of
+ * the TLS proxy, the last two read-only). No ".." segment anywhere, no absolute path, no other
+ * variable.
+ */
+function isBindSourceAllowed(source: string): boolean {
+  if (/(^|\/)\.\.(\/|$)/.test(source)) return false;
+  if (source.startsWith("./")) return true;
+  return /^\$\{(LIBREDI_ARCHIVE_PATH|LIBREDI_CONFIG_PATH|LIBREDI_TLS_EXTRA)(:?-\.\/[^}]*)?\}(\/.*)?$/.test(
+    source,
+  );
+}
+
+/** The archive is the one place of the host that a service may write in. */
+function isArchive(source: string): boolean {
+  return /^\$\{LIBREDI_ARCHIVE_PATH(:?-\.\/[^}]*)?\}(\/.*)?$/.test(source);
+}
+
+/** Why the image of a service has no health check, if so: the stage of its target, or the last. */
+function imageHealthProblem(dockerfileText: string, service: Service): string | undefined {
+  // What comes before the first FROM is not a stage.
+  const stages = dockerfileText
+    .replace(/\\\r?\n/g, " ")
+    .split(/^FROM /im)
+    .slice(1);
+  const target = typeof service.build === "object" ? service.build.target : undefined;
+  const stage =
+    target === undefined
+      ? stages.at(-1)
+      : stages.find(
+          (s) =>
+            /\sAS\s+(\S+)/i.exec(s.split("\n")[0] ?? "")?.[1]?.toLowerCase() ===
+            target.toLowerCase(),
+        );
+  if (stage === undefined) return `no stage ${target ?? ""} in its Dockerfile`;
+  // The last HEALTHCHECK of the stage decides; options come before the instruction.
+  const last = [...stage.matchAll(/^HEALTHCHECK\s+(.*)$/gim)].at(-1)?.[1];
+  if (last === undefined) return "its image has none";
+  return /^(--\S+\s+)*NONE\b/i.test(last) ? "its image has HEALTHCHECK NONE" : undefined;
+}
+
+/** What is wrong with how a service runs, each problem starting with the rule it breaks in brackets. */
+function hardeningProblems(
+  name: string,
+  service: Service,
+  dockerfileText?: string,
+  exceptions: Readonly<Record<string, Exceptions>> = EXCEPTIONS,
+): string[] {
+  const problems: string[] = [];
+  const exception = exceptions[name];
+
+  if (exception?.root === undefined) {
+    // The user is what comes before the colon of user:group, by name or by number.
+    const user =
+      String(service.user ?? "")
+        .split(":")[0]
+        ?.trim() ?? "";
+    if (service.user === undefined) problems.push("[user] names no user");
+    else if (user === "" || user === "root" || /^\+?0+$/.test(user)) {
+      problems.push(`[user] runs as root: "${service.user}"`);
+    }
+  }
+
+  if (service.read_only !== true) problems.push("[read-only] the root file system is writable");
+
+  // In Compose, tmpfs is a string or a list. In mount options the last one wins, so the opposite
+  // of each of the three must not be there at all.
+  for (const mount of [service.tmpfs ?? []].flat()) {
+    const options = (mount.split(":")[1] ?? "").split(",");
+    for (const option of ["noexec", "nosuid", "nodev"]) {
+      if (!options.includes(option)) problems.push(`[tmpfs] ${mount} lacks ${option}`);
+    }
+    for (const option of ["exec", "suid", "dev"]) {
+      if (options.includes(option)) problems.push(`[tmpfs] ${mount} has ${option}`);
+    }
+  }
+
+  if (!service.cap_drop?.includes("ALL")) problems.push("[capabilities] does not drop ALL");
+  if ((service.cap_add ?? []).length > 0) problems.push("[capabilities] adds some back");
+  if (service.privileged ?? false) problems.push("[capabilities] is privileged");
+  if (JSON.stringify(service.security_opt) !== JSON.stringify(["no-new-privileges:true"])) {
+    problems.push("[security] security_opt is not exactly no-new-privileges:true");
+  }
+  for (const shared of [service.network_mode, service.pid, service.ipc, service.userns_mode]) {
+    if (/^(host|container:|service:|shareable)/.test(shared ?? "")) {
+      problems.push(`[security] shares a namespace: ${shared}`);
+    }
+  }
+  if ((service.devices ?? []).length > 0) problems.push("[security] has devices");
+  for (const key of Object.keys(service.sysctls ?? {})) {
+    if (!/^net\./.test(key)) problems.push(`[security] sysctl ${key} is not of the network`);
+  }
+
+  for (const volume of service.volumes ?? []) {
+    let source: string;
+    let readOnly: boolean;
+    if (typeof volume === "string") {
+      // source:target[:mode], where the source may hold ${NAME:-default} and the target starts
+      // with /, and the mode is a list such as ro,z.
+      const [, from, , mode] = /^(.*?):(\/[^:]*)(?::([\w,]+))?$/.exec(volume) ?? [];
+      if (from === undefined) {
+        problems.push(`[volumes] cannot read the volume "${volume}"`);
+        continue;
+      }
+      if (/^[\w][\w-]*$/.test(from)) continue; // a named volume
+      source = from;
+      readOnly = (mode ?? "").split(",").includes("ro");
+    } else if (volume.type === "volume") {
+      continue;
+    } else if (volume.type === "bind") {
+      source = volume.source ?? "";
+      readOnly = volume.read_only === true;
+    } else {
+      // tmpfs too: the in-memory folders go through the tmpfs key, where they are checked.
+      problems.push(`[volumes] has a volume of type ${volume.type}`);
+      continue;
+    }
+    if (!isBindSourceAllowed(source)) problems.push(`[volumes] mounts ${source}`);
+    else if (!readOnly && !isArchive(source)) {
+      problems.push(`[volumes] writes to the host at ${source}`);
+    }
+  }
+
+  if (exception?.health !== undefined) {
+    if (service.restart !== "no") problems.push("[health] an exception must not restart");
+  } else if (service.healthcheck?.disable === true) {
+    problems.push("[health] is disabled");
+  } else if (service.healthcheck?.test !== undefined) {
+    const test = [service.healthcheck.test].flat();
+    if (String(test[0]).trim().toUpperCase() === "NONE") problems.push("[health] is NONE");
+  } else if (dockerfileText === undefined) {
+    problems.push("[health] has none in compose.yaml, and no image of ours");
+  } else {
+    const problem = imageHealthProblem(dockerfileText, service);
+    if (problem !== undefined) problems.push(`[health] ${problem}`);
+  }
+  return problems;
+}
+
 describe("compose.yaml hardens every container", () => {
   const services = Object.entries(compose.services);
+  const problemsOf = (topic: string, name: string, service: Service): string[] => {
+    const file = dockerfileOf(service);
+    const text = file === undefined ? undefined : readFileSync(file, "utf8");
+    return hardeningProblems(name, service, text).filter((p) => p.startsWith(`[${topic}]`));
+  };
 
   it.each(services)("%s does not run as root", (name, service) => {
-    if (EXCEPTIONS[name]?.root !== undefined) return;
-    expect(service.user, `${name} must name its user`).toBeDefined();
-    expect(String(service.user)).not.toMatch(/^(0|root)(:|$)/);
+    expect(problemsOf("user", name, service)).toEqual([]);
   });
 
-  it.each(services)("%s has a read-only root file system", (_name, service) => {
-    expect(service.read_only).toBe(true);
+  it.each(services)("%s has a read-only root file system", (name, service) => {
+    expect(problemsOf("read-only", name, service)).toEqual([]);
   });
 
   it.each(services)(
     "%s runs nothing from the folders it may write in memory (noexec, nosuid, nodev)",
-    (_name, service) => {
-      for (const mount of service.tmpfs ?? []) {
-        const options = (mount.split(":")[1] ?? "").split(",");
-        expect(options, mount).toEqual(expect.arrayContaining(["noexec", "nosuid", "nodev"]));
-      }
+    (name, service) => {
+      expect(problemsOf("tmpfs", name, service)).toEqual([]);
     },
   );
 
   it.each(services)(
-    "%s drops every capability, adds back only what it needs, and cannot gain one",
+    "%s drops every capability, adds none back, and cannot gain one",
     (name, service) => {
-      expect(service.cap_drop).toContain("ALL");
-      expect(service.cap_add ?? []).toEqual(EXCEPTIONS[name]?.capabilities ?? []);
-      expect(service.security_opt).toContain("no-new-privileges:true");
-      expect(service.privileged ?? false).toBe(false);
+      expect(problemsOf("capabilities", name, service)).toEqual([]);
     },
   );
 
   it.each(services)(
     "%s keeps Docker's default seccomp and AppArmor profiles, and its own namespaces",
-    (_name, service) => {
-      // no-new-privileges only: anything else changes a profile or a label of the default.
-      expect(service.security_opt).toEqual(["no-new-privileges:true"]);
-      for (const shared of [service.network_mode, service.pid, service.ipc, service.userns_mode]) {
-        expect(shared ?? "").not.toMatch(/^(host|container:|service:|shareable)/);
-      }
-      expect(service.devices ?? []).toEqual([]);
-      // Settings of the container's own network namespace only.
-      for (const name of Object.keys(service.sysctls ?? {})) expect(name).toMatch(/^net\./);
+    (name, service) => {
+      expect(problemsOf("security", name, service)).toEqual([]);
     },
   );
 
   it.each(services)(
     "%s mounts no system path of the host, nor the Docker socket, and writes to the host only in the archive",
     (name, service) => {
-      for (const volume of service.volumes ?? []) {
-        // source:target[:mode], where the source may hold ${NAME:-default} and the target starts with /.
-        const [, source, mode] =
-          typeof volume === "string" ? (/^(.*?):\/[^:]*(?::(\w+))?$/.exec(volume) ?? []) : [];
-        const host = typeof volume === "string" ? (source ?? "") : (volume.source ?? "");
-        const bind = typeof volume === "string" ? /^[./~$]/.test(host) : volume.type === "bind";
-        if (!bind) continue;
-        expect(host, name).not.toMatch(
-          /docker\.sock|^\/(etc|proc|sys|dev|var\/run|run|boot)?(\/|$)/,
-        );
-        const readOnly = typeof volume === "string" ? mode === "ro" : volume.read_only === true;
-        if (!readOnly) expect(host, `${name} writes to the host`).toMatch(/LIBREDI_ARCHIVE_PATH/);
-      }
+      expect(problemsOf("volumes", name, service)).toEqual([]);
     },
   );
 
   it.each(services)("%s has a health check, in compose.yaml or in its image", (name, service) => {
-    if (EXCEPTIONS[name]?.health !== undefined) {
-      expect(service.restart).toBe("no");
-      return;
-    }
-    if (service.healthcheck?.test !== undefined) {
-      expect(service.healthcheck.disable ?? false).toBe(false);
-      return;
-    }
-    const dockerfile = dockerfileOf(service);
-    expect(
-      dockerfile,
-      `${name} has no health check in compose.yaml, and no image of ours`,
-    ).toBeDefined();
-    // In the stage that is the image, the last one, and not HEALTHCHECK NONE.
-    const stages = readFileSync(dockerfile as string, "utf8").split(/^FROM /m);
-    expect(stages.at(-1)).toMatch(/^HEALTHCHECK (?!NONE)/m);
-    expect(service.healthcheck?.disable ?? false).toBe(false);
+    expect(problemsOf("health", name, service)).toEqual([]);
   });
 
   it("lets the published images change nothing of it", () => {
@@ -231,6 +337,225 @@ describe("compose.yaml hardens every container", () => {
     for (const [name, service] of Object.entries(images.services)) {
       expect(Object.keys(service).sort(), name).toEqual(["build", "image"]);
     }
+  });
+});
+
+describe("the hardening check", () => {
+  const good: Service = {
+    user: "1000:1000",
+    read_only: true,
+    tmpfs: ["/tmp:noexec,nosuid,nodev"],
+    cap_drop: ["ALL"],
+    security_opt: ["no-new-privileges:true"],
+    healthcheck: { test: ["CMD", "true"] },
+    volumes: [
+      "data:/data",
+      "./infra/x.conf:/etc/x.conf:ro",
+      "${LIBREDI_ARCHIVE_PATH:-./data/archive}:/archive",
+    ],
+  };
+  const dockerfile = "FROM node AS build\nRUN true\nFROM node AS run\nHEALTHCHECK CMD true\n";
+  // undefined removes a key of the good service.
+  type Changes = { [K in keyof Service]?: Service[K] | undefined };
+  const problems = (changes: Changes, text?: string): string[] =>
+    hardeningProblems("svc", { ...good, ...changes } as Service, text);
+  const bind = (source: string, extra = "") => ({ volumes: [`${source}:/x${extra}`] });
+
+  it("accepts a hardened service", () => {
+    expect(problems({})).toEqual([]);
+  });
+
+  it.each([
+    ["a test of NONE in a list", { test: ["NONE"] }],
+    ["a test of NONE in a string", { test: "NONE" }],
+    ["disable", { test: ["CMD", "true"], disable: true }],
+    ["disable alone", { disable: true }],
+  ])("rejects a health check switched off with %s", (_label, healthcheck) => {
+    expect(problems({ healthcheck }, dockerfile)).not.toEqual([]);
+  });
+
+  it.each([
+    "/var/run/docker.sock:/s:ro,z",
+    "/etc:/x:z,ro",
+    "/var/run/docker.sock:/s:z",
+    "/etc:/x",
+    "~/keys:/k:ro",
+    "../secret:/k:ro",
+    "${HOME}/keys:/k:ro",
+    "/srv/data:/k:ro",
+    "./a/../../b:/k:ro",
+  ])("rejects the bind %s", (volume) => {
+    expect(problems({ volumes: [volume] })).not.toEqual([]);
+  });
+
+  it.each([
+    "./infra/x.conf:/etc/x.conf:ro",
+    "./infra/x.conf:/etc/x.conf:z,ro",
+    "${LIBREDI_ARCHIVE_PATH:-./data/archive}:/archive",
+    "${LIBREDI_ARCHIVE_PATH}:/archive:z",
+    "${LIBREDI_CONFIG_PATH:-./config}/secrets:/s:ro",
+    "${LIBREDI_TLS_EXTRA:-./infra/caddy/x.caddy}:/x:ro",
+    "pgdata:/var/lib/postgresql",
+  ])("accepts the volume %s", (volume) => {
+    expect(problems({ volumes: [volume] })).toEqual([]);
+  });
+
+  it("rejects a string volume that it cannot read", () => {
+    expect(problems({ volumes: ["nothing"] })).not.toEqual([]);
+    expect(problems({ volumes: ["/etc:relative"] })).not.toEqual([]);
+  });
+
+  it("rejects a writable bind outside the archive, in either syntax", () => {
+    expect(problems(bind("./infra"))).not.toEqual([]);
+    expect(problems(bind("${LIBREDI_CONFIG_PATH:-./config}/x"))).not.toEqual([]);
+    expect(problems({ volumes: [{ type: "bind", source: "./infra", target: "/x" }] })).not.toEqual(
+      [],
+    );
+    expect(
+      problems({
+        volumes: [{ type: "bind", source: "./infra", target: "/x", read_only: true }],
+      }),
+    ).toEqual([]);
+  });
+
+  it("rejects a path that only names the archive variable in its text", () => {
+    expect(problems(bind("/etc/LIBREDI_ARCHIVE_PATH"))).not.toEqual([]);
+    expect(problems(bind("./LIBREDI_ARCHIVE_PATH"))).not.toEqual([]);
+    expect(problems(bind("${LIBREDI_ARCHIVE_PATH:-/etc}"))).not.toEqual([]);
+    expect(problems(bind("${LIBREDI_ARCHIVE_PATH}/../../etc"))).not.toEqual([]);
+  });
+
+  it("rejects a long-form bind of a system path, and any other type than a bind or a volume", () => {
+    expect(problems({ volumes: [{ type: "bind", source: "/etc", target: "/x" }] })).not.toEqual([]);
+    expect(problems({ volumes: [{ type: "tmpfs", target: "/x" }] })).not.toEqual([]);
+    expect(problems({ volumes: [{ type: "npipe", source: "p", target: "/x" }] })).not.toEqual([]);
+  });
+
+  it("reads tmpfs as a string too", () => {
+    expect(problems({ tmpfs: "/tmp" })).not.toEqual([]);
+    expect(problems({ tmpfs: "/tmp:noexec,nosuid,nodev" })).toEqual([]);
+  });
+
+  it.each([
+    "/tmp",
+    "/tmp:noexec,nosuid",
+    "/tmp:noexec,nosuid,nodev,exec",
+    "/tmp:noexec,nosuid,nodev,suid",
+    "/tmp:noexec,nosuid,nodev,dev",
+    "/tmp:exec,noexec,nosuid,nodev,exec",
+  ])("rejects the in-memory folder %s", (tmpfs) => {
+    expect(problems({ tmpfs: [tmpfs] })).not.toEqual([]);
+  });
+
+  it("accepts in-memory options beside the three", () => {
+    expect(problems({ tmpfs: ["/tmp:size=64m,noexec,nosuid,nodev,mode=1777"] })).toEqual([]);
+  });
+
+  it.each(["root", "0", "00", "+0", "0:0", "root:root", "0:1000", ":1000", "", 0, "root:0"])(
+    "rejects the user %j",
+    (user) => {
+      expect(problems({ user })).not.toEqual([]);
+    },
+  );
+
+  it.each(["1000", "1000:0", "node", "65532:65532", "10"])("accepts the user %s", (user) => {
+    expect(problems({ user })).toEqual([]);
+  });
+
+  it.each([
+    ["FROM in lower case", "from node AS a\nHEALTHCHECK CMD true\nfrom node AS b\nRUN true\n"],
+    ["HEALTHCHECK NONE", "FROM node\nHEALTHCHECK NONE\n"],
+    ["HEALTHCHECK NONE with options", "FROM node\nHEALTHCHECK --interval=5s NONE\n"],
+    ["a health check of an earlier stage", "FROM node AS a\nHEALTHCHECK CMD true\nFROM node\n"],
+    ["a NONE after a health check", "FROM node\nHEALTHCHECK CMD true\nHEALTHCHECK NONE\n"],
+    ["no health check", "FROM node\nRUN true\n"],
+  ])("rejects an image with %s", (_label, text) => {
+    expect(problems({ healthcheck: undefined }, text)).not.toEqual([]);
+  });
+
+  it("accepts a health check with options, in the stage of the build target", () => {
+    const text = "FROM node AS run\nHEALTHCHECK --interval=5s CMD true\nFROM node AS other\n";
+    expect(problems({ healthcheck: undefined, build: { target: "run" } }, text)).toEqual([]);
+    expect(problems({ healthcheck: undefined, build: { target: "RUN" } }, text)).toEqual([]);
+    expect(problems({ healthcheck: undefined }, text)).not.toEqual([]);
+    expect(problems({ healthcheck: undefined, build: { target: "missing" } }, text)).not.toEqual(
+      [],
+    );
+    expect(problems({ healthcheck: undefined }, dockerfile)).toEqual([]);
+  });
+
+  it("rejects a health check that is missing with no image of ours", () => {
+    expect(problems({ healthcheck: undefined })).not.toEqual([]);
+  });
+
+  it("drops no rule from the others", () => {
+    expect(problems({ read_only: false })).not.toEqual([]);
+    expect(problems({ cap_drop: [] })).not.toEqual([]);
+    expect(problems({ cap_add: ["NET_BIND_SERVICE"] })).not.toEqual([]);
+    expect(problems({ privileged: true })).not.toEqual([]);
+    expect(
+      problems({ security_opt: ["seccomp:unconfined", "no-new-privileges:true"] }),
+    ).not.toEqual([]);
+    expect(problems({ security_opt: undefined })).not.toEqual([]);
+    expect(problems({ network_mode: "host" })).not.toEqual([]);
+    expect(problems({ devices: ["/dev/sda"] })).not.toEqual([]);
+    expect(problems({ sysctls: { "kernel.x": 1 } })).not.toEqual([]);
+  });
+
+  describe("the exceptions", () => {
+    it.each(Object.keys(EXCEPTIONS))("%s names a service of compose.yaml", (name) => {
+      expect(Object.keys(compose.services)).toContain(name);
+    });
+
+    it.each(Object.entries(EXCEPTIONS))("%s is still needed", (name, exception) => {
+      const service = compose.services[name] as Service;
+      const file = dockerfileOf(service);
+      const text = file === undefined ? undefined : readFileSync(file, "utf8");
+      const without = hardeningProblems(name, service, text, {});
+      if (exception.root !== undefined) {
+        expect(without.filter((p) => p.startsWith("[user]"))).not.toEqual([]);
+      }
+      if (exception.health !== undefined) {
+        expect(without.filter((p) => p.startsWith("[health]"))).not.toEqual([]);
+      }
+    });
+
+    it.each(Object.entries(EXCEPTIONS))("%s gives a reason", (_name, exception) => {
+      expect(Object.keys(exception).length).toBeGreaterThan(0);
+      for (const reason of Object.values(exception)) expect(reason.length).toBeGreaterThan(10);
+    });
+  });
+
+  // The E2E override files are merged over compose.yaml: they add ports, environment and folders,
+  // and must not weaken how a container runs.
+  describe.each(["e2e/compose.e2e.yaml", "e2e/compose.sftp.yaml"])("%s", (file) => {
+    const override = parse(readFileSync(join(root, file), "utf8"), { merge: true }) as {
+      services?: Record<string, Record<string, unknown>>;
+    };
+    const FORBIDDEN = [
+      "user",
+      "privileged",
+      "cap_add",
+      "cap_drop",
+      "security_opt",
+      "read_only",
+      "tmpfs",
+      "sysctls",
+      "network_mode",
+      "pid",
+      "ipc",
+      "userns_mode",
+      "devices",
+    ];
+
+    it("sets nothing that hardens or weakens a container", () => {
+      for (const [name, service] of Object.entries(override.services ?? {})) {
+        expect(
+          Object.keys(service).filter((key) => FORBIDDEN.includes(key)),
+          `${file}, ${name}`,
+        ).toEqual([]);
+      }
+    });
   });
 });
 
