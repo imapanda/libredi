@@ -23,7 +23,12 @@ export interface Ran {
 
 export async function cli(
   args: readonly string[],
-  options: { stdin?: Uint8Array; env?: CliContext["env"]; cwd?: string } = {},
+  options: {
+    stdin?: Uint8Array;
+    env?: CliContext["env"];
+    cwd?: string;
+    fetch?: typeof fetch;
+  } = {},
 ): Promise<Ran> {
   let out = "";
   let err = "";
@@ -41,6 +46,7 @@ export async function cli(
     },
     stdin: async () => options.stdin ?? new Uint8Array(),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   });
   return { status, out, err, bytes: Buffer.concat(chunks) };
 }
