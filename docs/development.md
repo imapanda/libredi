@@ -47,11 +47,11 @@ a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by def
 nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
 
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
-cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
-`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+cannot take the whole machine: 512 MiB for `api`, `worker`, `mcp`, `web` and `sftp-gateway`, and one
+CPU for each, half a CPU for `mcp` (the budget at rest of the first three is 150 MiB,
 [ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
 `translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
-CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
+CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 256 MiB for
 the proxy. A service over its memory limit is stopped and restarted. A host that needs other figures
 puts them in a `compose.override.yaml` (`services: { api: { mem_limit: 1g, memswap_limit: 1g } }`:
 set the two together). `packages/contracts/src/compose.test.ts` checks that every service has all
@@ -118,13 +118,13 @@ environment it has, and the audit log shows a token the entries of its environme
 without one). An environment a token does not list, known or not, is refused: the rule fails
 closed. To bootstrap again (the token expired, or every admin token
 was lost), run `scripts/new-admin-token.sh` and restart the api.
-The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
-memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
-are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then. The schema already has the column:
-`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
-bootstrap token and the tokens created before it.
+The secret is in that response only: the service stores a SHA-256 hash of it. Tokens are in
+PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in `compose.yaml`: they survive a restart, every
+api replica sees them, and the bootstrap token of `.env` is registered once, so it stays unusable
+after it expires or is used up. Without a database (the api run from source with no
+`LIBREDI_DATABASE_URL`) they are in memory, lost at a restart, and each replica has its own. The
+column `api.tokens.environments` (migration 0010, #411) is never empty, `test` by default, both for
+the bootstrap token and the tokens created before it.
 `POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of that
 partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
 per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
@@ -136,7 +136,8 @@ the file to the archive itself posts a reference instead (`POST /api/messages/ar
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
-records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+records are in the archive folder and PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in
+`compose.yaml`, and in memory only without it.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
 changed by an admin, each in the environments of the token. Partners belong to one environment, so
@@ -157,8 +158,7 @@ fixture, as before. A translator that does not answer (after three tries, `TRANS
 Without `TRANSLATOR_URL`, fixtures run in the worker threads of `@libredi/mapping/pool` (one worker,
 1 s per fixture, 128 MiB), so a mapping that loops or fills its heap fails its fixture and the api
 keeps answering. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the
-`work` network and share an archive volume with the translator. All of it is in memory until the M3
-schema lands.
+`work` network and share an archive volume with the translator.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -178,9 +178,10 @@ service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
 only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+The `mcp` service is the remote MCP server: tools over the api, behind an API token, that read,
+try things in test, or keep partner specifications ([Remote MCP server](mcp-remote.md)). The
+`worker`, `translator`, `connectors` and `web` services are real services too: see the
+[architecture](architecture.md).
 
 ### Who may send a file as a partner
 
@@ -227,9 +228,9 @@ against the partner's identifiers. So (#480):
 | `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
 | `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
-| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
+| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0 to 4): see the [README](../packages/cli/README.md). |
 | `pnpm --filter @libredi/cli libredi convert <input> --flow <flow> --registry <path>` | Convert an EDIFACT file into the files of the ERP, or back, through a flow (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-convert) and the reference flows in [`examples`](../examples/README.md). |
-| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |
+| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-test). |
 | `pnpm --filter @libredi/cli libredi recheck --api <url>` | Run the fixtures of every promoted mapping version of an instance on this release's engine, before upgrading it (`LIBREDI_API_TOKEN`; exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-recheck). |
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |

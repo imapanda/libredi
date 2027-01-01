@@ -1,7 +1,7 @@
 # Upgrades and migrations
 
-> Status: **policy proposed for review**, ahead of the first release. It sets the rules that
-> releases and pull requests follow from now on; the procedure is written for the Compose stack,
+> Status: **policy**, in use since the first release candidate (v1.0.0-rc.1). It sets the rules
+> that releases and pull requests follow; the procedure is written for the Compose stack,
 > the only supported way to run Libredi today.
 
 Libredi moves business messages, so an upgrade must not lose a message, process one twice, or
@@ -41,19 +41,24 @@ run. So:
 - **Going back** to a version before it restores the database from the backup taken before the
   upgrade (the row above); running the earlier images on the upgraded database does not work.
 - **Its check of the stored values is `NOT VALID`**: values of the former format (`lsec1`) stay
-  until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
+  in the database but no longer open. Every endpoint secret stored by rc.1 is one: the connectors
+  stop at start-up on an endpoint that names it, with 'store it again', so store each again after
+  the upgrade, then remove `LIBREDI_MASTER_KEYS` from `.env` (`scripts/init-env.sh` warns while it
+  is there). The list and the steps: [operations](operations.md#the-sealing-keys-of-the-secrets).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
 **The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
 connectors from before it refuse a job with a field they do not know. Upgrade the connectors
-before the worker, or both together, as a normal upgrade does.
+and the worker together, with the queue `connectors_deliver` empty: the connectors of this
+version refuse the alert mails that the worker of rc.1 names with a colon (`INVALID_JOB`), and
+those already in the queue. The other order fails on the `subject` field.
 
 ## Running an upgrade
 
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, these changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -65,8 +70,18 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Interchanges received again** (#556, migration 0031): an interchange that the worker of the
+  new version received before, with the same sender, recipient and control reference in the
+  environment, is recorded as a `duplicate` and not processed; the partner gets a CONTRL that
+  rejects it (26). A partner that starts its control references again, or sends old files again,
+  is refused from the upgrade on ([what to do](operations.md#interchanges-received-again)).
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Retention** (migration 0029, #456): the database refuses a retention policy under the floor
+  of its environment: 6 years for a production one (rc.1 accepted 1 year), a day elsewhere. With
+  `LIBREDI_RETENTION_APPLY=on` and a production policy under 6 years, the worker removes no
+  message and says so at each sweep, until the owner of the database sets the floor
+  ([retention](operations.md#retention)).
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -264,9 +279,10 @@ by the version before and after it ([contracts](../contracts/README.md)):
 
 ### Flows from files to the database (#452)
 
-Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
-`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
-ignores those variables with a warning at start. Before upgrading, import each folder into its
+Before v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
+`LIBREDI_FLOW_FOLDERS` naming each flow's folder). From v1.0.0-rc.1 it runs the flows the api
+stores, and ignores those variables with a warning at start: an upgrade from rc.1 needs nothing
+here. Before upgrading from an earlier version, import each folder into its
 test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
 says:
 
@@ -299,7 +315,13 @@ as any other. An api of the earlier version, still running during a rolling upgr
 new versions, and the drafts it changes, in jsonb's order: import them again once the upgrade is
 over. The migration waits 5 seconds at most for the lock of `api.mapping_versions`, which the
 workers read at every step: if it times out, it has changed nothing, and the upgrade can be run
-again.
+again. Migration 0027 (#479) is the other one that locks a table: it adds a column to
+`api.messages` and builds an index on it under a lock that every reader and writer of the
+table waits for, with no time limit on the build. `migrate` takes longer the more messages there
+are, and the services start only after it (they are stopped during an upgrade by the steps
+above). It waits 5 seconds at most for the lock, then fails with nothing changed: run the
+upgrade again. From it, a partner's files of the day and of the last minute are counted from the
+upgrade on only ([what a partner may send](operations.md#what-a-partner-may-send)).
 
 Upgrade the api before using `libredi flow import` of this version against it: an api of an
 earlier version gives the versions in jsonb's order, so the command, which compares them as

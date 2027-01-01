@@ -7,14 +7,14 @@ stack (the clone, or the folder of `scripts/install.sh`). Who holds each key, wh
 and what to do when a token, a credential or a key leaks:
 [security operations](security-operations.md).
 
-> **Where the stack stands on `main` (12 December 2026).** Files are received, archived, processed
+> **Where the stack stands on `main` (1 January 2027).** Files are received, archived, processed
 > by the worker and delivered by the connectors, with their CONTRL; the console, the API, the MCP
 > server and the command line work. The worker tells people of a failed, stuck or unacknowledged
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
 > `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
-> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
-> drill (#449).
+> and Alertmanager with a dead man's switch is an optional overlay (#498). The upgrade drill from
+> the previous release runs in CI (#449, [upgrades](upgrades.md)).
 
 ## Every day
 
@@ -26,7 +26,8 @@ only the problems.
 1. **No alert is open.** The emails and webhooks of the worker: failed, stuck, unacknowledged
    messages ([alerts](#alerts)). With Prometheus, its alerts too: services, queues, dead letters,
    storage, backups, PostgreSQL ([dashboards and alerts](#dashboards-and-alerts)). No alert at all
-   for days is suspicious too: check that the worker says `alert settings loaded` at start.
+   for days is suspicious too: check that the console's *Alerts* page shows its channels (or, with
+   the file, that the worker says `alert settings loaded` at start).
 2. **The services are up**: `docker compose ps`, every service `healthy`
    ([health](#health-of-the-services-and-their-logs)).
 3. **No message waits for a person**: in the console, *Messages*, the state `failed`
@@ -357,7 +358,7 @@ tells no one; without a file it says so at start (`no alert settings` in
   the file says. Saving is in the audit log (`alert-settings.save`).
 - **In the file** `alerts/alerts.json` of the configuration folder (`./config` by default), from
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
-  (`docker compose up --detach worker`). An environment with settings saved through the API does
+  (`docker compose restart worker`). An environment with settings saved through the API does
   not use its entry.
 
 ```bash
@@ -442,10 +443,10 @@ these emails yet.
 
 ## A queue that does not drain
 
-On `main`: the queues `messages`, `worker_events` and `worker_schedules` of the worker, and
-`connectors_deliver` of the connectors ([architecture](architecture.md) says who reads each).
-`scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes, and
-`LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
+On `main`: the queues `messages`, `worker_events`, `worker_schedules` and `worker_retention` of the
+worker, and `connectors_deliver` of the connectors ([architecture](architecture.md) says who reads
+each). `scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes,
+and `LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
 
 ```bash
 scripts/check-postgres.sh --verbose
@@ -457,12 +458,12 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
 | `connectors_deliver` grows | No connector runs, or a destination does not answer (retries) | `docker compose logs connectors`: an endpoint that refuses or times out |
 | `worker_events` grows | The worker does not read results | As for `messages` |
-| `worker_schedules` grows | The worker's sweeps (alerts, retention) fail or no worker runs | `docker compose logs worker \| grep -E 'sweep\|retention'`; one job a minute per environment is normal while it waits |
+| `worker_schedules` grows | The worker's alert sweeps fail or no worker runs | `docker compose logs worker \| grep -E 'sweep\|retention'`; one job a minute per environment is normal while it waits (the retention sweeps are on `worker_retention`) |
 | One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt, and a poison job at once (#312, in `@libredi/queue`) |
 
 The same query lists the dead-letter queues (`messages_dlq`, `worker_events_dlq`,
-`worker_schedules_dlq`, `connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is
-the one to look at** ([below](#the-dead-letter-queue)).
+`worker_schedules_dlq`, `worker_retention_dlq`, `connectors_deliver_dlq`): **a `_dlq` whose
+`queue_length` is not 0 is the one to look at** ([below](#the-dead-letter-queue)).
 
 A replica can be killed at any time: an abandoned job comes back once its lease expires, and its
 step is idempotent.
@@ -516,11 +517,11 @@ The state of the message of a letter:
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
 ```
 
-**Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
-moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
-`connectors_deliver` are the connectors' (since #558, the worker only sends to that queue): for a
-letter of the connectors, the same in SQL as the owner, in one transaction:
+**Send it again** (redrive), for a message still `mapped`, or `failed` by this very delivery:
+`redrive` of `@libredi/queue` moves letters back to their queue as new jobs, with their attempts
+counted from 1, one transaction each, so a letter is either back or still dead. No command wraps it
+yet. The dead letters of `connectors_deliver` are the connectors' (since #558, the worker only sends
+to that queue): for a letter of the connectors, the same in SQL as the owner, in one transaction:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
@@ -617,18 +618,19 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   first was processed.
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was. A replay claims nothing: replay each such message once.
+  compare each with its original. A `duplicate` cannot be replayed (409): ask the partner to
+  number its interchanges on from where it was, and to send the new orders again under those
+  references.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
-  later message of the partner with the same interchange. A replay of a duplicate claims nothing
-  either: a later copy from the partner is a duplicate of the first original, still.
+  later message of the partner with the same interchange.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
   only a file that reached that endpoint can claim that partner's references, and only when the
   sender is one of its identifiers with the same qualifier (one recorded without a qualifier lets
   its files through, unclaimed). Keep the endpoints authenticated
-  ([threat model](threat-model.md)), and replay a real order refused this way.
+  ([threat model](threat-model.md)), and have a real order refused this way sent again under a new
+  reference.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again.
 
@@ -787,12 +789,13 @@ What a sweep that applies does:
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
   writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`): the person,
-  when the api sets it (`api.set_legal_hold`), or the database role of an operator's `UPDATE`; and
+  when the api sets it (`api.set_legal_hold`, which no route or tool calls yet), or the database
+  role of an operator's `UPDATE`; and
   always the role of the session (`details.role`), which shows when the api spoke for a person.
   Hold one, or every message of a partner, until the hold is lifted:
 
   ```bash
-  docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id = (SELECT id FROM api.partners WHERE name = 'Sample Retail');"
+  docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id IN (SELECT id FROM api.partners WHERE name = 'Sample Retail');"
   ```
 
 What it does not do:
@@ -866,7 +869,7 @@ each new session (`53300`, #557).
 | --- | --- | --- |
 | A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats, the scheduler and, with `METRICS_PORT`, the depth of the queues, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
-| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
+| The connectors | The deliver concurrency + 4 (8 by default, 20 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
 | `migrate` | 1, at each start, then it exits | |
 

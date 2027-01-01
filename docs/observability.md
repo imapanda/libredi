@@ -91,9 +91,9 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 The api adds gauges of the messages, counted in the database every minute while `METRICS_PORT` is
 set ([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
 
-The names are the ones that the dashboards and alerts of the pull request that adds
-`infra/observability` read: `libredi_` prefix, seconds and bytes, `_total` for counters. The
-`service` label is not in the table because Prometheus adds it when it scrapes.
+The names are the ones that the dashboards and alerts of `infra/observability` read: `libredi_`
+prefix, seconds and bytes, `_total` for counters. The `service` label is not in the table because
+Prometheus adds it when it scrapes.
 
 `route` is one of the paths a service declares (`runService({ routes: [...] })`) or `other`, and
 `method` is one of the standard HTTP methods or `other`: **a label is never made of what a client
@@ -144,11 +144,12 @@ spans still waiting are sent before the service exits, for at most two seconds.
   stays inside `service-kit`.
 - **Calls to other services are not traced for you**: add `propagationHeaders()` to the headers of
   the call. There is no span for the client side of a call yet.
-- **The depth of the queues** is read in two places: the connectors export `libredi_queue_depth`
-  and `libredi_queue_oldest_message_age_seconds` for the queues they consume, and
-  `scripts/check-postgres.sh` writes the length and age of every pgmq queue for node_exporter
-  ([health dashboards](health-dashboards.md)).
-- **No collector, Prometheus or Grafana in `compose.yaml`.** The dashboards, the alert rules and
+- **The depth of the queues** is read in three places: the worker (every 30 s) and the connectors
+  export `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` for the queues they
+  consume, and `scripts/check-postgres.sh` writes the length and age of every pgmq queue for
+  node_exporter ([health dashboards](health-dashboards.md)).
+- **No collector or Grafana in `compose.yaml`**; Prometheus and Alertmanager are in
+  `compose.monitoring.yaml` ([monitoring](monitoring.md)). The dashboards, the alert rules and
   the Prometheus configuration are in `infra/observability`
   ([health dashboards](health-dashboards.md)); the services are ready to be scraped and to send
   traces, and running those is a choice of the deployment.

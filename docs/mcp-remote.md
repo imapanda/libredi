@@ -2,9 +2,9 @@
 
 The `mcp` service lets an AI assistant read a running Libredi instance: its messages, partners and
 flows, with an API token. It is the remote counterpart of the [local MCP server](mcp-local.md),
-which works on files on your computer. Like it, it only reads, or tries things in a test
-environment (a sample file, a mapping on an input) without keeping anything: nothing is written,
-sent, replayed or promoted, and nothing runs in production.
+which works on files on your computer. It reads, or tries things in a test
+environment (a sample file, a mapping on an input) without keeping anything, or keeps a partner's
+specifications there (below): nothing is sent, replayed or promoted, and nothing runs in production.
 
 ## Connect
 
@@ -16,10 +16,10 @@ Authorization: Bearer libredi_<id>_<secret>
 ```
 
 Create a token for the assistant with the least role it needs (`viewer` for the tools that read,
-`operator` of the test environment for `validate_sample` and `run_mapping`, whose dry runs say so
-too: the [permissions](permissions.md) of each tool), for test only unless it must read production,
-and with an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the
-assistant no longer needs it.
+`operator` of the test environment for `validate_sample`, `run_mapping` and the tools of
+specifications, whose dry runs say so too: the [permissions](permissions.md) of each tool), for test
+only unless it must read production, and with an expiry (`POST /api/tokens`, see
+[Development](development.md)). Revoke it when the assistant no longer needs it.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
   `WWW-Authenticate: Bearer`. The service checks the token before it reads the request.
@@ -36,7 +36,7 @@ In Claude Code, for example:
 
 ```bash
 claude mcp add --transport http libredi https://edi.example.com/mcp/ \
-  --header "Authorization: Bearer $LIBREDI_TOKEN"
+  --header "Authorization: Bearer $LIBREDI_API_TOKEN"
 ```
 
 ## Tools
@@ -52,7 +52,7 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 | `run_mapping` | `mappingId`, `version`, `input`, optionally `environment` (`test` by default) | The output of that mapping version on the input, or the code, field and message of what stopped it (a `TIMEOUT` for an expression that never ends). Needs the operator role; production is refused. |
 | `ingest_specification` | `name`, `content` (the text of a specification, pages separated by form feeds, or a sample as text or base64 with `encoding`), optionally `kind` (`specification` by default, or `sample`), `partnerId`, `environment` (`test` by default) | Keeps it, as given, in the environment, for this connection's assistant to read back; its id, size and SHA-256. A call is 1 MiB at most, JSON included: about 700 KB of text or of a sample in base64. Needs the operator role; production is refused. |
 | `list_specifications` | optionally `partnerId`, `environment` | The specifications and samples kept, newest first, without their content. |
-| `read_specification` | `id`, optionally `start` | The content, 100,000 characters at a time, between untrusted markers: the partner's text. Each call is one read in the audit log. |
+| `read_specification` | `id`, optionally `start` and `environment` | The content, 100,000 characters at a time, between untrusted markers: the partner's text. Each call is one read in the audit log. |
 | `delete_specification` | `id`, optionally `environment` | Deletes it for good. |
 
 `validate_sample`, `run_mapping`, `ingest_specification` and `delete_specification` also take
@@ -77,10 +77,10 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
 - The service passes on to the api the address of each client, as the reverse proxy found it: the
   api's limit per address (`LIBREDI_API_REQUESTS_PER_MINUTE`) counts each client of the service on
   its own, not the service as one client.
-- A token may make 300 tool calls a minute, and every request counts against the api's limit per
-  token (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the
-  api's explanation, and a request the api limits before the tools gets 429 with the api's
-  `Retry-After`.
+- A token may make 300 calls of the api a minute through the server (a tool makes one or more),
+  and every request counts against the api's limit per token
+  (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the api's
+  explanation, and a request the api limits before the tools gets 429 with the api's `Retry-After`.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;

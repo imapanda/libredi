@@ -187,7 +187,8 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediAlertsNotDelivered
 
 - **Means**: in-app alerts were refused by their mail relay or webhook, or the worker could not
-  hand them to the connectors. They are tried again 6 times while the incident lasts.
+  hand them to the connectors. They are tried 6 times in all, 5 minutes apart, while the incident
+  lasts.
 - **Confirm**: `docker compose logs --since 1h worker | grep 'not delivered'`;
   `docker compose logs --since 1h connectors`: the answer of the relay or the webhook.
 - **Do**: fix the endpoint of the channel in `connectors/connectors.json` (server, password,
@@ -242,7 +243,7 @@ needs someone now, even at night; `warning` the same day.
 
 ### In-app test
 
-- **Means**: an administrator asked for a test alert (console, *Settings > Alerts*) to check that
+- **Means**: an administrator asked for a test alert (console, *Alerts*) to check that
   a channel reaches someone. Nothing needs a person.
 - **Do**: nothing; if the test did not arrive on a channel, check that channel's settings and
   [LibrediAlertsNotDelivered](#libredialertsnotdelivered).

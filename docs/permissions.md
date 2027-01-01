@@ -119,9 +119,10 @@ Under `/api` behind the proxy. *Public* operations need no token.
 
 [The remote MCP server](mcp-remote.md) has no permission of its own: each tool calls the api with
 the API token of the connection, so it needs the role and the environments of the operations it
-calls, and the api records each call in its audit log under that token. No tool writes, sends,
-replays or promotes; the two that call a `POST` try something in a test environment and keep
-nothing. Each tool gets an API client that has the operations declared for it in
+calls, and the api records each call in its audit log under that token. No tool sends,
+replays or promotes; `validate_sample` and `run_mapping` try something in a test environment and
+keep nothing, and the specification tools keep, read and delete a partner's specifications and
+samples there. Each tool gets an API client that has the operations declared for it in
 `services/mcp/src/permissions.ts` and nothing else, however its code reaches them;
 `services/mcp/src/permissions.test.ts` fails when a tool is not declared there, or when its code
 calls an operation it does not declare.
