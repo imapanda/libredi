@@ -704,7 +704,7 @@ What a line says, and what to do:
 | `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
 | `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
 | `UNREADABLE` | The disk gave an error instead of the file | Look at the disk first, then as above |
-| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: it takes room, and no more |
+| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: [retention](#retention), once applied, removes it a month after it was stored |
 | `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
 
 Files stored in the last day that nothing refers to, and those that retention is about to remove,
@@ -771,7 +771,7 @@ data is removed.
 | --- | --- | --- |
 | Messages, their transitions, interchanges, documents and outputs (`api.*`) | Their retention, from when they were received: production 6 years, 10 for invoices; test 90 days ([policy](../contracts/retention/README.md)). Longer while on legal hold, or while a later duplicate of them stays | The [retention](#retention) sweep of the worker, every hour, once `LIBREDI_RETENTION_APPLY=on`; until then it only reports them |
 | The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
-| Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
+| Archive files | As long as a message refers to them; a month when none ever did | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
@@ -849,6 +849,12 @@ What a sweep that applies does:
   file is there: the worker and the api store again the bytes they hold, and a file of the
   connectors that went makes the intake answer 503, for the connectors to write it again. A file
   that cannot be removed (a permission, a disk error) is tried again an hour later.
+- **Files that nothing ever referred to** go too, a month after they were stored: what the connectors
+  took and the intake refused, the texts of alerts, what a job stored and did not record. Each
+  hour, the sweep looks at one of 720 parts of the archive, so that a month goes through all of it,
+  and plans their removal (`files that nothing refers to: their removal is planned`); they go an
+  hour later, unless a message refers to them by then. A dry run only counts them
+  ([the check of the archive](#the-check-of-the-archive) lists them).
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold

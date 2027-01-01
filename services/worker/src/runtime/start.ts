@@ -212,6 +212,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     ...(retentionPolicy === undefined ? {} : { policy: retentionPolicy }),
     apply: config.retentionApply,
     archive: files,
+    orphans: { archive: files },
     log,
   });
   const running = Promise.all([

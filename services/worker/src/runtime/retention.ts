@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import {
+  ArchiveError,
   applyRetention,
   DEFAULT_RETENTION,
+  type ListableArchive,
   loadRetentionPolicy,
   planRetention,
   type RemovableArchive,
@@ -10,6 +12,7 @@ import {
 } from "@libredi/archive";
 import { type Job, type SqlClient, sendJob } from "@libredi/queue";
 import { RETENTION_QUEUE, retentionJobs } from "../pipeline/jobs.ts";
+import { findOrphans, ORPHAN_AGE_DAYS } from "./orphans.ts";
 
 /*
  * Retention (#456): the policy of contracts/retention, applied by the worker to each environment
@@ -123,6 +126,11 @@ export interface RetentionSweepOptions {
   /** The archive the files go from. */
   readonly archive: RemovableArchive;
   readonly log: Log;
+  /**
+   * Where to look for files that nothing refers to (#826), a part of the archive at each scheduled
+   * sweep; none when absent. `parts` is for tests: how many sweeps go through the archive.
+   */
+  readonly orphans?: { readonly archive: ListableArchive; readonly parts?: number };
   /** Messages and files a job removes at most (SWEEP_MESSAGES, SWEEP_FILES). */
   readonly perJob?: number;
 }
@@ -142,9 +150,47 @@ const FILES_PER_BATCH = 100;
  *   something refers to again stays); then removes up to SWEEP_MESSAGES messages past their
  *   retention, which writes one entry in the audit log, and plans the removal of the files that
  *   nothing refers to any more.
+ *
+ * The scheduled sweep, not its follow-ups, also looks for files that nothing ever referred to
+ * (orphans.ts): it reports them, or plans their removal when it applies.
  */
 export function createRetentionSweep(options: RetentionSweepOptions) {
   const policy = options.policy ?? DEFAULT_RETENTION;
+
+  const lookForOrphans = async (
+    client: SqlClient,
+    environment: string,
+    { archive, parts }: NonNullable<RetentionSweepOptions["orphans"]>,
+  ): Promise<void> => {
+    try {
+      const { files, bytes } = await findOrphans(client, archive, {
+        environment,
+        apply: options.apply,
+        ...(parts === undefined ? {} : { parts }),
+      });
+      if (files === 0) return;
+      options.log({
+        level: "info",
+        msg: options.apply
+          ? "files that nothing refers to: their removal is planned"
+          : "retention is a dry run: files that nothing refers to are kept until LIBREDI_RETENTION_APPLY=on",
+        environment,
+        files,
+        bytes,
+        storedOverDaysAgo: ORPHAN_AGE_DAYS,
+      });
+    } catch (error) {
+      // An archive that does not answer does not keep the messages: this part waits for its next
+      // turn. An error of the database is the job's.
+      if (!(error instanceof ArchiveError)) throw error;
+      options.log({
+        level: "warn",
+        msg: "could not look for files that nothing refers to",
+        environment,
+        error: error.message.slice(0, 200),
+      });
+    }
+  };
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment;
     const parameters = retentionParameters(policy, environment);
@@ -186,6 +232,11 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       parameters.types,
       parameters.retentions,
     ];
+
+    const continuation = Number(job.payload["continuation"] ?? 0);
+    if (options.orphans !== undefined && continuation === 0) {
+      await lookForOrphans(client, environment, options.orphans);
+    }
 
     if (!options.apply) {
       if (!floor.allowed) return;
@@ -264,7 +315,6 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
     }
     // More is due when a part was full of what could go: the next job takes it, in a transaction
     // of its own. Messages that stayed (for a duplicate, or moved meanwhile) start no follow-up.
-    const continuation = Number(job.payload["continuation"] ?? 0);
     const more =
       (applied.messages > 0 &&
         applied.messages + applied.kept >= Math.min(perJob, SWEEP_MESSAGES)) ||
