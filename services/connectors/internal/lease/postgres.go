@@ -22,7 +22,7 @@ import (
 // partners at once holds one connection, not 500. When the work under a key is due again is in the
 // table connectors.turns (migration of the same name).
 //
-// An advisory lock lives exactly as long as its session. When the connection drops, or the process
+// An advisory lock of a session lives until it is freed, or its session ends. When the connection drops, or the process
 // dies, the server ends the session and frees every lock of the replica at once, and the next
 // Renew of each reports its lease lost. The TTL only paces renewals (Hold renews every ttl/3);
 // PostgreSQL itself frees a lock when the holder's session ends.
@@ -57,6 +57,7 @@ type Postgres struct {
 
 	mu     sync.Mutex
 	leases map[string]*pgLease // by key
+	owed   []*pgLease          // released, their locks not freed yet
 }
 
 type pgLease struct {
@@ -132,7 +133,28 @@ func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.C
 		}
 		p.conn, p.refused = conn, nil
 	}
+	p.freeOwed(bounded)
 	return fn(bounded, p.conn)
+}
+
+// freeOwed frees, on the session, the locks a release could not. A lock nobody knows of would keep
+// its key from every replica for as long as this one lives.
+func (p *Postgres) freeOwed(ctx context.Context) {
+	p.mu.Lock()
+	owed := p.owed
+	p.owed = nil
+	p.mu.Unlock()
+	for _, l := range owed {
+		if l.conn == p.conn && unlock(ctx, p.conn, l.lock) != nil {
+			p.owe(l)
+		} // the others went with their session
+	}
+}
+
+func (p *Postgres) owe(l *pgLease) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.owed = append(p.owed, l)
 }
 
 func (p *Postgres) connect(ctx context.Context) (*pgx.Conn, error) {
@@ -189,7 +211,11 @@ func (p *Postgres) Acquire(ctx context.Context, key, owner string, _ time.Durati
 		due, err := p.dueIn(ctx, conn, key, replicaOf(owner))
 		if err != nil || due > 0 {
 			got = false
-			return errors.Join(err, unlock(ctx, conn, lock))
+			if unlockErr := unlock(ctx, conn, lock); unlockErr != nil {
+				p.owe(&pgLease{conn: conn, lock: lock})
+				return errors.Join(err, unlockErr)
+			}
+			return err
 		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -205,13 +231,9 @@ func (p *Postgres) Acquire(ctx context.Context, key, owner string, _ time.Durati
 	return got, nil
 }
 
-// unlock frees a lock of the session. A lock that cannot be freed must not outlive its work: the
-// session ends, which frees it with the replica's others, whose work stops and is done again.
+// unlock frees a lock of the session.
 func unlock(ctx context.Context, conn *pgx.Conn, lock int64) error {
 	_, err := conn.Exec(ctx, "select pg_advisory_unlock($1)", lock)
-	if err != nil {
-		_ = conn.Close(ctx)
-	}
 	return err
 }
 
@@ -229,60 +251,39 @@ func (p *Postgres) held(ctx context.Context, l *pgLease, fn func(ctx context.Con
 	})
 }
 
-// Renew implements Leaser: it checks that the connection is alive and that its session
-// still holds the lock. A broken connection means the lease is lost.
+// Renew implements Leaser: the lease is held as long as its session lives, so it asks the session.
+// A broken connection, or another one in its place, means the lease is lost.
 func (p *Postgres) Renew(ctx context.Context, key, owner string, _ time.Duration) (bool, error) {
 	l := p.lease(key, owner)
 	if l == nil {
 		return false, nil
 	}
-	var held bool
 	err := p.held(ctx, l, func(ctx context.Context, conn *pgx.Conn) error {
-		return conn.QueryRow(ctx, `select exists (
-			select 1 from pg_locks
-			where locktype = 'advisory' and pid = pg_backend_pid() and granted
-				and classid = $1::bigint::oid and objid = $2::bigint::oid and objsubid = 1)`,
-			int64(uint64(l.lock)>>32), int64(uint32(l.lock))).Scan(&held)
+		_, err := conn.Exec(ctx, "select 1")
+		return err
 	})
-	if err != nil && !errors.Is(err, errNoSession) {
-		return false, err // our deadline, or a statement that failed: let Hold decide
-	}
-	if err != nil || !held {
+	if errors.Is(err, errNoSession) {
 		p.forget(key, l)
 		return false, nil
 	}
-	return true, nil
+	return err == nil, err // an error: our deadline, or a statement that failed; Hold decides
 }
 
-// Release implements Leaser.
+// Release implements Leaser. When the session is busy for all of ctx, or does not answer, the lock
+// is freed at its next use rather than now: closing the session would free it too, with every
+// other lease of the replica.
 func (p *Postgres) Release(ctx context.Context, key, owner string) error {
 	l := p.lease(key, owner)
 	if l == nil {
 		return nil
 	}
 	defer p.forget(key, l)
-	asked := false
-	err := p.held(ctx, l, func(ctx context.Context, conn *pgx.Conn) error {
-		asked = true
-		return unlock(ctx, conn, l.lock)
-	})
-	switch {
-	case errors.Is(err, errNoSession):
-		return nil // the lock went with its session
-	case err != nil && !asked:
-		// The session was busy for all of ctx: as unlock, rather than a lock kept for good.
-		return errors.Join(err, p.end())
-	}
-	return err
-}
-
-// end closes the session, and frees every lease of the replica with it.
-func (p *Postgres) end() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*p.timeout())
-	defer cancel()
-	err := p.session(ctx, false, func(ctx context.Context, conn *pgx.Conn) error { return conn.Close(ctx) })
+	err := p.held(ctx, l, func(ctx context.Context, conn *pgx.Conn) error { return unlock(ctx, conn, l.lock) })
 	if errors.Is(err, errNoSession) {
-		return nil
+		return nil // the lock went with its session
+	}
+	if err != nil {
+		p.owe(l)
 	}
 	return err
 }
@@ -345,4 +346,8 @@ func (p *Postgres) dueIn(ctx context.Context, conn *pgx.Conn, key, replica strin
 }
 
 // Close ends the session, and with it the leases still held.
-func (p *Postgres) Close() { _ = p.end() }
+func (p *Postgres) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*p.timeout())
+	defer cancel()
+	_ = p.session(ctx, false, func(ctx context.Context, conn *pgx.Conn) error { return conn.Close(ctx) })
+}

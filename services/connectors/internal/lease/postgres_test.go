@@ -204,6 +204,22 @@ func TestPostgresLeaseIsExclusiveWithinAReplica(t *testing.T) {
 	}
 }
 
+// keepBusy holds the session of p until the function it returns is called.
+func keepBusy(t *testing.T, p *Postgres) (free func()) {
+	t.Helper()
+	busy, end, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = p.session(context.Background(), false, func(context.Context, *pgx.Conn) error {
+			close(busy)
+			<-end
+			return nil
+		})
+	}()
+	<-busy
+	return sync.OnceFunc(func() { close(end); <-ended })
+}
+
 // The leases of a replica are on one session: a caller whose context ends must not close it, as
 // pgx does with the connection of a statement that is cancelled.
 func TestACallerThatGivesUpLosesNoOtherLease(t *testing.T) {
@@ -213,57 +229,48 @@ func TestACallerThatGivesUpLosesNoOtherLease(t *testing.T) {
 	if ok, err := a.Acquire(t.Context(), key, "a/1", time.Minute); err != nil || !ok {
 		t.Fatalf("%v, %v", ok, err)
 	}
-	// The session is busy while others give up waiting for it, and as one starts its statement.
-	busy := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- a.session(t.Context(), false, func(ctx context.Context, conn *pgx.Conn) error {
-			close(busy)
-			_, err := conn.Exec(ctx, "select pg_sleep(0.3)")
-			return err
-		})
-	}()
-	<-busy
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	// One that gives up while it waits for the session.
+	free := keepBusy(t, a)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if _, err := a.Renew(ctx, key, "a/1", time.Minute); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a renewal that could not wait: %v", err)
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	free()
+	// One that gives up in the middle of its statement.
 	gone, cancelGone := context.WithCancel(t.Context())
-	go func() { time.Sleep(time.Millisecond); cancelGone() }()
-	for gone.Err() == nil {
-		_, _ = a.Acquire(gone, key+":other", "a/2", time.Minute)
-		_ = a.Release(t.Context(), key+":other", "a/2")
+	if err := a.session(gone, false, func(ctx context.Context, conn *pgx.Conn) error {
+		cancelGone()
+		_, err := conn.Exec(ctx, "select pg_sleep(0.05)")
+		return err
+	}); err != nil {
+		t.Fatalf("a statement whose caller gave up: %v", err)
 	}
 	if ok, err := a.Renew(t.Context(), key, "a/1", time.Minute); err != nil || !ok {
 		t.Fatalf("the lease went with a caller that gave up: %v, %v", ok, err)
 	}
 }
 
-// A lock its holder could not release in time does not stay with the replica for ever.
-func TestALeaseThatCannotBeReleasedInTimeIsFreedAllTheSame(t *testing.T) {
+// A lock its holder could not free in time is freed at the next use of the session, whatever it
+// is for; the other leases of the replica stay.
+func TestALeaseThatCannotBeReleasedInTimeIsFreedLater(t *testing.T) {
 	_, replica := testReplicas(t)
 	a, b := replica(), replica()
-	key := "test:" + t.Name()
-	if ok, err := a.Acquire(t.Context(), key, "a/1", time.Minute); err != nil || !ok {
-		t.Fatalf("%v, %v", ok, err)
+	key, other := "test:"+t.Name(), "test:"+t.Name()+":other"
+	for k, token := range map[string]string{key: "a/1", other: "a/2"} {
+		if ok, err := a.Acquire(t.Context(), k, token, time.Minute); err != nil || !ok {
+			t.Fatalf("%v, %v", ok, err)
+		}
 	}
-	busy := make(chan struct{})
-	go func() {
-		_ = a.session(t.Context(), false, func(ctx context.Context, conn *pgx.Conn) error {
-			close(busy)
-			_, err := conn.Exec(ctx, "select pg_sleep(0.3)")
-			return err
-		})
-	}()
-	<-busy
+	free := keepBusy(t, a)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if err := a.Release(ctx, key, "a/1"); err == nil {
 		t.Fatal("a release that did not happen reported no error")
+	}
+	free()
+	if ok, err := a.Renew(t.Context(), other, "a/2", time.Minute); err != nil || !ok {
+		t.Fatalf("the other lease: %v, %v", ok, err)
 	}
 	if ok, err := b.Acquire(t.Context(), key, "b/1", time.Minute); err != nil || !ok {
 		t.Fatalf("another replica: %v, %v", ok, err)
@@ -271,7 +278,7 @@ func TestALeaseThatCannotBeReleasedInTimeIsFreedAllTheSame(t *testing.T) {
 	if err := b.Release(t.Context(), key, "b/1"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := a.Acquire(t.Context(), key, "a/2", time.Minute); err != nil || !ok {
+	if ok, err := a.Acquire(t.Context(), key, "a/3", time.Minute); err != nil || !ok {
 		t.Fatalf("the replica itself: %v, %v", ok, err)
 	}
 }
@@ -279,58 +286,62 @@ func TestALeaseThatCannotBeReleasedInTimeIsFreedAllTheSame(t *testing.T) {
 // A turn is over for every replica, by the clock of the database: none works again before the
 // wait, the one that did it last comes first, another one a moment later.
 func TestWorkOnPostgresRestsForEveryReplica(t *testing.T) {
-	_, replica := testReplicas(t)
+	cfg, replica := testReplicas(t)
 	a, b := replica(), replica()
 	ctx := t.Context()
-	// A key the column cannot hold as it is goes by its hash.
-	for _, key := range []string{"test:" + t.Name(), "folder:/" + strings.Repeat("long/", 200), "folder:/\xff\x00"} {
-		rested := time.Now()
-		if err := Hold(ctx, a, key, "a", time.Minute, func(_ context.Context, h *Held) error {
-			h.Rest(600 * time.Millisecond)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+	admin, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+	// turn moves the clock of the next turn: seconds from now, for the last replica and for all.
+	turn := func(key string, next, open int) {
+		t.Helper()
+		tag, err := admin.Exec(ctx, "update "+a.table()+` set next_at = now() + make_interval(secs => $2),
+			open_at = now() + make_interval(secs => $3) where key = $1`, rowKey(key), next, open)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%v, %v", tag, err)
 		}
-		for name, p := range map[string]*Postgres{"a": a, "b": b} {
-			if ok, err := p.Acquire(ctx, key, name+"/2", time.Minute); err != nil || ok {
-				t.Fatalf("%s works again at once: %v, %v", name, ok, err)
-			}
+	}
+	take := func(name string, p *Postgres, key string, want bool) {
+		t.Helper()
+		ok, err := p.Acquire(ctx, key, name+"/n", time.Minute)
+		if err != nil || ok != want {
+			t.Fatalf("%s takes %.20q: %v, %v; want %v", name, key, ok, err, want)
 		}
-		first, err := a.DueIn(ctx, key, "a")
-		if err != nil || first <= 0 || first > 600*time.Millisecond {
-			t.Fatalf("due for a in %v, %v", first, err)
-		}
-		other, err := b.DueIn(ctx, key, "b")
-		if err != nil || other <= first || other > 900*time.Millisecond {
-			t.Fatalf("due for b in %v, %v (a in %v)", other, err, first)
-		}
-		for {
-			ok, err := a.Acquire(ctx, key, "a/3", time.Minute)
-			if err != nil {
+		if ok {
+			if err := p.Release(ctx, key, name+"/n"); err != nil {
 				t.Fatal(err)
 			}
-			if ok {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
 		}
-		if waited := time.Since(rested); waited < 600*time.Millisecond {
-			t.Fatalf("a worked again after %v", waited)
-		}
-		if err := a.Release(ctx, key, "a/3"); err != nil {
-			t.Fatal(err)
-		}
-		// A shorter interval counts from the start of a replica; a longer one changes nothing.
+	}
+	// A key the column cannot hold as it is goes by its hash.
+	for _, key := range []string{"test:" + t.Name(), "folder:/" + strings.Repeat("long/", 200), "folder:/\xff\x00"} {
 		if err := Hold(ctx, a, key, "a", time.Minute, func(_ context.Context, h *Held) error {
 			h.Rest(time.Hour)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
+		take("a", a, key, false)
+		take("b", b, key, false)
+		for name, want := range map[string]time.Duration{"a": time.Hour, "b": time.Hour + 30*time.Second} {
+			if due, err := b.DueIn(ctx, key, name); err != nil || due > want || due < want-5*time.Minute {
+				t.Fatalf("due for %s in %v, %v; want %v", name, due, err, want)
+			}
+		}
+		turn(key, -1, 3600)
+		take("b", b, key, false)
+		take("a", a, key, true)
+		turn(key, -2, -1)
+		take("b", b, key, true)
+
+		// A shorter interval counts from the start of a replica; a longer one changes nothing.
+		turn(key, 3600, 3630)
 		if err := b.Hasten(ctx, key, 2*time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		if due, err := b.DueIn(ctx, key, "b"); err != nil || due < time.Hour {
+		if due, err := b.DueIn(ctx, key, "a"); err != nil || due < 30*time.Minute {
 			t.Fatalf("a longer interval moved the turn: %v, %v", due, err)
 		}
 		if err := b.Hasten(ctx, key, time.Minute); err != nil {

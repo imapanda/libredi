@@ -124,7 +124,8 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 
 	workCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	done := make(chan struct{})
+	renewals, done := context.WithCancel(workCtx)
+	defer done()
 	renewed := make(chan struct{})
 	go func() {
 		defer close(renewed)
@@ -133,15 +134,15 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 		lastOK := time.Now()
 		for {
 			select {
-			case <-done:
-				return
-			case <-workCtx.Done():
+			case <-renewals.Done():
 				return
 			case <-ticker.C:
-				renewCtx, cancelRenew := context.WithTimeout(workCtx, ttl/3)
+				renewCtx, cancelRenew := context.WithTimeout(renewals, ttl/3)
 				ok, err := l.Renew(renewCtx, key, h.token, ttl)
 				cancelRenew()
 				switch {
+				case renewals.Err() != nil:
+					return // the work is over: what an interrupted renewal says counts no more
 				case err == nil && ok:
 					lastOK = time.Now()
 				case err == nil || time.Since(lastOK) >= ttl*2/3:
@@ -152,7 +153,7 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 		}
 	}()
 	err = fn(workCtx, h)
-	close(done)
+	done() // without waiting for a renewal that waits for the database
 	<-renewed
 	if cause := context.Cause(workCtx); errors.Is(cause, ErrLost) {
 		return fmt.Errorf("lease %s: %w", key, errors.Join(cause, err))
@@ -201,8 +202,9 @@ func pause(ctx context.Context, l Leaser, key, replica string, wait time.Duratio
 	if errors.Is(err, ErrHeld) {
 		due, dueErr := l.DueIn(ctx, key, replica)
 		if dueErr != nil || due <= 0 {
-			// Held now, by a replica that works or by one that just died: its lease ends with it.
-			due = min(wait, heldRetry)
+			// Held now, by a replica that works or by one that just died, whose lease ends with it;
+			// or due this very moment.
+			due = min(wait/10, heldRetry)
 		}
 		wait = due
 	}
