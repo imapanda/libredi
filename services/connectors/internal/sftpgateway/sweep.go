@@ -325,6 +325,9 @@ var (
 	errChanged = errors.New("the file changed since it was listed: still being written")
 )
 
+// errReplaced is a name that holds another upload than the one listed: the next sweep takes it.
+var errReplaced = errors.New("replaced by another upload since it was listed")
+
 // errNotMoved is a file the intake answered for (recorded, or refused for good) that could not
 // be moved out of /in: that, and only that, repeats by itself at every sweep.
 var errNotMoved = errors.New("not moved out of the in folder")
@@ -378,8 +381,8 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 		}
 		id := e.Name + "\x00" + strconv.FormatInt(e.Size, 10) + "\x00" + e.LastModified.String()
 		if !reported[id] {
-			s.Log.Warn("a file has kept a temporary name in the in folder for more than a day, so it is not recorded: the client did not rename it, or its name is one Libredi takes for a temporary one; a person must look",
-				"user", user, "file", path.Join(InDir, e.Name), "ageHours", int(now().Sub(e.LastModified).Hours()))
+			s.sayOf(user, e.Name)(slog.LevelWarn, "a file has kept a temporary name in the in folder for more than a day, so it is not recorded: the client did not rename it, or its name is one Libredi takes for a temporary one; a person must look",
+				"ageHours", int(now().Sub(e.LastModified).Hours()))
 		}
 		stale[id] = true
 	}
@@ -464,7 +467,7 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 		}
 		switch {
 		case errors.Is(err, errGone), errors.Is(err, errChanged):
-			s.Log.Warn("an upload left in the in folder was not taken", "user", user, "file", path.Join(InDir, e.Name),
+			s.sayOf(user, e.Name)(slog.LevelWarn, "an upload left in the in folder was not taken",
 				"reason", err.Error())
 			t.failed++ // the files that can be taken go first at the next sweep
 			failures[id] = t
@@ -477,8 +480,8 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 			failures[id] = t
 			errs = append(errs, err)
 			if t.notMoved == maxTries {
-				s.Log.Error("an upload left in the in folder cannot be moved out of it: left alone until a restart, a person must look",
-					"user", user, "file", path.Join(InDir, e.Name), "tries", t.failed)
+				s.sayOf(user, e.Name)(slog.LevelError, "an upload left in the in folder cannot be moved out of it: left alone until a restart, a person must look",
+					"tries", t.failed)
 			}
 		case rejected:
 			report.Rejected++
@@ -509,15 +512,15 @@ func cmp[T int | int64 | time.Duration](v, otherwise T) T {
 // next ones a warning.
 func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Time, dirs map[string]bool, failed int) (rejected bool, err error) {
 	file := path.Join(InDir, e.Name)
-	log := s.Log.With("user", user, "file", file, "ageSeconds", int(now.Sub(e.LastModified).Seconds()))
+	say := s.sayOf(user, e.Name, "ageSeconds", int(now.Sub(e.LastModified).Seconds()))
 	if failed == 0 {
-		log.Error("an upload was left in the in folder, its hook call having failed: sending it again")
+		say(slog.LevelError, "an upload was left in the in folder, its hook call having failed: sending it again")
 	} else {
-		log.Warn("an upload left in the in folder is still not recorded: trying again", "tries", failed)
+		say(slog.LevelWarn, "an upload left in the in folder is still not recorded: trying again", "tries", failed)
 	}
 	limit := cmp(s.MaxSize, 50<<20)
 	if e.Size > limit {
-		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the intake accepts")
+		return true, s.setAside(ctx, user, e, now, dirs, say, "larger than the intake accepts")
 	}
 	// Streamed from SFTPGo to the archive, never more than the size listed: the sweeper holds a
 	// few kilobytes of a file, and a file that grew is left for a later sweep.
@@ -547,7 +550,7 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	// that could not move it. Without the answer, the file is recorded: a duplicate at worst.
 	id, err := s.Intake.Recorded(ctx, u, e.LastModified)
 	if errors.Is(err, ErrNotSaid) {
-		log.Warn("the api does not say whether it has the file already: recording it", "error", err.Error())
+		say(slog.LevelWarn, "the api does not say whether it has the file already: recording it", obs.ErrorFields(err)...)
 		id, err = "", nil
 	}
 	earlier := id != ""
@@ -558,27 +561,47 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	case errors.Is(err, ErrUnnamedUser):
 		return false, retry.Later(err) // the configuration's: the files stay until the user is named
 	case errors.Is(err, ErrRejected):
-		return true, s.setAside(ctx, user, e, now, dirs, log, "refused by the intake")
+		return true, s.setAside(ctx, user, e, now, dirs, say, "refused by the intake")
 	case err != nil:
 		return false, err
 	}
 	// Recorded: a failed move leaves the file for the next sweep, which gets the same message.
-	if err := s.moveTo(ctx, user, e, ProcessedDir, now, dirs); err != nil {
+	switch err := s.moveTo(ctx, user, e, ProcessedDir, now, dirs); {
+	case errors.Is(err, errReplaced):
+		say(slog.LevelInfo, "another upload replaced the one just recorded: it is left for the next sweep", "messageId", id)
+		return false, nil
+	case err != nil:
 		return false, fmt.Errorf("recorded as message %s, then %w: %w", id, errNotMoved, err)
 	}
 	if earlier {
-		log.Info("an upload left in the in folder was recorded already: no new message", "messageId", id)
+		say(slog.LevelInfo, "an upload left in the in folder was recorded already: no new message", "messageId", id)
 	} else {
-		log.Info("an upload left in the in folder is recorded", "messageId", id)
+		say(slog.LevelInfo, "an upload left in the in folder is recorded", "messageId", id)
 	}
 	return false, nil
 }
 
-func (s *Sweeper) setAside(ctx context.Context, user string, e Entry, now time.Time, dirs map[string]bool, log *slog.Logger, why string) error {
-	if err := s.moveTo(ctx, user, e, RejectedDir, now, dirs); err != nil {
+// saying logs a line about one file.
+type saying func(level slog.Level, msg string, args ...any)
+
+// sayOf logs lines about a file of user. Its name is the partner's: it goes at the debug level only,
+// in a line of its own (ADR 14), as the pollers do.
+func (s *Sweeper) sayOf(user, name string, with ...any) saying {
+	return func(level slog.Level, msg string, args ...any) {
+		args = append(append([]any{"user", user}, with...), args...)
+		s.Log.Log(context.Background(), level, msg, args...)
+		s.Log.Debug(msg, append(args, "file", path.Join(InDir, name))...)
+	}
+}
+
+func (s *Sweeper) setAside(ctx context.Context, user string, e Entry, now time.Time, dirs map[string]bool, say saying, why string) error {
+	switch err := s.moveTo(ctx, user, e, RejectedDir, now, dirs); {
+	case errors.Is(err, errReplaced):
+		return errChanged // the next sweep looks at the upload that replaced it
+	case err != nil:
 		return fmt.Errorf("%s, then %w: %w", why, errNotMoved, err)
 	}
-	log.Error("an upload left in the in folder is set aside in "+RejectedDir, "reason", why)
+	say(slog.LevelError, "an upload left in the in folder is set aside in "+RejectedDir, "reason", why)
 	return nil
 }
 
@@ -592,8 +615,19 @@ func (s *Sweeper) moveTo(ctx context.Context, user string, e Entry, dir string, 
 		}
 		dirs[dir] = true
 	}
-	err := s.API.Move(ctx, user, path.Join(InDir, e.Name), path.Join(dir, strconv.FormatInt(now.UnixNano(), 10)+"-"+shortName(e.Name)))
+	// The next upload of the same name may have replaced the file while the intake answered: moved
+	// unread, it would be lost (#682).
 	var status *StatusError
+	modified, err := s.API.Modified(ctx, user, path.Join(InDir, e.Name))
+	switch {
+	case errors.As(err, &status) && status.Status == 404:
+		return nil
+	case err != nil:
+		return err
+	case !modified.IsZero() && modified.Unix() != e.LastModified.Unix():
+		return errReplaced
+	}
+	err = s.API.Move(ctx, user, path.Join(InDir, e.Name), path.Join(dir, strconv.FormatInt(now.UnixNano(), 10)+"-"+shortName(e.Name)))
 	if errors.As(err, &status) && status.Status == 404 {
 		return nil
 	}

@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -257,10 +258,11 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		// ssh.ClientConfig.Timeout only covers the TCP connection: bound the handshake too,
 		// by the timeout and by ctx.
 		conn.until.Store(time.Now().Add(timeout).UnixNano())
+		// Until the SFTP session is open: a server whose sftp process hangs answers the handshake,
+		// then nothing more.
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
 		sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshConfig)
-		stop()
-		conn.until.Store(0)
 		if err != nil {
 			_ = conn.Close()
 			return nil, noPinnedType(addr, err)
@@ -268,9 +270,11 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		client := ssh.NewClient(sshConn, chans, reqs)
 		s, err := newSFTPSession(client)
 		if err != nil {
-			_ = client.Close()
+			_ = conn.Close()
 			return nil, err
 		}
+		s.conn = conn
+		conn.until.Store(0)
 		go s.keepAlive(timeout / 3)
 		return s, nil
 	}, nil
@@ -312,6 +316,7 @@ func knownHostKey(known ssh.HostKeyCallback) ssh.HostKeyCallback {
 type sftpSession struct {
 	c     *sftp.Client
 	ssh   *ssh.Client
+	conn  net.Conn // under ssh; nil when the caller closes it
 	done  chan struct{}
 	once  sync.Once
 	bound listingBound
@@ -411,7 +416,21 @@ func (s *sftpSession) Stat(p string) (Entry, error) {
 	return entryOf(fi), nil
 }
 
-func (s *sftpSession) Open(p string) (io.ReadCloser, error) { return s.c.Open(p) }
+// readAhead is how much of a file is asked for at once, in requests of 32 KiB sent together: one
+// at a time, a server 200 ms away would give 160 KB a second whatever its bandwidth, and a file of
+// 100 MiB would never end within a poll (#725).
+const readAhead = 1 << 20
+
+func (s *sftpSession) Open(p string) (io.ReadCloser, error) {
+	f, err := s.c.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{bufio.NewReaderSize(f, readAhead), f}, nil
+}
 
 // Create opens a new file exclusively: it fails if the name exists.
 func (s *sftpSession) Create(p string) (io.WriteCloser, error) {
@@ -428,6 +447,13 @@ func (s *sftpSession) Close() error {
 	var err error
 	s.once.Do(func() {
 		close(s.done)
+		if s.conn != nil {
+			// The connection first: closing the channel waits for the server to end it, which a
+			// server that hangs never does.
+			_ = s.conn.Close()
+			_, _ = s.c.Close(), s.ssh.Close()
+			return
+		}
 		err = errors.Join(s.c.Close(), s.ssh.Close())
 	})
 	return err

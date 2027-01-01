@@ -77,6 +77,21 @@ func startSFTP(t *testing.T) (SFTPConfig, *faults) {
 // startSFTPWith is startSFTP over other handlers.
 func startSFTPWith(t *testing.T, handlers sftp.Handlers) SFTPConfig {
 	t.Helper()
+	return startSSHWith(t, serveSFTP(handlers))
+}
+
+// serveSFTP is the sftp subsystem over handlers.
+func serveSFTP(handlers sftp.Handlers) func(ssh.Channel) {
+	return func(ch ssh.Channel) {
+		server := sftp.NewRequestServer(ch, handlers)
+		_ = server.Serve()
+		_ = server.Close()
+	}
+}
+
+// startSSHWith is an SSH server whose sftp subsystem is serve.
+func startSSHWith(t *testing.T, serve func(ssh.Channel)) SFTPConfig {
+	t.Helper()
 	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +118,7 @@ func startSFTPWith(t *testing.T, handlers sftp.Handlers) SFTPConfig {
 			if err != nil {
 				return
 			}
-			go serveSSH(conn, config, handlers)
+			go serveSSH(conn, config, serve)
 		}
 	}()
 	port := ln.Addr().(*net.TCPAddr).Port
@@ -113,7 +128,7 @@ func startSFTPWith(t *testing.T, handlers sftp.Handlers) SFTPConfig {
 	}
 }
 
-func serveSSH(conn net.Conn, config *ssh.ServerConfig, handlers sftp.Handlers) {
+func serveSSH(conn net.Conn, config *ssh.ServerConfig, serve func(ssh.Channel)) {
 	_, chans, reqs, err := ssh.NewServerConn(conn, config)
 	if err != nil {
 		return
@@ -133,9 +148,7 @@ func serveSSH(conn net.Conn, config *ssh.ServerConfig, handlers sftp.Handlers) {
 				ok := req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp"
 				_ = req.Reply(ok, nil)
 				if ok {
-					server := sftp.NewRequestServer(ch, handlers)
-					_ = server.Serve()
-					_ = server.Close()
+					serve(ch)
 				}
 			}
 		}()

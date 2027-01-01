@@ -476,3 +476,47 @@ func TestStatsCountFromWhenAJobIsReady(t *testing.T) {
 		t.Fatalf("stats %+v, %v; want a job ready for 3 s", s, err)
 	}
 }
+
+// A panic while one job is handled is that job's failure: it is given up on after its attempts, the
+// others go on, and so does the service.
+func TestAPanicIsTheFailureOfItsJob(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{"type":"transport.deliver","odd":true}`)
+	send(t, q, `{"type":"transport.deliver"}`)
+	var failed error
+	c, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 2, RetryFor: time.Hour, Logger: quiet,
+		Poll: time.Millisecond, Backoff: func(int) time.Duration { return 0 },
+		Result: func(_ ClaimedJob, err error) []Outgoing {
+			if err != nil {
+				failed = err
+			}
+			return nil
+		},
+		Handler: func(_ context.Context, job ClaimedJob, _ JobContext) error {
+			if strings.Contains(string(job.Message), "odd") {
+				answer, start, end := []byte("227 )("), 6, 4
+				_ = answer[start:end] // as a library that parses an odd answer does
+			}
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start()
+	deadline := time.Now().Add(10 * time.Second)
+	for s, _ := q.Stats(t.Context(), "deliver"); (s.DeadLettered != 1 || s.Depth+s.InFlight != 0) && time.Now().Before(deadline); s, _ = q.Stats(t.Context(), "deliver") {
+		time.Sleep(5 * time.Millisecond)
+	}
+	c.Stop(time.Second)
+	dead := q.Dead("deliver")
+	if len(dead) != 1 || !strings.Contains(string(dead[0].Message), "odd") {
+		t.Fatalf("dead letters %+v, want the odd job alone", dead)
+	}
+	var panicked *obs.PanicError
+	if !errors.As(failed, &panicked) || panicked.Code() != "PANIC" {
+		t.Fatalf("the result says %v", failed)
+	}
+	if n := len([]rune(dead[0].Reason)); n > maxReason {
+		t.Errorf("a reason of %d characters", n)
+	}
+}

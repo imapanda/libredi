@@ -95,8 +95,11 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 	}
 
 	src, err := p.Archive.Get(ctx, ref)
-	if err != nil {
+	if errors.Is(err, archive.ErrNotFound) {
 		return 0, false, retry.Permanent(err)
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %w", archive.ErrUnavailable, err) // a disk, too many open files
 	}
 	defer func() { _ = src.Close() }()
 	temp := path.Join(path.Dir(target), "."+path.Base(target)+"."+string(ref[:16])+"."+nonce()+".part")
@@ -113,6 +116,9 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 	size, err := io.Copy(w, src)
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
+	}
+	if errors.Is(err, archive.ErrCorrupted) {
+		return 0, false, retry.Permanent(err)
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("write %s: %w", temp, err)

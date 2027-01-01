@@ -471,9 +471,19 @@ that lost the job's lease sends none. The envelope names the message; the payloa
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
-`FILE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`,
-`WORKER_STOPPED`) and a generic text: no data from the file or the partner's answer, which
+`FILE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`, `WORKER_STOPPED`, and the
+codes below) and a generic text: no data from the file or the partner's answer, which
 stays in the debug logs.
+
+| Code | What to do |
+| --- | --- |
+| `UNREACHABLE`, `UNAVAILABLE` (a webhook that answered 5xx, 408 or 429) | The server was down for the whole of `deliver.retryFor`: replay the message once it is back |
+| `AUTHENTICATION_FAILED` | Correct the user, the password or the key of the endpoint |
+| `HOST_KEY_MISMATCH`, `TLS_UNTRUSTED` | Check with the partner, by another channel, before trusting a new key or certificate ([recovery](operations.md#a-certificate-or-a-host-key)) |
+| `FOLDER_MISSING`, `PERMISSION_DENIED`, `DISK_FULL` | The folder of the endpoint, its rights or its room, at the destination |
+| `CONFLICT` | Another file has that name there: the partner takes it away, or the flow names its files otherwise |
+| `REJECTED` | The destination does not want this file: the HTTP status of a webhook is in the text |
+
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys
@@ -583,12 +593,24 @@ service restarted; this check then reads the key the server presents and alerts 
     `LibrediEndpointUnreachable` fires after 15 minutes: long before the messages fail;
   - after that time, five more tries, then the message is `failed` with `UNREACHABLE`.
 
-  What cannot pass fails at once: another file under the same name (`CONFLICT`), a login or a file
-  refused (`REJECTED`), a destination that is not allowed (`DESTINATION_FORBIDDEN`).
+  What cannot pass fails at once: another file under the same name (`CONFLICT`), a login refused
+  (`AUTHENTICATION_FAILED`), a file refused (`REJECTED`), a destination that is not allowed
+  (`DESTINATION_FORBIDDEN`).
 
   One poll runs at a time per endpoint, under its lease.
-- **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
-  `timeout` while idle.
+- **A delivery** is bounded by the job's timeout (15 minutes), its attempt by the endpoint's
+  `timeout` while idle: nothing read or written either way, for a webhook too.
+- **A file that takes longer than a poll** (10 minutes) goes last in the next one, so that it holds
+  no other back, and is set aside after as many failures as another. SFTP downloads ask for 1 MiB at
+  a time, so the distance of a server does not bound them.
+- **A server that hangs:** the connection is closed at the limit of the poll or the delivery,
+  without waiting for the server, and the lease is free for another replica.
+- **An answer a library cannot parse** is the failure of its endpoint, or of its delivery (`PANIC` in
+  the log), never of the service.
+- **An FTP server without MLST** is asked for the size and the time of each file (SIZE, MDTM), not
+  for its folder again. Its data connections go to the address of its control connection, whatever
+  address it answers, so an endpoint the [egress policy](#outbound-destinations) allows by its name
+  works (#676).
 
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a

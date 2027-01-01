@@ -14,6 +14,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -103,7 +104,9 @@ func cmpBool(a, b bool) int {
 // PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
 // every matching file. It returns lease.ErrHeld when another replica holds the lease.
 // A failing file does not stop the others; the errors come back joined.
-func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
+func (p *Poller) PollOnce(ctx context.Context) (received []Received, err error) {
+	// What a server answers, a library parses: a panic there is the failure of this endpoint.
+	defer obs.Recovered(&err)
 	if p.Dial == nil || p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
 		return nil, errors.New("poller: Dial, Archive, Deliver, Leases and Owner are required")
 	}
@@ -120,18 +123,17 @@ func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
-	var received []Received
-	err := lease.Hold(ctx, p.Leases, "remote:"+p.Endpoint, p.Owner, ttl, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, "remote:"+p.Endpoint, p.Owner, ttl, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		var err error
-		received, err = p.poll(ctx, h)
+		received, err = p.poll(ctx, h, timeout)
 		return err
 	})
 	return received, err
 }
 
-func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
+func (p *Poller) poll(ctx context.Context, h *lease.Held, timeout time.Duration) ([]Received, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s, closeSession, err := open(ctx, p.Dial)
@@ -217,6 +219,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if fetched == maxFiles {
 			p.next = e.Name
 		}
+		started := time.Now()
 		r, err := p.fetch(ctx, s, h, e)
 		if r.Ref != "" {
 			received = append(received, r)
@@ -239,19 +242,33 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			p.stopped[e.Name] = true
 			break
 		}
+		// From here on, an error is about this file: never the endpoint's, which would end its
+		// polling (Run), unless failed says so.
+		about := retry.NotPermanent(err)
+		if r.Ref == "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// The poll ended during this file. It goes last in the next one; and it is its failure
+			// when it had most of the poll: too large for the connection, it would otherwise be
+			// started again for ever.
+			p.stopped[e.Name] = true
+			if deadline, _ := ctx.Deadline(); deadline.Sub(started) > timeout/2 {
+				about = p.failed(context.WithoutCancel(ctx), s, key, e, about)
+			}
+			errs = append(errs, about)
+			break
+		}
 		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
 			// Delivered, then not removed (the intake knows it: downloaded again, it gives the
 			// same message), or the poll's problem: not a failure of the file.
-			errs = append(errs, err)
+			errs = append(errs, about)
 			continue
 		}
 		// Whose failure? A file gone meanwhile failed nothing; a server that no longer answers
 		// fails the poll, not the file. Only a file still there, on a server that answers, counts.
 		if _, statErr := s.Stat(path.Join(p.Dir, e.Name)); errors.Is(statErr, fs.ErrNotExist) {
-			errs = append(errs, err)
+			errs = append(errs, about)
 			continue
 		} else if statErr != nil && !errors.Is(statErr, fs.ErrPermission) {
-			errs = append(errs, err, fmt.Errorf("the server no longer answers: %w", statErr))
+			errs = append(errs, about, fmt.Errorf("the server no longer answers: %w", statErr))
 			p.stopped[e.Name] = true
 			break
 		}
@@ -275,6 +292,9 @@ func (p *Poller) failed(ctx context.Context, s Session, key quarantine.Key, e En
 	if p.QuarantineDir != "" {
 		from := path.Join(p.Dir, e.Name)
 		to := path.Join(p.QuarantineDir, time.Now().UTC().Format("20060102T150405.000000000Z")+"-"+e.Name)
+		if now, err2 := s.Stat(from); err2 == nil && !sameFile(now, e) {
+			return retry.NotPermanent(err) // another file under that name (#682): the next poll looks at it
+		}
 		if moveErr = s.Rename(from, to); moveErr == nil {
 			where = to
 		} else {
@@ -303,6 +323,11 @@ var errLonger = errors.New("the server sent more than the size it listed")
 
 func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (Received, error) {
 	remotePath := path.Join(p.Dir, e.Name)
+	if w, ok := s.(watcher); ok {
+		if err := w.Watch(remotePath, e); err != nil {
+			return Received{}, fmt.Errorf("stat %s: %w", remotePath, err)
+		}
+	}
 	r, err := s.Open(remotePath)
 	if err != nil {
 		return Received{}, fmt.Errorf("open %s: %w", remotePath, err)
@@ -346,6 +371,12 @@ func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (
 		return got, fmt.Errorf("clean up %s after delivery: %w", remotePath, err)
 	}
 	return got, nil
+}
+
+// watcher is a Session that must be told of a file before it is read, for its Stat to tell cheaply
+// whether the file changed since.
+type watcher interface {
+	Watch(p string, listed Entry) error
 }
 
 // checkUnchanged fails when the remote file's size or modification time moved since the

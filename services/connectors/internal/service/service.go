@@ -395,7 +395,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
 		s.retryFor = cmp.Or(time.Duration(cfg.Deliver.RetryFor), DefaultRetryFor)
-		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm}, RetryFor: s.retryFor,
+		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm}, RetryFor: s.retryFor, Timeout: deliveryTimeout,
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
 			s.Close()
@@ -405,6 +405,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 	return s, nil
 }
+
+// deliveryTimeout bounds one run of a delivery, its tries included: a file of 50 MiB takes more than
+// 5 minutes to a server 200 ms away, which acknowledges each 32 KiB before the next.
+const deliveryTimeout = 15 * time.Minute
 
 // maxGiveBackDelay bounds the wait of a job given back before it is offered again.
 const maxGiveBackDelay = time.Minute
@@ -460,8 +464,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			s.log.Debug("a file set aside", "endpoint", e.Name, "remoteName", k.Name, "to", where)
 		},
 		StoreFailed: func(err error) {
-			s.log.Warn("could not read or record the failures of a file: it is handled as if it had none",
-				"endpoint", e.Name, "error", err.Error())
+			obs.LogWarn(context.Background(), s.log, "could not read or record the failures of a file: it is handled as if it had none", err,
+				"endpoint", e.Name)
 		}}
 	// A file over the endpoint's maximum stays at its source, reported once until it changes.
 	tooLarge := func(remotePath string, size int64) {
@@ -658,7 +662,11 @@ func (s *Service) keepPolling(ctx context.Context, name, environment string, run
 // called after each scan that ended without an error.
 func (s *Service) every(ctx context.Context, interval time.Duration, name string, scan func(context.Context) ([]dropfolder.Received, error), polled func()) {
 	for {
-		_, err := scan(ctx)
+		err := func() (err error) {
+			defer obs.Recovered(&err)
+			_, err = scan(ctx)
+			return err
+		}()
 		if err == nil {
 			polled()
 		}

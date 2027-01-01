@@ -40,8 +40,8 @@ type Options struct {
 	MaxAttempts int           // 5
 	// RetryFor, when set, is how long after it was sent a job that fails for what may pass is
 	// tried again, RetryDelay apart, its attempts not counted: an outage of some hours of what
-	// the job needs. MaxAttempts then counts the failures after that, the runs past Timeout, and
-	// the claims that never ended. A queue that does not say when a job was sent has none.
+	// the job needs. MaxAttempts then counts the failures after that, the runs past Timeout, the
+	// panics, and the claims that never ended. A queue that does not say when a job was sent has none.
 	RetryFor time.Duration
 	// Backoff gives the delay before a failed job is tried again, from the number of the
 	// attempt that failed. Default: exponential with full jitter, up to 1 s, 2 s, ... 60 s.
@@ -339,7 +339,10 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	started := time.Now()
 	result := make(chan error, 1)
 	go func() {
-		result <- o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+		result <- func() (err error) {
+			defer obs.Recovered(&err) // the failure of this job, not of every other one
+			return o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+		}()
 	}()
 	var timeout <-chan time.Time
 	if o.Timeout > 0 {
@@ -492,6 +495,9 @@ const DefaultBusyDelay = 5 * time.Second
 // times without ever finishing: it keeps stopping its worker.
 var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
 
+// maxReason is how many characters of an error a dead letter keeps.
+const maxReason = 2000
+
 // fail gives a failed job back with a backoff, or dead-letters it. The reason stored with
 // a dead letter keeps the error's text; logs only say its kind (docs/observability.md).
 func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *slog.Logger, err error) {
@@ -512,7 +518,8 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		}
 		return
 	}
-	if age := time.Since(job.EnqueuedAt); !retry.IsPermanent(err) && !errors.Is(err, errTimeout) &&
+	var panicked *obs.PanicError
+	if age := time.Since(job.EnqueuedAt); !retry.IsPermanent(err) && !errors.Is(err, errTimeout) && !errors.As(err, &panicked) &&
 		!job.EnqueuedAt.IsZero() && age < o.RetryFor {
 		delay := RetryDelay(age)
 		switch ok, qerr := o.Queue.Defer(ctx, job.Claim, delay); {
@@ -528,6 +535,9 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		reason := err.Error()
 		if !retry.IsPermanent(err) {
 			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
+		}
+		if runes := []rune(reason); len(runes) > maxReason {
+			reason = string(runes[:maxReason]) // as the worker does (ADR 14)
 		}
 		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason, c.result(job, err)...)
 		switch {

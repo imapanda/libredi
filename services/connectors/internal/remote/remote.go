@@ -76,6 +76,9 @@ func open(ctx context.Context, dial Dialer) (Session, func(), error) {
 // ErrHostKey means the server's host key is not the expected one.
 var ErrHostKey = errors.New("host key mismatch")
 
+// ErrAuthentication means the server refused the login.
+var ErrAuthentication = errors.New("the server refused the login")
+
 // classify marks as permanent the errors a retry cannot fix and that could do harm if
 // repeated: a wrong password retried five times may lock the account at the partner.
 func classify(err error) error {
@@ -86,13 +89,14 @@ func classify(err error) error {
 	var status *sftp.StatusError
 	var ftpErr *textproto.Error
 	switch {
-	case errors.Is(err, ErrHostKey), errors.As(err, &sshAuth),
-		strings.Contains(err.Error(), "ssh: unable to authenticate"),
-		errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+	case errors.As(err, &sshAuth), strings.Contains(err.Error(), "ssh: unable to authenticate"),
+		errors.As(err, &ftpErr) && ftpErr.Code == 530:
+		return retry.Permanent(fmt.Errorf("%w: %w", ErrAuthentication, err))
+	case errors.Is(err, ErrHostKey), errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
 		return retry.Permanent(err)
 	case errors.As(err, &status) && (status.FxCode() == sftp.ErrSSHFxNoSuchFile || status.FxCode() == sftp.ErrSSHFxPermissionDenied):
 		return retry.Permanent(err)
-	case errors.As(err, &ftpErr) && (ftpErr.Code == 530 || ftpErr.Code == 550):
+	case errors.As(err, &ftpErr) && ftpErr.Code == 550:
 		return retry.Permanent(err)
 	}
 	return err
@@ -160,6 +164,19 @@ func (c *idleConn) Read(b []byte) (int, error) {
 func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.SetWriteDeadline(c.deadline())
 	return c.Conn.Write(b)
+}
+
+// dialPeer opens another connection to the host of conn.
+func dialPeer(ctx context.Context, conn net.Conn, address string, timeout time.Duration) (*idleConn, error) {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	data, err := egress.DialPeer(ctx, conn.RemoteAddr(), port, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return &idleConn{Conn: data, idle: timeout}, nil
 }
 
 func dialIdle(ctx context.Context, addr string, timeout time.Duration) (*idleConn, error) {

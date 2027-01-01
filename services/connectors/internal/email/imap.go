@@ -22,6 +22,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -171,12 +172,13 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 
 // PollOnce processes the unseen messages under the mailbox lease. It returns
 // lease.ErrHeld when another replica holds it.
-func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
-	var got []Received
+func (p *Poller) PollOnce(ctx context.Context) (got []Received, err error) {
+	// What a server or a mail holds, a library parses: a panic there is the failure of this mailbox.
+	defer obs.Recovered(&err)
 	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
 		return nil, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
 	}
-	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // bounds one poll
 		defer cancel()
 		var err error
