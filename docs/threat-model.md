@@ -120,9 +120,11 @@ On `main`:
   `docs/operations.md` lists what to check before exposing the stack.
 - **API tokens and roles** (#264): every route but the health checks needs a token, the role the
   contract names for it (viewer < operator < admin), and a route without an access rule stops the
-  service at start-up. Tokens are stored as SHA-256 hashes; the bootstrap token works 24 hours and
-  only until an admin token is created. Requests are limited per client. An intake is one unit of
-  work, and the check of the last admin token is atomic with its revocation (#376).
+  service at start-up. Tokens are stored as SHA-256 hashes; the bootstrap token works 24 hours at
+  most, and until an admin token of every environment is created with it (one limited to `test`, or
+  one that another token creates, leaves it its 24 hours). Requests are limited per client. An
+  intake is one unit of work, and the check of the last admin token is atomic with its revocation
+  (#376).
 - **Environments** (#361, #389): a token has the environments it was given, `test` only by
   default, and cannot give one it lacks; a route that names an environment answers 403 without it,
   a message of another environment 404; promotion needs production. Partners belong to one
@@ -196,9 +198,11 @@ On `main`:
   `Origin` is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
   untrusted-content markers; 300 calls a minute per token. The tools that act (validate a sample,
   run a mapping) work in test only, with a dry run and an idempotency key (#366, #372).
-- **The local MCP server only reads**, only inside the folders it is given, and marks text taken
-  from files as untrusted ([local MCP server](mcp-local.md)); a partner's specification and samples
-  are taken in on the machine, into a folder only the user can read (#343).
+- **The local MCP server reads only inside the folders it is given**, and marks text taken
+  from files as untrusted ([local MCP server](mcp-local.md)); it writes only mapping drafts, in its
+  drafts folder (#144), and private copies: a partner's specification and samples are taken in on the
+  machine, into a folder only the user can read (#343). Nothing it writes is promoted without a
+  person.
 - **Endpoint secrets sealed at rest** (#301, #397): sealed to the public key of a sealing key
   pair (X25519, HKDF-SHA256, AES-256-GCM), bound to its context
   (`endpoint:<environment>:<id>:<field>`) so that a sealed value copied to another row, field or
@@ -257,7 +261,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309); Caddy's TLS 1.2 and 1.3 only; HSTS for a real domain, a year, no `includeSubDomains` (#396) | Run the checks of `docs/operations.md` on the pilot's domain |
 | D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
 | D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
-| E | A route exposes an internal service | Only `/api/*` and `/mcp/*` are routed; a test checks the routes | |
+| E | A route exposes an internal service | Only `/api/*`, `/mcp/*` and the console are routed; the worker, the translator and the connectors never are (`scripts/smoke-compose.sh`) | |
 | I | A compromised dependency of the api, the MCP server, the console, the worker or the translator sends out what it can read | Their networks are internal: no route out, and no outside name resolved (#612) | What the connectors deliver for them is checked by the connectors (#358), not hidden from a service that can write a job |
 
 ### `sftp-gateway`, `as2-gateway`, `connectors` (partner transports)
