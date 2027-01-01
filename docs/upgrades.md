@@ -43,7 +43,7 @@ service does there:
 | Old service | On the new schema |
 | --- | --- |
 | api | An admin cannot set the secret of an endpoint: error 500 (0022 takes values of the new format only). The rest of its suites pass: intake, configuration, replay, audit log |
-| connectors | Every transfer through an endpoint whose secret is stored fails: `connectors.endpoint_secret` returns two columns since 0022 (read in the code of both versions, not run) |
+| connectors | Every transfer through an endpoint whose secret is stored fails: since 0022, their query gets the sealed value and its environment as one text, which does not open (the query alone was run, not the service) |
 | worker | The retention sweep of production is refused, every hour, when its policy is under 6 years (0029). Nothing is removed meanwhile. The steps of a message, its outputs, numbers and schedules work |
 
 Deliveries that fail for the length of an upgrade are not worth the minutes it would save on one
