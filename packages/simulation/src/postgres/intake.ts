@@ -1,14 +1,6 @@
 import { DatabaseError, type Result, type Transaction } from "./engine.ts";
 import { contentKey, storeArchiveObject } from "./functions.ts";
-import {
-  type Direction,
-  endpoints,
-  flows,
-  type MessageRow,
-  messages,
-  partners,
-  UNIQUE,
-} from "./schema.ts";
+import { type Direction, endpoints, flows, type MessageRow, messages, UNIQUE } from "./schema.ts";
 
 /*
  * The statements of the api's intake (services/api/src/storage/postgres.ts), which writes to the
@@ -225,25 +217,6 @@ const STATEMENTS: readonly Statement[] = [
       return rows(
         found === undefined || (checking && found.id === values[4]) ? [] : [{ id: found.id }],
       );
-    },
-  },
-  {
-    is: (text) => text.includes("FROM api.endpoints en"),
-    async run(tx, [environment, name]) {
-      const found = tx
-        .all(endpoints)
-        .find((row) => row.environment === environment && (row.name === name || row.id === name));
-      if (found === undefined) return rows([]);
-      return rows([
-        { id: found.id, partner_id: found.partnerId, kind: found.kind, settings: null },
-      ]);
-    },
-  },
-  {
-    is: (text) => text.includes("FROM api.partners p"),
-    async run(tx, [environment, id]) {
-      const found = tx.get(partners, text(id));
-      return rows(found?.environment === environment ? [{}] : []);
     },
   },
   {
