@@ -178,3 +178,23 @@ describe("registerProcessMetrics", () => {
     expect(text.match(/# TYPE process_uptime_seconds/g)).toHaveLength(1);
   });
 });
+
+describe("what a registry says of itself", () => {
+  it("describes its metrics as declared, and counts what it did not record", () => {
+    const registry = new Registry();
+    registry.gauge("app_depth", "Jobs waiting.", ["queue"]);
+    const few = registry.counter("app_total", "Things.", ["thing"]).atMost(2);
+    expect(registry.describe()).toEqual([
+      { name: "app_depth", type: "gauge", help: "Jobs waiting.", labels: ["queue"] },
+      { name: "app_total", type: "counter", help: "Things.", labels: ["thing"] },
+      expect.objectContaining({ name: "libredi_metric_series_dropped_total", type: "counter" }),
+    ]);
+    expect(registry.render()).not.toContain("dropped");
+    for (const thing of ["a", "b", "c", "c", "a"]) few.inc({ thing });
+    expect(registry.render()).toContain(
+      '\nlibredi_metric_series_dropped_total{metric="app_total"} 2\n',
+    );
+    expect(registry.render()).toContain('app_total{thing="a"} 2');
+    expect(registry.render()).not.toContain('thing="c"');
+  });
+});

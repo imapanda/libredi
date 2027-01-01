@@ -384,12 +384,14 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
-		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
+		messageID, err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size)
+		if err != nil {
 			obs.LogWarn(ctx, log, intakeFailure(err), err)
 			return err
 		}
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.received })
-		log.Info("file received", "size", size)
+		// The id of the message the file became: what follows it from here to its delivery.
+		log.With(obs.WorkFields(obs.Trace{}, messageID, "")...).Info("file received", "size", size)
 		log.Debug("file received", "remoteName", remoteName, "archiveSha256", string(ref))
 		return nil
 	}

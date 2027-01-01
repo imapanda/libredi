@@ -1,0 +1,168 @@
+<!-- Written from contracts/metrics/metrics.json: change that file, then run
+     pnpm --filter @libredi/contracts generate:metrics -->
+
+# Metrics
+
+Every metric that the services and the scripts of Libredi export, in the Prometheus text format. The
+services serve theirs on `METRICS_PORT`, the scripts write theirs for the textfile collector of
+node_exporter with `--metrics` ([observability](observability.md#metrics), [monitoring](monitoring.md)).
+
+The names and the labels are a contract
+([`contracts/metrics/metrics.json`](../contracts/metrics/metrics.json)): the test of each service
+compares it with what the service registers, and every alert and dashboard of `infra/observability` is
+checked against it. Durations are in seconds, sizes in bytes, times in Unix seconds; a counter ends in
+`_total`; `1` is yes and `0` is no. Prometheus adds `job`, `instance` and `service` when it scrapes.
+
+## Messages
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_acknowledgement_oldest_wait_seconds` | gauge | `environment` | Seconds since the oldest delivered outbound message still waiting for its acknowledgement was delivered, by environment; 0 when none waits. | api |
+| `libredi_acknowledgements_awaited` | gauge | `environment` | Delivered outbound messages that wait for an acknowledgement (CONTRL), by environment. | api |
+| `libredi_api_token_next_expiry_timestamp_seconds` | gauge |  | When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does. | api |
+| `libredi_message_figures_timestamp_seconds` | gauge |  | When the api last counted the messages of the database for its gauges; when it started, until its first count. | api |
+| `libredi_message_oldest_in_progress_seconds` | gauge | `environment`, `state` | Seconds since the oldest message in a step of processing entered it, by environment and step (received, parsed, validated, mapped); 0 when none is. | api |
+| `libredi_messages_failed_unhandled` | gauge | `environment` | Failed messages of the last 9 days that wait for a person, by environment: not those that were replayed, nor those whose alert was acknowledged. | api |
+| `libredi_messages_in_state` | gauge | `environment`, `state` | Messages in each state now, by environment and state, counted from the database by the api. | api |
+
+## Jobs and queues
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job, by queue and job type. | worker, connectors |
+| `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken, by queue and job type. | worker, connectors |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed, by queue, type and outcome: succeeded, retried, deferred (its endpoint was busy) or dead_lettered. | worker, connectors |
+| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now. | worker, connectors |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready. | worker, connectors |
+
+## Endpoints
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` | Days before the TLS certificate of an endpoint expires. | connectors |
+| `libredi_connector_delivery_errors_total` | counter | `endpoint`, `environment` | Attempts to deliver a file to an endpoint that failed. | connectors |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment` | 1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix. | connectors |
+| `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` | 1 while the host key or the certificate of an endpoint is refused. | connectors |
+| `libredi_connector_files_delivered_total` | counter | `endpoint`, `environment` | Files delivered to an endpoint. | connectors |
+| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` | Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL). | connectors |
+| `libredi_connector_files_received_total` | counter | `endpoint`, `environment` | Files received from an endpoint and recorded by the intake. | connectors |
+| `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` | Files over the maxFileBytes of their endpoint, left at their source. | connectors |
+| `libredi_connector_intake_token_refused` | gauge | `environment` | 1 while the api refuses the token of the connectors for an environment: no file of it is recorded. | connectors |
+| `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one. | connectors |
+| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one. | connectors |
+| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `code` | Mails of a mailbox refused for their sender, by the code of the refusal. | connectors |
+| `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` | Polls or scans of an endpoint that failed. | connectors |
+| `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` | How often an endpoint is polled, as configured. | connectors |
+
+## The SFTP gateway
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_sftp_gateway_files_left` | gauge |  | Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there. | connectors |
+| `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds` | gauge |  | When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one. | connectors |
+| `libredi_sftp_gateway_last_sweep_timestamp_seconds` | gauge |  | When a sweep last read the in folder of at least one user; when the connectors started, until the first one. | connectors |
+| `libredi_sftp_gateway_sweep_errors_total` | counter |  | Sweeps of the SFTP gateway in which a file or the folder of a user failed. | connectors |
+| `libredi_sftp_gateway_sweep_interval_seconds` | gauge |  | How often the SFTP gateway is swept, as configured. | connectors |
+| `libredi_sftp_gateway_swept_total` | counter | `outcome` | Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again). | connectors |
+
+## In-app alerts
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_alert_deliveries_failed_total` | counter |  | In-app alerts that the connectors could not deliver (their endpoint, mail relay or webhook refused them). | worker |
+| `libredi_alert_sweep_timestamp_seconds` | gauge | `environment` | When the worker last swept an environment for messages that need a person. | worker |
+| `libredi_alerts_total` | counter | `environment`, `outcome` | In-app alerts handed to the connectors (sent) or that could not be (failed), by environment. | worker |
+
+## The synthetic probe
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_probe_duration_seconds` | gauge |  | How long the last probe delivered took, from intake to delivery. | `probe.sh` |
+| `libredi_probe_first_run_timestamp_seconds` | gauge |  | When scripts/probe.sh first ran with this folder. | `probe.sh` |
+| `libredi_probe_last_run_timestamp_seconds` | gauge |  | When scripts/probe.sh last ran. | `probe.sh` |
+| `libredi_probe_last_success_timestamp_seconds` | gauge |  | When a probe was last delivered in time. | `probe.sh` |
+| `libredi_probe_success` | gauge |  | 1 when the last probe was delivered in time, 0 otherwise. | `probe.sh` |
+
+## PostgreSQL
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_postgres_check_timestamp_seconds` | gauge |  | When scripts/check-postgres.sh last ran. | `check-postgres.sh` |
+| `libredi_postgres_connections` | gauge | `state` | Client connections to PostgreSQL, by state. | `check-postgres.sh` |
+| `libredi_postgres_connections_max` | gauge |  | Connections PostgreSQL gives its clients, those of superusers apart. | `check-postgres.sh` |
+| `libredi_postgres_connections_used` | gauge |  | Client connections to PostgreSQL. | `check-postgres.sh` |
+| `libredi_postgres_database_size_bytes` | gauge | `database` | Size of each database. | `check-postgres.sh` |
+| `libredi_postgres_deadlocks_total` | counter | `database` | Deadlocks PostgreSQL broke, by database. | `check-postgres.sh` |
+| `libredi_postgres_duplicate_interchanges_last_hour` | gauge | `environment` | Files of the last hour not processed: their interchanges were received already. | `check-postgres.sh` |
+| `libredi_postgres_longest_idle_in_transaction_seconds` | gauge |  | How long a session has been idle in a transaction, at most. | `check-postgres.sh` |
+| `libredi_postgres_longest_transaction_seconds` | gauge |  | How long the longest transaction of a client has run, the dump of the backup apart. | `check-postgres.sh` |
+| `libredi_postgres_queue_length` | gauge | `queue` | Jobs in each queue of pgmq, dead-letter queues included, whether they are ready or not. | `check-postgres.sh` |
+| `libredi_postgres_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready. | `check-postgres.sh` |
+| `libredi_postgres_replication_slots_inactive` | gauge |  | Replication slots that no replica reads: each keeps every WAL file. | `check-postgres.sh` |
+| `libredi_postgres_up` | gauge |  | 1 when scripts/check-postgres.sh could query PostgreSQL. | `check-postgres.sh` |
+| `libredi_postgres_wal_bytes` | gauge |  | Size of the write-ahead log. | `check-postgres.sh` |
+| `libredi_postgres_xid_age` | gauge |  | Age of the oldest transaction id not frozen, in transactions: writes stop at 2 billion. | `check-postgres.sh` |
+
+## Storage and backups
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_backup_last_size_bytes` | gauge |  | The size of the last backup of scripts/backup.sh. | `backup.sh` |
+| `libredi_backup_last_success_timestamp_seconds` | gauge |  | When the last backup of scripts/backup.sh ended. | `backup.sh` |
+| `libredi_backup_last_verified_timestamp_seconds` | gauge |  | When scripts/verify-backup.sh last restored a backup successfully. | `verify-backup.sh` |
+| `libredi_storage_check_timestamp_seconds` | gauge |  | When scripts/check-storage.sh last measured every volume. | `check-storage.sh` |
+| `libredi_storage_free_bytes` | gauge | `volume` | Space left for the services on the file system of a volume of Libredi. | `check-storage.sh` |
+| `libredi_storage_free_files` | gauge | `volume` | Files (inodes) left on the file system of a volume of Libredi. | `check-storage.sh` |
+| `libredi_storage_used_bytes` | gauge | `volume` | Space used on the file system of a volume of Libredi. | `check-storage.sh` |
+| `libredi_storage_used_files` | gauge | `volume` | Files (inodes) used on the file system of a volume of Libredi. | `check-storage.sh` |
+
+## Every service
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `go_goroutines` | gauge |  | Goroutines of the process. | connectors |
+| `go_heap_inuse_bytes` | gauge |  | Heap in use of the process. | connectors |
+| `libredi_http_request_duration_seconds` | histogram | `method`, `route` | Time to answer an HTTP request, by method and route. | api, translator, mcp, worker |
+| `libredi_http_requests_in_flight` | gauge |  | HTTP requests being handled. | api, translator, mcp, worker |
+| `libredi_http_requests_total` | counter | `method`, `route`, `status` | HTTP requests answered, by method, route and status. | api, translator, mcp, worker |
+| `libredi_metric_series_dropped_total` | counter | `metric` | Observations not recorded, by metric: it had too many label sets. | api, translator, mcp, worker, connectors |
+| `nodejs_eventloop_lag_seconds` | gauge |  | 99th percentile of the lag of the event loop since the previous reading of the metrics: each reading starts a new window, so only one scraper should read them. | api, translator, mcp, worker |
+| `nodejs_heap_used_bytes` | gauge |  | Heap in use of the process. | api, translator, mcp, worker |
+| `process_cpu_seconds_total` | counter |  | CPU time of the process, user and system, in seconds. | api, translator, mcp, worker, connectors |
+| `process_resident_memory_bytes` | gauge |  | Resident memory of the process. | api, translator, mcp, worker, connectors |
+| `process_uptime_seconds` | gauge |  | Seconds since the process started. | api, translator, mcp, worker, connectors |
+| `tracing_spans_dropped_total` | counter |  | Spans lost: the queue was full, or the collector did not take them. | api, translator, mcp, worker |
+| `tracing_spans_exported_total` | counter |  | Spans sent to the trace collector. | api, translator, mcp, worker |
+
+## Labels
+
+**A label is never made of what a partner or a client sends**: no partner, message, file or token is in
+one (they are in the logs, with the message's id). Each has few values:
+
+| Label | Values | Meaning |
+| --- | --- | --- |
+| `environment` | `test`, `production` | The environment of the message, the endpoint or the sweep. |
+| `state` | 8 at most | The state of a message (received, parsed, validated, mapped, delivered, acknowledged, duplicate, failed); for libredi_postgres_connections, the state of a session of PostgreSQL (active, idle, idle in transaction...). |
+| `queue` | 12 at most | A queue of pgmq, named by the migrations; `<queue>_dlq` is its dead-letter queue. |
+| `type` | 10 at most | The type of a job, one that the code declares (contracts/jobs); `unknown` for a job that could not be read. |
+| `outcome` | 4 at most | What became of a job, an alert or a file, as the metric's help says. |
+| `method` | 8 at most | A standard HTTP method, or `other`. |
+| `route` | 100 at most | The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends. |
+| `status` | 20 at most | The HTTP status answered, or `aborted` when the client left. |
+| `endpoint` | As many as configured | The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both. |
+| `code` | 4 at most | A code of the connectors: why a file was set aside (FAILED, REFUSED, TOO_LARGE, MAIL), why a mail was refused (SENDER_NOT_ALLOWED, SENDER_NOT_AUTHENTICATED). |
+| `volume` | `database`, `archive`, `backups` | A volume that scripts/check-storage.sh measures. |
+| `database` | 3 at most | A database of the PostgreSQL of the stack. |
+| `metric` | 60 at most | A metric of this list that had too many label sets. |
+
+## From elsewhere
+
+What the alerts and the dashboards also read, from the programs that watch:
+
+| Metric | Labels | From |
+| --- | --- | --- |
+| `up` | `job`, `instance`, `service` | Prometheus, for each target it scrapes |
+| `prometheus_rule_evaluation_failures_total` | `rule_group` | Prometheus itself (job prometheus) |
+| `alertmanager_notifications_failed_total` | `integration`, `reason` | Alertmanager itself (job alertmanager) |
+| `node_filesystem_avail_bytes` | `fstype`, `mountpoint`, `device` | A node_exporter of your own that reads the disks: that of compose.monitoring.yaml does not |
+| `node_filesystem_size_bytes` | `fstype`, `mountpoint`, `device` | The same |

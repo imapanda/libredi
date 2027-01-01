@@ -2,7 +2,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { type Archive, ArchiveError } from "@libredi/archive";
 import { MappingError } from "@libredi/mapping";
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
-import { createHealthServer, errorDetails, errorFields, readLogLevel } from "@libredi/service-kit";
+import { createHealthServer, createLogger, errorDetails, errorFields } from "@libredi/service-kit";
 import {
   ArchiveUnavailableError,
   directoryArchive,
@@ -52,34 +52,20 @@ export function createApp(config: Config, archive?: Archive): App {
 }
 
 const JSON_MEDIA_TYPE = /^application\/json\s*(;.*)?$/i;
-const TRACEPARENT = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 
-function logFailure(problem: Problem, request: IncomingMessage, error?: unknown): void {
-  const traceparent = request.headers["traceparent"];
-  console.error(
-    JSON.stringify({
-      time: new Date().toISOString(),
-      level: "error",
-      service: SERVICE,
-      msg: "request failed",
-      status: problem.status,
-      problem: problem.type,
-      ...(typeof traceparent === "string" && TRACEPARENT.test(traceparent) ? { traceparent } : {}),
-      // The kind of error only: its text can quote the document it failed on (#400, ADR 14).
-      ...(error === undefined ? {} : errorFields(error)),
-    }),
-  );
-  if (error !== undefined && readLogLevel() === "debug") {
-    console.error(
-      JSON.stringify({
-        time: new Date().toISOString(),
-        level: "debug",
-        service: SERVICE,
-        msg: "request failed",
-        ...errorDetails(error),
-      }),
-    );
-  }
+/**
+ * Logs a call that failed, as every service does: the line carries the trace and the message of the
+ * call, which service-kit takes from its traceparent and baggage headers.
+ */
+function logFailure(problem: Problem, error?: unknown): void {
+  const logger = createLogger({ service: SERVICE });
+  logger.error("request failed", {
+    status: problem.status,
+    problem: problem.type,
+    // The kind of error only: its text can quote the document it failed on (#400, ADR 14).
+    ...(error === undefined ? {} : errorFields(error)),
+  });
+  if (error !== undefined) logger.debug("request failed", errorDetails(error));
 }
 
 /** What went wrong in a call, as the problem to answer with. */
@@ -293,7 +279,7 @@ function routes(app: App) {
       const { problem, unexpected } =
         error instanceof Refusal ? { problem: error.problem, unexpected: false } : problemOf(error);
       if (problem.status >= 500) {
-        logFailure(problem, request, unexpected ? error : undefined);
+        logFailure(problem, unexpected ? error : undefined);
       }
       sendProblem(response, problem);
     } finally {

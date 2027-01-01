@@ -1,6 +1,6 @@
 import { getEventListeners } from "node:events";
 import type { Delivery, Job, SqlClient } from "@libredi/queue";
-import { Registry } from "@libredi/service-kit";
+import { currentContext, Registry, type TraceContext } from "@libredi/service-kit";
 import { describe, expect, it } from "vitest";
 import { countJobs, watchQueues } from "./metrics.ts";
 
@@ -50,6 +50,37 @@ describe("countJobs", () => {
     expect(value(registry, `${jobs}"message.parse",outcome="succeeded"}`)).toBe(1);
     expect(value(registry, `${jobs}"message.map",outcome="retried"}`)).toBe(1);
     expect(value(registry, `${jobs}"message.map",outcome="dead_lettered"}`)).toBe(1);
+  });
+
+  it("runs each job in the trace of its envelope, and tells its outcome with the ids of its message", async () => {
+    const counter = countJobs("messages", new Registry());
+    const parent = { traceId: "c".repeat(32), spanId: "d".repeat(16) };
+    const envelope = {
+      ...job("message.parse"),
+      correlationId: "run-7",
+      traceparent: `00-${parent.traceId}-${parent.spanId}-01`,
+    };
+    const seen: (TraceContext | undefined)[] = [];
+    const run = counter.handler(async () => void seen.push(currentContext()));
+    await run(envelope, client, delivery("1"));
+    await run(job("message.map"), client, delivery("2"));
+    const ids = { messageId: envelope.messageId, correlationId: "run-7" };
+    expect(seen[0]).toMatchObject({ traceId: parent.traceId, ...ids });
+    // A span of its own in that trace; a job without a trace starts one.
+    expect(seen[0]?.spanId).not.toBe(parent.spanId);
+    expect(seen[1]?.traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(seen[1]?.traceId).not.toBe(parent.traceId);
+
+    // The outcome is told after the job has ended, once its transaction has: with the same ids.
+    expect(currentContext()).toBeUndefined();
+    counter.outcome({ msgId: "1", result: "done" }, () => seen.push(currentContext()));
+    expect(seen[2]).toEqual(seen[0]);
+    // A job whose handler never ran has none.
+    counter.outcome({ msgId: "3", result: "dead", error: "x", errorName: "Error" }, () =>
+      seen.push(currentContext()),
+    );
+    expect(seen[3]).toBeUndefined();
+    expect(seen).toHaveLength(4);
   });
 
   it("counts a job dead-lettered before its handler ran as of an unknown type", () => {

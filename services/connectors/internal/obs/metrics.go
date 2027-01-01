@@ -21,6 +21,10 @@ const MostSeries = 1000
 // DefaultBuckets are the histogram buckets of @libredi/service-kit, in seconds.
 var DefaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
+// WaitBuckets are the buckets of the wait of a job in its queue, seconds to minutes: those of
+// @libredi/service-kit, so that the waits of every service add up.
+var WaitBuckets = []float64{0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900}
+
 // Registry holds metrics and renders them in the Prometheus text format.
 type Registry struct {
 	mu      sync.Mutex
@@ -55,8 +59,48 @@ func (r *Registry) add(name, help, kind string, labels []string, buckets []float
 	m := &Metric{name: name, help: help, kind: kind, labels: labels, buckets: buckets, most: MostSeries, series: map[string]*series{}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, existing := range r.metrics {
+		if existing.name == name { // two consumers count on the same metric
+			if existing.kind != kind || !slices.Equal(existing.labels, labels) {
+				panic("metric " + name + " is already registered, as something else")
+			}
+			return existing
+		}
+	}
 	r.metrics = append(r.metrics, m)
 	return m
+}
+
+// Description is a metric as it is declared: what contracts/metrics/metrics.json says of it.
+type Description struct {
+	Name   string   `json:"name"`
+	Type   string   `json:"type"`
+	Help   string   `json:"help"`
+	Labels []string `json:"labels"`
+}
+
+// processMetrics are written by Render from the state of the process, with the names and the help of
+// @libredi/service-kit for those that every service has.
+var processMetrics = []Description{
+	{Name: "process_uptime_seconds", Type: "gauge", Help: "Seconds since the process started."},
+	{Name: "process_cpu_seconds_total", Type: "counter", Help: "CPU time of the process, user and system, in seconds."},
+	{Name: "process_resident_memory_bytes", Type: "gauge", Help: "Resident memory of the process."},
+	{Name: "go_goroutines", Type: "gauge", Help: "Goroutines of the process."},
+	{Name: "go_heap_inuse_bytes", Type: "gauge", Help: "Heap in use of the process."},
+}
+
+var droppedMetric = Description{Name: "libredi_metric_series_dropped_total", Type: "counter",
+	Help: "Observations not recorded, by metric: it had too many label sets.", Labels: []string{"metric"}}
+
+// Describe returns every metric the registry exports, as declared.
+func (r *Registry) Describe() []Description {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all := []Description{droppedMetric}
+	for _, m := range r.metrics {
+		all = append(all, Description{Name: m.name, Type: m.kind, Help: m.help, Labels: m.labels})
+	}
+	return append(all, processMetrics...)
 }
 
 // Counter adds a counter.
@@ -72,6 +116,14 @@ func (r *Registry) Gauge(name, help string, labels ...string) *Metric {
 // Histogram adds a histogram with DefaultBuckets.
 func (r *Registry) Histogram(name, help string, labels ...string) *Metric {
 	return r.add(name, help, "histogram", labels, DefaultBuckets)
+}
+
+// Buckets replaces the buckets of a histogram that has recorded nothing yet.
+func (m *Metric) Buckets(bounds []float64) *Metric {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.buckets = bounds
+	return m
 }
 
 // AtMost sets how many label sets the metric keeps, for labels whose values are known at start (the
@@ -209,23 +261,37 @@ func (r *Registry) Render() string {
 	var dropped []string
 	for _, m := range metrics {
 		if d := m.Dropped(); d > 0 {
-			dropped = append(dropped, fmt.Sprintf("libredi_metric_series_dropped_total{metric=%q} %d", m.name, d))
+			dropped = append(dropped, fmt.Sprintf("%s{metric=%q} %d", droppedMetric.Name, m.name, d))
 		}
 	}
 	if len(dropped) > 0 {
-		b.WriteString("# HELP libredi_metric_series_dropped_total Label sets not recorded over the limit of a metric\n# TYPE libredi_metric_series_dropped_total counter\n")
+		droppedMetric.header(&b)
 		b.WriteString(strings.Join(dropped, "\n") + "\n")
 	}
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	fmt.Fprintf(&b, "# HELP process_uptime_seconds Time since the process started\n# TYPE process_uptime_seconds gauge\nprocess_uptime_seconds %s\n",
-		num(time.Since(r.started).Seconds()))
-	if rss, ok := residentBytes(); ok {
-		fmt.Fprintf(&b, "# HELP process_resident_memory_bytes Resident memory\n# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes %d\n", rss)
+	values := map[string]float64{
+		"process_uptime_seconds": time.Since(r.started).Seconds(),
+		"go_goroutines":          float64(runtime.NumGoroutine()),
+		"go_heap_inuse_bytes":    float64(ms.HeapInuse),
 	}
-	fmt.Fprintf(&b, "# HELP go_goroutines Goroutines\n# TYPE go_goroutines gauge\ngo_goroutines %d\n", runtime.NumGoroutine())
-	fmt.Fprintf(&b, "# HELP go_heap_inuse_bytes Heap in use\n# TYPE go_heap_inuse_bytes gauge\ngo_heap_inuse_bytes %d\n", ms.HeapInuse)
+	if rss, ok := residentBytes(); ok {
+		values["process_resident_memory_bytes"] = float64(rss)
+	}
+	if cpu, ok := cpuSeconds(); ok {
+		values["process_cpu_seconds_total"] = cpu
+	}
+	for _, d := range processMetrics {
+		if v, ok := values[d.Name]; ok {
+			d.header(&b)
+			fmt.Fprintf(&b, "%s %s\n", d.Name, num(v))
+		}
+	}
 	return b.String()
+}
+
+func (d Description) header(b *strings.Builder) {
+	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n", d.Name, d.Help, d.Name, d.Type)
 }
 
 // residentBytes reads the resident set size on Linux.

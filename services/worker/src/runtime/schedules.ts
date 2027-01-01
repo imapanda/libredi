@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { errorDetails, errorFields } from "@libredi/service-kit";
 import type pg from "pg";
 
 /*
@@ -39,7 +40,8 @@ export async function runScheduler(options: SchedulerOptions): Promise<void> {
         });
       }
     } catch (error) {
-      log({ level: "warn", msg: "cannot run the schedules; trying again", error: String(error) });
+      log({ level: "warn", msg: "cannot run the schedules; trying again", ...errorFields(error) });
+      log({ level: "debug", msg: "cannot run the schedules", ...errorDetails(error) });
     }
     const jitter = Math.random() * options.intervalMs * 0.2;
     await sleep(options.intervalMs + jitter, undefined, { signal }).catch(() => undefined);

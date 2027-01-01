@@ -1,11 +1,18 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
+import {
+  errorDetails,
+  errorFields,
+  FORWARDERS_VARIABLE,
+  pinoOptions,
+  readMetricsPort,
+  trustedForwarders,
+} from "@libredi/service-kit";
 import type { FastifyServerOptions } from "fastify";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
-import { buildApp, ShutdownSignal } from "./app.ts";
+import { buildApp, SERVICE, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
@@ -23,7 +30,7 @@ import { SampleValidator } from "./samples/validator.ts";
 import { SpecificationService } from "./specifications/service.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
-export { SERVICE } from "./app.ts";
+export { SERVICE };
 
 export interface ApiServer {
   readonly server: Server;
@@ -72,7 +79,8 @@ export function fixtureRunner(env: NodeJS.ProcessEnv, bundledWorker: URL): Fixtu
 export async function createApiServer(
   env: NodeJS.ProcessEnv = process.env,
   logger: FastifyServerOptions["logger"] = {
-    level: env["LOG_LEVEL"] || "info",
+    // The lines of every service (docs/observability.md).
+    ...pinoOptions(SERVICE, env),
     // Never write a credential to the logs, whatever a serializer decides to include.
     redact: ["req.headers.authorization", "req.headers.cookie"],
   },
@@ -190,8 +198,10 @@ export async function createApiServer(
       ? undefined
       : startMessageMetrics({
           source: storage.figures,
-          onError: (error) =>
-            app.log.warn({ err: error }, "cannot count the messages for the metrics"),
+          onError: (error) => {
+            app.log.warn(errorFields(error), "cannot count the messages for the metrics");
+            app.log.debug(errorDetails(error), "cannot count the messages for the metrics");
+          },
         });
   return {
     server: app.server,

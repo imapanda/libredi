@@ -7,6 +7,7 @@
   "type": "module",
   "scripts": {
     "generate": "node src/generate-types.ts",
+    "generate:metrics": "node src/metrics-catalogue.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

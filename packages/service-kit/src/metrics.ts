@@ -36,6 +36,7 @@ abstract class Metric {
   protected readonly series = new Map<string, Labels>();
   /** Observations that were not recorded, because the metric had too many label sets. */
   dropped = 0;
+  private most = MOST_SERIES;
 
   readonly name: string;
   readonly help: string;
@@ -61,6 +62,15 @@ abstract class Metric {
     }
   }
 
+  /**
+   * Sets how many label sets the metric keeps, for labels whose values the code declares and may be
+   * more than {@link MOST_SERIES}.
+   */
+  atMost(series: number): this {
+    this.most = series;
+    return this;
+  }
+
   /** The key of a label set, checked against the names the metric was declared with. */
   protected key(labels: Labels = {}): string | undefined {
     const given = Object.keys(labels);
@@ -69,7 +79,7 @@ abstract class Metric {
     }
     const key = this.labelNames.map((name) => `${name}=${labels[name]}`).join("\u0000");
     if (!this.series.has(key)) {
-      if (this.series.size >= MOST_SERIES) {
+      if (this.series.size >= this.most) {
         this.dropped += 1;
         return undefined;
       }
@@ -242,8 +252,36 @@ export class Histogram extends Metric {
   }
 }
 
+/** A metric as it is declared: what contracts/metrics/metrics.json says of it. */
+export interface MetricDescription {
+  readonly name: string;
+  readonly type: "counter" | "gauge" | "histogram";
+  readonly help: string;
+  readonly labels: readonly string[];
+}
+
+const DROPPED: MetricDescription = {
+  name: "libredi_metric_series_dropped_total",
+  type: "counter",
+  help: "Observations not recorded, by metric: it had too many label sets.",
+  labels: ["metric"],
+};
+
 export class Registry {
   private readonly metrics = new Map<string, Counter | Gauge | Histogram>();
+
+  /** Every metric the registry exports, as declared. */
+  describe(): MetricDescription[] {
+    return [
+      ...[...this.metrics.values()].map(({ name, type, help, labelNames }) => ({
+        name,
+        type,
+        help,
+        labels: labelNames,
+      })),
+      DROPPED,
+    ];
+  }
 
   private register<T extends Counter | Gauge | Histogram>(metric: T): T {
     const existing = this.metrics.get(metric.name);
@@ -293,7 +331,15 @@ export class Registry {
 
   /** Every metric, in the Prometheus text format. */
   render(): string {
-    const lines = [...this.metrics.values()].flatMap((metric) => metric.render());
+    const metrics = [...this.metrics.values()];
+    const lines = metrics.flatMap((metric) => metric.render());
+    const dropped = metrics.filter((metric) => metric.dropped > 0);
+    if (dropped.length > 0) {
+      lines.push(`# HELP ${DROPPED.name} ${DROPPED.help}`, `# TYPE ${DROPPED.name} counter`);
+      for (const metric of dropped) {
+        lines.push(`${DROPPED.name}{metric="${metric.name}"} ${metric.dropped}`);
+      }
+    }
     return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
   }
 }

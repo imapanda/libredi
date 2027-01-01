@@ -29,6 +29,7 @@ import {
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { MAPPING_ENGINE } from "@libredi/mapping";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
+import { traceFields } from "@libredi/service-kit";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
@@ -245,6 +246,15 @@ const MOST_ERROR_BYTES = 12_000;
 const encoder8 = new TextEncoder();
 const bytesOf = (value: unknown) => encoder8.encode(JSON.stringify(value)).length;
 
+/**
+ * The trace of a job sent while `job` runs: the span it runs in, so that the trace says which job sent
+ * which; the trace it came with, when it runs in none.
+ */
+function traceOf(job: Job): { traceparent?: string } {
+  const traceparent = traceFields().traceparent ?? job.traceparent;
+  return traceparent === undefined ? {} : { traceparent };
+}
+
 /** The error of a failed message, from the first issues of a validation. */
 export function validationError(issues: readonly ValidationIssue[], count: number) {
   const [first] = issues;
@@ -299,7 +309,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       messageId: messageIdOf(from),
       environment: from.environment,
       ...(from.correlationId === undefined ? {} : { correlationId: from.correlationId }),
-      ...(from.traceparent === undefined ? {} : { traceparent: from.traceparent }),
+      ...traceOf(from),
       enqueuedAt: new Date().toISOString(),
       payload,
     };
@@ -885,7 +895,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       messageId: messageIdOf(job),
       environment: job.environment,
       ...(job.correlationId === undefined ? {} : { correlationId: job.correlationId }),
-      ...(job.traceparent === undefined ? {} : { traceparent: job.traceparent }),
+      ...traceOf(job),
       enqueuedAt: new Date().toISOString(),
       payload: {
         endpoint,

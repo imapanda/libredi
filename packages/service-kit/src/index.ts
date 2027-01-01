@@ -28,12 +28,14 @@ export {
   jobMetrics,
 } from "./jobs.ts";
 export {
+  contextFields,
   createLogger,
   errorDetails,
   errorFields,
   type Logger,
   type LoggerOptions,
   type LogLevel,
+  pinoOptions,
   readLogLevel,
 } from "./log.ts";
 export {
@@ -44,6 +46,7 @@ export {
   Histogram,
   type Labels,
   METRICS_CONTENT_TYPE,
+  type MetricDescription,
   Registry,
   registerProcessMetrics,
 } from "./metrics.ts";
@@ -51,9 +54,11 @@ export {
   createMetricsServer,
   type HttpObservation,
   instrumentServer,
+  nameRoute,
   type Observability,
   observeRequest,
   readMetricsPort,
+  registerServiceMetrics,
   startObservability,
   tracerFromEnv,
 } from "./observe.ts";

@@ -191,10 +191,10 @@ func TestReceivedFilesAreRecordedInTheEnvironmentOfTheirEndpoint(t *testing.T) {
 	}
 	ref := archive.Ref(strings.Repeat("ab", 32))
 	prod := Endpoint{Name: "partner-sftp", Environment: "production"}
-	if err := receive(t.Context(), in, cfg.EndpointEnvironment(prod), prod.Name, "", "a.edi", ref, 1); err != nil {
+	if _, err := receive(t.Context(), in, cfg.EndpointEnvironment(prod), prod.Name, "", "a.edi", ref, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := receive(t.Context(), in, cfg.EndpointEnvironment(Endpoint{Name: "erp-out"}), "erp-out", "", "b.csv", ref, 1); err != nil {
+	if _, err := receive(t.Context(), in, cfg.EndpointEnvironment(Endpoint{Name: "erp-out"}), "erp-out", "", "b.csv", ref, 1); err != nil {
 		t.Fatal(err)
 	}
 	gateway := &sftpgateway.APIIntake{Client: in, Environment: cfg.GatewayEnvironment}

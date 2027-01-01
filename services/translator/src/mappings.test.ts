@@ -262,7 +262,7 @@ describe("POST /v1/mappings/run", () => {
 
 describe("a replica that cannot do the work", () => {
   const body = (sha256: string) => json({ mapping: one("1"), input: { sha256 } });
-  const quiet = () => vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const quiet = () => vi.spyOn(console, "info").mockImplementation(() => undefined);
   afterEach(() => vi.restoreAllMocks());
 
   it("answers 503 and says to retry when it has no archive", async () => {
@@ -293,20 +293,23 @@ describe("a replica that cannot do the work", () => {
     try {
       const response = await post(replica, body("0".repeat(64)), {
         traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        baggage: "libredi.message_id=0190f4a0-0000-7000-8000-000000000001",
       });
       expect(response.status).toBe(503);
       expect(response.headers.get("retry-after")).toBe("1");
       expect(await response.json()).toMatchObject({
         type: "urn:libredi:problem:archive-unavailable",
       });
-      // A failure of the replica is logged with the trace of the call, and does not leak its cause.
+      // A failure of the replica is logged with the trace and the message of the call, and does not
+      // leak its cause.
       const logged = JSON.parse(String(errors.mock.calls[0]?.[0])) as Record<string, unknown>;
       expect(logged).toMatchObject({
         level: "error",
         service: "translator",
         status: 503,
         problem: "archive-unavailable",
-        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        traceId: "0af7651916cd43dd8448eb211c80319c",
+        messageId: "0190f4a0-0000-7000-8000-000000000001",
       });
     } finally {
       await replica.stop();

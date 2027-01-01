@@ -135,6 +135,20 @@ class RecordedSpan implements Span {
   }
 }
 
+/** The counters of the spans of a registry, registered the first time. */
+export function registerTracingMetrics(registry: Registry) {
+  return {
+    exported: registry.counter(
+      "tracing_spans_exported_total",
+      "Spans sent to the trace collector.",
+    ),
+    dropped: registry.counter(
+      "tracing_spans_dropped_total",
+      "Spans lost: the queue was full, or the collector did not take them.",
+    ),
+  };
+}
+
 export class Tracer {
   /** What happened to the spans: kept for the tests and the metrics. */
   readonly stats = { exported: 0, dropped: 0, failures: 0 };
@@ -157,14 +171,10 @@ export class Tracer {
     this.batchSize = options.batchSize ?? 256;
     this.delayMs = options.delayMs ?? 2000;
     this.random = options.random ?? Math.random;
-    this.exportedCounter = options.registry?.counter(
-      "tracing_spans_exported_total",
-      "Spans sent to the trace collector.",
-    );
-    this.droppedCounter = options.registry?.counter(
-      "tracing_spans_dropped_total",
-      "Spans lost: the queue was full, or the collector did not take them.",
-    );
+    const counters =
+      options.registry === undefined ? undefined : registerTracingMetrics(options.registry);
+    this.exportedCounter = counters?.exported;
+    this.droppedCounter = counters?.dropped;
   }
 
   startSpan(name: string, options: StartSpanOptions = {}): Span {

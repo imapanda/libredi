@@ -63,7 +63,7 @@ describe("createLogger", () => {
         msg: "forged",
         time: "yesterday",
         traceId: "forged",
-        messageId: "forged",
+        messageId: "forged id\n",
         extra: 1,
       }),
     );
@@ -76,6 +76,18 @@ describe("createLogger", () => {
     });
     expect(written[0]).not.toHaveProperty("messageId");
     expect(written[0]?.["time"]).not.toBe("yesterday");
+  });
+
+  it("keeps the message a call names when its work has none, and never in place of the work's", () => {
+    const written = capture();
+    const logger = createLogger({ service: "worker" });
+    logger.warn("alert sent", { messageId: "m-1", correlationId: "run-1" });
+    expect(written[0]).toMatchObject({ messageId: "m-1", correlationId: "run-1" });
+    const context = { traceId: "a".repeat(32), spanId: "b".repeat(16), sampled: true };
+    runWithContext({ ...context, messageId: "m-2" }, () =>
+      logger.info("job done", { messageId: "m-1" }),
+    );
+    expect(written[1]).toMatchObject({ messageId: "m-2", traceId: "a".repeat(32) });
   });
 
   it("writes only what the level lets through", () => {
