@@ -320,12 +320,15 @@ check), or with a number written with an exponent is refused before that.
 The file name is one that partners' file systems and tools keep as it is (#472): none of the
 characters Windows refuses (`/ \ : * ? " < > |`), no C0 or C1 control, no bidirectional or
 zero-width character that could make it read as another name, no space or dot at either end, no
-name Windows reserves (`CON`, `NUL`, `COM1`... with or without an extension), and at most 255
-bytes of UTF-8. The media type, when there is one, is `type/subtype` with parameters, of at most
-255 characters. The schema says it, the connectors check it again (the schema counts characters,
-not bytes), and the worker checks the jobs it sends against the same schema: a flow whose file
-names break it fails at the worker, before anything is sent. Files that an ERP drops keep the
-looser rule of the drop folders: they are its names.
+name Windows reserves (`CON`, `NUL`, `COM1`... with or without an extension), and at most 200
+bytes of UTF-8: the temporary names a file is written under add up to 36 bytes to it, within the
+255 of most file systems. The media type, when there is one, is `type/subtype` with parameters,
+of at most 255 characters; a mail attachment keeps its parameters (`charset`). The schema says
+it, the connectors check it again (the schema counts characters, not bytes), and the worker
+checks the jobs it sends against the same schema. A flow whose file names break it fails at the
+worker, before anything is sent: the message is `failed`, with a reason that says which rule the
+name breaks, never the name, and none of the files of an ERP set goes out. Files that an ERP
+drops keep the looser rule of the drop folders: they are its names.
 
 Retries do not duplicate: the SFTP and FTP pushes and the drop
 folder find the same bytes already there (and a drop folder in the marker mode gets the

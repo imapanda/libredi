@@ -89,10 +89,39 @@ export const deliverJobs = new JobTypes([
 ]);
 
 /**
- * Whether a file name fits the 255 bytes of UTF-8 most file systems allow: the contract can only
- * count characters (#472).
+ * The most bytes of UTF-8 a delivered file's name may have (#472): the 255 of most file systems,
+ * less what the temporary names a file is written under add (up to 36 bytes). The contract can
+ * only count characters; the connectors check the same bound.
  */
-export const fitsAFileSystem = (name: string) => Buffer.byteLength(name, "utf8") <= 255;
+export const MAX_DELIVERY_NAME_BYTES = 200;
+
+/** Whether a file name fits MAX_DELIVERY_NAME_BYTES. */
+export const fitsAFileSystem = (name: string) =>
+  Buffer.byteLength(name, "utf8") <= MAX_DELIVERY_NAME_BYTES;
+
+/**
+ * Why a delivery may not have this file name, or undefined when it may: too long, or refused by
+ * the contract. The reason names the rule, never the name, which can hold values of the document
+ * (#435): it goes into the message's error.
+ */
+export function deliveryNameProblem(name: string): string | undefined {
+  if (!fitsAFileSystem(name)) {
+    return `the file name of the delivery is ${Buffer.byteLength(name, "utf8")} bytes of UTF-8, more than ${MAX_DELIVERY_NAME_BYTES}: shorten the file names of the flow's format`;
+  }
+  try {
+    deliverJobs.check({
+      type: "transport.deliver",
+      version: 1,
+      messageId: "00000000-0000-4000-8000-000000000000",
+      environment: "test",
+      enqueuedAt: new Date(0).toISOString(),
+      payload: { endpoint: "check", fileName: name, archiveSha256: "0".repeat(64) },
+    });
+  } catch {
+    return "the file name of the delivery is not one partners' systems keep as it is (contracts/jobs/transport-deliver.schema.json): it has a character Windows refuses (such as a colon), a control or an invisible character, a space or a dot at an end, or is a name Windows reserves; change the file names of the flow's format, or its outputName";
+  }
+  return undefined;
+}
 
 /** What the connectors say of a delivery (contracts/jobs/transport-result.schema.json). */
 export const eventJobs = new JobTypes([

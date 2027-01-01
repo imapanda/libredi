@@ -7,7 +7,7 @@ import {
   type Senders,
 } from "@libredi/alerts";
 import { type SqlClient, sendJob } from "@libredi/queue";
-import { DELIVER_QUEUE, deliverJobs } from "./jobs.ts";
+import { DELIVER_QUEUE, deliverJobs, MAX_DELIVERY_NAME_BYTES } from "./jobs.ts";
 import type { Archive } from "./ports.ts";
 
 /*
@@ -50,8 +50,8 @@ export const isAlertDelivery = (messageId: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-
  * A name for the file the connectors deliver, as transport.deliver takes it (#472): one line,
  * without the characters partners' systems store or show wrongly. A colon becomes a dash
  * ("Production: ..." reads "Production - ..."); the other characters a name may not have become
- * spaces; no space or dot at the ends; at most 200 bytes before the extension; never a name
- * Windows reserves. The mail keeps the real subject: the job carries it (`subject`).
+ * spaces; no space or dot at the ends; at most MAX_DELIVERY_NAME_BYTES with the extension;
+ * never a name Windows reserves. The mail keeps the real subject: the job carries it (`subject`).
  */
 export function fileName(text: string, extension: string): string {
   let plain = "";
@@ -71,12 +71,12 @@ export function fileName(text: string, extension: string): string {
   const spaced = plain
     .split(/\s+/)
     .join(" ")
-    .replace(/ - ( - )+/g, " - ");
+    .replace(/( -)+ /g, " - "); // "a::b" reads "a - b", not "a - - b"
   let name = "";
   let bytes = 0;
   for (const character of spaced) {
     bytes += Buffer.byteLength(character, "utf8");
-    if (bytes > 200) break;
+    if (bytes > MAX_DELIVERY_NAME_BYTES - Buffer.byteLength(extension, "utf8")) break;
     name += character;
   }
   name = name.replace(/^[ .]+|[ .]+$/g, "");

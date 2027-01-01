@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
@@ -11,7 +12,8 @@ import (
 
 // #472: the names Libredi gives the files it delivers, and their media types. decode checks a
 // job against the schema of contracts/jobs (#401), then with the Go checks, which also bound the
-// name to 255 bytes (the schema counts characters).
+// name to 200 bytes (the schema counts characters): the temporary names a file is written
+// under add up to 36 bytes to it, within the 255 of most file systems.
 var deliveryNames = []struct {
 	name string
 	ok   bool
@@ -52,9 +54,16 @@ var deliveryNames = []struct {
 	{"conout$.log", false},
 	{"CON .txt", false}, // Windows ignores the spaces before the extension
 	{"COM\u00b9a.txt", true},
-	{strings.Repeat("a", 255), true},
-	{strings.Repeat("a", 256), false},
-	{strings.Repeat("é", 128), false}, // 128 characters, 256 bytes of UTF-8
+	{"CON\u0131N$.txt", true}, // a dotless i is not an I to Windows, nor to the contract
+	{strings.Repeat("a", 200), true},
+	{strings.Repeat("a", 201), false},
+	{strings.Repeat("é", 100), true},  // 200 bytes of UTF-8
+	{strings.Repeat("é", 101), false}, // 101 characters, 202 bytes of UTF-8
+}
+
+// overBytesOnly is a name whose only fault is its length in bytes, which the schema cannot count.
+func overBytesOnly(name string) bool {
+	return len(name) > dropfolder.MaxDeliveryNameBytes && utf8.RuneCountInString(name) <= dropfolder.MaxDeliveryNameBytes
 }
 
 func TestDeliveryNamesTheContractAndTheConnectorsAgreeOn(t *testing.T) {
@@ -63,10 +72,15 @@ func TestDeliveryNamesTheContractAndTheConnectorsAgreeOn(t *testing.T) {
 		if (goErr == nil) != c.ok {
 			t.Errorf("CheckDeliveryName(%q) = %v, want ok %v", c.name, goErr, c.ok)
 		}
-		_, _, err := decode(withField(t, "payload", map[string]any{"endpoint": "erp-in", "fileName": c.name,
-			"archiveSha256": strings.Repeat("a", 64)}))
+		message := withField(t, "payload", map[string]any{"endpoint": "erp-in", "fileName": c.name,
+			"archiveSha256": strings.Repeat("a", 64)})
+		_, _, err := decode(message)
 		if (err == nil) != c.ok || (err != nil && !errors.Is(err, errInvalidJob)) {
 			t.Errorf("decode with the file name %q: %v, want ok %v", c.name, err, c.ok)
+		}
+		// The schema alone, as the worker checks it: the same answer, but for the bytes.
+		if schemaOK := deliverSchemas.Check(message) == nil; schemaOK != (c.ok || overBytesOnly(c.name)) {
+			t.Errorf("the schema alone on the file name %q: ok %v, want %v", c.name, schemaOK, c.ok || overBytesOnly(c.name))
 		}
 	}
 }

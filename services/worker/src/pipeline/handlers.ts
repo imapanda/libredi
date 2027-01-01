@@ -33,7 +33,7 @@ import { guardArchive } from "./archive-guard.ts";
 import {
   DELIVER_QUEUE,
   deliverJobs,
-  fitsAFileSystem,
+  deliveryNameProblem,
   MESSAGES_QUEUE,
   pipelineJobs,
 } from "./jobs.ts";
@@ -732,20 +732,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * Sends one archived file to the endpoint of a flow, by the connectors. The contract checks the
    * name (#472); its length in bytes is checked here, as the contract only counts characters.
    */
-  const deliver = (
+  const deliver = async (
     client: SqlClient,
     job: Job,
     endpoint: string,
     output: OutputFile,
     contentType?: string,
   ) => {
-    if (!fitsAFileSystem(output.name)) {
-      // Trying again gives the same name: the message fails, and says why.
-      // Its length only: a name can hold values of the document (#435).
-      throw new PermanentError(
-        `the file name of the delivery is ${Buffer.byteLength(output.name, "utf8")} bytes of UTF-8, more than 255: shorten the file names of the flow's format`,
-      );
-    }
+    // Trying again gives the same name: the message fails, and says which rule the name breaks,
+    // never the name, which can hold values of the document (#435). The handler's transaction
+    // rolls back, so none of the files of a set is sent.
+    const problem = deliveryNameProblem(output.name);
+    if (problem !== undefined) throw new PermanentError(problem);
     return sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
       version: 1,

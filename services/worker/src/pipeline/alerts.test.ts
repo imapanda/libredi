@@ -249,9 +249,19 @@ describe("the file name of an alert's delivery (#472)", () => {
     expect(fileName("nul ", ".log")).toBe("alert - nul.log");
   });
 
-  it("stays within 255 bytes, cut on a character", () => {
+  it("stays within 200 bytes with its extension, cut on a character", () => {
     const name = fileName("é".repeat(300), ".txt");
-    expect(Buffer.byteLength(name, "utf8")).toBeLessThanOrEqual(204);
+    expect(Buffer.byteLength(name, "utf8")).toBe(200);
     expect(name.endsWith("é.txt")).toBe(true);
+    // Four bytes a character, two UTF-16 units: never cut in the middle.
+    const faces = fileName("\u{1f600}".repeat(100), ".txt");
+    expect(Buffer.byteLength(faces, "utf8")).toBe(200);
+    expect(faces).toBe(`${"\u{1f600}".repeat(49)}.txt`);
+  });
+
+  it("reads colons in a row as one dash", () => {
+    expect(fileName("a::b", ".txt")).toBe("a - b.txt");
+    expect(fileName("a: :b", ".txt")).toBe("a - b.txt");
+    expect(fileName("Test: a - b", ".txt")).toBe("Test - a - b.txt");
   });
 });

@@ -12,10 +12,10 @@
       "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
     },
     "fileName": {
-      "description": "Name the file gets at the destination: a plain name, without any directory, that the file systems and the tools of a partner store and show as it is (#472). It has none of the characters Windows refuses (/ \\ : * ? \" < > |), no C0 or C1 control, no bidirectional or zero-width character, does not start or end with a space or a dot, and is not a name Windows reserves (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM1 to COM9 and LPT1 to LPT9, superscript digits included, with or without spaces and an extension). At most 255 characters here; the producers and the connectors also keep it to 255 bytes of UTF-8.",
+      "description": "Name the file gets at the destination: a plain name, without any directory, that the file systems and the tools of a partner store and show as it is (#472). It has none of the characters Windows refuses (/ \\ : * ? \" < > |), no C0 or C1 control, no bidirectional or zero-width character, does not start or end with a space or a dot, and is not a name Windows reserves (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM1 to COM9 and LPT1 to LPT9, superscript digits included, with or without spaces and an extension). At most 200 characters here; the producers and the connectors also keep it to 200 bytes of UTF-8, which leaves room within the 255 of most file systems for the temporary names a file is written under.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 255,
+      "maxLength": 200,
       "pattern": "^[^ ./\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]([^/\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]*[^ ./\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff])?$",
       "not": {
         "anyOf": [

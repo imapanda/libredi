@@ -100,18 +100,24 @@ func CheckName(name string) error {
 	return nil
 }
 
+// MaxDeliveryNameBytes bounds a delivered file's name in bytes of UTF-8: the 255 of most file
+// systems, less what the temporary names add while a file is written (".<name>.<16 hex>.tmp" in
+// a folder, ".<name>.<16>.<12>.part" over SFTP and FTP) and a marker's suffix.
+const MaxDeliveryNameBytes = 200
+
 // CheckDeliveryName accepts a name Libredi gives a file it delivers (#472): a plain name, as
 // CheckName, that the file systems and the tools of a partner store and show as it is. As
 // contracts/jobs/transport-deliver.schema.json says: none of the characters Windows refuses
 // (/ \ : * ? " < > |), no C0 or C1 control, no bidirectional or zero-width character, no space
-// or dot at either end, not a name Windows reserves (CON, NUL, COM1...), and at most 255 bytes.
+// or dot at either end, not a name Windows reserves (CON, NUL, COM1...), and at most
+// MaxDeliveryNameBytes.
 // The files an ERP drops are read with CheckName: they are its names, not Libredi's.
 func CheckDeliveryName(name string) error {
 	if err := CheckName(name); err != nil {
 		return err
 	}
 	bad := func() error { return fmt.Errorf("file name %q is not one partners' systems keep as it is", name) }
-	if len(name) > 255 || !utf8.ValidString(name) || strings.ContainsAny(name, `:*?"<>|`) ||
+	if len(name) > MaxDeliveryNameBytes || !utf8.ValidString(name) || strings.ContainsAny(name, `:*?"<>|`) ||
 		strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") || strings.HasSuffix(name, ".") {
 		return bad()
 	}
@@ -121,8 +127,15 @@ func CheckDeliveryName(name string) error {
 			return bad()
 		}
 	}
-	// The name Windows sees: before the first dot, without the spaces it ignores there.
-	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	// The name Windows sees: before the first dot, without the spaces it ignores there. ASCII
+	// letters only are folded, as the contract does: "ı" is not "I" to Windows.
+	upper := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' {
+			return r - 'a' + 'A'
+		}
+		return r
+	}, name)
+	base, _, _ := strings.Cut(upper, ".")
 	base = strings.TrimRight(base, " ")
 	switch base {
 	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":

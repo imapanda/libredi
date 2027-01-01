@@ -47,7 +47,7 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
     ["commande-été.csv", true],
     ["console.txt", true],
     ["COM10.txt", true],
-    ["a".repeat(255), true],
+    ["a".repeat(200), true],
     ["con.d.txt", false],
     ["orders.edi:stream", false],
     ["what?.edi", false],
@@ -74,7 +74,7 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
     ["conout$.log", false],
     ["CON .txt", false],
     ["COM\u00b9a.txt", true],
-    ["a".repeat(256), false],
+    ["a".repeat(201), false], // the producers and the connectors also count 200 bytes
   ])("takes the file name %j: %s", (fileName, ok) => {
     expect(payload({ ...example.payload, fileName })).toBe(ok);
   });
