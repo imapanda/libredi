@@ -40,6 +40,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
     ARCHIVE_FILE_MISSING: "A file of the message is missing from the archive: restore it",
     ARCHIVE_FILE_DAMAGED: "A file of the message is damaged in the archive: restore it",
+    TOO_MANY_SENDERS: "The file names more senders than one partner has",
   },
   fr: WORKER_TITLES_FR,
 };
@@ -70,7 +71,12 @@ export function plainError(
  * the same bytes and fails the same way, so the partner has to send a corrected file.
  */
 export function isFileProblem(code: string): boolean {
-  return isIssue(code) || code === "INVALID" || code === "TOO_MANY_MESSAGES";
+  return (
+    isIssue(code) ||
+    code === "INVALID" ||
+    code === "TOO_MANY_MESSAGES" ||
+    code === "TOO_MANY_SENDERS"
+  );
 }
 
 /** The worker's codes the console has words for, for the tests of both languages. */
