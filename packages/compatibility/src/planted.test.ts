@@ -148,11 +148,15 @@ describe("the programs of a release", () => {
     ],
     [
       "a JSON output that lost a field",
-      ({ inspections }) => {
-        delete inspections["samples/edifact/invalid/unt-count-mismatch.edi"].counts;
+      ({ documents }) => {
+        const inspected =
+          "libredi inspect --json of samples/edifact/invalid/unt-count-mismatch.edi";
+        delete documents[inspected].counts;
+        delete documents["libredi compare --json of two orders"].summary;
       },
       [
         "libredi inspect --json of samples/edifact/invalid/unt-count-mismatch.edi: counts: object becomes nothing",
+        "libredi compare --json of two orders: summary: object becomes nothing",
       ],
     ],
   ])("%s", (_, change, expected) => {

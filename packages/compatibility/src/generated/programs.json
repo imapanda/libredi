@@ -496,8 +496,8 @@
       ]
     }
   },
-  "inspections": {
-    "samples/edifact/valid/contrl-s3-unoa-rejected.edi": {
+  "documents": {
+    "libredi inspect --json of samples/edifact/valid/contrl-s3-unoa-rejected.edi": {
       "schemaVersion": 1,
       "file": "samples/edifact/valid/contrl-s3-unoa-rejected.edi",
       "bytes": 182,
@@ -685,7 +685,7 @@
         }
       ]
     },
-    "samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi": {
+    "libredi inspect --json of samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi": {
       "schemaVersion": 1,
       "file": "samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi",
       "bytes": 280,
@@ -931,7 +931,7 @@
       ],
       "acknowledgements": []
     },
-    "samples/edifact/invalid/unt-count-mismatch.edi": {
+    "libredi inspect --json of samples/edifact/invalid/unt-count-mismatch.edi": {
       "schemaVersion": 1,
       "file": "samples/edifact/invalid/unt-count-mismatch.edi",
       "bytes": 505,
@@ -1440,7 +1440,7 @@
       ],
       "acknowledgements": []
     },
-    "samples/edifact/invalid/unknown-code.edi": {
+    "libredi inspect --json of samples/edifact/invalid/unknown-code.edi": {
       "schemaVersion": 1,
       "file": "samples/edifact/invalid/unknown-code.edi",
       "bytes": 281,
@@ -1712,6 +1712,45 @@
         }
       ],
       "acknowledgements": []
+    },
+    "libredi compare --json of two orders": {
+      "result": "different",
+      "summary": {
+        "identical": 0,
+        "different": 1,
+        "onlyOurs": 0,
+        "onlyTheirs": 0,
+        "unreadable": 0
+      },
+      "files": [
+        {
+          "result": "different",
+          "file": "orders.csv",
+          "ours": "examples/flows/orders-to-csv/fixtures/po-0100.orders.csv",
+          "theirs": "examples/flows/orders-to-csv/fixtures/po-0101-decimal-comma.orders.csv",
+          "records": {
+            "ours": 4,
+            "theirs": 4
+          },
+          "aligned": true,
+          "differences": [
+            {
+              "kind": "field",
+              "record": "header",
+              "column": "ORDER_NO",
+              "columnNumber": 4,
+              "ours": {
+                "line": 1,
+                "value": "PO-0100"
+              },
+              "theirs": {
+                "line": 1,
+                "value": "PO-0101"
+              }
+            }
+          ]
+        }
+      ]
     }
   }
 }

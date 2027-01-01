@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CONNECTORS_FILES, connectorsCopy } from "./connectors.ts";
 import { programsOf } from "./programs.ts";
@@ -47,7 +47,13 @@ for (const path of CONNECTORS_FILES) {
   mkdirSync(new URL(".", copy), { recursive: true });
   writeFileSync(copy, readFileSync(`${folder}${path}`));
 }
-write("../baseline.json", { release, commit });
+// What the release stored was written on the schema of its migrations.
+const migrations = readdirSync(`${folder}packages/db/migrations`).map((file) => parseInt(file, 10));
+write("../baseline.json", {
+  release,
+  commit,
+  lastMigration: Math.max(...migrations.filter(Number.isInteger)),
+});
 console.info(
   `${release}: ${Object.values(programs.tools).flatMap(Object.keys).length} tools, ${Object.keys(programs.commands).length} commands`,
 );

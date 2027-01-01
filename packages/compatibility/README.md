@@ -16,7 +16,7 @@ in [the compatibility policy](../../docs/compatibility.md).
 | The webhook of the alerts | What Libredi writes: a field that goes, widens or becomes optional |
 | The example flows, mappings and EDIFACT samples of the release, and the examples of its contracts | Run by `libredi convert`, `test` and `inspect`, with the options of the release: the same files byte for byte, the same documents, the same errors. The flows are also imported into a running api, and pass the gate of the promotion |
 | The MCP tools, local and remote | Tools that go; their inputs, as those of a request |
-| The `libredi` program | Commands, options and exit statuses that go; what `inspect --json` writes |
+| The `libredi` program | Commands, options and exit statuses that go; what `inspect --json` and `compare --json` write |
 | The configuration of the connectors | The files of the release load, every key it knew is still one, and no mailbox is left off (in Go: [`release_test.go`](../../services/connectors/internal/service/release_test.go)) |
 | Metrics, alerts, settings of `.env` and Compose, scripts, error codes | Names that go: a metric or one of its labels, an alert, a setting or its default, a service, a volume, a profile or an image of Compose, an option of a script, a code |
 
@@ -88,7 +88,7 @@ and run the tests: nothing should break.
 - A default written where there was none passes: it usually says what the code did already. Say so
   in the review when it does not.
 - It does not see a field that keeps its name and its type and changes its meaning, nor the JSON of
-  the commands other than `inspect`: these are the reviewer's to catch.
+  the commands other than `inspect` and `compare`: these are the reviewer's to catch.
 - A code is looked for by its name in all the sources: one that no case gives any more, and that
   some code still names, passes. Only the codes that the documentation names count.
 - Metrics, settings, script options and codes are read from the sources by their usual form (a

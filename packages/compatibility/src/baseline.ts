@@ -15,6 +15,8 @@ export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export interface Baseline {
   readonly release: string;
   readonly commit: string;
+  /** The number of its last migration of the database. */
+  readonly lastMigration: number;
 }
 
 export const baseline: Baseline = JSON.parse(

@@ -10,7 +10,7 @@ import { type Schema, SchemaSet } from "./schema.ts";
 /*
  * What only running a version shows: the tools of its two MCP servers, with the schema of their
  * input; the commands of the `libredi` program, with their options and exit statuses; and what
- * `libredi inspect --json` writes of a few samples. Taken once from a checkout of the release
+ * `libredi inspect --json` and `libredi compare --json` write of a few files. Taken once from a checkout of the release
  * (capture.ts), kept in generated/programs.json, and taken again from this one by the tests.
  */
 
@@ -26,16 +26,29 @@ export interface Programs {
   /** The tools of the remote server (services/mcp) and of the local one (packages/mcp-local). */
   readonly tools: Readonly<Record<"mcp" | "mcp-local", Readonly<Record<string, Tool>>>>;
   readonly commands: Readonly<Record<string, Command>>;
-  /** What `libredi inspect --json` writes of each sample, by its path. */
-  readonly inspections: Readonly<Record<string, unknown>>;
+  /** What a command writes with `--json`, by what it was asked. */
+  readonly documents: Readonly<Record<string, unknown>>;
 }
 
-/** Each part of the document: an order, a file refused by its envelope, one by its registry. */
+/** An order, an acknowledgement, a file refused by its envelope, one by its registry. */
 const INSPECTED = [
   "samples/edifact/valid/contrl-s3-unoa-rejected.edi",
   "samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi",
   "samples/edifact/invalid/unt-count-mismatch.edi",
   "samples/edifact/invalid/unknown-code.edi",
+];
+const FLOW = "examples/flows/orders-to-csv";
+
+/** The commands whose JSON is kept, run in a version of the repository. */
+const DOCUMENTS: readonly (readonly [what: string, arguments: readonly string[]])[] = [
+  ...INSPECTED.map((path) => [`libredi inspect --json of ${path}`, ["inspect", path]] as const),
+  [
+    "libredi compare --json of two orders",
+    [
+      ...["compare", `${FLOW}/fixtures/po-0100.orders.csv`],
+      ...[`${FLOW}/fixtures/po-0101-decimal-comma.orders.csv`, "--flow", `${FLOW}/flow.yaml`],
+    ],
+  ],
 ];
 
 /** The schema without its prose, which breaks nothing and would change at every release. */
@@ -77,9 +90,9 @@ async function toolsOf(server: Module): Promise<Record<string, Tool>> {
 
 /**
  * Reads the programs of the checkout in `folder` (with a `/` at the end), its modules installed.
- * They inspect the samples of `samples`, a version of the repository too.
+ * They run on the files of `files`, a version of the repository too.
  */
-export async function programsOf(folder: string, samples = folder): Promise<Programs> {
+export async function programsOf(folder: string, files = folder): Promise<Programs> {
   const remote = await load(folder, "services/mcp/src/tools.ts");
   const local = await load(folder, "packages/mcp-local/src/server.ts");
   const work = await mkdtemp(join(tmpdir(), "libredi-programs-"));
@@ -131,19 +144,19 @@ export async function programsOf(folder: string, samples = folder): Promise<Prog
 
   const { cli, corpusRegistryFolder } = await load(folder, "packages/cli/src/testing.ts");
   const registries = await corpusRegistryFolder();
-  const inspections: Record<string, unknown> = {};
+  const documents: Record<string, unknown> = {};
   try {
-    for (const path of INSPECTED) {
-      // By its path from there, which the document says: it is the same on every machine.
-      const ran = await cli(["inspect", path, "--json", "--registry", registries.folder], {
-        cwd: samples,
-      });
-      inspections[path] = JSON.parse(ran.out);
+    for (const [what, command] of DOCUMENTS) {
+      // The paths are relative: the document says them, and is then the same on every machine.
+      const registry = command[0] === "inspect" ? ["--registry", registries.folder] : [];
+      const ran = await cli([...command, "--json", ...registry], { cwd: files });
+      if (ran.out === "") throw new Error(`${what}: ${ran.err}`);
+      documents[what] = JSON.parse(ran.out);
     }
   } finally {
     await registries.remove();
   }
-  return { tools, commands, inspections };
+  return { tools, commands, documents };
 }
 
 /** Texts for a person: their words may change, never their place. */
@@ -219,9 +232,8 @@ export function comparePrograms(before: Programs, after: Programs): string[] {
       if (!now.statuses.includes(status)) found.push(`${what}: exit status ${status} is removed`);
     }
   }
-  for (const [path, inspection] of Object.entries(before.inspections)) {
-    const gone = missingFrom(inspection, after.inspections[path]);
-    found.push(...gone.map((one) => `libredi inspect --json of ${path}: ${one}`));
+  for (const [what, document] of Object.entries(before.documents)) {
+    found.push(...missingFrom(document, after.documents[what]).map((one) => `${what}: ${one}`));
   }
   return found;
 }
