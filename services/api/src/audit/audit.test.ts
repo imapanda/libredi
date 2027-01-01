@@ -114,12 +114,20 @@ describe("the audit log", () => {
     await call("POST", "/environments/production/alert-settings/test");
     const page = await entries();
     const text = JSON.stringify(page);
-    expect(text).not.toContain("example.com");
+    // No address and no webhook URL: the endpoints that send the alerts and the console's host.
+    expect(text).not.toContain("ops@example.com");
+    expect(text).not.toContain("hooks.example.com");
     expect(page.items[1]).toMatchObject({
       action: "alert-settings.save",
       via: "console",
       environment: "production",
-      details: { emailChannels: 1, webhookChannels: 1, stuckAfterMinutes: 30 },
+      details: {
+        emailChannels: 1,
+        webhookChannels: 1,
+        stuckAfterMinutes: 30,
+        endpoints: ["alerts-mail", "alerts-hook"],
+        consoleHost: "libredi.example.com",
+      },
     });
     expect(page.items[0]).toMatchObject({
       action: "alert-settings.test",

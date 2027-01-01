@@ -38,10 +38,6 @@ export interface EndpointAlertEvent extends Envelope {
 }
 
 /**
- * The event of an incident, as `contracts/alerts/alert-event.schema.json` describes it: a common
- * envelope, and a message or an endpoint as its subject (`"messageId" in event` tells which).
- */
-/**
  * A test alert an administrator asked for (#548): nothing needs a person; it shows that a channel
  * reaches someone, through the same path as the alerts of incidents.
  */
@@ -49,6 +45,11 @@ export interface TestAlertEvent extends Envelope {
   readonly kind: "test";
 }
 
+/**
+ * An alert, as `contracts/alerts/alert-event.schema.json` describes it: a common envelope, and a
+ * message or an endpoint as its subject (`"messageId" in event`, `"endpointId" in event`), or
+ * none for a test alert (`kind` is `test`).
+ */
 export type AlertEvent = MessageAlertEvent | EndpointAlertEvent | TestAlertEvent;
 
 const ENVIRONMENT: Record<Environment, string> = { test: "Test", production: "Production" };

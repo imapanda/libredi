@@ -92,6 +92,10 @@ export function registerAlertRoutes(
           acknowledgementWithinMinutes: saved.acknowledgementWithinMinutes,
           emailChannels: saved.channels.filter((channel) => channel.type === "email").length,
           webhookChannels: saved.channels.filter((channel) => channel.type === "webhook").length,
+          // Where the alerts now go and where they link to, without an address or a URL's path:
+          // the endpoints of the connectors that send them, and the host of the console.
+          endpoints: [...new Set(saved.channels.map((channel) => channel.endpoint ?? ""))],
+          consoleHost: new URL(saved.consoleUrl).host,
         },
       });
       return settingsView(result);
