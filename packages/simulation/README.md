@@ -109,9 +109,23 @@ that name.
 - **The faults are those of the list.** A disk that loses what it said it wrote, a network that
   hides a dead peer for hours or a restored backup are not among them.
 
-## When a statement changes
+## Teach the model
 
-The model knows the statements the services send. One it does not know stops the run with a message
-that says so: a function of the schema `api` is added to `src/postgres/functions.ts`, written from
-its migration; a statement of the api's intake to `src/postgres/intake.ts`; one of the queue to
-`src/postgres/pgmq.ts`. `scripts/test-database.sh` then compares them with PostgreSQL.
+The model of PostgreSQL knows the statements the services send. One it does not know stops the run,
+and the tests of this package with it: "the simulated database has no function api.X", or "does not
+know this statement". It is a few lines to write, in the pull request that adds the statement:
+
+1. **Where.** A function of the schema `api` goes to `src/postgres/functions.ts`, under its name; a
+   statement of the api's intake to `src/postgres/intake.ts`, known by a few words of it, so that a
+   change of layout changes nothing; one of the queue to `src/postgres/pgmq.ts`. A new table or
+   column goes to `src/postgres/schema.ts`.
+2. **What.** The same rows locked in the same order (`tx.lock`, with the strength PostgreSQL takes: an
+   `UPDATE` is `no key update`, a foreign key is `key share`), the same unique indexes (`tx.unique`),
+   the same errors with their codes, and `tx.between()` between two statements of a function, where
+   another transaction can commit. What nothing in a run reads can be left out, with a word on it.
+3. **Compared with PostgreSQL.** Add a step for it to `src/postgres/conformance.test.ts`, then run
+   `scripts/test-database.sh`: the stories are told to both, and the first difference is shown.
+4. **What it promises.** When the statement changes what a partner or the ERP gets, say so in
+   `src/workload.ts` (what happens outside) and `src/invariants.ts` (what must be true after it).
+
+Do not skip the tests to get past the message: what they no longer run is the whole pipeline.
