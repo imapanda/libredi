@@ -72,6 +72,7 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
     mappings: string[];
     message?: { agency?: string };
     envelope?: Record<string, unknown>;
+    parties?: Record<string, unknown>;
   };
   const format = parse(await readFile(resolve(folder, file.format), "utf8")) as Record<
     string,
@@ -94,6 +95,7 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
       ...(format["format"] === "json" || format["format"] === "xml"
         ? { outputName: flow.outputName }
         : {}),
+      ...(file.parties === undefined ? {} : { parties: file.parties }),
     },
     mappings,
   };

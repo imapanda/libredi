@@ -24,6 +24,10 @@ export interface LibrediApi {
   saveAlertSettings(input: { params: { environment: "test" | "production" }; body: Schemas["AlertSettingsUpdate"] }, options?: CallOptions): Promise<Schemas["AlertSettingsView"]>;
   /** Send a test alert. */
   sendTestAlert(input: { params: { environment: "test" | "production" } }, options?: CallOptions): Promise<Schemas["AlertTestResult"]>;
+  /** List what waits for a person. */
+  listAlertIncidents(input: { params: { environment: "test" | "production" }; query?: { limit?: string } }, options?: CallOptions): Promise<Schemas["AlertIncidentList"]>;
+  /** Say "I am on it" for an incident. */
+  acknowledgeAlertIncident(input: { params: { environment: "test" | "production"; incident: string }; body: Schemas["AlertAcknowledge"] }, options?: CallOptions): Promise<Schemas["AlertIncident"]>;
   /** List the endpoints of an environment. */
   listEndpoints(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["EndpointList"]>;
   /** Create an endpoint. */
@@ -116,6 +120,8 @@ export function bindOperations(transport: Transport): LibrediApi {
     getAlertSettings: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alert-settings", statuses: [200] }, input, options),
     saveAlertSettings: (input, options) => transport.call({ method: "PUT", path: "/environments/{environment}/alert-settings", statuses: [200] }, input, options),
     sendTestAlert: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alert-settings/test", statuses: [202] }, input, options),
+    listAlertIncidents: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alerts", statuses: [200] }, input, options),
+    acknowledgeAlertIncident: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alerts/{incident}/acknowledge", statuses: [200, 201] }, input, options),
     listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
     createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
     updateEndpoint: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
