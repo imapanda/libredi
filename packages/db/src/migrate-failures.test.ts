@@ -403,7 +403,7 @@ SELECT count(*) FROM api.environments;
       });
     const planned = command(["--plan"]);
     expect(planned.stdout).toContain(
-      `the database is at migration ${FIRST_RELEASE}, ${LAST - FIRST_RELEASE} to apply\n`,
+      `the database is at migration ${FIRST_RELEASE}, ${VERSIONS.filter((v) => v > FIRST_RELEASE).length} to apply\n`,
     );
     expect(planned.status).toBe(0);
     const wrong = command([], { LIBREDI_MIGRATE_MAX_WAIT_SECONDS: "1h" });
