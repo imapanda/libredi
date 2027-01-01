@@ -78,7 +78,10 @@ flowchart LR
   (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
   typecheck and tests of the shared packages, including the checks of the files in
   `contracts/`, of the examples against the sample corpus, and the tokenizer tests against
-  `samples/`.
+  `samples/`. It also runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read
+  them, to check how the containers run and that pages such as the runbook, the
+  [permissions](permissions.md) and the limits of the [threat model](threat-model.md) say what the
+  code does.
 - **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
