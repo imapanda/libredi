@@ -153,14 +153,17 @@ describe("the check of an archive", () => {
     for (const at of [3, 77, 198]) await archive.remove(addresses[at] as Sha256);
     for (const n of [1, 3, 7, 30]) {
       let references = 0;
+      let objects = 0;
       const missing: string[] = [];
       for (let k = 1; k <= n; k++) {
         const range = addressesOfPart(k, n);
         const { counts, findings } = await check({ ...range, references: listed(range.after) });
         references += counts.references;
+        objects += counts.objects;
         for (const finding of findings) if ("sha256" in finding) missing.push(finding.sha256);
       }
       expect(references, `${n} parts`).toBe(200);
+      expect(objects, `${n} parts`).toBe(197); // and no part looks at the objects of another
       expect(missing, `${n} parts`).toEqual([3, 77, 198].map((at) => addresses[at]));
     }
     const after = addresses[77] as Sha256;
@@ -219,6 +222,19 @@ describe("the check of an archive", () => {
     });
     for (const sha256 of addresses) failing.add(sha256);
     await expect(check({ read: true })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  it("does not catch up after a slow stretch", async () => {
+    // The database restarts for two seconds, as it were, before the files are read.
+    const { check, listed } = await world(20); // 130 bytes
+    async function* late() {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      yield* listed();
+    }
+    const start = performance.now();
+    await check({ read: true, bytesPerSecond: 100, references: late() });
+    // 1.3 s of reading at that pace, of which a second at most was saved up.
+    expect(performance.now() - start).toBeGreaterThan(2250);
   });
 
   it("reads at the pace it is given, and stops when it is told", async () => {

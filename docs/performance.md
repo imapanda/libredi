@@ -253,6 +253,12 @@ no service can be configured with it yet. `scripts/check-storage.sh` measures bo
 orders (a typical one is about 10 KB) take more space and the same number of files. Nothing is
 purged yet ([#456](https://github.com/imapanda/libredi/issues/456)).
 
+**What an object costs.** Two flushes to disk, its bytes then its name, which is what makes an
+acknowledged file survive a power cut; one more for the first object of each of the 65,536 folders
+after a service starts, and one in all for bytes that are already there. Objects stored at the same
+time share the commits of the file system's journal: a job that stores many of them goes faster by
+storing several at once than one after the other.
+
 ### Flows read from the database (2026-12-12)
 
 Measured again after [#478](https://github.com/imapanda/libredi/pull/478), since which the worker
