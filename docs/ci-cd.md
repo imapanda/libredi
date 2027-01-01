@@ -33,7 +33,7 @@ flowchart LR
 | [`dco.yml`](../.github/workflows/dco.yml)                     | pull requests                  | DCO sign-off of every commit                  |
 | [`codeql.yml`](../.github/workflows/codeql.yml)               | pull requests, `main`, weekly  | CodeQL: workflows, TypeScript and Go          |
 | [`scorecard.yml`](../.github/workflows/scorecard.yml)         | `main`, weekly                 | OpenSSF Scorecard and README badge            |
-| [`release.yml`](../.github/workflows/release.yml)             | `main`                         | Release pull request, tags and releases       |
+| [`release.yml`](../.github/workflows/release.yml)             | `main`                         | The release pull request                      |
 | [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
@@ -463,7 +463,9 @@ release-please picks the next one from the commits since the last release:
 - **Until 1.0.0**, `"versioning": "prerelease"` and `"prerelease": true` give the next release
   candidate (`1.0.0-rc.2`), whatever the commits: without them, one breaking change after
   `1.0.0-rc.1` would propose `2.0.0-rc.1`.
-- **For 1.0.0**, set `"prerelease": false`: the release pull request becomes `1.0.0`.
+- **For 1.0.0**, set `"prerelease": false`: the release pull request becomes `1.0.0`. Reword by hand
+  the pages that speak of a release candidate (`git grep -n "release candidate"`): the marks below
+  change the number only.
 - **After it**, remove `versioning`, `prerelease-type` and `prerelease`: a breaking change is then a
   major version, a feature a minor one, a fix a patch.
 

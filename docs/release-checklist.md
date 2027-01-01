@@ -57,11 +57,11 @@ whose files or images are missing:
 
    ```bash
    gh workflow run bundle.yml --ref main -f version=vX.Y.Z
-   gh run list --workflow bundle.yml --limit 1 --json databaseId,headSha,status
+   gh run list --workflow bundle.yml --limit 1 --json databaseId,headSha,createdAt,status
    ```
 
-   `headSha` must be the commit of the release pull request. If it is not, `main` moved: stop, and
-   release the later commit in its turn.
+   It is the run you just started (`createdAt`), and its `headSha` must be the commit of the release
+   pull request. If it is not, `main` moved: stop, and release the later commit in its turn.
 2. **Check them**: the signature of `SHA256SUMS`, the checksums and the attestations
    ([CI/CD](ci-cd.md#the-files-of-a-release)).
 
@@ -69,35 +69,52 @@ whose files or images are missing:
    gh run download <run> --name bundle-X.Y.Z --dir bundle
    cosign verify-blob --bundle bundle/SHA256SUMS.sigstore.json bundle/SHA256SUMS \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-     --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main
+     --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main \
+     --certificate-github-workflow-repository imapanda/libredi \
+     --certificate-github-workflow-trigger workflow_dispatch
    (cd bundle && sha256sum --check SHA256SUMS)
-   gh attestation verify bundle/libredi-X.Y.Z.tar.gz --repo imapanda/libredi
-   gh attestation verify bundle/install.sh --repo imapanda/libredi
+   for file in bundle/libredi-X.Y.Z.tar.gz bundle/install.sh; do
+     gh attestation verify "$file" --repo imapanda/libredi \
+       --signer-workflow imapanda/libredi/.github/workflows/bundle.yml --source-digest <headSha>
+   done
    ```
 
 3. **Tag that commit.** This starts `images.yml`, which builds, tests, signs and publishes the eight
-   images under `X.Y.Z` (and, when it is not a pre-release, `X.Y`, `X` and `latest`).
+   images under `X.Y.Z` (and, when it is not a pre-release, `X.Y`, `X` and `latest`). If the tag is
+   already there, somebody else made it: do not go on before you know why.
 
    ```bash
    gh api repos/imapanda/libredi/git/refs -f ref=refs/tags/vX.Y.Z -f sha=<headSha>
-   gh run list --workflow images.yml --branch vX.Y.Z --limit 1
+   gh run list --workflow images.yml --branch vX.Y.Z --limit 1 --json databaseId,headSha,status
    ```
 
-4. **Wait for that run to be green.** If it fails for a passing reason, run its failed jobs again. If
-   it cannot pass, do not publish: the tag stays, unused, and the fix is the next version.
-5. **Publish**, with the notes of the changelog (`--prerelease` for `-rc.N`, which also keeps it from
-   being the latest release, the one that `install.sh` takes without `--version`):
+4. **Wait for that run to be green**, then check that the eight images are those of that commit:
 
    ```bash
-   gh release create vX.Y.Z --verify-tag --title "Libredi X.Y.Z" --notes-file notes.md bundle/*
+   for image in api connectors mcp postgres proxy translator web worker; do
+     gh attestation verify "oci://ghcr.io/imapanda/libredi-$image:X.Y.Z" --repo imapanda/libredi \
+       --signer-workflow imapanda/libredi/.github/workflows/images.yml \
+       --source-ref refs/tags/vX.Y.Z --source-digest <headSha> || echo "STOP: $image"
+   done
    ```
 
+   If the run fails for a passing reason, run its failed jobs again. If it cannot pass, do not
+   publish: the tag stays, unused. Do step 6, and the fix is the next version.
+5. **Publish**, with the notes of the changelog. `--prerelease` is for `-rc.N` only: without it, a
+   candidate becomes the latest release, the one that `install.sh` takes without `--version`.
+
+   ```bash
+   gh release create vX.Y.Z --verify-tag --prerelease --title "Libredi X.Y.Z" \
+     --notes-file notes.md bundle/*
+   ```
+
+   If an upload fails, a draft is left: delete it (`gh release delete vX.Y.Z`, never with
+   `--cleanup-tag`), and run the command again.
 6. **Tell release-please**, when the release pull request is its own: it prepares no other release
-   while a merged one is marked as waiting.
+   while a merged one is marked as waiting, even one you gave up.
 
    ```bash
-   gh pr edit <release pull request> --remove-label "autorelease: pending" \
-     --add-label "autorelease: tagged"
+   gh pr edit <release pull request> --remove-label "autorelease: pending"
    ```
 
 ## After publishing
@@ -109,10 +126,7 @@ whose files or images are missing:
       amd64 and arm64, as a user would (`scripts/install.sh --version vX.Y.Z`).
 - [ ] **Upgrade between releases**: run it again with `upgrade_from` the previous release and
       `version` this one: the upgrade a user makes, release to release.
-- [ ] The eight images are on GitHub Container Registry under `X.Y.Z` for amd64 and arm64, and
-      `gh attestation verify oci://ghcr.io/imapanda/libredi-api:X.Y.Z --repo imapanda/libredi`
-      passes ([CI/CD](ci-cd.md#verifying-an-image)), and the images can be pulled without a login
-      ([visibility](ci-cd.md#visibility-of-the-packages)).
+- [ ] The images can be pulled without a login ([visibility](ci-cd.md#visibility-of-the-packages)).
 - [ ] The release is announced in the discussions, with the upgrade notes.
 
 ## If something is wrong
