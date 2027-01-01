@@ -173,12 +173,13 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   (UNB 0035) of its interchange or CONTRL: always in test, never in production, whatever the flow's
   settings say, since flows reach production with the settings they had in test. The CONTRL of an
   interchange marked as a test is one too, in production as well.
-- **Named after its reference** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with `.test`
-  after the reference in the test environment, whose endpoint may be the folder of production's.
-  References are numbered per partner, so where several partners' files go to one folder, the
-  setting `fileNames` adds the id of the message: `12-<message id>.edi`
-  ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Without
-  it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
+- **Named so that no two files meet** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with
+  `.test` after the reference in the test environment, whose endpoint may be the folder of
+  production's. Where another partner's files go to the same endpoint, whose references are numbered
+  apart, the id of the message follows the reference: `12-<message id>.edi`. `api.worker_flow` says
+  it (`destination_shared`, `acknowledgements_shared`, migration 0035), and the setting `fileNames`
+  asks for it ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)).
+  Without it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
 
 ## Results of deliveries
 
