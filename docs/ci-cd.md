@@ -35,6 +35,7 @@ flowchart LR
 | [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
+| [`console.yml`](../.github/workflows/console.yml)             | console PRs, nightly           | The console in a real browser                 |
 | [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
 | [`bundle.yml`](../.github/workflows/bundle.yml)               | on demand, before a release    | The signed files of a release                 |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
@@ -132,6 +133,14 @@ The report, with the transitions of the messages, goes to the summary of the job
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
 [the first measurements](research/measurements-2026-12.md)). The chaos test of #101 runs by hand
 only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
+
+### The console in a browser
+
+[`console.yml`](../.github/workflows/console.yml) opens the console in a real browser (Playwright,
+with axe) on the same stack, every night, by hand, and on a pull request that changes
+`services/web`: `E2E_CONSOLE=1 scripts/e2e-compose.sh`. It is apart from the end-to-end run above
+because the specs look for the first messages of the stack, which the burst of 60 files there pushes
+off the first page of the list. It is not required to merge.
 
 ### Upgrade drill
 

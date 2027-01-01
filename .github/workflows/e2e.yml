@@ -24,7 +24,6 @@ on:
       - "scripts/backup.sh"
       - "scripts/restore.sh"
       - "scripts/verify-backup.sh"
-      - "services/web/**"
       - "scripts/check-stack.sh"
       - "scripts/probe.sh"
   schedule:
@@ -56,8 +55,6 @@ jobs:
       - name: Run the chain end to end, with fictitious data only
         id: chain
         env:
-          # The console in a real browser, with axe (e2e/console.sh).
-          E2E_CONSOLE: "1"
           E2E_MEASURE: ${{ inputs.measure }}
           # Three connectors replicas take a burst of files, each once (e2e/replicas.sh, #109).
           E2E_REPLICAS: "60"
