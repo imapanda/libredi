@@ -99,7 +99,7 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, file.body)
 	case "POST /api/v2/user/dirs":
 		if _, ok := files[p]; ok {
-			w.WriteHeader(http.StatusBadRequest) // SFTPGo refuses a folder that exists
+			w.WriteHeader(http.StatusInternalServerError) // as v2.8.0 answers for a folder that exists
 			return
 		}
 		files[p] = fakeFile{dir: true}
