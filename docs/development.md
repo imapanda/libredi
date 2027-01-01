@@ -373,8 +373,10 @@ fixed later, and the proxy is the one container that faces the network.
 [`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
 (Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
 binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
-binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability, so it
-starts with `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` and `no-new-privileges`. To update
+binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability. In
+`compose.yaml` it starts with `cap_drop: [ALL]`, no capability added, `no-new-privileges`, and the
+sysctl `net.ipv4.ip_unprivileged_port_start=0`; a container that adds `NET_BIND_SERVICE` instead
+(as `scripts/smoke-proxy-image.sh` does) still starts, thanks to the file capability. To update
 Caddy, change its version in `go.mod` and run `go mod tidy` in `infra/caddy`; to take the fix of a
 library before Caddy does, `go get <module>@<version>` there. Dependabot proposes both, and the base
 images of the Dockerfile. `scripts/scan-image.sh proxy` fails on a high or critical vulnerability
