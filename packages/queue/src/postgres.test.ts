@@ -54,7 +54,7 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL", () => {
         await client.query(`INSERT INTO ${queue}_handled VALUES ('written')`);
         await client.query("SELECT pg_sleep(30)");
       },
-      { timeoutMs: 500, visibilitySeconds: 2 },
+      { timeoutMs: 500, graceMs: 100, visibilitySeconds: 2 },
     );
     await expect(outcome).rejects.toThrow(JobTimeoutError);
     // Not 30 s: the limit does not queue a ROLLBACK behind the stuck query.

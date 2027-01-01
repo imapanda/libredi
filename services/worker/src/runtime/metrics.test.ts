@@ -45,11 +45,20 @@ describe("countJobs", () => {
       errorName: "Error",
     });
     counter.outcome({ msgId: "3", result: "dead", error: "gone", errorName: "Error" });
+    await run(job("message.map"), client, delivery("4"));
+    counter.outcome({
+      msgId: "4",
+      result: "deferred",
+      delaySeconds: 5,
+      error: "down",
+      errorName: "TranslatorUnavailable",
+    });
 
     const jobs = 'libredi_jobs_total{queue="messages",type=';
     expect(value(registry, `${jobs}"message.parse",outcome="succeeded"}`)).toBe(1);
     expect(value(registry, `${jobs}"message.map",outcome="retried"}`)).toBe(1);
     expect(value(registry, `${jobs}"message.map",outcome="dead_lettered"}`)).toBe(1);
+    expect(value(registry, `${jobs}"message.map",outcome="deferred"}`)).toBe(1);
   });
 
   it("counts a job dead-lettered before its handler ran as of an unknown type", () => {

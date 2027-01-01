@@ -9,6 +9,7 @@ import type {
   PartnerIdentifier,
 } from "../configuration/model.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
+import { inTransaction } from "./transaction.ts";
 
 /*
  * The configuration of #288 (partners, endpoints, mappings and their versions, flows) on the tables
@@ -65,18 +66,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   async transaction<T>(work: () => Promise<T>): Promise<T> {
     if (this.#current.getStore() !== undefined) return work();
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await this.#current.run(client, work);
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    return inTransaction(this.#pool, (client) => this.#current.run(client, work));
   }
 
   /**

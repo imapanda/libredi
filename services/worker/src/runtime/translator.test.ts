@@ -1,18 +1,27 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Mapping } from "@libredi/mapping";
-import { PermanentError } from "@libredi/queue";
+import { PermanentError, UnavailableError } from "@libredi/queue";
+import { Registry } from "@libredi/service-kit";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { MappingFailed } from "../pipeline/ports.ts";
-import { HttpTranslator } from "./translator.ts";
+import { MappingFailed, MappingInputUnreadable } from "../pipeline/ports.ts";
+import { HttpTranslator, TranslatorUnavailable } from "./translator.ts";
 
 // What the worker does with each answer of the translator (#439): a refusal that a retry cannot
-// change is given up at once; an outage is retried.
+// change is given up at once; an outage is waited for (the pipeline's side is in failures.test.ts).
 
 let server: Server;
 let base = "";
 /** The status the next request gets. */
 let status = 200;
+/** The problem type and the reference of the output it gives, when a test says. */
+let type: string | undefined;
+let sha256 = "b".repeat(64);
+const problem = (name: string) => `urn:libredi:problem:${name}`;
+beforeEach(() => {
+  type = undefined;
+  sha256 = "b".repeat(64);
+});
 
 beforeAll(async () => {
   server = createServer((_request, response) => {
@@ -20,8 +29,8 @@ beforeAll(async () => {
     response.end(
       JSON.stringify(
         status === 200
-          ? { output: { sha256: "b".repeat(64) } }
-          : { code: "TIMEOUT", field: "number", detail: `answered ${status}` },
+          ? { output: { sha256 } }
+          : { type, code: "TIMEOUT", field: "number", detail: `answered ${status}` },
       ),
     );
   });
@@ -43,20 +52,119 @@ describe("the translator client", () => {
     await expect(run()).rejects.toBeInstanceOf(MappingFailed);
   });
 
-  it.each([400, 404, 413])(
-    "gives the job up on a %i, which a retry would get again",
+  it.each([
+    [400, "invalid-request"],
+    [413, "payload-too-large"],
+  ])("gives the job up on a %i %s, which a retry would get again", async (code, name) => {
+    status = code;
+    type = problem(name);
+    await expect(run()).rejects.toBeInstanceOf(PermanentError);
+  });
+
+  it.each([400, 401, 404, 405])(
+    "waits on a %i that is not the translator's: something else answers at its address",
     async (code) => {
       status = code;
-      await expect(run()).rejects.toBeInstanceOf(PermanentError);
+      await expect(run()).rejects.toBeInstanceOf(TranslatorUnavailable);
     },
   );
 
-  it.each([408, 429, 500, 503])("retries on a %i: the service may answer later", async (code) => {
+  it.each([
+    [404, "archive-object-not-found"],
+    [500, "archive-corrupted"],
+  ])("says that it cannot read the document on a %i %s", async (code, name) => {
     status = code;
+    type = problem(name);
+    await expect(run()).rejects.toBeInstanceOf(MappingInputUnreadable);
+  });
+
+  it.each([408, 429, 502, 503, 504])(
+    "waits for the service on a %i, without spending an attempt",
+    async (code) => {
+      status = code;
+      await expect(run()).rejects.toBeInstanceOf(TranslatorUnavailable);
+    },
+  );
+
+  it("retries a 500, which the document may cause, and counts it", async () => {
+    status = 500;
     const error = await run().catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(UnavailableError);
     expect(error).not.toBeInstanceOf(PermanentError);
     expect(error).not.toBeInstanceOf(MappingFailed);
+  });
+
+  it("counts a mapping worker that the document brought down, a 503 of its own type", async () => {
+    status = 503;
+    type = problem("worker-failed");
+    const error = await run().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(UnavailableError);
+  });
+
+  it("does not take a 200 without the reference of an output for an answer", async () => {
+    status = 200;
+    sha256 = "not a reference";
+    const error = await run().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(UnavailableError);
+  });
+
+  it("waits for a service that nothing answers for", async () => {
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const nobody = new HttpTranslator(`http://127.0.0.1:${port}`, 5000);
+    await expect(nobody.runMapping({} as Mapping, "a".repeat(64))).rejects.toBeInstanceOf(
+      TranslatorUnavailable,
+    );
+  });
+
+  it("stops when its job must stop, with the job's reason", async () => {
+    status = 200;
+    const reason = new Error("the lease was lost");
+    await expect(
+      new HttpTranslator(base, 5000).runMapping(
+        {} as Mapping,
+        "a".repeat(64),
+        AbortSignal.abort(reason),
+      ),
+    ).rejects.toBe(reason);
+  });
+});
+
+describe("the circuit of the translator", () => {
+  it("is not opened by jobs that stop while the translator works on their documents", async () => {
+    // Accepts the call and takes its time; its health check answers.
+    let calls = 0;
+    const slow = createServer((request, response) => {
+      if (request.method === "GET") response.end();
+      else calls += 1;
+    });
+    await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+    const states: string[] = [];
+    const translator = new HttpTranslator(
+      `http://127.0.0.1:${(slow.address() as AddressInfo).port}`,
+      5_000,
+      { onChange: (state) => states.push(state), registry: new Registry() },
+    );
+    try {
+      for (let job = 1; job <= 8; job++) {
+        const lease = new AbortController();
+        const reason = new Error("the lease was lost");
+        const call = translator.runMapping({} as Mapping, "a".repeat(64), lease.signal);
+        const ended = expect(call).rejects.toBe(reason);
+        while (calls < job) await new Promise((resolve) => setTimeout(resolve, 2));
+        lease.abort(reason);
+        await ended;
+      }
+      expect(states).toEqual([]);
+    } finally {
+      slow.closeAllConnections();
+      await new Promise<void>((resolve) => slow.close(() => resolve()));
+    }
   });
 });
 
