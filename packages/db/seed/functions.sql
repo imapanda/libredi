@@ -11,11 +11,11 @@ CREATE SCHEMA seed;
 -- The options of the run: a later call must give the same ones.
 CREATE TABLE seed.run (
   single boolean PRIMARY KEY DEFAULT true CHECK (single),
-  options jsonb NOT NULL,
-  seed bigint NOT NULL,
-  until timestamptz NOT NULL,
+  messages bigint NOT NULL,
   days integer NOT NULL,
-  partners integer NOT NULL
+  partners integer NOT NULL,
+  seed bigint NOT NULL,
+  until timestamptz NOT NULL
 );
 
 -- The days of the year, each filled in a transaction of its own. `first` is the number of its first
@@ -352,6 +352,8 @@ BEGIN
     (5, 'received', 'duplicate', s.parsed, m.same_interchange)
   ) AS v(position, from_state, to_state, at, made)
   WHERE v.made;
+  CREATE INDEX ON moves (n);
+  ANALYZE moves;
 
   -- The archive: the file of each message that is not a copy, its documents, and what it gave.
   INSERT INTO api.archive_objects (sha256, size, stored_at)
@@ -526,7 +528,8 @@ BEGIN
       jsonb_build_object('messages', today.messages / 24, 'files', today.messages / 8)
     FROM generate_series(0, 23) AS h, api.environments k
     WHERE today.starts_at + h * interval '1 hour' < run.until
-      AND today.starts_at > run.until - make_interval(days => run.days / 12)
+      -- Since there is something old enough to remove.
+      AND p_day >= CASE k.key WHEN 'test' THEN run.days / 4 ELSE run.days - run.days / 12 END
   ) AS x
   ORDER BY x.at;
 

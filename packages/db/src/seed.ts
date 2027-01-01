@@ -11,9 +11,9 @@ import { migrate } from "./migrate.ts";
  * measures of docs/performance.md and for whoever needs large tables; no service uses it, and no
  * image has it. The SQL is in seed/functions.sql.
  *
- * It refuses a database that holds a partner or a message it did not write. The days are filled one
+ * It refuses a database that anyone uses, before it changes anything there. The days are filled one
  * transaction each, so a run that was stopped goes on from the last day filled; the same options
- * give the same rows.
+ * (`until` included) give the same rows.
  */
 
 const FUNCTIONS = fileURLToPath(new URL("../seed/functions.sql", import.meta.url));
@@ -50,6 +50,10 @@ export class SeedError extends Error {
   override readonly name = "SeedError";
 }
 
+/** When a day of the run starts: `days` days of 24 hours end at `until`. */
+const startOf = (until: Date, day: number, days: number) =>
+  new Date(until.getTime() - (days - day) * DAY);
+
 /** How busy a day is: office days, a third of it on Saturdays, little on Sundays, growing by half over the year. */
 function weight(at: Date, day: number, days: number): number {
   const weekday = at.getUTCDay();
@@ -60,7 +64,7 @@ function weight(at: Date, day: number, days: number): number {
 /** The messages of each day, in whole sixes (see seed.fill_day), which add up to `messages`. */
 export function spread(messages: number, until: Date, days: number): number[] {
   const weights = Array.from({ length: days }, (_, day) =>
-    weight(new Date(until.getTime() - (days - day) * DAY), day, days),
+    weight(startOf(until, day, days), day, days),
   );
   const total = weights.reduce((sum, value) => sum + value, 0);
   const sixes = Math.floor(messages / 6);
@@ -77,41 +81,55 @@ export function spread(messages: number, until: Date, days: number): number[] {
   return counts;
 }
 
-/** Writes the configuration and the list of the days, once. */
-async function prepare(
-  client: pg.Client,
-  options: Required<Omit<SeedOptions, "stopAfterMs" | "onDay">>,
-) {
-  const { rows } = await client.query<{ busy: boolean }>(
-    "SELECT EXISTS (SELECT FROM api.partners) OR EXISTS (SELECT FROM api.messages) AS busy",
+/** What an installation in use has a row in, its first token included. */
+const USED = ["partners", "endpoints", "messages", "tokens", "audit_log"];
+
+/** Refuses a database the seeder did not fill and someone uses. True when it did fill it. */
+async function seeded(client: pg.Client): Promise<boolean> {
+  const { rows: schemas } = await client.query<{ seed: string | null; api: string | null }>(
+    "SELECT to_regnamespace('seed')::text AS seed, to_regclass('api.audit_log')::text AS api",
   );
-  if (rows[0]?.busy) {
-    throw new SeedError(
-      "the database holds partners or messages that are not the seeder's: give it a database of its own",
-    );
+  if (schemas[0]?.seed !== null) return true;
+  if (schemas[0].api === null) return false;
+  for (const table of USED) {
+    const { rows } = await client.query(`SELECT FROM api.${table} LIMIT 1`);
+    if (rows.length > 0) {
+      throw new SeedError(
+        `the database is in use (api.${table} has rows the seeder did not write): give it a database of its own`,
+      );
+    }
   }
+  return false;
+}
+
+type Run = Required<Pick<SeedOptions, "messages" | "days" | "partners" | "seed" | "until">>;
+
+/** Writes the configuration and the list of the days, once. */
+async function prepare(client: pg.Client, run: Run): Promise<void> {
   await client.query("BEGIN");
   try {
     await client.query(await readFile(FUNCTIONS, "utf8"));
-    const { messages, days, partners, until, seed } = options;
     await client.query(
-      "INSERT INTO seed.run (options, seed, until, days, partners) VALUES ($1, $2, $3, $4, $5)",
-      [{ messages, days, partners, seed }, seed, until, days, partners],
+      "INSERT INTO seed.run (messages, days, partners, seed, until) VALUES ($1, $2, $3, $4, $5)",
+      [run.messages, run.days, run.partners, run.seed, run.until],
     );
-    const counts = spread(messages, until, days);
+    let first = 1;
+    const days = spread(run.messages, run.until, run.days).map((messages, day) => {
+      const row = { day, starts_at: startOf(run.until, day, run.days), first, messages };
+      first += messages;
+      return row;
+    });
     await client.query(
       `INSERT INTO seed.days (day, starts_at, first, messages)
-        SELECT d.day, $2::timestamptz - make_interval(days => $3 - d.day::integer),
-          1 + coalesce(sum(d.messages) OVER (ORDER BY d.day ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0),
-          d.messages
-        FROM unnest($1::integer[]) WITH ORDINALITY AS o(messages, ordinal),
-          LATERAL (SELECT o.ordinal - 1 AS day, o.messages) AS d`,
-      [counts, until, days],
+        SELECT * FROM jsonb_to_recordset($1::jsonb)
+          AS d(day integer, starts_at timestamptz, first bigint, messages integer)`,
+      [JSON.stringify(days)],
     );
     await client.query("CALL seed.configure()");
     await client.query("COMMIT");
   } catch (error) {
-    await client.query("ROLLBACK");
+    // A connection that broke cannot roll back, and says so: the first error is the one to tell.
+    await client.query("ROLLBACK").catch(() => {});
     throw error;
   }
 }
@@ -133,28 +151,29 @@ export async function seedYear(connection: string, options: SeedOptions): Promis
       throw new SeedError(`${name} is a whole number, ${min} at least`);
     }
   }
-  await migrate({ connection });
-  await ensureEnvironments(connection);
   const client = new pg.Client(connection);
   await client.connect();
   try {
+    // The days and the retention are counted in days of 24 hours, whatever the server's time zone.
+    await client.query("SET TIME ZONE 'UTC'");
     const { rows: lock } = await client.query<{ locked: boolean }>(
       "SELECT pg_try_advisory_lock($1) AS locked",
       [SEED_LOCK],
     );
     if (!lock[0]?.locked) throw new SeedError("another seeder fills this database");
-    const { rows: found } = await client.query("SELECT to_regnamespace('seed') AS schema");
-    if (found[0]?.schema === null) {
+    const known = await seeded(client);
+    await migrate({ connection });
+    await ensureEnvironments(connection);
+    if (!known) {
       await prepare(client, { messages, days, partners, seed, until: options.until ?? new Date() });
     }
-    const { rows: run } = await client.query<{ same: boolean; until: Date }>(
-      "SELECT options = $1::jsonb AS same, until FROM seed.run",
-      [{ messages, days, partners, seed }],
+    const { rows: runs } = await client.query<{ same: boolean }>(
+      `SELECT (messages, days, partners, seed) = ($1::bigint, $2::integer, $3::integer, $4::bigint)
+          AND until = coalesce($5, until) AS same
+        FROM seed.run`,
+      [messages, days, partners, seed, options.until ?? null],
     );
-    if (
-      !run[0]?.same ||
-      (options.until !== undefined && options.until.getTime() !== run[0].until.getTime())
-    ) {
+    if (!runs[0]?.same) {
       throw new SeedError("the database was seeded with other options: give it a new database");
     }
     const { rows: left } = await client.query<{ day: number }>(
@@ -163,6 +182,8 @@ export async function seedYear(connection: string, options: SeedOptions): Promis
     const started = Date.now();
     await client.query("SET session_replication_role = replica");
     await client.query("SET synchronous_commit = off");
+    // Compiling a statement run once a day on a few thousand rows takes longer than running it.
+    await client.query("SET jit = off");
     for (const [index, { day }] of left.entries()) {
       if (options.stopAfterMs !== undefined && Date.now() - started >= options.stopAfterMs) {
         return { complete: false, orphans: [] };

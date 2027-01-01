@@ -453,7 +453,7 @@ the real schema, to read the plans and times of queries on large tables
 ([performance](../../docs/performance.md)) or to try a migration at that size:
 
 ```bash
-LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi \
+LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/scratch \
   pnpm --filter @libredi/db seed --messages 2200000
 ```
 
@@ -465,15 +465,16 @@ LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi \
   partner has a fifth of the traffic and the first ten half of it; 1 message in 20 in `test`; half of
   the messages inbound, a third outbound, a sixth the CONTRL of half of those; 2 % fail and a third of
   these are replayed; 1 % or less repeat a file or an interchange; 1 message in 10 holds several documents.
-  Retention has run: of the last twelfth of the year (three quarters in `test`), only what its grace
-  period keeps is left, so that 2.2 million messages received leave about 2 million.
-- The same options give the same rows (`--seed` gives others): what is drawn comes from a hash of the
-  message's number, never from `random()`.
+  Retention has run: of the oldest twelfth of the year (the oldest three quarters in `test`), only what
+  its grace period keeps is left, so that 2.2 million messages received leave about 2.1 million.
+- The same options, `--until` included, give the same rows (`--seed` gives others): what is drawn comes
+  from a hash of the message's number, never from `random()`.
 - Each day is a transaction. A run that stops, or is told to (`--stop-after`, in minutes), goes on from
   there when it is run again with the same options.
 - It needs the owner of the image of `infra/postgres` (a superuser): the triggers and foreign keys are
-  off while it writes, and every foreign key is checked at the end. It refuses a database that holds a
-  partner or a message of someone else. What it keeps for itself is in a schema `seed`, which no
+  off while it writes, and every foreign key is checked at the end. It refuses a database in use (one
+  that has a partner, an endpoint, a message, a token or an audit entry it did not write) before it
+  changes anything there. What it keeps for itself is in a schema `seed`, which no
   installation has.
 
 ## Tests

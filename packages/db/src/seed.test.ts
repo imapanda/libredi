@@ -113,6 +113,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
   /** What a database holds, its ids included, as one hash per table. */
   const contents = (url: string) =>
     withClient(url, async (client) => {
+      await client.query("SET TIME ZONE 'UTC'");
       const hashes: Record<string, string> = {};
       for (const table of ["messages", "transitions", "documents", "output_files", "audit_log"]) {
         const { rows } = await client.query<{ hash: string }>(
@@ -123,20 +124,41 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
       return hashes;
     });
 
-  it("gives the same rows when it was stopped, and refuses other options", async () => {
+  it("goes on from the last day filled, with the same rows as a run in one go", async () => {
     const other = await freshDatabase();
+    const filled = () =>
+      withClient(other.url, async (client) =>
+        Number(
+          (await client.query("SELECT count(filled_at) AS n FROM seed.days")).rows[0]?.n as string,
+        ),
+      );
     try {
       expect(await seedYear(other.url, { ...YEAR, stopAfterMs: 0 })).toEqual({
         complete: false,
         orphans: [],
       });
-      expect(await seedYear(other.url, { ...YEAR, stopAfterMs: 200 })).toMatchObject({
-        orphans: [],
+      expect(await filled()).toBe(0);
+      // Cut in the middle: the day in hand when it stops is the last one kept.
+      const cut = seedYear(other.url, {
+        ...YEAR,
+        onDay: (day) => {
+          if (day === 70) throw new Error("cut");
+        },
       });
-      await expect(seedYear(other.url, { ...YEAR, messages: 7_000 })).rejects.toThrow(
-        "seeded with other options",
-      );
-      expect(await seedYear(other.url, YEAR)).toEqual({ complete: true, orphans: [] });
+      await expect(cut).rejects.toThrow("cut");
+      expect(await filled()).toBe(70);
+      for (const change of [
+        { messages: 7_000 },
+        { seed: 8 },
+        { until: new Date(UNTIL.getTime() + 1) },
+      ]) {
+        await expect(seedYear(other.url, { ...YEAR, ...change })).rejects.toThrow(
+          "seeded with other options",
+        );
+      }
+      // `until` is the run's, when it is not given again.
+      const { until: _, ...rest } = YEAR;
+      expect(await seedYear(other.url, rest)).toEqual({ complete: true, orphans: [] });
       expect(await contents(other.url)).toEqual(await contents(database.url));
       // Complete already: nothing more is written.
       expect(await seedYear(other.url, YEAR)).toEqual({ complete: true, orphans: [] });
@@ -146,26 +168,41 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
     }
   }, 120_000);
 
-  it("refuses a database that holds a partner of someone else", async () => {
+  it("does not depend on the time zone of the server", async () => {
+    const abroad = await freshDatabase();
+    try {
+      await withClient(abroad.url, (client) =>
+        client.query(`ALTER DATABASE ${abroad.name} SET timezone = 'America/New_York'`),
+      );
+      await seedYear(abroad.url, YEAR);
+      expect(await contents(abroad.url)).toEqual(await contents(database.url));
+    } finally {
+      await abroad.drop();
+    }
+  }, 120_000);
+
+  it("refuses a database in use, and changes nothing there", async () => {
     const used = await freshDatabase();
     try {
       await migrate({ connection: used.url });
+      // An installation on its first day: one token, no partner yet, no environment either.
       await withClient(used.url, async (client) => {
         await client.query(
-          "INSERT INTO api.environments (key, name) VALUES ('test', 'Test') ON CONFLICT DO NOTHING",
-        );
-        await client.query(
-          "INSERT INTO api.partners (environment_id, name) SELECT id, 'Example' FROM api.environments",
+          "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('first', 'First', 'admin', repeat('0', 64), now())",
         );
       });
-      await expect(seedYear(used.url, YEAR)).rejects.toThrow("a database of its own");
+      await expect(seedYear(used.url, YEAR)).rejects.toThrow("the database is in use (api.tokens");
       expect(
         await withClient(
           used.url,
           async (client) =>
-            (await client.query("SELECT to_regnamespace('seed') AS schema")).rows[0],
+            (
+              await client.query(
+                "SELECT to_regnamespace('seed') AS schema, (SELECT count(*)::int FROM api.environments) AS environments",
+              )
+            ).rows[0],
         ),
-      ).toEqual({ schema: null });
+      ).toEqual({ schema: null, environments: 0 });
     } finally {
       await used.drop();
     }
