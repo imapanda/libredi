@@ -221,11 +221,11 @@ describe("mandatory envelope data", () => {
 });
 
 describe("the syntax version", () => {
-  it.each(["1", "2", "5", "9", "X"])("%s is not supported", (version) => {
+  it.each(["0", "5", "9", "X"])("%s is not supported", (version) => {
     const issue = only(file(UNB.replace(":3", `:${version}`), UNH, BGM, "UNT+3+1", "UNZ+1+REF1"));
     expect(issue.code).toBe("UNSUPPORTED_SYNTAX_VERSION");
     expect(issue.found).toBe(version);
-    expect(issue.expected).toBe("3 or 4");
+    expect(issue.expected).toBe("1, 2, 3 or 4");
     expect(issue.position).toMatchObject({ segment: 1, tag: "UNB", element: 1, component: 2 });
   });
 
@@ -425,13 +425,14 @@ describe("the report", () => {
     );
   });
 
-  it("is also true of an empty file, which has nothing to check", () => {
+  it("is not true of an empty file, which was read whole and holds nothing", () => {
     expect(validate(new Uint8Array(0))).toMatchObject({
-      valid: true,
-      issueCount: 0,
+      valid: false,
+      complete: true,
+      issueCount: 1,
       messageCount: 0,
+      interchangeCount: 0,
     });
-    expect(validate(bytesOf("\n\n"))).toMatchObject({ valid: true, issueCount: 0 });
   });
 });
 

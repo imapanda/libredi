@@ -596,7 +596,7 @@ describe("what the review of the CONTRL found", () => {
   it("has nothing to answer for a file with no interchange it could read the address of", () => {
     const nothing = answer("");
     expect(nothing.interchanges).toEqual([]);
-    expect(nothing.report).toMatchObject({ valid: true, complete: true });
+    expect(nothing.report).toMatchObject({ valid: false, complete: true });
     for (const text of ["UNA:::.? 'UNB+A", "garbage", "UNB+UNOA:3+A"]) {
       const result = answer(text);
       expect(result.report, text).toMatchObject({ valid: false, complete: false });

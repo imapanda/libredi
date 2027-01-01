@@ -73,7 +73,9 @@ place that says why a file that fails the directory is accepted from this partne
   off to relax a rule about an element relaxes those too.
 - **Not for a file that cannot be read.** A bad UNA string, a cut-off file, a character the character
   set does not allow, a message too large for the memory budget: no rule of a partner can make these
-  acceptable, and the schema does not accept their codes in `severity`.
+  acceptable, and the schema does not accept their codes in `severity`. The two warnings about
+  values that were read, `SUSPECT_ENCODING` and `UNNEEDED_RELEASE_CHARACTER`, can be made errors for
+  a strict flow, or dropped.
 - **What is checked is judged the same way.** An override changes a length, a status or a list; the
   validator then checks the file with the code it uses for the directory. The messages quote the
   partner's rule and not the directory's: `... where the element allows 12 characters at most`.

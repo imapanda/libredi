@@ -26,7 +26,7 @@ export interface InterchangeSpec {
   /** Whether the file starts with a UNA string; without one, `separators` must be the defaults. */
   readonly declareUna: boolean;
   readonly segments: SegmentSpec[];
-  /** Line breaks written after the segments (and after UNA), in turn. */
+  /** Line breaks, with spaces and tabs, written after the segments (and after UNA), in turn. */
   readonly breaks: string[];
 }
 
@@ -35,30 +35,58 @@ export interface Built {
   readonly tokens: ExpectedToken[];
 }
 
-/** Escapes a value for the given separators; `escaped` tells whether a release was inserted. */
+/**
+ * Escapes a value for the given separators; `escaped` tells whether a release was inserted. With no
+ * release character, a service character cannot be written: see {@link writableValue}.
+ */
 export function escapeValue(
   value: Uint8Array,
   separators: Separators,
 ): { bytes: number[]; escaped: boolean } {
-  const special = new Set([
-    separators.component,
-    separators.element,
-    separators.release,
-    separators.terminator,
-  ]);
-  if (separators.repetition !== null) {
-    special.add(separators.repetition);
-  }
+  const special = specialOf(separators);
   const bytes: number[] = [];
   let escaped = false;
   for (const byte of value) {
     if (special.has(byte)) {
+      if (separators.release === null) {
+        throw new Error("a model without a release character has a service character in a value");
+      }
       bytes.push(separators.release);
       escaped = true;
     }
     bytes.push(byte);
   }
   return { bytes, escaped };
+}
+
+/** The bytes that a value must not hold unreleased. */
+function specialOf(separators: Separators): Set<number> {
+  const { component, element, release, repetition, terminator } = separators;
+  return new Set(
+    [component, element, release, repetition, terminator].filter((byte) => byte !== null),
+  );
+}
+
+/** A value that can be written: without a release character, it has no service character. */
+export function writableValue(value: Uint8Array, separators: Separators): Uint8Array {
+  const special = specialOf(separators);
+  return separators.release === null
+    ? value.map((byte) => (special.has(byte) ? 0x58 : byte))
+    : value;
+}
+
+function writableValues(spec: InterchangeSpec): InterchangeSpec {
+  return {
+    ...spec,
+    segments: spec.segments.map(({ tag, elements }) => ({
+      tag,
+      elements: elements.map((element) =>
+        element.map((repetition) =>
+          repetition.map((value) => writableValue(value, spec.separators)),
+        ),
+      ),
+    })),
+  };
 }
 
 /** The nine bytes of the UNA string that declares `separators`. */
@@ -70,7 +98,7 @@ export function serviceStringOf(separators: Separators): number[] {
     separators.component,
     separators.element,
     separators.decimalMark,
-    separators.release,
+    separators.release ?? 0x20,
     separators.repetition ?? 0x20,
     separators.terminator,
   ];
@@ -139,14 +167,18 @@ for (let byte = 0x21; byte <= 0x7e; byte++) {
   }
 }
 
-/** Any legal set of service characters: distinct punctuation, a point or a comma as decimal mark. */
+/**
+ * Any legal set of service characters: distinct punctuation, a point or a comma as decimal mark,
+ * with or without a repetition separator, and now and then no release character.
+ */
 export const separatorsArbitrary: fc.Arbitrary<Separators> = fc
   .record({
     decimalMark: fc.constantFrom(0x2e, 0x2c),
     pool: fc.shuffledSubarray(PUNCTUATION, { minLength: 6, maxLength: 6 }),
     withRepetition: fc.boolean(),
+    withRelease: fc.integer({ min: 0, max: 7 }).map((n) => n > 0),
   })
-  .map(({ decimalMark, pool, withRepetition }) => {
+  .map(({ decimalMark, pool, withRepetition, withRelease }) => {
     const [component, element, release, terminator, repetition] = pool.filter(
       (byte) => byte !== decimalMark,
     ) as [number, number, number, number, number];
@@ -154,7 +186,7 @@ export const separatorsArbitrary: fc.Arbitrary<Separators> = fc
       component,
       element,
       decimalMark,
-      release,
+      release: withRelease ? release : null,
       repetition: withRepetition ? repetition : null,
       terminator,
       declared: true,
@@ -169,9 +201,10 @@ export const tagArbitrary = fc
 /** Values of every byte, so that separators, release characters and line breaks all occur. */
 const valueArbitrary = fc.uint8Array({ maxLength: 8 });
 
-const breaksArbitrary = fc.array(fc.constantFrom("", "\n", "\r\n", "\r", "\n\n", "\r\n\r\n"), {
-  maxLength: 3,
-});
+const breaksArbitrary = fc.array(
+  fc.constantFrom("", "\n", "\r\n", "\r", "\n\n", "\r\n\r\n", " ", "\t", "  \r\n", "\n  "),
+  { maxLength: 3 },
+);
 
 /** A whole interchange model: its separators (declared or default), segments and line breaks. */
 export const interchangeArbitrary: fc.Arbitrary<InterchangeSpec> = fc
@@ -187,12 +220,14 @@ export const interchangeArbitrary: fc.Arbitrary<InterchangeSpec> = fc
       maxLength: repetitions,
     });
     const segment = fc.record({ tag: tagArbitrary, elements: fc.array(element, { maxLength: 4 }) });
-    return fc.record({
-      separators: fc.constant(separators),
-      declareUna: fc.constant(declareUna),
-      segments: fc.array(segment, { minLength: 1, maxLength: 5 }),
-      breaks: breaksArbitrary,
-    });
+    return fc
+      .record({
+        separators: fc.constant(separators),
+        declareUna: fc.constant(declareUna),
+        segments: fc.array(segment, { minLength: 1, maxLength: 5 }),
+        breaks: breaksArbitrary,
+      })
+      .map(writableValues);
   });
 
 /** UNB announcing syntax version 4: what makes the asterisk the repetition separator without a UNA string. */

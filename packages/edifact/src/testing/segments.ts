@@ -22,7 +22,7 @@ export interface InterchangeModel {
  */
 export function readSegments(bytes: Uint8Array, encoding: "latin1" | "utf8"): InterchangeModel {
   const model: InterchangeModel = { una: null, segments: [] };
-  let release = 0x3f;
+  let release: number | null = 0x3f;
   let current: SegmentModel | null = null;
   let inElement = false;
   let repetitions: string[][] = [];

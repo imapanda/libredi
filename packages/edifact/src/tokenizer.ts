@@ -33,24 +33,50 @@ const AT_SEGMENT_START = 0;
 const IN_SEGMENT = 1;
 const FINISHED = 2;
 
-const LF = 0x0a;
-const CR = 0x0d;
+const SPACE = 0x20;
 
-/** Padding after the last UNZ: space, tab, NUL, and SUB (0x1A, the end of file of DOS tools). */
-function isPadding(byte: number): boolean {
-  return (
-    byte === 0x20 || byte === 0x09 || byte === 0x00 || byte === 0x1a || byte === LF || byte === CR
-  );
-}
-
-/** Whether every byte from `from` to the end is padding. */
-function paddingToTheEnd(bytes: Uint8Array, from: number): boolean {
-  for (let i = from; i < bytes.length; i++) {
-    if (!isPadding(bytes[i] as number)) {
-      return false;
+/**
+ * Where the next segment starts: after the line breaks, the spaces and the tabs at `from`, which
+ * are no part of any segment (a tag starts with a letter or a digit). Between two interchanges
+ * (`outside`) it also passes over what is added to a file as a whole and ends up there when files
+ * are put end to end: NUL bytes, the end-of-file character 0x1A, a UTF-8 byte order mark.
+ */
+function afterFiller(bytes: Uint8Array, from: number, outside: boolean): number {
+  let at = from;
+  while (at < bytes.length) {
+    const byte = bytes[at] as number;
+    if (byte === 0x0a || byte === 0x0d || byte === SPACE || byte === 0x09) {
+      at++;
+    } else if (outside && (byte === 0x00 || byte === 0x1a)) {
+      at++;
+    } else if (outside && byte === 0xef && bytes[at + 1] === 0xbb && bytes[at + 2] === 0xbf) {
+      at += 3;
+    } else {
+      break;
     }
   }
-  return true;
+  return at;
+}
+
+/**
+ * What the start of a file that is not written one byte per character looks like, in words that
+ * end an error message; "" when it is nothing known.
+ */
+function wrongEncoding(bytes: Uint8Array): string {
+  const [b0, b1, b2, b3] = bytes;
+  const utf16 =
+    (b0 === 0xff && b1 === 0xfe) ||
+    (b0 === 0xfe && b1 === 0xff) ||
+    (b0 === 0x55 && b1 === 0x00 && b2 === 0x4e && b3 === 0x00) ||
+    (b0 === 0x00 && b1 === 0x55 && b2 === 0x00 && b3 === 0x4e);
+  if (utf16) {
+    return " The file starts as UTF-16 text does, and EDIFACT is written with one byte per character (or in UTF-8, with UNOW): convert it, or ask for it again in the character set that its UNB names.";
+  }
+  // "UNA" or "UNB".
+  if (b0 === 0xe4 && b1 === 0xd5 && (b2 === 0xc1 || b2 === 0xc2)) {
+    return " The file starts as EBCDIC text does, which mainframes write: convert it, or ask for it again in the character set that its UNB names.";
+  }
+  return "";
 }
 
 /** The token that ends a run of text, by the class of the byte that ended it. */
@@ -70,7 +96,9 @@ function classTable(separators: Separators): Uint8Array {
     table[separators.repetition] = REPETITION;
   }
   table[separators.terminator] = TERMINATOR;
-  table[separators.release] = RELEASE;
+  if (separators.release !== null) {
+    table[separators.release] = RELEASE;
+  }
   return table;
 }
 
@@ -130,10 +158,12 @@ class Batch implements TokenBatch {
  *   repetition separator when there is no UNA string and the UNB announces syntax version 4
  *   (`UNB+UNOC:4+...`), which is what that version assumes;
  * - honours the release character: a released byte is data, whatever it is;
- * - skips CR and LF between segments (and before the first one, after UNA, at the end);
- * - after the last UNZ of the file, skips padding up to the end: spaces, tabs, NUL bytes and the
- *   end-of-file character 0x1A, which mainframes, block-padding networks and DOS tools add. Only
- *   up to the end: such a byte between two interchanges, or inside one, is still an error;
+ * - skips line breaks, spaces and tabs between segments (and before the first one, after UNA, at
+ *   the end): lines of a fixed length are padded with them;
+ * - after a UNZ, up to the next interchange or the end of the file, also skips NUL bytes and the
+ *   end-of-file character 0x1A, which block-padding networks and DOS tools add, and a UTF-8 byte
+ *   order mark: files are put end to end with all that they came with. Inside an interchange, any
+ *   of these is an error;
  * - treats a UNA string anywhere between segments as the start of a new interchange, and goes
  *   back to the default characters after UNZ;
  * - stops with a {@link TokenizeError} on a bad UNA string, a bad segment tag, or a file that
@@ -270,21 +300,18 @@ export class Tokenizer implements Iterable<TokenBatch> {
     // Each pass adds at most two tokens: a run of text and the separator that ends it.
     while (n + 2 <= capacity) {
       if (state === AT_SEGMENT_START) {
+        // Line breaks are the usual filler, and are read here; no filler looks like a tag.
         while (pos < length) {
           const byte = bytes[pos] as number;
-          if (byte !== LF && byte !== CR) {
+          if (byte !== 0x0a && byte !== 0x0d) {
+            if (!isTagByte(byte)) {
+              pos = afterFiller(bytes, pos, isUnz);
+            }
             break;
           }
           pos++;
         }
         if (pos >= length) {
-          state = FINISHED;
-          break;
-        }
-        // After an interchange that ended with UNZ, padding that runs to the end of the file is
-        // not a segment: the interchange before it is whole.
-        if (isUnz && isPadding(bytes[pos] as number) && paddingToTheEnd(bytes, pos)) {
-          pos = length;
           state = FINISHED;
           break;
         }
@@ -417,7 +444,7 @@ export class Tokenizer implements Iterable<TokenBatch> {
           i > length
             ? this.#error(
                 TokenizeErrorCode.UnexpectedEndOfFile,
-                `The file ends right after the release character ${describeByte(this.#separators.release)} in the ${tag} segment (segment ${segment}): the character it releases is missing.`,
+                `The file ends right after the release character ${describeByte(this.#separators.release as number)} in the ${tag} segment (segment ${segment}): the character it releases is missing.`,
                 length,
                 segment,
                 tag,
@@ -470,10 +497,7 @@ export class Tokenizer implements Iterable<TokenBatch> {
    */
   #startOfInterchange(batch: Batch): void {
     const bytes = this.#bytes;
-    let at = this.#pos;
-    while (at < bytes.length && (bytes[at] === LF || bytes[at] === CR)) {
-      at++;
-    }
+    const at = afterFiller(bytes, this.#pos, this.#isUnz);
     if (
       bytes[at] === 0x55 &&
       bytes[at + 1] === 0x4e &&
@@ -499,9 +523,11 @@ export class Tokenizer implements Iterable<TokenBatch> {
 
   #invalidTag(found: number, offset: number, segment: number): TokenizeError {
     const { element, terminator } = this.#separators;
+    // At the very start of the file, the bytes may say what it is instead.
+    const why = offset < 4 ? wrongEncoding(this.#bytes) : "";
     return this.#error(
       TokenizeErrorCode.InvalidSegmentTag,
-      `Segment ${segment} does not start with a valid tag: a tag is three capital letters or digits followed by the element separator ${describeByte(element)} or the segment terminator ${describeByte(terminator)}, but found ${describeByte(found)}.`,
+      `Segment ${segment} does not start with a valid tag: a tag is three capital letters or digits followed by the element separator ${describeByte(element)} or the segment terminator ${describeByte(terminator)}, but found ${describeByte(found)}.${why}`,
       offset,
       segment,
       null,

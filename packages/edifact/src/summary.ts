@@ -2,7 +2,7 @@ import type { CharacterSet } from "./charset.ts";
 import type { IssueCode, IssueDraft } from "./issues.ts";
 import { DEFAULT_SEPARATORS, type Separators } from "./separators.ts";
 import type { Envelope, Message, MessageInterchange, Segment } from "./tree.ts";
-import type { Position } from "./types.ts";
+import type { InterchangeInfo, Position, Span } from "./types.ts";
 
 /*
  * What a validation found, interchange by interchange and message by message: for the caller that
@@ -134,6 +134,11 @@ export class Summaries {
     this.#drain();
   }
 
+  /** An interchange that is only a UNA string: nobody is known to have sent it. */
+  lone(interchange: InterchangeInfo, una: Span): void {
+    this.#unreadable(una.start, una.end, interchange.separators, true);
+  }
+
   /** An issue of the checkers: it belongs to what is being checked, or to what it says. */
   note(draft: IssueDraft): void {
     const note = this.#noteOf(draft);
@@ -179,7 +184,12 @@ export class Summaries {
   }
 
   /** An interchange that could not be read at all: it is only known to have been there. */
-  #unreadable(offset: number): InterchangeRecord {
+  #unreadable(
+    start: number,
+    end: number = start,
+    separators: Separators = DEFAULT_SEPARATORS,
+    una = false,
+  ): InterchangeRecord {
     const record: InterchangeRecord = {
       index: (this.#interchange?.index ?? -1) + 1,
       reference: null,
@@ -188,11 +198,11 @@ export class Summaries {
       syntaxIdentifier: null,
       syntaxVersion: null,
       characterSet: null,
-      separators: DEFAULT_SEPARATORS,
-      una: false,
+      separators,
+      una,
       acknowledgementRequest: false,
-      start: offset,
-      end: offset,
+      start,
+      end,
       closed: false,
       messages: [],
       errorCount: 0,

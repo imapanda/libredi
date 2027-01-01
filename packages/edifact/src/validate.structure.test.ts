@@ -732,7 +732,10 @@ describe("more of what the mutants showed", () => {
   });
 
   it("an escaped sign alone is not a number either", () => {
-    expect(check(["AAA+W+?-", "EEE+W"]).map((i) => i.code)).toEqual(["INVALID_DATA_TYPE"]);
+    expect(check(["AAA+W+?-", "EEE+W"]).map((i) => i.code)).toEqual([
+      "INVALID_DATA_TYPE",
+      "UNNEEDED_RELEASE_CHARACTER",
+    ]);
   });
 
   it("a mandatory element with an empty first repetition is told at the element", () => {

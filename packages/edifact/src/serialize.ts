@@ -1,4 +1,5 @@
 import {
+  CHARACTER_SETS,
   CharacterChecker,
   type CharacterSet,
   decodeText,
@@ -86,7 +87,7 @@ export interface SerializeOptions {
 }
 
 const DEFAULT_MAX_BYTES = 512 * 1024 * 1024;
-const SETS: readonly string[] = ["UNOA", "UNOB", "UNOC", "UNOW"];
+const SETS: readonly string[] = CHARACTER_SETS;
 const TAG = /^[A-Z0-9]{3}$/;
 const UNA_TAG = "UNA";
 
@@ -251,7 +252,7 @@ function serviceString(separators: Separators): Uint8Array {
     separators.component,
     separators.element,
     separators.decimalMark,
-    separators.release,
+    separators.release ?? 0x20,
     separators.repetition ?? 0x20,
     separators.terminator,
   ]);
@@ -392,6 +393,12 @@ class Writer {
     for (let i = 0; i < bytes.length; i++) {
       const byte = bytes[i] as number;
       if (special[byte] === 1) {
+        if (release === null) {
+          throw this.error(
+            SerializeErrorCode.InvalidCharacter,
+            `A value has the service character ${describeByte(byte)}, and these service characters have no release character to write it with`,
+          );
+        }
         out[n++] = release;
       }
       out[n++] = byte;
@@ -446,7 +453,7 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
     separators.component,
     separators.element,
     separators.decimalMark,
-    separators.release,
+    separators.release ?? 0x20,
     separators.repetition ?? 0x20,
     separators.terminator,
   ];
@@ -458,10 +465,12 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
     );
   }
   const probe = readServiceStringAdvice(serviceString(separators), 0);
-  if (!probe.ok) {
+  // A UNA string says "none" with a space: as a character of its own it would not be read back.
+  const space = separators.release === 0x20 || separators.repetition === 0x20;
+  if (!probe.ok || space) {
     throw new SerializeError(
       SerializeErrorCode.InvalidSeparators,
-      `The service characters cannot be written: ${probe.reason}`,
+      `The service characters cannot be written: ${probe.ok ? "a space in a UNA string means no release character, or no repetition separator; give null for none" : probe.reason}`,
       { segment: 0, tag: UNA_TAG, element: null, component: null },
     );
   }
@@ -563,8 +572,9 @@ function writeComponents(
 }
 
 function describeAssumed(implied: Separators): string {
-  const chars = [implied.component, implied.element, implied.decimalMark, implied.release]
-    .concat(implied.repetition === null ? [] : [implied.repetition], [implied.terminator])
-    .map(describeByte);
-  return chars.join(" ");
+  const { component, element, decimalMark, release, repetition, terminator } = implied;
+  return [component, element, decimalMark, release, repetition, terminator]
+    .filter((byte) => byte !== null)
+    .map(describeByte)
+    .join(" ");
 }

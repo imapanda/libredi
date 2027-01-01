@@ -97,7 +97,9 @@ describe("character sets", () => {
           [...stream];
           const bad = bytes.findIndex((b) => !allowed(b));
 
-          expect(stream.issueCount).toBe(bad === -1 ? 0 : 1);
+          // Two letters of UNOC may look like one of UTF-8: a warning, which is not the matter here.
+          const invalid = stream.issues.filter((issue) => issue.code !== "SUSPECT_ENCODING");
+          expect(invalid).toHaveLength(bad === -1 ? 0 : 1);
           if (bad !== -1) {
             expect(stream.issues[0]).toMatchObject({
               code: "INVALID_CHARACTER",

@@ -4,13 +4,14 @@
  * another release character. Returns a new array.
  *
  * Meant for the range of an `EscapedText` token. A release character that ends the range has
- * nothing to release (the tokenizer never produces such a token) and is kept.
+ * nothing to release (the tokenizer never produces such a token) and is kept. Without a release
+ * character (null), the value is the bytes as they are.
  */
 export function unescapeValue(
   bytes: Uint8Array,
   start: number,
   end: number,
-  release: number,
+  release: number | null,
 ): Uint8Array {
   const out = new Uint8Array(end - start);
   let length = 0;

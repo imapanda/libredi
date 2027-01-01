@@ -58,7 +58,8 @@ character set, a file that is cut off, a message too large to check.
 **The UNA service string is not valid.** Severity: error.
 
 The UNA string, which declares the six service characters, uses a character that is not
-punctuation, a decimal mark that is neither . nor ,, or the same character twice.
+punctuation, a decimal mark that is neither . nor ,, or the same character twice. A space is read
+as no release character, or no repetition separator, in the position of these two.
 
 Message: The UNA service string is not valid: the component separator and the element separator
 are both ':'.
@@ -66,6 +67,17 @@ are both ':'.
 What to do: Write UNA followed by six different punctuation marks: component separator, element
 separator, decimal mark (. or ,), release character, repetition separator (a space before syntax
 version 4) and segment terminator. The usual string is UNA:+.? '.
+
+#### `NO_INTERCHANGE`
+
+**The file holds no interchange.** Severity: error.
+
+The file is empty, or has nothing but line breaks and spaces.
+
+Message: The file holds no interchange: it is empty, or blank.
+
+What to do: Check that the file was written and received whole: an empty file is often one that
+was picked up before its sender had finished it.
 
 #### `UNEXPECTED_END_OF_FILE`
 
@@ -85,7 +97,8 @@ every segment ends with its terminator.
 **A segment does not start with a valid tag.** Severity: error.
 
 A segment does not begin with three capital letters or digits followed by the element separator or
-the terminator.
+the terminator. Line breaks, spaces and tabs between segments are read over. When the file starts
+as UTF-16 or EBCDIC text does, the message says so.
 
 Message: Segment 4 does not start with a valid tag: a tag is three capital letters or digits
 followed by the element separator "+" or the segment terminator "'", but found "a".
@@ -99,7 +112,8 @@ before this point.
 **A character is not allowed in the character set.** Severity: error.
 
 A value holds a byte that the character set named in UNB does not allow, such as a lowercase
-letter in UNOA, a control character, or a broken UTF-8 sequence in UNOW.
+letter in UNOA, a control character (a line break inside a segment is one), or a broken UTF-8
+sequence in UNOW.
 
 Message: Invalid character in UNOA: "p" is not a character of UNOA.
 
@@ -111,14 +125,44 @@ character.
 
 **The character set is not supported.** Severity: error.
 
-The syntax identifier in UNB is not one of the character sets that are read: UNOA, UNOB, UNOC or
-UNOW. Values are then read as ISO 8859-1 and not checked.
+The syntax identifier in UNB is not one of the character sets that are read: UNOA and UNOB
+(ASCII), UNOC to UNOL (the parts of ISO 8859) or UNOW (UTF-8). Or UNB names, in the fourth
+component of its first element, another encoding than the one of the set. Values are then read as
+ISO 8859-1 and not checked.
 
-Message: The character set "UNOZ" is not supported (UNOA, UNOB, UNOC and UNOW are); values are
-read as ISO 8859-1 and not checked.
+Message: The character set "UNOZ" is not supported (UNOA to UNOL, and UNOW are); values are read
+as ISO 8859-1 and not checked.
 
-What to do: Declare UNOA, UNOB, UNOC or UNOW in the first component of the first element of UNB,
-and write the file in that set.
+What to do: Declare one of UNOA to UNOL, or UNOW, in the first component of the first element of
+UNB, and write the file in that set.
+
+#### `SUSPECT_ENCODING`
+
+**The file is probably in UTF-8, and UNB says otherwise.** Severity: warning.
+
+UNB names a character set of Western Europe (UNOC, UNOK or UNOL), and the bytes of a value are
+those of accented letters in UTF-8. The values are read in the set that UNB names, as the syntax
+requires, so each of these letters comes out as two characters. Reported once per interchange, at
+the first value.
+
+Message: UNB names UNOC, but the values are probably in UTF-8: "Ã©" here would be "é".
+
+What to do: Ask the sender to write the file in the character set that UNB names, or to name UNOW,
+which is UTF-8.
+
+#### `UNNEEDED_RELEASE_CHARACTER`
+
+**A release character stands before a character that needs none.** Severity: warning.
+
+The release character makes the next character part of the text, and is left out of the value.
+Before a character that is not a service character it has no use: the sender may have meant it as
+text, a question mark most often. Reported once per value.
+
+Message: The release character "?" stands before "N", which needs none, and is left out of the
+value.
+
+What to do: If the character belongs to the text, the sender must write it twice ("??" for a
+question mark). If it does not, nothing is missing.
 
 #### `MESSAGE_TOO_LARGE`
 
@@ -153,21 +197,22 @@ UNH and UNT around a message. Checked without a registry.
 
 **The syntax version is not supported.** Severity: error.
 
-The second component of the first element of UNB is not 3 or 4, the ISO 9735 syntax versions that
-are read. An empty version is a missing mandatory element instead.
+The second component of the first element of UNB is not one of the ISO 9735 syntax versions, 1 to
+4. Versions 1 and 2 are read as version 3. An empty version is a missing mandatory element
+instead.
 
 Message: UNB declares syntax version 9, which is not supported.
 
-What to do: Use syntax version 3 or 4, as the second component of the first element of UNB (for
-example UNOC:3).
+What to do: Use syntax version 3 or 4 (1 and 2 are read too), as the second component of the first
+element of UNB (for example UNOC:3).
 
 #### `MISSING_ENVELOPE_SEGMENT`
 
 **An envelope segment is missing.** Severity: error.
 
 A message has no UNT, a group no UNE, an interchange no UNZ, or the messages are not preceded by a
-UNB. The position is the segment found where the missing one belongs, or the one after the last
-when the file ends.
+UNB, or a UNA string is not followed by one. The position is the segment found where the missing
+one belongs, or the one after the last when the file ends.
 
 Message: The UNT segment is missing.
 

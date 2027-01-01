@@ -173,10 +173,23 @@ class Collector implements IssueSink {
     this.#summaries?.stop(draft);
   }
 
-  /** Issues the splitter counted but did not keep: they are all errors. */
-  addDropped(count: number): void {
+  /** The severity of a code in this call: what a partner's rules make of it, or the catalogue's. */
+  severityOf(code: IssueCode): SeverityRule {
+    return this.#severities.get(code) ?? ISSUE_CATALOGUE[code].severity;
+  }
+
+  /** Issues of a code that the splitter counted but did not keep. */
+  addDropped(code: IssueCode, count: number): void {
+    const severity = this.severityOf(code);
+    if (severity === "off") {
+      return;
+    }
     this.count += count;
-    this.errors += count;
+    if (severity === "error") {
+      this.errors += count;
+    } else {
+      this.warnings += count;
+    }
   }
 
   /** The kept issues, in file order. */
@@ -266,11 +279,31 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
   }
   const collector = new Collector(maxIssues, summaries, severityRules(overrides));
   const envelope = new EnvelopeChecker(collector);
+  const interchanges = new Set<number>();
+  /** The issues found in values, by code, to tell those that were not kept. */
+  const inValues = new Map<IssueCode, number>();
   const parseOptions: ParseOptions = {
     maxIssues,
-    ...(summaries === null
-      ? {}
-      : { onIssue: (code, position, offset) => summaries.pending(code, position, offset) }),
+    onIssue: (code, position, offset) => {
+      inValues.set(code, (inValues.get(code) ?? 0) + 1);
+      if (collector.severityOf(code) === "error") {
+        summaries?.pending(code, position, offset);
+      }
+    },
+    onLoneAdvice: (interchange, una) => {
+      interchanges.add(interchange.index);
+      summaries?.lone(interchange, una);
+      collector.add(
+        {
+          code: "MISSING_ENVELOPE_SEGMENT",
+          segment: 1,
+          tag: null,
+          expected: "UNB",
+          offset: una.end,
+        },
+        (offset) => interchange.locate(offset),
+      );
+    },
     ...(options.memoryBudget === undefined ? {} : { memoryBudget: options.memoryBudget }),
   };
   const registries = (options.registries ?? []).map((registry) =>
@@ -283,7 +316,6 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
   const stream = parseMessages(bytes, parseOptions);
   let complete = true;
   let messageCount = 0;
-  const interchanges = new Set<number>();
   try {
     for (const item of stream.items()) {
       interchanges.add(item.interchange.index);
@@ -310,8 +342,17 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
 
   for (const issue of stream.issues) {
     collector.addParseIssue(issue);
+    inValues.set(issue.code, (inValues.get(issue.code) ?? 0) - 1);
   }
-  collector.addDropped(stream.issueCount - stream.issues.length);
+  for (const [code, count] of inValues) {
+    collector.addDropped(code, count);
+  }
+  if (complete && interchanges.size === 0) {
+    collector.add({ code: "NO_INTERCHANGE", segment: 1, tag: null, offset: 0 }, () => ({
+      line: 1,
+      column: 1,
+    }));
+  }
 
   return {
     issues: collector.issues(),

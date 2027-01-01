@@ -136,16 +136,28 @@ const SIMPLE_ELEMENTS: Readonly<Record<string, readonly number[]>> = {
   UNT: [1, 2],
 };
 
+/** Whether a value can be written in these service characters: it needs no release character, or there is one. */
+function writable(value: string, separators: Separators): boolean {
+  const { component, element, release, repetition, terminator } = separators;
+  return (
+    release !== null ||
+    ![component, element, repetition, terminator].some(
+      (byte) => byte !== null && value.includes(String.fromCharCode(byte)),
+    )
+  );
+}
+
 /**
  * A value taken from the interchange answered, as the CONTRL may hold it: a character that the set
  * does not allow in data, or cannot encode (a control character, a lowercase letter in UNOA, a
  * letter outside the set), is "?". The file answered may hold such a character and be rejected for
- * it; the answer must not repeat it, or the CONTRL would not be valid itself.
+ * it; the answer must not repeat it, or the CONTRL would not be valid itself. So is a service
+ * character when there is no release character to write it with.
  */
 function echoer(set: CharacterSet, separators: Separators): (value: string) => string {
   const checker = new CharacterChecker(set, separators);
   const allowed = (char: string): boolean => {
-    if (findUnencodable(char, set) !== -1) {
+    if (findUnencodable(char, set) !== -1 || !writable(char, separators)) {
       return false;
     }
     const bytes = encodeText(char, set);
@@ -251,6 +263,7 @@ function checkOptions(
     reference.length === 0 ||
     reference.length > MAX_REFERENCE ||
     findUnencodable(reference, set) !== -1 ||
+    !writable(reference, summary.separators) ||
     new CharacterChecker(set, summary.separators).find(
       encodeText(reference, set),
       0,
@@ -258,7 +271,7 @@ function checkOptions(
     ) !== -1;
   if (bad) {
     throw new RangeError(
-      `reference must be 1 to ${MAX_REFERENCE} characters that ${set} allows, not ${JSON.stringify(reference)}`,
+      `reference must be 1 to ${MAX_REFERENCE} characters that ${set} and the service characters allow, not ${JSON.stringify(reference)}`,
     );
   }
   if (options.now !== undefined && Number.isNaN(options.now.getTime())) {

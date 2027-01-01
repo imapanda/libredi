@@ -1,11 +1,14 @@
 import type { CharacterSet } from "./charset.ts";
 import {
+  CHARACTER_SETS_TEXT,
   CharacterChecker,
   characterSetOf,
   decodeText,
   explainInvalidCharacter,
+  otherEncoding,
+  SUSPECT,
 } from "./charset.ts";
-import { ParseError, ParseErrorCode } from "./errors.ts";
+import { describeByte, ParseError, ParseErrorCode } from "./errors.ts";
 import { type LineColumn, LineCursor } from "./line-index.ts";
 import type { Separators } from "./separators.ts";
 import { Source } from "./source.ts";
@@ -34,6 +37,11 @@ export interface SplitOptions {
    * message without keeping them.
    */
   readonly onIssue?: (code: ParseIssue["code"], position: Position, offset: number) => void;
+  /**
+   * Called for a UNA string that no segment follows before the next UNA string or the end of the
+   * file: an interchange that no message and no segment tells of.
+   */
+  readonly onLoneAdvice?: (interchange: InterchangeInfo, una: ServiceStringAdvice) => void;
 }
 
 /** A message located in the file: where it is and which interchange and group it is in. */
@@ -99,6 +107,8 @@ export class InterchangeFacts implements InterchangeInfo {
   characterSet: CharacterSet | null = null;
   /** Checks values against `characterSet`; made once, when UNB names the set. */
   checker: CharacterChecker | null = null;
+  /** A value that is probably UTF-8 in a set that is not was found and said: once is enough. */
+  suspected = false;
   unb: Span | null = null;
   readonly #sourceOf: Source;
 
@@ -131,6 +141,39 @@ function iso646(bytes: Uint8Array, start: number, end: number): string {
   return end - start > shown ? `${text}...` : text;
 }
 
+/** What a release character is expected before: the usual service characters, both decimal marks... */
+const USUALLY_RELEASED: ReadonlySet<number> = new Set([0x3a, 0x2b, 0x2e, 0x2c, 0x3f, 0x2a, 0x27]);
+
+/**
+ * The offset of the first release character in `start` to `end` that stands before something else
+ * than a service character, of the interchange or of the usual ones (senders release those out of
+ * habit), or -1.
+ */
+function unneededRelease(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  separators: Separators,
+): number {
+  for (let i = start; i < end; i++) {
+    if (bytes[i] === separators.release) {
+      const released = bytes[++i] as number;
+      if (
+        !USUALLY_RELEASED.has(released) &&
+        released !== separators.component &&
+        released !== separators.element &&
+        released !== separators.decimalMark &&
+        released !== separators.release &&
+        released !== separators.repetition &&
+        released !== separators.terminator
+      ) {
+        return i - 1;
+      }
+    }
+  }
+  return -1;
+}
+
 function tagName(code: number): string {
   return String.fromCharCode((code >> 16) & 0xff, (code >> 8) & 0xff, code & 0xff);
 }
@@ -149,6 +192,7 @@ export class Splitter {
   readonly #check: boolean;
   readonly #maxIssues: number;
   readonly #onIssue: SplitOptions["onIssue"] | null;
+  readonly #onLoneAdvice: SplitOptions["onLoneAdvice"] | null;
   readonly #tokenizer: Tokenizer;
   /** Issues come in file order, so their lines and columns are found in one pass in all. */
   readonly #lines: LineCursor;
@@ -187,6 +231,7 @@ export class Splitter {
     this.#check = options.checkCharacters ?? true;
     this.#maxIssues = maxIssues;
     this.#onIssue = options.onIssue ?? null;
+    this.#onLoneAdvice = options.onLoneAdvice ?? null;
     this.#lines = new LineCursor(bytes);
     this.#tree = tree;
     this.#builder = tree === null ? null : tree.builder;
@@ -275,10 +320,19 @@ export class Splitter {
     if (last !== null) {
       yield last;
     }
+    this.#loneAdvice();
+  }
+
+  /** The interchange being read is nothing but a UNA string, and is over. */
+  #loneAdvice(): void {
+    if (this.node !== null && this.node.una !== null && !this.nodeUsed) {
+      this.#onLoneAdvice?.(this.node, this.node.una);
+    }
   }
 
   una(start: number, end: number, separators: Separators): Unit | null {
     const done = this.finishUnit(false);
+    this.#loneAdvice();
     this.node = this.newNode(separators);
     this.nodeUsed = false;
     this.node.una = {
@@ -362,54 +416,139 @@ export class Splitter {
   text(start: number, end: number, escaped: boolean): void {
     this.#builder?.addValue(start, end, escaped);
     const node = this.node as InterchangeFacts;
-    if (
-      this.tagCode === UNB &&
-      this.elementNo === 1 &&
-      this.componentNo <= 2 &&
-      this.repetitionNo === 0
-    ) {
-      // The start of UNB is ISO 646 whatever the character set: read S001 as plain ASCII.
-      const bytes = this.source.bytes;
-      if (this.componentNo === 1) {
-        node.syntaxIdentifier = iso646(bytes, start, end);
-        node.characterSet = characterSetOf(bytes, start, end);
-        node.checker =
-          node.characterSet === null
-            ? null
-            : new CharacterChecker(node.characterSet, node.separators);
-        if (node.characterSet === null) {
-          this.report(
-            ParseIssueCode.UnsupportedCharset,
-            `The character set "${node.syntaxIdentifier}" is not supported (UNOA, UNOB, UNOC and UNOW are); values are read as ISO 8859-1 and not checked`,
-            start,
-            "UNOA, UNOB, UNOC or UNOW",
-            node.syntaxIdentifier,
-          );
-        }
-      } else {
-        node.syntaxVersion = iso646(bytes, start, end);
+    if (this.tagCode === UNB && this.elementNo === 1 && this.repetitionNo === 0) {
+      if (this.componentNo <= 2) {
+        this.#syntax(node, start, end);
+        return;
       }
-      return;
+      if (this.componentNo === 4) {
+        this.#encoding(node, start, end);
+      }
     }
     const checker = node.checker;
     if (this.#check && checker !== null) {
       const bytes = this.source.bytes;
-      const bad = checker.find(bytes, start, end);
-      if (bad >= 0) {
-        // The explanation is only worth building for an issue that is kept.
-        if (this.issues.length < this.#maxIssues) {
-          const why = explainInvalidCharacter(bytes, bad, checker.set);
-          this.report(
-            ParseIssueCode.InvalidCharacter,
-            `Invalid character in ${checker.set}: ${why}`,
-            bad,
-            `a character of ${checker.set}`,
-            why,
-          );
-        } else {
-          this.issueCount++;
-          this.#onIssue?.(ParseIssueCode.InvalidCharacter, this.#where(), bad);
-        }
+      const bad = checker.scan(bytes, start, end);
+      if (bad !== -1 || escaped) {
+        this.#notPlain(node, checker, bad, start, end);
+      }
+    }
+  }
+
+  /** A value that has an invalid character, or that is probably not what its sender meant. */
+  #notPlain(
+    node: InterchangeFacts,
+    checker: CharacterChecker,
+    bad: number,
+    start: number,
+    end: number,
+  ): void {
+    const bytes = this.source.bytes;
+    if (bad < 0) {
+      const utf8 = bad === SUSPECT && !node.suspected ? checker.suspectAt : -1;
+      this.#suspects(node, checker, start, end, utf8);
+      return;
+    }
+    // The explanation is only worth building for an issue that is kept.
+    if (this.issues.length < this.#maxIssues) {
+      const why = explainInvalidCharacter(bytes, bad, checker.set);
+      this.report(
+        ParseIssueCode.InvalidCharacter,
+        `Invalid character in ${checker.set}: ${why}`,
+        bad,
+        `a character of ${checker.set}`,
+        why,
+      );
+    } else {
+      this.issueCount++;
+      this.#onIssue?.(ParseIssueCode.InvalidCharacter, this.#where(), bad);
+    }
+  }
+
+  /**
+   * The name of the character set and the syntax version. The start of UNB is ISO 646 whatever the
+   * set: it is read as plain ASCII.
+   */
+  #syntax(node: InterchangeFacts, start: number, end: number): void {
+    const bytes = this.source.bytes;
+    if (this.componentNo !== 1) {
+      node.syntaxVersion = iso646(bytes, start, end);
+      return;
+    }
+    node.syntaxIdentifier = iso646(bytes, start, end);
+    node.characterSet = characterSetOf(bytes, start, end);
+    if (node.characterSet !== null) {
+      node.checker = new CharacterChecker(node.characterSet, node.separators);
+      return;
+    }
+    node.checker = null;
+    this.report(
+      ParseIssueCode.UnsupportedCharset,
+      `The character set "${node.syntaxIdentifier}" is not supported (${CHARACTER_SETS_TEXT} are); values are read as ISO 8859-1 and not checked`,
+      start,
+      CHARACTER_SETS_TEXT,
+      node.syntaxIdentifier,
+    );
+  }
+
+  /** The encoding that UNB names next to the set (0133): another than the set's is not read. */
+  #encoding(node: InterchangeFacts, start: number, end: number): void {
+    const set = node.characterSet;
+    const code = iso646(this.source.bytes, start, end);
+    const other = set === null ? null : otherEncoding(set, code);
+    if (other === null) {
+      return;
+    }
+    node.characterSet = null;
+    node.checker = null;
+    this.report(
+      ParseIssueCode.UnsupportedCharset,
+      `UNB names ${set}, in the encoding "${code}" (${other}), which is not supported; values are read as ISO 8859-1 and not checked`,
+      start,
+      `the encoding of ${set}`,
+      code,
+    );
+  }
+
+  /** What is allowed in a value, and probably not what its sender meant. In the order of the file. */
+  #suspects(
+    node: InterchangeFacts,
+    checker: CharacterChecker,
+    start: number,
+    end: number,
+    utf8: number,
+  ): void {
+    const bytes = this.source.bytes;
+    const release = unneededRelease(bytes, start, end, node.separators);
+    const sayRelease = (): void => {
+      if (release >= 0) {
+        const mark = describeByte(bytes[release] as number);
+        const released = describeByte(bytes[release + 1] as number);
+        this.report(
+          ParseIssueCode.UnneededRelease,
+          `The release character ${mark} stands before ${released}, which needs none, and is left out of the value`,
+          release,
+          `${mark} before a service character only`,
+          `${mark} before ${released}`,
+        );
+      }
+    };
+    if (utf8 < 0 || release < utf8) {
+      sayRelease();
+    }
+    if (utf8 >= 0) {
+      node.suspected = true;
+      const read = decodeText(bytes, utf8, utf8 + 2, checker.set);
+      const meant = decodeText(bytes, utf8, utf8 + 2, "UNOW");
+      this.report(
+        ParseIssueCode.SuspectEncoding,
+        `UNB names ${checker.set}, but the values are probably in UTF-8: "${read}" here would be "${meant}"`,
+        utf8,
+        `text in ${checker.set}`,
+        `"${read}", which is "${meant}" in UTF-8`,
+      );
+      if (release > utf8) {
+        sayRelease();
       }
     }
   }

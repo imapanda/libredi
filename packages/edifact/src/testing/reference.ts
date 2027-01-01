@@ -57,23 +57,21 @@ export function referenceTokenize(bytes: Uint8Array): ReferenceResult {
     return { tokens, error, separatorsOfToken };
   };
 
-  // After the last UNZ of the file, padding up to the end is not a segment (#544).
-  const padding = (byte: number | undefined) =>
-    byte === 0x20 ||
-    byte === 0x09 ||
-    byte === 0x00 ||
-    byte === 0x1a ||
-    byte === 0x0a ||
-    byte === 0x0d;
+  // Line breaks, spaces and tabs stand between segments; NUL bytes, 0x1A and a byte order mark
+  // only between interchanges, after a UNZ.
   let afterUnz = false;
   for (;;) {
-    while (pos < bytes.length && (bytes[pos] === 0x0a || bytes[pos] === 0x0d)) {
-      pos++;
+    const skipped = afterUnz ? [0x0a, 0x0d, 0x20, 0x09, 0x00, 0x1a] : [0x0a, 0x0d, 0x20, 0x09];
+    for (;;) {
+      if (skipped.includes(bytes[pos] ?? -1)) {
+        pos++;
+      } else if (afterUnz && bytes.subarray(pos, pos + 3).join() === "239,187,191") {
+        pos += 3;
+      } else {
+        break;
+      }
     }
     if (pos >= bytes.length) {
-      return { tokens, error: null, separatorsOfToken };
-    }
-    if (afterUnz && bytes.subarray(pos).every((byte) => padding(byte))) {
       return { tokens, error: null, separatorsOfToken };
     }
 
@@ -135,7 +133,7 @@ export function referenceTokenize(bytes: Uint8Array): ReferenceResult {
       if (byte === undefined) {
         return fail("UNEXPECTED_END_OF_FILE", bytes.length, segment, tag);
       }
-      if (byte === separators.release) {
+      if (separators.release !== null && byte === separators.release) {
         if (pos + 1 >= bytes.length) {
           return fail("UNEXPECTED_END_OF_FILE", bytes.length, segment, tag);
         }

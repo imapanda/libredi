@@ -208,7 +208,7 @@ describe("UNA", () => {
   });
 });
 
-describe("padding after the last UNZ (#544)", () => {
+describe("padding after a UNZ (#544)", () => {
   const interchange = "UNB+UNOA:3+S+R+261211:1200+IC1'UNH+1+X:D:96A:UN'UNT+2+1'UNZ+1+IC1'";
   const tags = (input: string) =>
     show(input)
@@ -238,23 +238,35 @@ describe("padding after the last UNZ (#544)", () => {
     ]);
   });
 
-  it("is still an error between two interchanges: only the end of the file is padding", () => {
-    const error = failure(`${interchange}   ${interchange}`);
-    expect(error.code).toBe("INVALID_SEGMENT_TAG");
+  it("is skipped between two interchanges: files put end to end keep their padding", () => {
+    expect(tags(`${interchange} \0\x1a${interchange}`)).toHaveLength(8);
+    // With a byte order mark of its own, which the next file came with.
+    expect(tags(`${interchange}\0\xef\xbb\xbf\r\n${interchange}`)).toHaveLength(8);
   });
 
   it("is still an error after a segment that is not UNZ: the interchange is not over", () => {
-    expect(failure("UNB+UNOA:3+S+R+261211:1200+IC1'UNH+1+X:D:96A:UN'   ").code).toBe(
-      "INVALID_SEGMENT_TAG",
-    );
+    for (const padding of ["\0", "\x1a", "  \0", "\xef\xbb\xbf"]) {
+      const input = `UNB+UNOA:3+S+R+261211:1200+IC1'UNH+1+X:D:96A:UN'${padding}`;
+      const error = failure(input);
+      expect(error.code).toBe("INVALID_SEGMENT_TAG");
+      expect(error.offset).toBe(input.length - padding.trimStart().length);
+    }
   });
 
   it("is still an error after a UNA that starts another interchange", () => {
-    expect(failure(`${interchange}UNA:+.? '   `).code).toBe("INVALID_SEGMENT_TAG");
+    expect(failure(`${interchange}UNA:+.? '\0`).code).toBe("INVALID_SEGMENT_TAG");
   });
 
-  it("is still an error when anything but padding follows, even far after", () => {
-    expect(failure(`${interchange}   \0X`).code).toBe("INVALID_SEGMENT_TAG");
+  it("is still an error when anything but padding follows, at the first byte that is not", () => {
+    expect(failure(`${interchange}   \0x`)).toMatchObject({
+      code: "INVALID_SEGMENT_TAG",
+      offset: interchange.length + 4,
+    });
+    // Two of the three bytes of a byte order mark.
+    expect(failure(`${interchange}\xef\xbb`)).toMatchObject({
+      code: "INVALID_SEGMENT_TAG",
+      offset: interchange.length,
+    });
   });
 });
 
@@ -389,7 +401,7 @@ describe("segment tags", () => {
     ["too short", "UN+A'", 2, "+"],
     ["too long", "UNBX+A'", 3, "X"],
     ["a separator first", "+A'", 0, "+"],
-    ["a space first", " UNB+A'", 0, " "],
+    ["a space inside", "U B+A'", 1, " "],
     ["a component separator after the tag", "UNB:A'", 3, ":"],
   ])("reject %s with INVALID_SEGMENT_TAG at the offending byte", (_name, input, offset, found) => {
     const error = failure(input);

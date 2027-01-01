@@ -99,10 +99,18 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The UNA service string is not valid",
     meaning:
-      "The UNA string, which declares the six service characters, uses a character that is not punctuation, a decimal mark that is neither . nor ,, or the same character twice.",
+      "The UNA string, which declares the six service characters, uses a character that is not punctuation, a decimal mark that is neither . nor ,, or the same character twice. A space is read as no release character, or no repetition separator, in the position of these two.",
     message:
       "The UNA service string is not valid: the component separator and the element separator are both ':'.",
     hint: "Write UNA followed by six different punctuation marks: component separator, element separator, decimal mark (. or ,), release character, repetition separator (a space before syntax version 4) and segment terminator. The usual string is UNA:+.? '.",
+  },
+  NO_INTERCHANGE: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file holds no interchange",
+    meaning: "The file is empty, or has nothing but line breaks and spaces.",
+    message: "The file holds no interchange: it is empty, or blank.",
+    hint: "Check that the file was written and received whole: an empty file is often one that was picked up before its sender had finished it.",
   },
   UNEXPECTED_END_OF_FILE: {
     layer: "tokenizer",
@@ -120,7 +128,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A segment does not start with a valid tag",
     meaning:
-      "A segment does not begin with three capital letters or digits followed by the element separator or the terminator.",
+      "A segment does not begin with three capital letters or digits followed by the element separator or the terminator. Line breaks, spaces and tabs between segments are read over. When the file starts as UTF-16 or EBCDIC text does, the message says so.",
     message:
       'Segment 4 does not start with a valid tag: a tag is three capital letters or digits followed by the element separator "+" or the segment terminator "\'", but found "a".',
     hint: "A segment starts with a three-character tag such as BGM or NAD, then the element separator or the terminator. Look for a stray character, a lowercase tag or a missing terminator before this point.",
@@ -130,7 +138,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A character is not allowed in the character set",
     meaning:
-      "A value holds a byte that the character set named in UNB does not allow, such as a lowercase letter in UNOA, a control character, or a broken UTF-8 sequence in UNOW.",
+      "A value holds a byte that the character set named in UNB does not allow, such as a lowercase letter in UNOA, a control character (a line break inside a segment is one), or a broken UTF-8 sequence in UNOW.",
     message: 'Invalid character in UNOA: "p" is not a character of UNOA.',
     hint: "Re-encode the file in the character set that UNB declares, or declare a wider one in UNB: UNOB for lowercase letters, UNOC for Western European accents, UNOW (UTF-8) for any character.",
   },
@@ -139,10 +147,29 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The character set is not supported",
     meaning:
-      "The syntax identifier in UNB is not one of the character sets that are read: UNOA, UNOB, UNOC or UNOW. Values are then read as ISO 8859-1 and not checked.",
+      "The syntax identifier in UNB is not one of the character sets that are read: UNOA and UNOB (ASCII), UNOC to UNOL (the parts of ISO 8859) or UNOW (UTF-8). Or UNB names, in the fourth component of its first element, another encoding than the one of the set. Values are then read as ISO 8859-1 and not checked.",
     message:
-      'The character set "UNOZ" is not supported (UNOA, UNOB, UNOC and UNOW are); values are read as ISO 8859-1 and not checked.',
-    hint: "Declare UNOA, UNOB, UNOC or UNOW in the first component of the first element of UNB, and write the file in that set.",
+      'The character set "UNOZ" is not supported (UNOA to UNOL, and UNOW are); values are read as ISO 8859-1 and not checked.',
+    hint: "Declare one of UNOA to UNOL, or UNOW, in the first component of the first element of UNB, and write the file in that set.",
+  },
+  SUSPECT_ENCODING: {
+    layer: "tokenizer",
+    severity: "warning",
+    title: "The file is probably in UTF-8, and UNB says otherwise",
+    meaning:
+      "UNB names a character set of Western Europe (UNOC, UNOK or UNOL), and the bytes of a value are those of accented letters in UTF-8. The values are read in the set that UNB names, as the syntax requires, so each of these letters comes out as two characters. Reported once per interchange, at the first value.",
+    message: 'UNB names UNOC, but the values are probably in UTF-8: "Ã©" here would be "é".',
+    hint: "Ask the sender to write the file in the character set that UNB names, or to name UNOW, which is UTF-8.",
+  },
+  UNNEEDED_RELEASE_CHARACTER: {
+    layer: "tokenizer",
+    severity: "warning",
+    title: "A release character stands before a character that needs none",
+    meaning:
+      "The release character makes the next character part of the text, and is left out of the value. Before a character that is not a service character it has no use: the sender may have meant it as text, a question mark most often. Reported once per value.",
+    message:
+      'The release character "?" stands before "N", which needs none, and is left out of the value.',
+    hint: 'If the character belongs to the text, the sender must write it twice ("??" for a question mark). If it does not, nothing is missing.',
   },
   MESSAGE_TOO_LARGE: {
     layer: "tokenizer",
@@ -167,9 +194,9 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The syntax version is not supported",
     meaning:
-      "The second component of the first element of UNB is not 3 or 4, the ISO 9735 syntax versions that are read. An empty version is a missing mandatory element instead.",
+      "The second component of the first element of UNB is not one of the ISO 9735 syntax versions, 1 to 4. Versions 1 and 2 are read as version 3. An empty version is a missing mandatory element instead.",
     message: "UNB declares syntax version {found}, which is not supported.",
-    hint: "Use syntax version 3 or 4, as the second component of the first element of UNB (for example UNOC:3).",
+    hint: "Use syntax version 3 or 4 (1 and 2 are read too), as the second component of the first element of UNB (for example UNOC:3).",
     example: { found: "9" },
   },
   MISSING_ENVELOPE_SEGMENT: {
@@ -177,7 +204,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "An envelope segment is missing",
     meaning:
-      "A message has no UNT, a group no UNE, an interchange no UNZ, or the messages are not preceded by a UNB. The position is the segment found where the missing one belongs, or the one after the last when the file ends.",
+      "A message has no UNT, a group no UNE, an interchange no UNZ, or the messages are not preceded by a UNB, or a UNA string is not followed by one. The position is the segment found where the missing one belongs, or the one after the last when the file ends.",
     message: "The {expected} segment is missing.",
     hint: "Every UNB is closed by UNZ, every UNG by UNE and every UNH by UNT. Add the missing segment, or check that the file was not cut off.",
     example: { expected: "UNT" },

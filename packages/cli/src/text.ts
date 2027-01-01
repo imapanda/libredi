@@ -109,7 +109,7 @@ export function* textReport(
     report.errorCount > 0 ? count(report.errorCount, "error") : null,
     report.warningCount > 0 ? count(report.warningCount, "warning") : null,
   ].filter((part) => part !== null);
-  if (report.interchanges.length === 0 && report.valid) {
+  if (report.interchanges.length === 0 && report.complete) {
     yield "Result: no interchange found in the file\n";
   } else {
     yield `Result: ${report.valid ? "valid" : "not valid"}${tail.length > 0 ? ` (${tail.join(", ")})` : ""}\n`;

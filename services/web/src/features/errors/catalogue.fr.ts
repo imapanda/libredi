@@ -12,6 +12,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "La chaîne de service UNA n’est pas valide",
     hint: "Écrire UNA suivi de six signes de ponctuation différents : séparateur de composants, séparateur d’éléments, marque décimale (. ou ,), caractère d’échappement, séparateur de répétitions (une espace avant la version 4 de la syntaxe) et terminateur de segment. La chaîne habituelle est UNA:+.? '.",
   },
+  NO_INTERCHANGE: {
+    title: "Le fichier ne contient aucun échange",
+    hint: "Vérifier que le fichier a été écrit et reçu en entier : un fichier vide est souvent un fichier relevé avant la fin de son écriture.",
+  },
   UNEXPECTED_END_OF_FILE: {
     title: "Le fichier se termine trop tôt",
     hint: "Le fichier a probablement été coupé. Vérifier qu’il a été reçu ou copié en entier, et que chaque segment se termine par son terminateur.",
@@ -26,7 +30,15 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   UNSUPPORTED_CHARSET: {
     title: "Le jeu de caractères n’est pas pris en charge",
-    hint: "Déclarer UNOA, UNOB, UNOC ou UNOW dans le premier composant du premier élément de UNB, et écrire le fichier dans ce jeu.",
+    hint: "Déclarer l’un des jeux UNOA à UNOL, ou UNOW, dans le premier composant du premier élément de UNB, et écrire le fichier dans ce jeu.",
+  },
+  SUSPECT_ENCODING: {
+    title: "Le fichier est probablement en UTF-8, et UNB dit autre chose",
+    hint: "Demander à l’expéditeur d’écrire le fichier dans le jeu de caractères que nomme UNB, ou de nommer UNOW, qui est l’UTF-8.",
+  },
+  UNNEEDED_RELEASE_CHARACTER: {
+    title: "Un caractère d’échappement précède un caractère qui n’en a pas besoin",
+    hint: "Si ce caractère fait partie du texte, l’expéditeur doit l’écrire deux fois. Sinon, il ne manque rien.",
   },
   MESSAGE_TOO_LARGE: {
     title: "Un message dépasse la mémoire permise",
@@ -38,7 +50,7 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   UNSUPPORTED_SYNTAX_VERSION: {
     title: "La version de la syntaxe n’est pas prise en charge",
-    hint: "Employer la version 3 ou 4 de la syntaxe, en deuxième composant du premier élément de UNB (par exemple UNOC:3).",
+    hint: "Employer la version 3 ou 4 de la syntaxe (les versions 1 et 2 sont lues aussi), en deuxième composant du premier élément de UNB (par exemple UNOC:3).",
   },
   MISSING_ENVELOPE_SEGMENT: {
     title: "Un segment d’enveloppe manque",

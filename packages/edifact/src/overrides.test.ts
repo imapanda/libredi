@@ -540,7 +540,7 @@ describe("the files of contracts/overrides", () => {
       properties: { severity: { propertyNames: { enum: string[] } } };
     };
     const allowed = Object.entries(ISSUE_CATALOGUE)
-      .filter(([, info]) => info.layer !== "tokenizer")
+      .filter(([, info]) => info.layer !== "tokenizer" || info.severity === "warning")
       .map(([code]) => code)
       .sort();
     expect(schema.properties.severity.propertyNames.enum).toEqual(allowed);

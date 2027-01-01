@@ -73,7 +73,7 @@ the same tag at the same level of a message (the two `UNS` of a message): it cha
   is written from. The severity of the codes of a file that cannot be read (layer `tokenizer`: a bad
   UNA string, a cut-off file, a character the set does not allow, a message too large) cannot be
   changed, since a rule of a partner cannot make such a file readable: the schema refuses those
-  codes.
+  codes. The warnings of that layer, about values that were read, can be changed.
 - **Stricter or looser** is a matter of the values: a shorter `maxLength`, a mandatory component, a
   removed code are stricter; a longer one, a conditional position, an added code, an open list, a
   warning are looser. The validator judges them with the code it uses for the directory, so the
@@ -111,7 +111,7 @@ The rules are those of the other contracts ([`../README.md`](../README.md)), exc
 closed (above); `$schema` alone is allowed in a document, for editors. Removing or renaming a
 property, making an optional one required, or adding a value to an enumeration (`status`, `type`,
 `severity`) needs a new `schemaVersion`. The list of issue codes that `severity` accepts is the
-catalogue of `@libredi/edifact` without the codes of the layer `tokenizer`; a test fails when the
+catalogue of `@libredi/edifact` without the errors of the layer `tokenizer`; a test fails when the
 two differ, so a new code is added to the schema in the same pull request that adds it to the
 catalogue.
 

@@ -82,7 +82,11 @@ const MANDATORY: Readonly<Record<string, readonly Mandatory[]>> = {
 };
 
 const WHOLE_NUMBER = /^[0-9]+$/;
-const SYNTAX_VERSIONS: ReadonlySet<string> = new Set(["3", "4"]);
+/**
+ * Versions 1 and 2 are read as version 3: the service segments and the data are written the same
+ * way, and version 3 added character sets. Partners of old (shipping, automotive) still send them.
+ */
+const SYNTAX_VERSIONS: ReadonlySet<string> = new Set(["1", "2", "3", "4"]);
 
 interface GroupState {
   readonly ung: Segment;
@@ -289,7 +293,7 @@ export class EnvelopeChecker {
           tag: "UNB",
           element: 1,
           component: 2,
-          expected: "3 or 4",
+          expected: "1, 2, 3 or 4",
           found: shown(version),
           offset: unb.component(1, 2)?.start ?? unb.start,
         },

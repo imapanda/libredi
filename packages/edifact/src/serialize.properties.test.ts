@@ -172,7 +172,8 @@ describe("text is encoded for the character set and read back as the same text",
           };
           const bytes = serializeData(data);
           const result = parseInterchanges(bytes);
-          expect(result.issues).toEqual([]);
+          // "Ã©" is text of UNOC, and what "é" in UTF-8 looks like: a warning, and the text is kept.
+          expect(result.issues.filter((i) => i.code !== "SUSPECT_ENCODING")).toEqual([]);
           const [interchange] = result.interchanges;
           const back = interchange === undefined ? undefined : interchangeData(interchange);
           expect(back?.segments[1]?.elements).toEqual(

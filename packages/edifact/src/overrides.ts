@@ -282,8 +282,9 @@ export function applyOverrides(registry: RegistryView, overrides: OverridesView)
 
 /**
  * The severities of the documents, in order, the last winning. A code the catalogue does not know,
- * and one of a file that cannot be read (layer `tokenizer`), is left out: a partner's rule cannot
- * make a broken file acceptable.
+ * and an error of a file that cannot be read (layer `tokenizer`), is left out: a partner's rule
+ * cannot make a broken file acceptable. The warnings of that layer are about values that were read,
+ * and can be changed.
  */
 export function severityRules(
   overrides: readonly OverridesView[],
@@ -291,7 +292,11 @@ export function severityRules(
   const rules = new Map<IssueCode, SeverityRule>();
   for (const document of overrides) {
     for (const [code, rule] of Object.entries(document.severity ?? {})) {
-      if (isIssueCode(code) && ISSUE_CATALOGUE[code].layer !== "tokenizer") {
+      if (!isIssueCode(code)) {
+        continue;
+      }
+      const { layer, severity } = ISSUE_CATALOGUE[code];
+      if (layer !== "tokenizer" || severity === "warning") {
         rules.set(code, rule);
       }
     }
