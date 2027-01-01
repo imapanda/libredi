@@ -17,8 +17,8 @@ in [the compatibility policy](../../docs/compatibility.md).
 | The example flows, mappings and EDIFACT samples of the release, and the examples of its contracts | Run by `libredi convert`, `test` and `inspect`, with the options of the release: the same files byte for byte, the same documents, the same errors. The flows are also imported into a running api, and pass the gate of the promotion |
 | The MCP tools, local and remote | Tools that go; their inputs, as those of a request |
 | The `libredi` program | Commands, options and exit statuses that go; what `inspect --json` writes |
-| The configuration of the connectors | The files of the release load, and no endpoint is left off (in Go: [`release_test.go`](../../services/connectors/internal/service/release_test.go)) |
-| Metrics, alerts, settings of `.env` and Compose, scripts, error codes | Names that go: a metric or one of its labels, an alert, a setting or its default, a service, a volume or a profile of Compose, an option of a script, a code |
+| The configuration of the connectors | The files of the release load, every key it knew is still one, and no mailbox is left off (in Go: [`release_test.go`](../../services/connectors/internal/service/release_test.go)) |
+| Metrics, alerts, settings of `.env` and Compose, scripts, error codes | Names that go: a metric or one of its labels, an alert, a setting or its default, a service, a volume, a profile or an image of Compose, an option of a script, a code |
 
 Two comparisons run:
 
@@ -66,6 +66,14 @@ git worktree remove ../libredi-release
 
 It writes `baseline.json`, what only running the release shows (`src/generated/programs.json`: the
 inputs of the MCP tools, the help of the program, its JSON) and the copies of the connectors' files.
+The keys of the connectors' configuration come from their own test, in the same checkout:
+
+```bash
+(cd ../libredi-release/services/connectors && LIBREDI_CAPTURE_KEYS=/tmp/keys.txt \
+  go test -run KeysOfTheLastRelease ./internal/service)
+mv /tmp/keys.txt services/connectors/internal/service/testdata/release/keys.txt
+```
+
 Then empty `accepted-breaks.yaml` and set its `since`, empty the accepted list of `release_test.go`,
 and run the tests: nothing should break.
 
@@ -77,11 +85,10 @@ and run the tests: nothing should break.
   ([`json-schema.test.ts`](src/json-schema.test.ts)).
 - It lets through a new optional property of an object that was open: a name that the contract does
   not define is not promised.
-- A default written where there was none passes: it usually says what the code did already. Say so in
-  the review when it does not.
-- It does not see a field that keeps its name and its type and changes its meaning, the JSON of the
-  commands other than `inspect`, the names of the published images, nor how a webhook is signed:
-  these are the reviewer's to catch.
+- A default written where there was none passes: it usually says what the code did already. Say so
+  in the review when it does not.
+- It does not see a field that keeps its name and its type and changes its meaning, nor the JSON of
+  the commands other than `inspect`: these are the reviewer's to catch.
 - A code is looked for by its name in all the sources: one that no case gives any more, and that
   some code still names, passes. Only the codes that the documentation names count.
 - Metrics, settings, script options and codes are read from the sources by their usual form (a

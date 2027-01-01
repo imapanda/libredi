@@ -122,9 +122,9 @@ the files of the last release from the Git history, run its example flows on the
 compare the contracts above with the new ones: a change that would break you fails until it is made
 compatible, or until a maintainer accepts it in a reviewed file with its reason and its upgrade
 note. What they do not see is the reviewers' to catch: a field that keeps its name and changes its
-meaning, the JSON of the commands other than `inspect`, the names of the images, the signature of
-the webhooks. The [upgrade drill](upgrades.md#the-upgrade-drill) upgrades a real installation of the
-last release, with its data. If an upgrade breaks something this page promises, it is a bug:
+meaning, and the JSON of the commands other than `inspect`. The
+[upgrade drill](upgrades.md#the-upgrade-drill) upgrades a real installation of the last release,
+with its data. If an upgrade breaks something this page promises, it is a bug:
 [tell us](../SUPPORT.md).
 
 ## Decisions to confirm

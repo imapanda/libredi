@@ -101,6 +101,11 @@ describe("a change of what people rely on", () => {
       ["setting LIBREDI_REGION: is now required, and scripts/init-env.sh does not add it"],
     ],
     [
+      "an image published under another name",
+      changed(/^compose\.images\.yaml$/, "libredi-connectors:", "libredi-gateway:"),
+      ["image ghcr.io/imapanda/libredi-connectors: is removed"],
+    ],
+    [
       "a renamed volume, whose data would stay behind",
       changed(/^compose\.yaml$/, "postgres-data", "database"),
       ["Compose volume postgres-data: is removed"],

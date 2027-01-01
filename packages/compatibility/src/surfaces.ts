@@ -113,6 +113,14 @@ interface ComposeFile {
 const compose = (tree: Tree) =>
   parse(tree.text("compose.yaml"), { merge: true, logLevel: "error" }) as ComposeFile;
 
+/** The published images, without their version. */
+const images = (tree: Tree): Set<string> =>
+  new Set(
+    [...tree.text("compose.images.yaml").matchAll(/^\s*image: ([^\s:$]+):/gm)].map(
+      (match) => match[1] as string,
+    ),
+  );
+
 /** Scripts that build and test Libredi: nobody's installation runs them. */
 const TOOLING =
   /^scripts\/(test-|smoke-|e2e-|bench-|chaos-|generate-|scan-|staedi-|en16931-|upgrade-drill|check-(pins|derived-data|proxy|observability)\.sh)/;
@@ -220,6 +228,7 @@ export function compareSurfaces(before: Tree, after: Tree): string[] {
   }
 
   const [composeBefore, composeAfter] = [compose(before), compose(after)];
+  gone(images(before), images(after), "image");
   const names = (one: object | undefined) => new Set(Object.keys(one ?? {}));
   gone(names(composeBefore.services), names(composeAfter.services), "Compose service");
   gone(names(composeBefore.volumes), names(composeAfter.volumes), "Compose volume");
