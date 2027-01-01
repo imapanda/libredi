@@ -150,11 +150,19 @@ describe("the focus, when a form opens, closes or is saved (#593)", () => {
     });
     await user.click(await button("Replace the token “erp import”"));
     await focused(await screen.findByRole("heading", { name: "Token created" }));
+    // Another would take the place of this secret, which is shown once.
+    const own = screen.getByRole("button", { name: "Replace the token “root”" });
+    expect((own as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "I have copied it" }));
     const rows = await screen.findAllByRole("rowheader", { name: "erp import" });
     const cells = rows.map((row) => row.closest("tr") as HTMLElement);
     expect(cells.map((row) => within(row).queryByText("Active") !== null)).toEqual([false, true]);
     await focused(rows[1] as HTMLElement);
+    expect((own as HTMLButtonElement).disabled).toBe(false);
+    await user.click(own);
+    expect(vi.mocked(globalThis.confirm).mock.lastCall?.[0]).toMatch(
+      /^Replace “root”, the token you are signed in with\?/,
+    );
     // One is enough: the one that is going cannot be replaced again.
     expect(screen.getAllByRole("button", { name: "Replace the token “erp import”" })).toHaveLength(
       1,

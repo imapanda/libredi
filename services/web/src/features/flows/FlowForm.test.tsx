@@ -144,6 +144,46 @@ describe("the form of a flow (#734)", () => {
     expect(screen.queryByText("The worker cannot run this flow yet:")).toBeNull();
   });
 
+  it("sends to the partner chosen last, unless the recipient was typed", async () => {
+    const { user } = await open((api) => {
+      api.config.partners.push({
+        id: "4",
+        environment: "test",
+        name: "Wholesaler",
+        active: true,
+        identifiers: [{ scheme: "edifact", qualifier: "ZZ", value: "WHOLESALE" }],
+        ...stamp,
+      });
+    });
+    await user.click(screen.getByRole("button", { name: "New flow" }));
+    await user.selectOptions(screen.getByLabelText("Direction"), "Outbound");
+    const partner = await screen.findByLabelText("Partner");
+    const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+    await user.selectOptions(partner, "Retailer");
+    await user.selectOptions(partner, "Wholesaler");
+    expect(value("Recipient: the partner's identifier")).toBe("WHOLESALE");
+    expect(value("Qualifier of the recipient")).toBe("ZZ");
+    await user.clear(screen.getByLabelText("Recipient: the partner's identifier"));
+    await user.type(screen.getByLabelText("Recipient: the partner's identifier"), "HUB");
+    await user.selectOptions(partner, "Retailer");
+    expect(value("Recipient: the partner's identifier")).toBe("HUB");
+  });
+
+  it("shows the endpoint of the CONTRLs a flow names, even one that does not exist", async () => {
+    const { user } = await open((api) =>
+      api.config.flows.push({
+        ...incomplete,
+        settings: { acknowledgements: { endpoint: "gone" } } as unknown as Flow["settings"],
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Change the flow “orders”" }));
+    const select = (await screen.findByLabelText(
+      "Endpoint the CONTRLs go to",
+    )) as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(4));
+    expect(select.value).toBe("gone");
+  });
+
   it("says in the list what a flow needs, and gives it by changing the flow", async () => {
     const { api, user } = await open((given) => given.config.flows.push({ ...incomplete }));
     const row = (await screen.findByRole("rowheader", { name: "orders" })).closest("tr");

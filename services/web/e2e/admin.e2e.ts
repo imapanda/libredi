@@ -14,6 +14,9 @@ test.beforeEach(async ({ page }) => {
 const RUN = Date.now().toString(36);
 const GUIDE_PARTNER = `Guide Retail ${RUN}`;
 const GUIDE_ENDPOINT = `guide-pickup-${RUN}`;
+// A GLN of the prefix GS1 keeps for examples (952).
+const GUIDE_GLN = `952${String(Date.now()).slice(-10)}`;
+const TOKEN = `browser spec ${RUN}`;
 const FLOW = `Invoices of the second retailer ${RUN}`;
 
 /**
@@ -65,10 +68,7 @@ test("the first-run guide takes an empty installation to a delivered message", a
   await expectNoViolation(page, "the guide, at its first step");
 
   await step.getByLabel("Name").fill(GUIDE_PARTNER);
-  await step
-    .getByRole("group", { name: "Identifier in test" })
-    .getByLabel("Value")
-    .fill("9520000000059");
+  await step.getByRole("group", { name: "Identifier in test" }).getByLabel("Value").fill(GUIDE_GLN);
   await step.getByRole("button", { name: "Create the partner" }).click();
   await expect(step.getByRole("heading", { name: "An endpoint" })).toBeFocused();
 
@@ -174,19 +174,19 @@ test("the alert settings of an environment are saved, and kept", async ({ page }
 
 test("a token is created, shown once, and revoked", async ({ page }) => {
   await openPage(page, "API tokens");
-  await page.getByLabel("Name", { exact: true }).fill("browser spec");
+  await page.getByLabel("Name", { exact: true }).fill(TOKEN);
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expectNoViolation(page, "a token just created");
   await page.getByRole("button", { name: "I have copied it" }).click();
-  const row = page.getByRole("rowheader", { name: "browser spec" });
+  const row = page.getByRole("rowheader", { name: TOKEN });
   await expect(row).toBeFocused();
   page.once("dialog", (dialog) => void dialog.accept());
-  await page.getByRole("button", { name: "Revoke the token “browser spec”" }).click();
+  await page.getByRole("button", { name: `Revoke the token “${TOKEN}”` }).click();
   await expect(
     page.getByRole("row").filter({ has: row }).getByText("Revoked", { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText("The token “browser spec” is revoked: it no longer works."),
+    page.getByText(`The token “${TOKEN}” is revoked: it no longer works.`),
   ).toBeFocused();
 });
 

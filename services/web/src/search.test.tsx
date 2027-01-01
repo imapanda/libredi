@@ -110,6 +110,36 @@ describe("the filters of the messages", () => {
     expect((screen.getByLabelText("State") as HTMLSelectElement).value).toBe("");
   });
 
+  it("start from nothing for the next person who signs in", async () => {
+    const { api, user, history } = await open("/messages?environment=production&q=bad", seed);
+    await screen.findByRole("link", { name: "bad.edi" });
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    history.push(`/messages/${api.messages[0]?.id}`);
+    await user.type(await screen.findByLabelText("API token"), api.add("next", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const back = await screen.findByRole("link", { name: "Back to the messages" });
+    expect(back.getAttribute("href")).toBe("/messages");
+  });
+
+  it("leave behind the messages selected for a replay, on the way back too", async () => {
+    const { api, user, history } = await open(
+      "/messages?state=failed",
+      (given) => {
+        given.addMessage({ fileName: "bad.edi", state: "failed" });
+      },
+      "operator",
+    );
+    const box = () => screen.findByRole("checkbox", { name: "Select bad.edi" });
+    await user.click(screen.getByRole("link", { name: "Messages" }));
+    await waitFor(() => expect(lists(api)).toHaveLength(2));
+    await user.click(await box());
+    expect(((await box()) as HTMLInputElement).checked).toBe(true);
+    history.back();
+    await waitFor(() => expect(history.location.href).toBe("/messages?state=failed"));
+    await waitFor(async () => expect(((await box()) as HTMLInputElement).checked).toBe(false));
+    expect(screen.getByText("Selected: 0 of 100 at most per replay.")).toBeTruthy();
+  });
+
   it("reads the list again when the same filters are asked for, for what came since", async () => {
     const { api, user } = await open("/messages");
     await screen.findByText("No message matches these filters.");

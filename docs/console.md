@@ -44,12 +44,12 @@ is not, the dashboard says which check fails (the database, for example). Everyo
 
 **What waits for a person** comes first: for each environment of the token, production before
 test, how many messages are to take in hand and how many someone has acknowledged, with a link to
-the *Alerts* page of that environment. It is read again every minute.
+the *Alerts* page of that environment. It is read again every five minutes.
 
 **Messages of the last 7 days** (#120), per partner and state, in the environment chosen (test
 first): one row per partner by name, and one for the messages from the ERP; a column per state
 that has messages, and the total. Failures are marked. Each count of a partner leads to those
-messages in the list. It refreshes every minute (`GET /messages/counts`).
+messages in the list, from the start of the first day counted. It refreshes every minute (`GET /messages/counts`).
 
 ### The getting-started guide
 
@@ -346,7 +346,8 @@ expiry dates, and whether they are revoked.
   it*. Only a hash of it is kept.
 - **Replace** a token before it expires, or to change a secret: a new one is made with the same name,
   role and environments, for 90 days, and shown once. The old one works for 24 hours more, the time
-  to give the new one to its user, and is then refused (`POST /tokens/{id}/rotation`).
+  to give the new one to its user, and is then refused (`POST /tokens/{id}/rotation`). Copy the new
+  one before you replace another: it is shown once.
 - **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
   cannot be revoked.
 - A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token
