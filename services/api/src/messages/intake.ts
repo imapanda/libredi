@@ -497,10 +497,9 @@ export class IntakeService {
   }
 
   /** The message and its bytes, read back from the archive. */
-  async content(id: string): Promise<{ message: StoredMessage; bytes: Uint8Array } | undefined> {
-    const message = await this.#messages.findById(id);
-    if (message === undefined) return undefined;
-    return { message, bytes: await this.#archive.get(message.fileSha256) };
+  /** The bytes of a message, from the archive: read only for a message the caller may see. */
+  content(message: StoredMessage): Promise<Uint8Array> {
+    return this.#archive.get(message.fileSha256);
   }
 
   get(id: string): Promise<StoredMessage | undefined> {
