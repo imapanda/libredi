@@ -52,7 +52,7 @@ run. So:
    delete the backup before the new version has run for a while.
 3. **Upgrade the code**: `git fetch --tags && git checkout v<version>` (the images will come from
    the registry once releases publish them).
-4. **Check the promoted mappings against the new engine**, from the new version's checkout,
+4. **Check the promoted and retired mappings against the new engine**, from the new version's checkout,
    with an API token of the running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter
    @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the
    engine that runs it is not: the version of `jsonata` is in the release notes, and each mapped

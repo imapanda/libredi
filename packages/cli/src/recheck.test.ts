@@ -53,7 +53,7 @@ async function instance(versions: Record<string, { status: string; document: unk
 }
 
 describe("libredi recheck", () => {
-  it("runs the fixtures of the promoted versions only, and says which fail on this engine", async () => {
+  it("runs the fixtures of the promoted and retired versions, never a draft, and says which fail", async () => {
     const good = parse(await readFile(example, "utf8")) as Record<string, unknown>;
     const fixtures = good["fixtures"] as { expected: Record<string, unknown> }[];
     // The same mapping, whose first fixture expects something it does not give.
@@ -76,11 +76,16 @@ describe("libredi recheck", () => {
       fetch,
     });
     expect(ran.status).toBe(1);
-    expect(ran.out).toContain(`Engine: ${MAPPING_ENGINE}. 2 promoted mapping versions.`);
+    expect(ran.out).toContain(
+      `Engine: ${MAPPING_ENGINE}. 2 promoted and 1 retired mapping versions.`,
+    );
     expect(ran.out).toMatch(/pass mapping 1 version 1 \(.*\): \d+ fixtures/);
     expect(ran.out).toContain("FAIL mapping 2 version 1");
-    expect(ran.out).toContain("Result: 1 of 2 promoted versions fail");
-    expect(ran.out).not.toContain("version 2");
+    // A retired version is kept for replays, which run it: it is checked too (review).
+    expect(ran.out).toContain("FAIL mapping 2 version 2");
+    expect(ran.out).toContain("Result: 2 of 3 versions fail");
+    // A draft runs only in test: it is not part of the upgrade's question.
+    expect(ran.out).not.toContain("mapping 1 version 2");
     expect(calls).toEqual([
       "/api/mappings",
       "/api/mappings/1/versions",
@@ -97,7 +102,7 @@ describe("libredi recheck", () => {
     });
     expect(ran.status).toBe(0);
     expect(ran.out).toContain(
-      `Result: the fixtures of every promoted version pass on ${MAPPING_ENGINE}.`,
+      `Result: the fixtures of every promoted and retired version pass on ${MAPPING_ENGINE}.`,
     );
   });
 
@@ -127,12 +132,27 @@ describe("libredi recheck", () => {
       fetch: down,
     });
     expect(failed.status).toBe(4);
-    // An instance without a promoted version is said, in case it is the wrong one.
+    // An instance asking to wait is not the caller's mistake either (review).
+    const busy = (async () =>
+      new Response(
+        JSON.stringify({ type: "about:blank", title: "Too Many Requests", status: 429 }),
+        {
+          status: 429,
+          headers: { "content-type": "application/problem+json" },
+        },
+      )) as typeof globalThis.fetch;
+    const waited = await cli(["recheck", "--api", "https://x.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      fetch: busy,
+    });
+    expect(waited.status).toBe(4);
+    // An instance without a promoted version checked nothing: no pass, in case it is the wrong
+    // one (review).
     const empty = await cli(["recheck", "--api", "https://x.test/api"], {
       env: { LIBREDI_API_TOKEN: TOKEN },
       fetch,
     });
-    expect(empty.status).toBe(0);
-    expect(empty.err).toContain("no promoted mapping version");
+    expect(empty.status).toBe(3);
+    expect(empty.err).toContain("no promoted mapping version, so nothing was checked");
   });
 });

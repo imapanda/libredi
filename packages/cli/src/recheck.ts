@@ -8,11 +8,12 @@ import { runFixtures } from "./test-mapping.ts";
 
 const RECHECK_USAGE = `Usage: libredi recheck --api <url> [options]
 
-Runs again the fixtures of every promoted mapping version that an instance stores, on the engine
-of this release of Libredi (${MAPPING_ENGINE}). A promoted version is frozen, the engine is not:
-run it from the new release, against the instance about to be upgraded, before the upgrade. A
-version whose fixtures no longer pass would map its messages differently after the upgrade.
-It reads the instance through its API and changes nothing.
+Runs again the fixtures of every promoted mapping version that an instance stores, and of every
+retired one (replays run them), on the engine of this release of Libredi (${MAPPING_ENGINE}). A
+promoted version is frozen, the engine is not: run it from the new release, against the instance
+about to be upgraded, before the upgrade. A version whose fixtures no longer pass would map its
+messages differently after the upgrade. It reads the instance through its API and changes
+nothing.
 
 Options:
   --api <url>           Where the API is, such as https://edi.example.com/api, or
@@ -21,11 +22,12 @@ Options:
   -h, --help            Show this help.
 
 Exit status:
-  0  the fixtures of every promoted version pass
-  1  a fixture of a promoted version fails, or a version is no longer a valid mapping
+  0  the fixtures of every promoted and retired version pass
+  1  a fixture of such a version fails, or a version is no longer a valid mapping
   2  the command line is wrong
-  3  the API cannot be read: wrong URL, no token, or a token it refuses
-  4  something else went wrong, such as the API failing (5xx)
+  3  the API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted
+     version: nothing was checked
+  4  something else went wrong, such as the API failing (5xx) or asking to wait (408, 429)
 `;
 
 class UsageError extends Error {}
@@ -82,16 +84,23 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     timeoutMs: 30_000,
   });
 
-  // Every promoted version of every mapping: the versions carry their documents.
-  const promoted: { mappingId: string; version: number; document: Record<string, unknown> }[] = [];
+  // Every promoted and retired version of every mapping (a retired one is kept for replays,
+  // which run it): the versions carry their documents.
+  const promoted: {
+    mappingId: string;
+    version: number;
+    status: string;
+    document: Record<string, unknown>;
+  }[] = [];
   try {
     for (const mapping of (await api.listMappings()).items) {
       const versions = await api.listMappingVersions({ params: { id: mapping.id } });
       for (const version of versions.items) {
-        if (version.status === "promoted") {
+        if (version.status !== "draft") {
           promoted.push({
             mappingId: mapping.id,
             version: version.version,
+            status: version.status,
             document: version.document,
           });
         }
@@ -102,14 +111,24 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     const why =
       error.status === 0 ? "the API cannot be reached" : `the API answered ${error.status}`;
     stderr(`libredi: ${plain(why)}\n`);
-    // A refusal or a wrong address is the caller's to fix (3); a failure of the instance is not (4).
-    return error.status >= 500 ? EXIT.failed : EXIT.unreadable;
+    // A refusal or a wrong address is the caller's to fix (3); a failure of the instance, or a
+    // request to wait, is not (4).
+    return error.status >= 500 || error.status === 408 || error.status === 429
+      ? EXIT.failed
+      : EXIT.unreadable;
   }
-  if (promoted.length === 0) {
-    stderr("libredi: the instance has no promoted mapping version: is it the right one?\n");
+  // Nothing to check is no pass: the upgrade gate would say yes having read nothing.
+  if (!promoted.some((v) => v.status === "promoted")) {
+    stderr(
+      "libredi: the instance has no promoted mapping version, so nothing was checked: is it the right one?\n",
+    );
+    return EXIT.unreadable;
   }
 
-  const lines = [`Engine: ${MAPPING_ENGINE}. ${promoted.length} promoted mapping versions.`];
+  const retired = promoted.filter((v) => v.status === "retired").length;
+  const lines = [
+    `Engine: ${MAPPING_ENGINE}. ${promoted.length - retired} promoted and ${retired} retired mapping versions.`,
+  ];
   let failing = 0;
   for (const { mappingId, version, document } of promoted) {
     let mapping: MappingDocument;
@@ -139,8 +158,8 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
   }
   lines.push(
     failing === 0
-      ? `Result: the fixtures of every promoted version pass on ${MAPPING_ENGINE}.`
-      : `Result: ${failing} of ${promoted.length} promoted versions fail on ${MAPPING_ENGINE}: do not upgrade before they are fixed and promoted again.`,
+      ? `Result: the fixtures of every promoted and retired version pass on ${MAPPING_ENGINE}.`
+      : `Result: ${failing} of ${promoted.length} versions fail on ${MAPPING_ENGINE}: do not upgrade before they are fixed and promoted again.`,
   );
   await stdout(`${lines.map(plain).join("\n")}\n`);
   return failing === 0 ? EXIT.ok : EXIT.invalid;

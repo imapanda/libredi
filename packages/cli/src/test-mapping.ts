@@ -90,7 +90,6 @@ function parseArguments(argv: readonly string[]): { file: string; timeoutMs: num
   return { file, timeoutMs };
 }
 
-/** `libredi test`. The arguments are those after the command. Returns the exit status. */
 /**
  * Runs the fixtures of a mapping in the sandbox, and says for each whether it gives what it
  * expects. Shared by `libredi test` and `libredi recheck`.
@@ -140,6 +139,7 @@ export async function runFixtures(
   return { lines, passed, total };
 }
 
+/** `libredi test`. The arguments are those after the command. Returns the exit status. */
 export async function testMapping(argv: readonly string[], context: CliContext): Promise<number> {
   const { stdout, stderr } = context;
   let options: ReturnType<typeof parseArguments>;

@@ -224,30 +224,32 @@ The canonical side of the fixtures is not checked against the canonical schemas 
 libredi recheck --api <url> [--timeout <ms>]
 ```
 
-Runs again the fixtures of every **promoted** mapping version an instance stores, on the engine of
-this release (`jsonata` of the catalog, named in the first line). A promoted version is frozen, the
+Runs again the fixtures of every **promoted** mapping version an instance stores, and of every
+**retired** one (replays run them), on the engine of this release (`jsonata` of the catalog, named
+in the first line). A promoted version is frozen, the
 engine is not: run it from the new release, against the instance about to be upgraded, before the
 upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the
 API (`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
-nothing. Drafts and retired versions are left out.
+nothing. Drafts are left out: they run in test only. An instance with no promoted version is not
+a pass: nothing was checked (3).
 
 ```text
-Engine: jsonata 2.3.1. 2 promoted mapping versions.
+Engine: jsonata 2.3.1. 2 promoted and 0 retired mapping versions.
 pass mapping 1 version 1 (Order to CSV): 3 fixtures
 FAIL mapping 2 version 1 (Order to CSV):
   FAIL first order
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
-Result: 1 of 2 promoted versions fail on jsonata 2.3.1: do not upgrade before they are fixed and promoted again.
+Result: 1 of 2 versions fail on jsonata 2.3.1: do not upgrade before they are fixed and promoted again.
 ```
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The fixtures of every promoted version pass |
-| 1 | A fixture of a promoted version fails, or a version is no longer a valid mapping |
+| 0 | The fixtures of every promoted and retired version pass |
+| 1 | A fixture of such a version fails, or a version is no longer a valid mapping |
 | 2 | The command line is wrong |
-| 3 | The API cannot be read: wrong URL, no token, or a token it refuses |
-| 4 | Something else went wrong, such as the API failing (5xx) |
+| 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted version: nothing was checked |
+| 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
 
 ## `libredi convert`
 
