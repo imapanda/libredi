@@ -228,7 +228,9 @@ const lines = (out: string, kind: "PROBLEM" | "note") =>
     .map((line) => line.replace(/^ {2}(PROBLEM|note) +/, ""));
 const problems = (out: string) => lines(out, "PROBLEM");
 
-describe("scripts/check-go-live.sh", () => {
+// A test here runs the script up to four times, a second or more each on a GitHub runner: the
+// default limit of 5 s is under what the longest ones take.
+describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
   beforeEach(layout);
 
   it("finds no problem on an installation ready to go live, and lists what to confirm by hand", () => {
