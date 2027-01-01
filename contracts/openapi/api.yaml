@@ -2887,7 +2887,7 @@ components:
     MessageAcknowledgements:
       type: object
       description: The acknowledgements (CONTRL) of a message, both ways.
-      required: [requested, awaitedSince, items]
+      required: [requested, awaitedSince, count, items]
       additionalProperties: false
       properties:
         requested:
@@ -2900,9 +2900,13 @@ components:
           type: [string, "null"]
           format: date-time
           description: Since when the partner's acknowledgement is awaited; null when none is.
+        count:
+          type: integer
+          minimum: 0
+          description: How many the message has.
         items:
           type: array
-          description: Oldest first, at most 1,000.
+          description: Oldest first, the last 1,000 of them.
           items:
             $ref: "#/components/schemas/MessageAcknowledgement"
     MessageAcknowledgement:

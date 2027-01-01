@@ -180,7 +180,6 @@ export function createReadTools(
               ...history.acknowledgements,
               // The latest: a file of many interchanges has one for each.
               items: history.acknowledgements.items.slice(-MOST_ACKNOWLEDGEMENTS),
-              count: history.acknowledgements.items.length,
             },
           }),
         ),

@@ -1091,7 +1091,11 @@ export interface MessageAcknowledgements {
    */
   awaitedSince: string | null;
   /**
-   * Oldest first, at most 1,000.
+   * How many the message has.
+   */
+  count: number;
+  /**
+   * Oldest first, the last 1,000 of them.
    */
   items: MessageAcknowledgement[];
 }

@@ -4428,6 +4428,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "required": [
           "requested",
           "awaitedSince",
+          "count",
           "items"
         ],
         "additionalProperties": false,
@@ -4447,9 +4448,14 @@ export const openapi: { readonly [key: string]: unknown } = {
             "format": "date-time",
             "description": "Since when the partner's acknowledgement is awaited; null when none is."
           },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many the message has."
+          },
           "items": {
             "type": "array",
-            "description": "Oldest first, at most 1,000.",
+            "description": "Oldest first, the last 1,000 of them.",
             "items": {
               "$ref": "#/components/schemas/MessageAcknowledgement"
             }

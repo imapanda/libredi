@@ -556,7 +556,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(history?.replays).toEqual([
         { id: replay, state: "received", receivedAt: new Date("2026-11-30T11:00:00Z") },
       ]);
-      expect(history?.acknowledgements).toEqual({ requested: null, awaitedSince: null, items: [] });
+      expect(history?.acknowledgements).toEqual({
+        requested: null,
+        awaitedSince: null,
+        count: 0,
+        items: [],
+      });
       expect(await messages.history(uuidv7(Date.now()))).toBeUndefined();
     });
 
@@ -604,6 +609,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         expect(await read(order.id)).toEqual({
           requested: null,
           awaitedSince: null,
+          count: 1,
           items: [sent],
         });
         const error = { code: "REFUSED", message: "The server refused the password." };
@@ -625,6 +631,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         expect(await read(despatch.id)).toEqual({
           requested: true,
           awaitedSince: expect.any(Date),
+          count: 0,
           items: [],
         });
         await store.record(worker, despatch.id, {
@@ -639,6 +646,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         expect(await read(despatch.id)).toEqual({
           requested: true,
           awaitedSince: null,
+          count: 1,
           items: [
             {
               ...sent,
@@ -651,6 +659,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
             },
           ],
         });
+        // One CONTRL may answer several messages: each shows its own answer, with the same file.
+        const other = message({ direction: "outbound" });
+        await messages.insert(other);
+        await store.setSent(worker, other.id, { reference: "IC000685", ...parties }, true);
+        const second = message();
+        await messages.insert(second);
+        await store.recordAcknowledgementsReceived(worker, second.id, [
+          { messageId: despatch.id, outcome: "rejected", applied: false },
+          { messageId: other.id, outcome: "received", applied: true },
+        ]);
+        const both = await read(despatch.id);
+        expect(both?.count).toBe(2);
+        expect(both?.items.map((item) => [item.interchange, item.outcome, item.applied])).toEqual([
+          ["IC000684", "accepted", true],
+          ["IC000684", "rejected", false],
+        ]);
+        expect((await read(other.id))?.items).toMatchObject([
+          { interchange: "IC000685", outcome: "received", messageId: second.id },
+        ]);
       } finally {
         await worker.end();
       }

@@ -1566,7 +1566,10 @@ type MessageAcknowledgements struct {
 	// AwaitedSince Since when the partner's acknowledgement is awaited; null when none is.
 	AwaitedSince *time.Time `json:"awaitedSince"`
 
-	// Items Oldest first, at most 1,000.
+	// Count How many the message has.
+	Count int `json:"count"`
+
+	// Items Oldest first, the last 1,000 of them.
 	Items []MessageAcknowledgement `json:"items"`
 
 	// Requested For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded).

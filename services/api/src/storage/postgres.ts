@@ -606,18 +606,19 @@ export class PgMessageRepository implements MessageRepository {
         error: unknown;
         contrl_message_id: string | null;
         applied: boolean | null;
+        count: string;
       }>(
-        `SELECT a.role, a.position, a.interchange_reference, a.outcome, a.at, f.file_name,
+        `SELECT count(*) OVER () AS count, a.role, a.position, a.interchange_reference, a.outcome, a.at, f.file_name,
             encode(a.sha256, 'hex') AS sha256, o.size::text AS size, a.control_reference,
             a.delivered_at, a.failed_at, a.error, a.contrl_message_id, a.applied
           FROM api.acknowledgements a
           JOIN api.message_files f
             ON f.message_id = a.message_id AND f.role = a.role AND f.sha256 = a.sha256
           JOIN api.archive_objects o ON o.sha256 = a.sha256
-          WHERE a.message_id = $1 ORDER BY a.id LIMIT $2`,
+          WHERE a.message_id = $1 ORDER BY a.id DESC LIMIT $2`,
         [id, HISTORY_LIMITS.acknowledgements],
       )
-    ).rows;
+    ).rows.reverse();
     // What was sent last: an outbound message is known by its last interchange.
     const [sent] = (
       await this.#pool.query<{ requested: boolean | null; awaited_since: Date | null }>(
@@ -761,6 +762,7 @@ export class PgMessageRepository implements MessageRepository {
       acknowledgements: {
         requested: sent?.requested ?? null,
         awaitedSince: dateOrNull(sent?.awaited_since),
+        count: Number(acknowledgements[0]?.count ?? 0),
         items: acknowledgements.map((row) => ({
           direction: row.role === "acknowledgement-sent" ? "sent" : "received",
           position: row.position,

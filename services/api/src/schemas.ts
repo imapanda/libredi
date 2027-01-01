@@ -253,6 +253,7 @@ export const MessageAcknowledgement = z.strictObject({
 export const MessageAcknowledgements = z.strictObject({
   requested: z.boolean().nullable(),
   awaitedSince: DateTime.nullable(),
+  count: z.int().min(0),
   items: z.array(MessageAcknowledgement),
 });
 

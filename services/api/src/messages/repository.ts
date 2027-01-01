@@ -274,7 +274,9 @@ export interface StoredAcknowledgements {
   readonly requested: boolean | null;
   /** Since when the partner's is awaited; null when none is. */
   readonly awaitedSince: Date | null;
-  /** Oldest first, at most {@link HISTORY_LIMITS}.acknowledgements. */
+  /** How many it has: `items` holds the last of them. */
+  readonly count: number;
+  /** Oldest first, the last {@link HISTORY_LIMITS}.acknowledgements. */
   readonly items: readonly StoredAcknowledgement[];
 }
 
@@ -282,6 +284,7 @@ export interface StoredAcknowledgements {
 export const NO_ACKNOWLEDGEMENTS: StoredAcknowledgements = {
   requested: null,
   awaitedSince: null,
+  count: 0,
   items: [],
 };
 

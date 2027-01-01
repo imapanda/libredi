@@ -120,6 +120,7 @@ const api = (async (input: string | URL | Request, init?: RequestInit) => {
       acknowledgements: {
         requested: null,
         awaitedSince: null,
+        count: failed ? 2025 : 0,
         items: failed
           ? Array.from({ length: 25 }, (_, i) => ({ direction: "sent", position: i + 1 }))
           : [],
@@ -471,7 +472,7 @@ describe("the mcp service over HTTP", () => {
         mappings: [{ versionId: "57", mappingId: "12", name: "orders-in", version: 3 }],
       },
       replayedWith: null,
-      acknowledgements: { requested: null, awaitedSince: null, items: [], count: 0 },
+      acknowledgements: { requested: null, awaitedSince: null, count: 0, items: [] },
       replays: [],
     });
     // A failed one says why, without the issues, which quote the file.
@@ -487,7 +488,7 @@ describe("the mcp service over HTTP", () => {
     expect(failed["processedWith"]).toBeNull();
     // Its last acknowledgements, and how many it has: a file of many interchanges has one for each.
     const given = failed["acknowledgements"] as { count: number; items: { position: number }[] };
-    expect(given.count).toBe(25);
+    expect(given.count).toBe(2025);
     expect(given.items.map((item) => item.position)).toEqual(
       Array.from({ length: 20 }, (_, i) => i + 6),
     );

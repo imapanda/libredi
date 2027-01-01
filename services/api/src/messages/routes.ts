@@ -126,6 +126,7 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
     acknowledgements: {
       requested: history.acknowledgements.requested,
       awaitedSince: history.acknowledgements.awaitedSince?.toISOString() ?? null,
+      count: history.acknowledgements.count,
       items: history.acknowledgements.items.map((item) => ({
         ...item,
         at: item.at.toISOString(),
