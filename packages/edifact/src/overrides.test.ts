@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   applyOverrides,
+  buildInterchange,
   DocumentError,
   ISSUE_CATALOGUE,
   type OverridesView,
@@ -11,6 +12,7 @@ import {
   type RegistryView,
   readingRegistry,
   readMessage,
+  serializeData,
   severityRules,
   validate,
 } from "./index.ts";
@@ -650,6 +652,39 @@ describe("the trees of a partner's messages (#711)", () => {
     expect(treeOf(repeated, twice)["BGM"]).toHaveLength(2);
     // One that comes once is a list of one: the mapping sees one shape.
     expect(treeOf(order, twice)["BGM"]).toHaveLength(1);
+  });
+
+  it("are built from a list where a rule lets several come, and read back the same", () => {
+    const twice = rule({ BGM: { maxOccurs: 2 }, SG7: { maxOccurs: 200 } });
+    const repeated = order.replace(bgm, `${bgm}${bgm.replace(/\+9'$/, "+5'")}`);
+    const tree = treeOf(repeated, twice);
+    const build = (registry: RegistryView) =>
+      serializeData(
+        buildInterchange(
+          {
+            syntax: { identifier: "UNOA", version: 3 },
+            sender: { id: "A" },
+            recipient: { id: "B" },
+            reference: "1",
+            preparedAt: "2030-10-15T08:30",
+          },
+          [
+            {
+              type: "ORDERS",
+              version: "D",
+              release: "96A",
+              agency: "UN",
+              reference: "1",
+              document: tree,
+            },
+          ],
+          [registry],
+        ),
+      );
+    const built = build(readingRegistry(registry96, [twice]));
+    expect(textOf(built).match(/BGM\+/g)).toHaveLength(2);
+    expect(validate(built, { registries: [registry96], overrides: [twice] }).issues).toEqual([]);
+    expect(treeOf(textOf(built), twice)["BGM"]).toEqual(tree["BGM"]);
   });
 
   it("keep the shape of the directory when a rule only asks for less, or for something else", () => {

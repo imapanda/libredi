@@ -83,6 +83,34 @@ describe("libredi convert", () => {
     }
   });
 
+  it("reads all that the partner's rules let it send, or says what has no place (#711)", async () => {
+    const folder = join(work, "repeated");
+    await cp(ORDERS, folder, { recursive: true });
+    const flow = join(folder, "flow.yaml");
+    await appendFile(flow, "\noverrides: [partner.json]\n");
+    const order = await readFile(`${ORDERS}fixtures/po-0100.edi`, "utf8");
+    const input = join(folder, "twice.edi");
+    await writeFile(
+      input,
+      order
+        .replace(/(BGM\+[^']*'\s*)/, "$1$1")
+        .replace(/UNT\+(\d+)/, (_all, n) => `UNT+${Number(n) + 1}`),
+    );
+    const run = async (document: object) => {
+      const directory = { agency: "UN", version: "D", release: "96A" };
+      const text = JSON.stringify({ schemaVersion: 1, directory, ...document });
+      await writeFile(join(folder, "partner.json"), text);
+      return convert(input, "--flow", flow);
+    };
+    const hidden = await run({ severity: { TOO_MANY_REPETITIONS: "off" } });
+    expect([hidden.status, hidden.out]).toEqual([1, ""]);
+    expect(hidden.err).toContain("(BGM) comes again, and the document has room for one");
+    // Read as a list, which goes as far as the mapping: no segment was without a place.
+    const allowed = await run({ messages: { ORDERS: { nodes: { BGM: { maxOccurs: 2 } } } } });
+    expect(allowed.err).not.toContain("comes again");
+    expect(allowed.err).not.toContain("is not valid (");
+  });
+
   it("prepares the interchange now when no time is given", async () => {
     const ran = await convert(
       `${ORDRSP}fixtures/ors-1000.csv`,
