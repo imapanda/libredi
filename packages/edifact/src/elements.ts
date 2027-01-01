@@ -286,9 +286,24 @@ function checkValue(
 ): void {
   const { sink, locate, interchange } = context;
   const measure = measureOf(def, component, interchange);
-  if (measure === null || measure === "ambiguous") {
-    const mark = String.fromCharCode(interchange.separators.decimalMark);
-    const found = shown(component.text());
+  const { separators } = interchange;
+  const mark = String.fromCharCode(separators.decimalMark);
+  if (measure === "ambiguous") {
+    sink.add(
+      {
+        ...where,
+        code: "AMBIGUOUS_NUMBER",
+        name: def.label,
+        expected: `"${mark}" before the decimals`,
+        found: shown(component.text()),
+        offset: component.start,
+      },
+      locate,
+    );
+    return;
+  }
+  if (measure === null) {
+    const marks = decimalMarkIsFree(interchange) ? '"." or ","' : `"${mark}"`;
     sink.add(
       {
         ...where,
@@ -296,15 +311,9 @@ function checkValue(
         name: def.label,
         expected:
           def.type === "n"
-            ? `a number (digits, with "${mark}" as the decimal mark)`
+            ? `a number (digits, with ${marks} as the decimal mark)`
             : "letters only",
-        found,
-        ...(measure === null
-          ? {}
-          : {
-              message: `The ${where.tag} segment has ${found} for ${def.label}, whose mark could be that of the decimals or a separator of thousands`,
-              hint: `Ask the sender to write the number with "${mark}" before its decimals, or to declare the mark it uses in the third character of the UNA string, and never to separate thousands.`,
-            }),
+        found: shown(component.text()),
         offset: component.start,
       },
       locate,
@@ -370,7 +379,7 @@ function checkValue(
 /**
  * The length of a value in characters, or null when its type is wrong. A number is digits with
  * an optional minus sign in front and one decimal mark, and its length is that of the digits;
- * "ambiguous" is one that could be another number (see {@link numberLength}).
+ * "ambiguous" is one that could be another number (see {@link isAmbiguousNumber}).
  */
 function measureOf(
   def: ElementDef,
@@ -438,25 +447,41 @@ function measureText(
 
 const NUMBER = /^-?([0-9]*)(?:([.,])([0-9]*))?$/;
 
+/** Whether a number may have a point or a comma, whatever the UNA string says or without one. */
+const decimalMarkIsFree = ({ separators, syntaxVersion }: MessageInterchange): boolean =>
+  !separators.declared || syntaxVersion === "4";
+
+/**
+ * Whether a number has a mark that could be that of the decimals or a separator of thousands: one
+ * that nobody declared, after one to three digits and before three. The syntax forbids to separate
+ * thousands, and senders do it; a quantity a thousand times too small is worse than a file refused.
+ */
+export function isAmbiguousNumber(text: string, interchange: MessageInterchange): boolean {
+  const [, whole = "", mark, decimals = ""] = NUMBER.exec(text) ?? [];
+  return (
+    mark !== undefined &&
+    mark.charCodeAt(0) !== interchange.separators.decimalMark &&
+    /^[1-9][0-9]{0,2}$/.test(whole) &&
+    decimals.length === 3
+  );
+}
+
 /**
  * The digits of a number, null for text that is not one. The decimal mark is the one of the UNA
  * string. Without a UNA string a number may have the point or the comma, and in syntax version 4 in
- * any case. But a mark that nobody declared, after one to three digits and before three, is also
- * how many people separate thousands, which the syntax forbids and senders do: such a number is
- * "ambiguous", since a quantity a thousand times too small is worse than a file refused.
+ * any case, unless it is ambiguous.
  */
 function numberLength(text: string, interchange: MessageInterchange): number | null | "ambiguous" {
-  const { separators, syntaxVersion } = interchange;
   const [, whole = "", mark, decimals = ""] = NUMBER.exec(text) ?? [];
   const length = whole.length + decimals.length;
   if (length === 0) {
     return null;
   }
-  if (mark === undefined || mark.charCodeAt(0) === separators.decimalMark) {
+  if (mark === undefined || mark.charCodeAt(0) === interchange.separators.decimalMark) {
     return length;
   }
-  if (separators.declared && syntaxVersion !== "4") {
+  if (!decimalMarkIsFree(interchange)) {
     return null;
   }
-  return /^[1-9][0-9]{0,2}$/.test(whole) && decimals.length === 3 ? "ambiguous" : length;
+  return isAmbiguousNumber(text, interchange) ? "ambiguous" : length;
 }

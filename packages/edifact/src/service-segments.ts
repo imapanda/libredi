@@ -10,23 +10,30 @@ import type { Element, Segment } from "./tree.ts";
  * value in a place that does not exist would otherwise be left out without a word: a sender that
  * holds a separator nobody released is read as its first half.
  *
+ * The table is written by hand from the syntax rules, as the rest of the engine is; it holds nothing
+ * of the UN/EDIFACT directories (ADR 7), which describe the messages and not their envelope.
  * Versions 3 and 4 differ in a few lengths and in what version 4 added at the end. The table has
  * the longer of the two, since a value that the other version allows does no harm; only what is
  * written differently (the date) and what version 4 made optional (most of UNG) follow the version
- * that UNB names. Lengths, types and statuses were checked on 2027-01-01 against the service
- * directories that the joint working group of ISO and UN/ECE publishes.
+ * that UNB names.
  */
 
 /**
  * A value: `an14` is up to 14 characters, `n1` a digit, `a1` a letter. Without a number, its length
- * is the matter of another check, which says more: a count that is compared with what was counted,
- * the name of a character set, a date.
+ * is the matter of another check, which says more: a count that is compared with what was counted, a
+ * reference with the one it repeats, the name of a character set, a date.
  */
 interface ValueRule {
   readonly name: string;
   readonly type: "a" | "an" | "n";
   readonly max: number;
   readonly mandatory: boolean;
+  /**
+   * The value names something: the interchange, a party, the message or its type. One that is too
+   * long is an error (`an14!`): another system cuts it, and two names become one. The others are
+   * read as they are, and too long is a warning.
+   */
+  readonly key: boolean;
 }
 
 interface ElementRule {
@@ -39,8 +46,9 @@ interface ElementRule {
 }
 
 const value = (name: string, format: string, mandatory = false): ValueRule => {
-  const [, type, max] = /^(an|a|n)(\d*)$/.exec(format) as unknown as [string, "a", string];
-  return { name, type, max: max === "" ? Number.POSITIVE_INFINITY : Number(max), mandatory };
+  const [, type, digits, mark] = /^(an|a|n)(\d*)(!?)$/.exec(format) as unknown as string[];
+  const max = digits === "" ? Number.POSITIVE_INFINITY : Number(digits);
+  return { name, type: type as ValueRule["type"], max, mandatory, key: mark === "!" };
 };
 const simple = (
   name: string,
@@ -57,8 +65,8 @@ const party = (who: string): ElementRule =>
   composite(
     who,
     true,
-    value(`${who} identification`, "an35", true),
-    value(`${who} qualifier`, "an4"),
+    value(`${who} identification`, "an35!", true),
+    value(`${who} qualifier`, "an4!"),
     value(`${who} internal address`, "an35"),
     value(`${who} internal sub-address`, "an35"),
   );
@@ -66,8 +74,8 @@ const application = (who: string): ElementRule =>
   composite(
     who,
     "before 4",
-    value(`${who} identification`, "an35", true),
-    value(`${who} qualifier`, "an4"),
+    value(`${who} identification`, "an35!", true),
+    value(`${who} qualifier`, "an4!"),
   );
 /** The one composite whose values mean something here: see `#prepared`. */
 const PREPARED = "date and time of preparation";
@@ -102,7 +110,7 @@ const SERVICE_SEGMENTS: Readonly<Record<string, readonly ElementRule[]>> = {
     party("sender"),
     party("recipient"),
     prepared(true),
-    simple("interchange control reference", "an14", true),
+    simple("interchange control reference", "an14!", true),
     composite(
       "recipient reference or password",
       false,
@@ -117,14 +125,14 @@ const SERVICE_SEGMENTS: Readonly<Record<string, readonly ElementRule[]>> = {
   ],
   UNZ: [
     simple("interchange control count", "n", true),
-    simple("interchange control reference", "an14", true),
+    simple("interchange control reference", "an", true),
   ],
   UNG: [
     simple("functional group identification", "an6", "before 4"),
     application("sender"),
     application("recipient"),
     prepared("before 4"),
-    simple("group reference number", "an14", true),
+    simple("group reference number", "an14!", true),
     simple("controlling agency", "an3", "before 4"),
     composite(
       "message version",
@@ -135,16 +143,16 @@ const SERVICE_SEGMENTS: Readonly<Record<string, readonly ElementRule[]>> = {
     ),
     simple("application password", "an14"),
   ],
-  UNE: [simple("group message count", "n", true), simple("group reference number", "an14", true)],
+  UNE: [simple("group message count", "n", true), simple("group reference number", "an", true)],
   UNH: [
-    simple("message reference number", "an14", true),
+    simple("message reference number", "an14!", true),
     composite(
       "message identifier",
       true,
-      value("message type", "an6", true),
-      value("message version number", "an3", true),
-      value("message release number", "an3", true),
-      value("controlling agency", "an3", true),
+      value("message type", "an6!", true),
+      value("message version number", "an3!", true),
+      value("message release number", "an3!", true),
+      value("controlling agency", "an3!", true),
       value("association assigned code", "an6"),
       value("code list directory version number", "an6"),
       value("message type sub-function", "an6"),
@@ -160,8 +168,12 @@ const SERVICE_SEGMENTS: Readonly<Record<string, readonly ElementRule[]>> = {
     subset("implementation guideline"),
     subset("scenario"),
   ],
-  UNT: [simple("segment count", "n", true), simple("message reference number", "an14", true)],
+  UNT: [simple("segment count", "n", true), simple("message reference number", "an", true)],
 };
+
+/** Whether an element of one of these segments is a simple data element, which has no components. */
+export const isSimpleElement = (tag: string, element: number): boolean =>
+  SERVICE_SEGMENTS[tag]?.[element - 1]?.composite === false;
 
 /** The name of the first element of a closing segment: its count. */
 export const countName = (tag: string): string => SERVICE_SEGMENTS[tag]?.[0]?.name ?? "the count";
@@ -183,6 +195,7 @@ function lengthOf(text: string): number {
 /** The checker of one segment: the table, and where what it finds goes. */
 class ServiceSegmentCheck {
   readonly #segment: Segment;
+  readonly #version: string | null;
   readonly #version4: boolean | null;
   readonly #sink: IssueSink;
   readonly #locate: (offset: number) => LineColumn;
@@ -194,6 +207,7 @@ class ServiceSegmentCheck {
     locate: (offset: number) => LineColumn,
   ) {
     this.#segment = segment;
+    this.#version = version;
     // Null when the version is not known, or is none that exists: what depends on it is let be.
     this.#version4 = version === "4" ? true : /^[123]$/.test(version ?? "") ? false : null;
     this.#sink = sink;
@@ -246,7 +260,7 @@ class ServiceSegmentCheck {
   #values(e: number, rule: ElementRule, element: Element): void {
     const components = element.components;
     for (let c = 1; c <= rule.values.length; c++) {
-      const { name, type, max, mandatory } = rule.values[c - 1] as ValueRule;
+      const { name, type, max, mandatory, key } = rule.values[c - 1] as ValueRule;
       const component = components[c - 1];
       if (component === undefined || component.empty) {
         if (mandatory) {
@@ -257,24 +271,25 @@ class ServiceSegmentCheck {
       if (type === "an" && component.end - component.start <= max) {
         continue; // as many bytes as it may have characters: nothing to decode
       }
+      if (e === 1 && /^UN[TEZ]$/.test(this.#segment.tag)) {
+        continue; // a count: whoever counts says what is wrong with it
+      }
       const at = { element: e, component: rule.composite ? c : null, offset: component.start };
       const text = component.text();
-      // A count is judged by the one who counts, as an error: anything else can be read as it is.
       if ((type === "n" && !DIGITS.test(text)) || (type === "a" && !LETTERS.test(text))) {
-        if (!(e === 1 && /^UN[TEZ]$/.test(this.#segment.tag))) {
-          this.#add({
-            ...at,
-            code: "INVALID_DATA_TYPE",
-            severity: "warning",
-            name: `the ${name}`,
-            expected: type === "n" ? "a number of digits only" : "a letter",
-            found: shown(text),
-          });
-        }
+        this.#add({
+          ...at,
+          code: "INVALID_DATA_TYPE",
+          severity: "warning",
+          name: `the ${name}`,
+          expected: type === "n" ? "a number of digits only" : "a letter",
+          found: shown(text),
+        });
       } else if (text.length > max && lengthOf(text) > max) {
         this.#add({
           ...at,
           code: "VALUE_TOO_LONG",
+          ...(key ? {} : { severity: "warning" as const }),
           name: `the ${name}`,
           expected: plural(max, "character"),
           found: plural(lengthOf(text), "character"),
@@ -308,7 +323,7 @@ class ServiceSegmentCheck {
             code: "REPETITION_NOT_ALLOWED",
             element: e,
             repetition: 2,
-            found: "3",
+            found: this.#version,
             offset: second,
           }
         : {

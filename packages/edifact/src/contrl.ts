@@ -9,6 +9,7 @@ import {
   type SegmentData,
   serializeData,
 } from "./serialize.ts";
+import { isSimpleElement } from "./service-segments.ts";
 import type { ErrorNote, GroupSummary, InterchangeSummary, MessageSummary } from "./summary.ts";
 import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE, TOO_MANY_GROUPS } from "./syntax-errors.ts";
 import type { Message, Segment } from "./tree.ts";
@@ -146,16 +147,6 @@ const NAMED = {
   UCM: new Set(["UNH", "UNT"]),
 } as const;
 
-/** The simple data elements of the service segments: an error there has no component. */
-const SIMPLE_ELEMENTS: Readonly<Record<string, readonly number[]>> = {
-  UNB: [5],
-  UNZ: [1, 2],
-  UNG: [1, 5, 6],
-  UNE: [1, 2],
-  UNH: [1],
-  UNT: [1, 2],
-};
-
 /** Whether a value can be written in these service characters: it needs no release character, or there is one. */
 function writable(value: string, separators: Separators): boolean {
   const { component, element, release, repetition, terminator } = separators;
@@ -207,7 +198,8 @@ function position(note: ErrorNote, version: "3" | "4"): ElementData | null {
   if (note.element === null) {
     return null;
   }
-  const simple = note.tag !== null && SIMPLE_ELEMENTS[note.tag]?.includes(note.element) === true;
+  // A simple data element of a service segment has no component to name, not even one too many.
+  const simple = note.tag !== null && isSimpleElement(note.tag, note.element);
   const element = String(note.element + 1);
   const component = note.component === null || simple ? "" : String(note.component);
   if (version === "4" && note.repetition !== null) {
@@ -277,15 +269,20 @@ function messageSegments(
 }
 
 const MAX_REFERENCE = 14;
-/** The most characters of the components of S002 and S003, and of the first four of S009. */
-const MOST_OF_PARTY = [35, 4, 35, 35];
+/** The most characters of the components of S002 and S003, in each version. */
+const MOST_OF_PARTY = { "3": [35, 4, 14], "4": [35, 4, 35, 35] } as const;
+/** ... and of the first four components of S009. */
 const MOST_OF_IDENTIFIER = [6, 3, 3, 3];
 
 /**
- * What fits of a value of the interchange answered. One that is longer is an error, which the CONTRL
- * tells; the CONTRL itself must not have it.
+ * What fits of a value of the interchange answered, which the CONTRL itself must not have longer
+ * than its place. "?" stands for the rest, as it does for a character that cannot be written: the
+ * first characters alone could be the name of another interchange, and reject that one.
  */
-const cut = (text: string, most = MAX_REFERENCE): string => [...text].slice(0, most).join("");
+function cut(text: string, most = MAX_REFERENCE): string {
+  const characters = [...text];
+  return characters.length > most ? `${characters.slice(0, most - 1).join("")}?` : text;
+}
 
 const two = (n: number): string => String(n).padStart(2, "0");
 
@@ -344,8 +341,9 @@ export function contrlData(
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
   const echo = echoer(set, summary.separators);
+  const lengths = MOST_OF_PARTY[version];
   const party = (parts: readonly string[]): string[] =>
-    parts.slice(0, MOST_OF_PARTY.length).map((part, i) => echo(cut(part, MOST_OF_PARTY[i])));
+    parts.slice(0, lengths.length).map((part, i) => echo(cut(part, lengths[i])));
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
   // was (a file not taken for a fault of another interchange, or of a message, rejects it as is). One
@@ -368,15 +366,19 @@ export function contrlData(
   // only those at fault, which say why.
   const refusal = (m: MessageSummary) =>
     options.rejected === true ? (options.refusedMessage?.(m) ?? null) : null;
-  const said = (group: number | null): SegmentData[] =>
-    answerable(summary)
-      .filter((m) => m.group === group)
-      .filter((m) => outcome !== "rejected" || m.errorCount > 0 || refusal(m) !== null)
-      .flatMap((m) => messageSegments(m, echo, version, refusal(m)));
+  const said = new Map<number | null, SegmentData[]>();
+  for (const m of summary.errorCount > 0 || receipt ? [] : answerable(summary)) {
+    const refused = refusal(m);
+    if (outcome !== "rejected" || m.errorCount > 0 || refused !== null) {
+      const segments = said.get(m.group) ?? [];
+      segments.push(...messageSegments(m, echo, version, refused));
+      said.set(m.group, segments);
+    }
+  }
   const grouped = (group: GroupSummary, index: number): SegmentData[] => {
     const bad = group.errorCount > 0 ? group.firstError : null;
     // A group that is rejected takes its messages with it.
-    const below = bad === null ? said(index) : [];
+    const below = bad === null ? (said.get(index) ?? []) : [];
     if (outcome === "rejected" && bad === null && below.length === 0) {
       return [];
     }
@@ -388,12 +390,12 @@ export function contrlData(
     const parties = [party(group.sender ?? []), party(group.recipient ?? [])];
     return [{ tag: "UCF", elements: [reference, ...parties, ...action] }, ...below];
   };
+  // Messages outside the groups of an interchange that has some are an error of the interchange,
+  // unless a partner's rules let them through: they are then named before the groups.
   const messages =
     summary.errorCount > 0 || receipt
       ? []
-      : summary.groups.length > 0
-        ? summary.groups.flatMap(grouped)
-        : said(null);
+      : [...(said.get(null) ?? []), ...summary.groups.flatMap(grouped)];
   const body: SegmentData[] = [
     {
       tag: "UNH",
@@ -624,11 +626,11 @@ export interface ContrlReading {
 
 /**
  * The acknowledgements in the CONTRL messages of a file, in file order: one for each UCI, with the
- * UCM segments that follow it and the UCS and UCD segments under those. Other messages are left
- * alone, and so is the group a message may be in. A file that is damaged does not throw: what was
- * read before the damage is returned, and `complete` is false. So does a file of more than 100,000
- * responses (`TOO_MANY_ACKNOWLEDGEMENTS`). An acknowledgement that was not read to its end is not
- * returned: it might accept what the rest of it rejects.
+ * UCF and UCM segments that follow it and the UCS and UCD segments under those. Other messages are
+ * left alone. A file that is damaged does not throw: what was read before the damage is returned,
+ * and `complete` is false. So it is for a file of more than 100,000 responses
+ * (`TOO_MANY_ACKNOWLEDGEMENTS`). An acknowledgement that was not read to its end is not returned: it
+ * might accept what the rest of it rejects.
  */
 export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): ContrlReading {
   const reader = new ResponseReader();
@@ -751,7 +753,7 @@ class ResponseReader {
     if (this.#responses > MAX_RESPONSES) {
       throw new ParseError(
         ParseErrorCode.TooManyAcknowledgements,
-        `The file holds more than ${MAX_RESPONSES} UCI, UCM, UCS and UCD segments, the most that are read of one file`,
+        `The file holds more than ${MAX_RESPONSES} UCI, UCF, UCM, UCS and UCD segments, the most that are read of one file`,
         {
           offset: segment.start,
           ...message.interchange.locate(segment.start),

@@ -63,9 +63,9 @@ describe("an error, at its level", () => {
     ["no message", `${unb()}${unz(0)}`, [`${UCI}+4+32+UNZ`]],
     ["a version that does not exist", `${unb("9")}${order(1)}${unz(1)}`, [`${UCI}+4+2+UNB+2:2`]],
     [
-      "an application reference that is too long",
-      `${unb().replace("IC1++++", `IC1++${"A".repeat(15)}++`)}${order(1)}${unz(1)}`,
-      [`${UCI}+4+39+UNB+8`],
+      "a recipient whose identification is too long",
+      `${unb().replace("THEM:14", `${"T".repeat(36)}:14`)}${order(1)}${unz(1)}`,
+      [`${UCI.replace("THEM", `${"T".repeat(34)}??`)}+4+39+UNB+4:1`],
     ],
     // A segment that no message holds cannot be named in a UCI: the code says what it is.
     ["a segment between messages", `${unb()}${order(1)}BGM+1'${unz(1)}`, [`${UCI}+4+33`]],
@@ -234,6 +234,40 @@ describe("an interchange with groups", () => {
       `${UCM(1)}+4+29+UNT+2`,
     ]);
   });
+});
+
+describe("an interchange with many groups", () => {
+  it("names the messages outside them, when a partner's rules let those through", () => {
+    const overrides = [
+      {
+        directory: { agency: "UN", version: "D", release: "96A" },
+        severity: { GROUPS_AND_MESSAGES_MIXED: "warning" },
+      } as const,
+    ];
+    const bad = order(2).replace("UNT+9", "UNT+8");
+    const file = `${unb()}${group("G1", order(1))}${bad}${unz(1)}`;
+    expect(saysOf(file, { validate: { registries: corpusRegistries, overrides } })).toEqual([
+      `${UCI}+7`,
+      `${UCM(2)}+4+29+UNT+2`,
+      `${UCF("G1")}+7`,
+      `${UCM(1)}+7`,
+    ]);
+  });
+
+  it("is answered in a time that does not grow with their number", () => {
+    const n = 40_000;
+    const groups = Array.from({ length: n }, (_, i) =>
+      group(`G${i}`, `UNH+${i}+ORDERS:D:96A:UN'BGM+220'UNT+3+${i}'`),
+    );
+    const started = performance.now();
+    const { interchanges } = acknowledge(bytesOf(`${unb()}${groups.join("")}${unz(n)}`), {
+      reference: "C1",
+    });
+    expect(performance.now() - started).toBeLessThan(10_000);
+    const reading = readContrl(interchanges[0]?.contrl as Uint8Array);
+    expect(reading.acknowledgements[0]?.groups).toHaveLength(n);
+    expect(reading.acknowledgements[0]?.messages).toHaveLength(n);
+  }, 30_000);
 });
 
 describe("interchanges that hold acknowledgements", () => {

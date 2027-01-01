@@ -170,6 +170,16 @@ describe("the CONTRL the worker sends back", () => {
     }
   });
 
+  it("takes an interchange whose date is written as the other syntax version writes it", async () => {
+    // Nothing of the order depends on the date of the envelope: a warning, and no reason to refuse.
+    const text = new TextDecoder().decode(await read(ASKS));
+    expect(text).toContain("+301015:");
+    const id = await receive(new TextEncoder().encode(text.replace("+301015:", "+20301015:")));
+    expect(store.transitions.get(id)?.[1]?.to).toBe("validated");
+    const [first] = await contrls();
+    expect(first?.reading.acknowledgements).toMatchObject([{ outcome: "accepted" }]);
+  });
+
   it("rejects the whole interchange when one of its messages is wrong, as the file is not processed (#540)", async () => {
     // Two orders; the second has no qualifier in its DTM. The worker takes a file whole or not at
     // all, so the CONTRL must not accept the first order: it would never reach the ERP.

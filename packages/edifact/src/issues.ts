@@ -372,9 +372,9 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A value is not of the right type",
     meaning:
-      "A value does not match the data type of its element: letters where digits are expected, or digits where letters are expected. The counts of UNT, UNE and UNZ are checked without a registry: for them the issue has the layer `envelope`.",
+      "A value does not match the data type of its element: letters where digits are expected, or digits where letters are expected. The envelope segments are checked without a registry, and for them the issue has the layer `envelope`: an error for the counts of UNT, UNE and UNZ, a warning for the flags and dates of UNB and UNG, which change nothing of the messages.",
     message: "The {tag} segment has {found} for {name}, but the value must be {expected}.",
-    hint: "Check the value against the type of the element: numeric elements hold digits (and a minus sign and the decimal mark of the UNA string), alphabetic elements hold letters.",
+    hint: "Check the value against the type of the element: numeric elements hold digits, with a minus sign in front and one decimal mark (the one of the UNA string; before syntax version 4 without a UNA string, and in version 4, a point or a comma), alphabetic elements hold letters.",
     example: { tag: "LIN", name: "line number (1082)", found: "ONE", expected: "a number" },
   },
   MESSAGE_NOT_CHECKED: {
@@ -455,7 +455,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "An element uses the repetition separator, which only syntax version 4 has, and the interchange is of an earlier version.",
     message: "The {tag} segment repeats an element, which syntax version {found} does not allow.",
-    hint: "Use syntax version 4 in UNB, or declare no repetition separator in the UNA string (a space in its seventh position) and send the values in separate segments.",
+    hint: "Use syntax version 4 in UNB, or declare no repetition separator in the UNA string (a space just before the segment terminator) and send the values in separate segments.",
     example: { tag: "FTX", found: "3" },
   },
   ELEMENT_REPEATED_TOO_OFTEN: {
@@ -467,14 +467,26 @@ export const ISSUE_CATALOGUE = {
     hint: "Remove the extra repetitions.",
     example: { tag: "FTX", expected: "at most 3 times", found: "4 times" },
   },
+  AMBIGUOUS_NUMBER: {
+    layer: "element",
+    severity: "error",
+    title: "A number could be two",
+    meaning:
+      "A number has a point or a comma that the UNA string does not declare, after one to three digits and before three: 1,500 is one and a half, or fifteen hundred for a sender that separates thousands, which ISO 9735 forbids. It is not guessed.",
+    message:
+      "The {tag} segment has {found} for {name}, whose mark could be that of the decimals or a separator of thousands.",
+    hint: "Ask the sender never to separate thousands, and to declare the mark it writes before the decimals in its UNA string.",
+    example: { tag: "QTY", found: "1,500", name: "quantity (6060)" },
+  },
   VALUE_TOO_LONG: {
     layer: "element",
     severity: "error",
     title: "A value is longer than its element allows",
-    meaning: "A value has more characters than the maximum length of its data element.",
+    meaning:
+      "A value has more characters than the maximum length of its data element. In the envelope segments, which are checked without a registry, it is an error for a value that names the interchange, a party, a group, the message or its type, and a warning for the others.",
     message:
       "The {tag} segment has {found} in {name}, where the element allows {expected} at most.",
-    hint: "Shorten the value to the length of the data element, or send it in a longer element if the message has one.",
+    hint: "Shorten the value to the length of the data element. In a message, a longer element may take it; a reference or an identifier of the envelope has to be a shorter one.",
     example: {
       tag: "BGM",
       name: "document identifier (1004)",

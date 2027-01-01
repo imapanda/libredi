@@ -253,9 +253,9 @@ describe("data elements", () => {
     expect(check(["AAA+W", "BBB+W:1:Ab", "EEE+W"])).toEqual([]);
     const issue = check(["AAA+W+ONE", "EEE+W"])[0];
     expect(issue?.message).toBe(
-      'The AAA segment has ONE for count (N001), but the value must be a number (digits, with "." as the decimal mark).',
+      'The AAA segment has ONE for count (N001), but the value must be a number (digits, with "." or "," as the decimal mark).',
     );
-    expect(issue?.expected).toBe('a number (digits, with "." as the decimal mark)');
+    expect(issue?.expected).toBe('a number (digits, with "." or "," as the decimal mark)');
     expect(issue?.found).toBe("ONE");
   });
 
@@ -784,7 +784,7 @@ describe("groups in groups, at their limits", () => {
     dataElements: { A001: { type: "an", minLength: 1, maxLength: 9 } },
     composites: {},
     segments: Object.fromEntries(
-      ["HED", "LIN", "QTY", "LOC", "TXT", "END"].map((tag) => [
+      ["TOP", "LIN", "QTY", "LOC", "TXT", "END"].map((tag) => [
         tag,
         { elements: [{ ref: "A001", status: "M" as const }] },
       ]),
@@ -793,7 +793,7 @@ describe("groups in groups, at their limits", () => {
     messages: {
       TEST: {
         nodes: [
-          seg("HED", "M"),
+          seg("TOP", "M"),
           {
             kind: "group",
             id: "SG1",
@@ -818,9 +818,9 @@ describe("groups in groups, at their limits", () => {
       },
     },
   };
-  /** `H` HED, `L` LIN, `Q` QTY, `O` LOC, `T` TXT, `E` END. */
+  /** `H` TOP, `L` LIN, `Q` QTY, `O` LOC, `T` TXT, `E` END. */
   const TAGS: Record<string, string> = {
-    H: "HED",
+    H: "TOP",
     L: "LIN",
     Q: "QTY",
     O: "LOC",
@@ -870,7 +870,7 @@ describe("groups in groups, at their limits", () => {
     [
       "LHE",
       [
-        ["MISSING_MANDATORY_SEGMENT", 1, "HED"],
+        ["MISSING_MANDATORY_SEGMENT", 1, "TOP"],
         ["SEGMENT_OUT_OF_ORDER", 2, "TXT, QTY, LIN or END"],
       ],
     ],
