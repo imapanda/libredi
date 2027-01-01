@@ -127,6 +127,15 @@ request.
   a byte larger; a partner at its daily limit; and the flows promoted to production, on
   endpoints of their own. It ends with the accounts: every file sent is one message, and the files
   the partners and the ERP hold are those the api recorded as delivered, byte for byte.
+- **The failure drills** (`E2E_DRILLS`, `e2e/drills.sh`), on machines of their own: traffic both
+  ways between two partners, the SFTP gateway and the ERP, something broken in the middle of it,
+  then every file counted. Each service killed three times, PostgreSQL restarted then killed, a
+  partner's server cut off the network for 45 s, the archive's volume full for 100 s, the whole
+  stack down and up, and last night's backup restored on a stack that lost everything since. After
+  each, every file sent is one message in its final state, every order and despatch arrived once,
+  the CONTRL and the control references are complete, and nothing is left in a queue. After a
+  restore, what was sent since the backup arrives a second time, as
+  [disaster recovery](disaster-recovery.md#what-is-lost) says: the drill counts it as such.
 - **Three connectors replicas** (`E2E_REPLICAS=60`, `e2e/replicas.sh`, #109): a burst of 60
   orders dropped at once in the partner's folder, which three replicas of the connectors poll under
   their leases. Each order must be one message and one CSV, and the replicas' own counters, added
@@ -139,7 +148,8 @@ request.
 
 The report, with the transitions of the messages, goes to the summary of the job. Run by hand
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
-[the first measurements](research/measurements-2026-12.md)). The chaos test of #101 runs by hand
+[the first measurements](research/measurements-2026-12.md)); with a number of seconds in **load**,
+the pilot's volume (`e2e/load.sh`, [performance](performance.md)). The chaos test of #101 runs by hand
 only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
 
 ### Upgrade drill
