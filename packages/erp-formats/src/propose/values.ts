@@ -275,9 +275,27 @@ function asNumber(
     own.thousandsSeparator ??
     (signs.thousandsSeparator === mark ? undefined : signs.thousandsSeparator);
   const marks = new Set(values.flatMap((value) => marksOf(value).marks));
+  const shownMark = quoted(values.find((value) => !DIGITS.test(value)) as string);
+  if (own.decimalMark !== undefined && own.decimalMark === signs.thousandsSeparator) {
+    // No option says "none here": a column cannot leave out the separator of its format.
+    return {
+      options: {},
+      choice: "a text",
+      because: `${shownMark} has its decimals after the character that is between thousands elsewhere in the file`,
+      confidence: "guess",
+      otherwise: "type: decimal, once the export writes all its numbers one way",
+    };
+  }
   const options = {
     type: "decimal" as const,
     ...(trailing ? { sign: "trailing" as const } : {}),
+    // What the format does not already say of all its columns.
+    ...(own.decimalMark === undefined || own.decimalMark === (signs.decimalMark ?? ".")
+      ? {}
+      : { decimalMark: own.decimalMark }),
+    ...(own.thousandsSeparator === undefined || own.thousandsSeparator === signs.thousandsSeparator
+      ? {}
+      : { thousandsSeparator: own.thousandsSeparator }),
   };
   const sign = trailing ? ("trailing" as const) : ("leading" as const);
   /** Whether every value is a number in a style: 01.23.45.67 has marks, and is none. */

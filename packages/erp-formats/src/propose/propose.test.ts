@@ -215,6 +215,18 @@ describe("what the sample does not say", () => {
     expect(proposal.trial).toMatchObject({ reads: true, same: true });
   });
 
+  it("is said of a column alone when it is not written as the others", () => {
+    const mixed = propose("a;b;c\nx;12,5;12.5\ny;3,25;3.25\n");
+    expect(mixed.format).toMatchObject({ decimalMark: "," });
+    expect(column(mixed, 2)).toMatchObject({ type: "decimal", decimalMark: "." });
+    expect(mixed.trial).toMatchObject({ reads: true, same: true });
+    // A point between thousands here and before decimals there: one format cannot say both.
+    const against = propose("a;b;c\nx;1.234,50;12.5\ny;2.345,75;3.25\n");
+    expect(column(against, 2)).not.toHaveProperty("type");
+    expect(choiceAt(against, "/files/0/records/0/columns/2")?.confidence).toBe("guess");
+    expect(against.trial).toMatchObject({ reads: true, same: true });
+  });
+
   it("is the encoding of a sample without a special character", () => {
     expect(choiceAt(propose("a;b\n1;2\n"), "/encoding")).toMatchObject({
       confidence: "guess",
