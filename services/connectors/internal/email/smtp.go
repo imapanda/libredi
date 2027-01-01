@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/mail"
 	"strconv"
@@ -162,11 +163,13 @@ func (s *Sender) build(ctx context.Context, m Mail) ([]byte, string, error) {
 	}
 	for _, a := range m.Attachments {
 		var ah gomail.AttachmentHeader
-		contentType := a.ContentType
-		if contentType == "" {
-			contentType = "application/octet-stream"
+		// The type and its parameters apart: given whole ("text/csv; charset=utf-8"), the
+		// header would be written empty.
+		mediaType, params, err := mime.ParseMediaType(a.ContentType)
+		if err != nil {
+			mediaType, params = "application/octet-stream", nil
 		}
-		ah.SetContentType(contentType, nil)
+		ah.SetContentType(mediaType, params)
 		ah.SetFilename(a.Filename)
 		src, err := s.Archive.Get(ctx, a.Ref)
 		if err != nil {

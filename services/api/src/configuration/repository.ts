@@ -14,6 +14,12 @@ import {
  */
 export interface ConfigurationRepository {
   transaction<T>(work: () => Promise<T>): Promise<T>;
+  /**
+   * Inside a transaction: takes the partners of an environment until it ends, so that what it
+   * checks of them (names, identifiers) still holds when it writes. Two registrations at the same
+   * moment are taken one after the other.
+   */
+  lockPartners(environment: string): Promise<void>;
   nextId(): Promise<string>;
 
   listPartners(environment: string): Promise<Partner[]>;
@@ -53,6 +59,9 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     this.#queue = result.catch(() => undefined);
     return result;
   }
+
+  /** Nothing to take: transactions already run one at a time here. */
+  async lockPartners(_environment: string): Promise<void> {}
 
   async nextId(): Promise<string> {
     this.#counter += 1;
