@@ -190,7 +190,7 @@ describe("API tokens page", () => {
       return header.closest("tr")?.textContent;
     };
     await user.click(box());
-    expect(await create("helper")).toContain("Viewer, assistant");
+    expect(await create("helper")).toContain("Read-only, assistant");
     // Asked for each time.
     expect(box().checked).toBe(false);
     expect(await create("reader")).not.toContain("assistant");

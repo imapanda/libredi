@@ -89,7 +89,12 @@ function role(operation: Operation): string {
 /** Whether a token made for an assistant may call it (ADR 8): what it changes, in test only. */
 function assistant(method: string, operation: Operation): string {
   if (isPublic(operation) || method === "GET") return "Yes";
-  return operation["x-libredi-assistant"] === true ? "In test" : "No";
+  if (operation["x-libredi-assistant"] !== true) return "No";
+  // The check of a promotion, which changes nothing and reads production too.
+  if (operation["x-libredi-environments"] !== undefined) return "Yes";
+  // What names no environment is a mapping: a draft, which production does not run.
+  const named = operation.parameters?.some((parameter) => parameter.name === "environment");
+  return named === true ? "In test" : "Drafts";
 }
 
 /** The table of the api's operations, as docs/permissions.md has it. */

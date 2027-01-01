@@ -233,7 +233,8 @@ export async function audit(
       role: token.role,
       via: entry.via ?? viaOf(request),
       outcome: entry.outcome ?? "success",
-      details: entry.details ?? {},
+      // A token made for an assistant says so itself, whatever the caller says it is.
+      details: { ...entry.details, ...(token.assistant ? { assistant: true } : {}) },
       action: entry.action,
       environment: entry.environment,
       targetType: entry.targetType,

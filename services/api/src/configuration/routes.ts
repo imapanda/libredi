@@ -1,6 +1,7 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
+import { byAssistant } from "../audit/mcp.ts";
 import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
 import { sendProblem } from "../problem.ts";
 import {
@@ -28,7 +29,11 @@ import {
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
-import { type ConfigurationService, PromotionRefused } from "./service.ts";
+import {
+  type ConfigurationService,
+  PromotionRefused,
+  secretsOfTheConnectors,
+} from "./service.ts";
 import { yamlBody } from "./yaml-body.ts";
 
 const iso = (date: Date) => date.toISOString();
@@ -67,6 +72,22 @@ const VersionParams = z.strictObject({
 
 /** A mapping version, with its fixtures, can be larger than an ordinary request. */
 const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
+
+/**
+ * An assistant names the secrets a person stored for the endpoint, and no other (ADR 8): refused here,
+ * whatever program calls with its token, as the tools of the MCP server refuse it.
+ */
+function refuseSecretsOfTheConnectors(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  settings: unknown,
+): FastifyReply | undefined {
+  const named = byAssistant(request) ? secretsOfTheConnectors(settings) : [];
+  if (named.length === 0) return undefined;
+  return sendProblem(request, reply, 403, {
+    detail: `The setting "${named[0]}" names a secret by a variable or a file of the connectors, which a person does: an assistant uses {"stored": "<field>"}, whose value a person stores.`,
+  });
+}
 
 /** Configuration: anyone signed in reads it, administrators change it. */
 export function registerConfigurationRoutes(
@@ -152,6 +173,8 @@ export function registerConfigurationRoutes(
       schema: { params: EnvironmentParams, body: NewEndpoint, response: { 201: Endpoint } },
     },
     async (request, reply) => {
+      const refused = refuseSecretsOfTheConnectors(request, reply, request.body.settings);
+      if (refused !== undefined) return refused;
       const endpoint = await config.createEndpoint(request.params.environment, request.body);
       await audit(log, request, {
         action: "endpoint.create",
@@ -170,7 +193,9 @@ export function registerConfigurationRoutes(
       config: write,
       schema: { params: EnvironmentIdParams, body: EndpointUpdate, response: { 200: Endpoint } },
     },
-    async (request) => {
+    async (request, reply) => {
+      const refused = refuseSecretsOfTheConnectors(request, reply, request.body.settings);
+      if (refused !== undefined) return refused;
       const { environment, id } = request.params;
       const endpoint = await config.updateEndpoint(environment, id, request.body);
       await audit(log, request, {

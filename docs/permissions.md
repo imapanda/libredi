@@ -86,9 +86,9 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `deleteSpecification` | `DELETE /environments/{environment}/specifications/{id}` | operator | The one of the path | In test |
 | `runMappingVersion` | `POST /environments/{environment}/mappings/{id}/versions/{version}/run` | operator | The one of the path | In test |
 | `listMappings` | `GET /mappings` | viewer | None: mappings are shared by the environments, and reach production by promotion | Yes |
-| `createMapping` | `POST /mappings` | admin | None: mappings are shared by the environments, and reach production by promotion | In test |
+| `createMapping` | `POST /mappings` | admin | None: mappings are shared by the environments, and reach production by promotion | Drafts |
 | `listMappingVersions` | `GET /mappings/{id}/versions` | viewer | None: mappings are shared by the environments, and reach production by promotion | Yes |
-| `createMappingVersion` | `POST /mappings/{id}/versions` | admin | None: a new version is a draft; it reaches production by promotion | In test |
+| `createMappingVersion` | `POST /mappings/{id}/versions` | admin | None: a new version is a draft; it reaches production by promotion | Drafts |
 | `getMappingVersion` | `GET /mappings/{id}/versions/{version}` | viewer | None: mappings are shared by the environments, and reach production by promotion | Yes |
 | `listFlows` | `GET /environments/{environment}/flows` | viewer | The one of the path | Yes |
 | `createFlow` | `POST /environments/{environment}/flows` | admin | The one of the path | In test |

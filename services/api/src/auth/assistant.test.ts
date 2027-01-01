@@ -92,7 +92,6 @@ describe("a token made for an assistant", () => {
 
   it("changes nothing in production, and each of its calls is in the audit log", async () => {
     const partner = { name: "Sample Retail" };
-    const before = (await log.list({ limit: 100, action: "mcp.call" })).items.length;
     const refused = await call(
       assistant,
       "POST" as "GET",
@@ -103,12 +102,47 @@ describe("a token made for an assistant", () => {
     expect(refused.json().detail).toMatch(/An assistant changes nothing in production/);
     const made = await call(assistant, "POST" as "GET", "/environments/test/partners", partner);
     expect(made.statusCode).toBe(201);
-    const { items } = await log.list({ limit: 100, action: "mcp.call" });
-    expect(items.length === 100 || items.length === before + 2).toBe(true);
-    expect(items.slice(0, 2)).toMatchObject([
+    const { items } = await log.list({ limit: 2, action: "mcp.call" });
+    expect(items).toMatchObject([
       { via: "api", outcome: "success", environment: "test", details: { tool: null, status: 201 } },
       { via: "api", outcome: "refused", environment: "production", details: { status: 403 } },
     ]);
+    // The change itself says whose it is, whatever the caller calls itself.
+    const created = (await log.list({ limit: 1, action: "partner.create" })).items;
+    expect(created).toMatchObject([{ tokenName: "assistant", details: { assistant: true } }]);
+  });
+
+  it("names no secret of the connectors, and leaves the first alert settings to a person", async () => {
+    const endpoint = { name: "erp", kind: "sftp-remote" };
+    const at = "/environments/test/endpoints";
+    for (const reference of [{ env: "SFTP_PASSWORD" }, { file: "/run/secrets/x" }]) {
+      const settings = { host: "sftp.example.com", auth: [{ password: reference }] };
+      const refused = await call(assistant, "POST" as "GET", at, { ...endpoint, settings });
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json().detail).toContain('"auth.0.password"');
+    }
+    const settings = { host: "sftp.example.com", password: { stored: "password" } };
+    const made = await call(assistant, "POST" as "GET", at, { ...endpoint, settings });
+    expect(made.statusCode).toBe(201);
+    const url = `${at}/${made.json().id}`;
+    const named = { settings: { password: { env: "SFTP_PASSWORD" } } };
+    expect((await call(assistant, "PATCH" as "GET", url, named)).statusCode).toBe(403);
+    expect((await call(person, "PATCH" as "GET", url, named)).statusCode).toBe(200);
+
+    const alerts = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://edi.example.com",
+      channels: [],
+    };
+    const save = (secret: string, body: object) =>
+      call(secret, "PUT" as "GET", "/environments/test/alert-settings", body);
+    expect((await save(assistant, alerts)).statusCode).toBe(403);
+    expect((await save(person, alerts)).statusCode).toBe(200);
+    expect((await save(assistant, { ...alerts, stuckAfterMinutes: 30 })).statusCode).toBe(200);
+    const elsewhere = { ...alerts, consoleUrl: "https://other.example.com" };
+    expect((await save(assistant, elsewhere)).statusCode).toBe(403);
   });
 });
 

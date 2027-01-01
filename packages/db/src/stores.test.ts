@@ -786,6 +786,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         expect(await repository.findById("a")).toEqual({
           ...token("a", "2026-01-01T00:00:00Z"),
           environments: ["test"],
+          assistant: false,
         });
         expect(await repository.findById("b")).toBeUndefined();
         await repository.insert(token("old", "2025-01-01T00:00:00Z"));

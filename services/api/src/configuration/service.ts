@@ -117,6 +117,22 @@ function isSecretReference(value: unknown): boolean {
 }
 
 /**
+ * The settings that name a secret by a variable or a file of the connectors (`env`, `file`). Neither
+ * is a property of the endpoint, as the secret a person stored for it is (`stored`): which one an
+ * endpoint reads, and where it then goes, is a person's choice (ADR 8).
+ */
+export function secretsOfTheConnectors(settings: unknown): string[] {
+  const walk = (value: unknown, at: string, depth: number): string[] => {
+    if (value === null || typeof value !== "object" || depth > SETTINGS_DEPTH) return [];
+    if (isSecretReference(value)) return "stored" in value ? [] : [at];
+    return Object.entries(value).flatMap(([name, inner]) =>
+      walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
+    );
+  };
+  return walk(settings, "", 0);
+}
+
+/**
  * Refuses settings that hold a secret's value: the settings are answered to every reader of the
  * endpoint, a viewer included, so a secret is named by reference only (`{"stored": "password"}`,
  * `{"env": …}` or `{"file": …}`), at any depth, in objects and arrays. A setting named like a

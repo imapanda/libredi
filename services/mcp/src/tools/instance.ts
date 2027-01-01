@@ -6,6 +6,7 @@ import {
   given,
   itemId,
   listed,
+  NOTHING,
   pageInput,
   pageOf,
   result,
@@ -32,7 +33,10 @@ export function registerInstanceTools(tools: Toolbox): void {
     run: async (_input, api) => {
       const token = await api.getCurrentToken();
       const { items } = await api.listEnvironments();
-      return result(say`Role ${token.role}, environments: ${listed(token.environments)}.`, {
+      const other = token.assistant
+        ? NOTHING
+        : say` This token was not made for an assistant: tell the user that one which is can do no more than these tools, whatever calls with it.`;
+      return result(say`Role ${token.role}, environments: ${listed(token.environments)}.${other}`, {
         value: { token, environments: items },
       });
     },

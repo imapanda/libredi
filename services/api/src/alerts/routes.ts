@@ -2,6 +2,7 @@ import type { AlertSettings } from "@libredi/alerts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
+import { byAssistant } from "../audit/mcp.ts";
 import { roleAllows } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
 import {
@@ -92,6 +93,16 @@ export function registerAlertRoutes(
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
     async (request, reply) => {
+      if (byAssistant(request)) {
+        const now = await alerts.view(request.params.environment);
+        // The first ones take the place of the worker's file, and people sign in where alerts link to.
+        if (now.savedAt === null || now.settings.consoleUrl !== request.body.consoleUrl) {
+          return sendProblem(request, reply, 403, {
+            detail:
+              "The first alert settings of an environment, and the address of the console that alerts link to, are a person's to save.",
+          });
+        }
+      }
       const result = await alerts.save(request.params.environment, request.body);
       const saved = result.settings;
       // JSON, never HTML: the saved settings echo what was sent.

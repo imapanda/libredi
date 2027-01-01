@@ -22,7 +22,7 @@ const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
 const throughMcp = (request: FastifyRequest) => request.headers["libredi-client"] === "mcp";
 
 /** A call of an assistant: of the MCP server, or of a token made for an assistant, whatever calls. */
-const byAssistant = (request: FastifyRequest) =>
+export const byAssistant = (request: FastifyRequest): boolean =>
   request.token !== null && (request.token.assistant || throughMcp(request));
 
 function outcomeOf(status: number): AuditOutcome {
