@@ -36,9 +36,9 @@ No mapping is needed: the worker writes and reads CONTRL itself, from the valida
 does. It needs the registry of the message's directory, as for any validation: a message it has no
 registry for is acknowledged as rejected.
 
-- **Out, for the interchanges a partner sends you**: give the inbound flow an acknowledgement
-  endpoint in its `deliver.yaml` (`acknowledgements: { endpoint: <the partner's endpoint> }`).
-  For each interchange that asks for one (UNB 0031 = 1), the worker writes a CONTRL from its
+- **Out, for the interchanges a partner sends you**: import the inbound flow with an
+  acknowledgement endpoint, `libredi flow import ... --acknowledgements <the partner's endpoint>`
+  ([partner onboarding](partner-onboarding.md)). For each interchange that asks for one (UNB 0031 = 1), the worker writes a CONTRL from its
   validation (accepted, or rejected with the segments and codes at fault), numbers it with the
   interchange counter of the partner, and sends it. An interchange that does not ask gets none.
 - **In, for the interchanges you send**: ask for it in the outbound flow's envelope
@@ -63,5 +63,6 @@ registry for is acknowledged as rejected.
 4. **The fixtures**: replace the reference files by anonymized files of your own, and run
    `libredi convert` until the output is the one expected, byte for byte. Keep them, and the
    fixtures of the mappings: they are the tests of the flow.
-5. **Install it**: the flow and its mappings in the api, its folder for the worker, its
-   `deliver.yaml` ([install, the flow](install.md)).
+5. **Install it**: import the folder through the api with `libredi flow import`, with the
+   partner and the endpoints its files come through and go to; the worker runs the flows the api
+   stores ([partner onboarding](partner-onboarding.md), [install](install.md)).

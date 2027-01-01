@@ -43,7 +43,7 @@ files:
           - { name: SUPPLIER_ITEM, field: supplierItem }
           - { name: QUANTITY, field: quantity, type: decimal, required: true }
           - { name: UNIT, field: unit }
-          - { name: UNIT_PRICE, field: unitPrice, type: decimal }
+          - { name: UNIT_PRICE, field: unitPrice, type: decimal, required: true }
           - { name: LINE_AMOUNT, field: lineAmount, type: decimal, scale: 2, required: true }
           - { name: VAT_RATE, field: vatRate, type: decimal, required: true }
       - name: tax

@@ -4,8 +4,10 @@ name: ERP customer invoices (CSV) to canonical invoice
 description: >-
   Reads one invoice or credit note of the ERP's customer invoice file (its H row, its L rows and
   its T rows) and builds the canonical invoice. Amounts and VAT are copied as the ERP computed
-  them: nothing is computed here, the validator of the canonical document checks that they add
-  up. VAT rates are read by their value: 20, 20,0 and 20,00 are the same rate. Not mapped, because
+  them: nothing is computed or added up here, so the totals the retailer receives are the ERP's.
+  An invoice without its T rows (its VAT per rate) is refused. A credit note's amounts are
+  positive in this file, as in the canonical invoice: its kind says which way they go. VAT rates
+  are read by their value: 20, 20,0 and 20,00 are the same rate. Not mapped, because
   this ERP does not export them: the names and addresses of the parties, a delivery date per line
   and the payment terms. The mirror of invoic-to-csv/invoice-to-erp.mapping.yaml, for the
   supplier's side.
@@ -102,7 +104,10 @@ fields:
   totals:
     fields:
       netTotal: { expression: header.netTotal }
-      taxTotal: { expression: header.taxTotal }
+      taxTotal:
+        expression: >-
+          $count($root.taxes) > 0 ? header.taxTotal :
+          $error("invoice " & header.invoiceNumber & " has no T row: its VAT per rate is missing")
       grossTotal: { expression: header.grossTotal }
       payableAmount: { expression: header.grossTotal }
     note: Nothing is paid in advance in this ERP's invoices, so what is due is the gross total.
