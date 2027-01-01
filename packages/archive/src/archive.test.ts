@@ -201,6 +201,19 @@ describe("the S3 archive", () => {
     ]);
   });
 
+  it("gives bytes of its own, not a view of the client's buffers", async () => {
+    // A Node.js stream gives Buffers, often cut from a pool.
+    const fake = new FakeS3();
+    const archive = new S3Archive(fake, { bucket: "archive" });
+    const { sha256 } = await archive.put(order);
+    const pooled = Buffer.from(order);
+    const client = { ...fake, getObject: async () => ({ Body: pooled }) } as unknown as FakeS3;
+    const bytes = await new S3Archive(client, { bucket: "archive" }).get(sha256);
+    expect(Buffer.isBuffer(bytes)).toBe(false);
+    pooled.fill(0);
+    expect(bytes).toEqual(order);
+  });
+
   it("does not make up the size of an object", async () => {
     const silent = { ...new FakeS3(), headObject: async () => ({}) } as unknown as FakeS3;
     await expect(

@@ -162,9 +162,13 @@ export async function answering<T>(
   }
 }
 
-/** Joins chunks into one array. */
+/**
+ * Joins chunks into one array. The only chunk is given as it is, unless it is a Buffer: that one may
+ * be a view of a pool that others write to, and its `slice` is not that of a Uint8Array.
+ */
 export function concat(chunks: readonly Uint8Array[], size: number): Uint8Array {
-  if (chunks.length === 1 && chunks[0]) return chunks[0];
+  const [only] = chunks;
+  if (only && chunks.length === 1 && !Buffer.isBuffer(only)) return only;
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
