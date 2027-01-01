@@ -122,6 +122,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | Code | What happened | What to do |
 | --- | --- | --- |
 | `SENDER_NOT_PARTNER`, `SENDER_AMBIGUOUS` | The sender in the file (UNB) is not an identifier of the partner it came from, or could be two partners' | *Partners*: add the identifier, with its qualifier, or give each partner its own ([details](validation-errors.md#sender_not_partner)) |
+| `TOO_MANY_SENDERS` | The interchanges of one file name more than 50 senders: it gathers the files of several companies, and gets no CONTRL | Ask for one file per company, each through its own endpoint ([details](validation-errors.md#too_many_senders)) |
 | `FLOW_NOT_CONFIGURED` | The flow cannot run as it is stored; the sentence says what it lacks | [A failed message](operations.md#a-failed-message-and-replay). `The message has no flow` cannot be replayed yet ([#680](https://github.com/imapanda/libredi/issues/680)) |
 | `UNEXPECTED_MESSAGE` | The file is valid, and holds another type or directory than the flow reads (an INVOIC on the flow of the ORDERS, D.01B for D.96A) | A flow and an endpoint for that type, or ask the partner |
 | `MISSING_PARTY`, `UNEXPECTED_PARTY` | A message names no expected party, or another one ([expected parties](partner-onboarding.md#7-put-it-in-test-and-promote-it)) | Correct the list of the flow, or ask the partner which party is right |
