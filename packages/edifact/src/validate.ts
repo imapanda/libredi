@@ -1,6 +1,6 @@
 import { type CodeListCheck, checkSegment } from "./elements.ts";
 import { EnvelopeChecker, type IssueSink } from "./envelope.ts";
-import { ParseError, TokenizeError } from "./errors.ts";
+import { ParseError, ParseErrorCode, TokenizeError } from "./errors.ts";
 import {
   ISSUE_CATALOGUE,
   type IssueCode,
@@ -21,7 +21,7 @@ import { type ParseOptions, parseMessages } from "./parser.ts";
 import { findRegistry, type RegistryView } from "./registry.ts";
 import { StructureChecker } from "./structure.ts";
 import { type InterchangeSummary, Summaries } from "./summary.ts";
-import type { Message, Segment } from "./tree.ts";
+import type { Envelope, Message, Segment } from "./tree.ts";
 import type { ParseIssue } from "./types.ts";
 
 export interface ValidateOptions {
@@ -52,7 +52,8 @@ export interface ValidateOptions {
   readonly codeLists?: CodeListCheck;
   /**
    * Keep, for each interchange and each message, whether it had errors and the first one, in
-   * `report.interchanges`: what a CONTRL needs. Costs a record per message. Default false.
+   * `report.interchanges`: what a CONTRL needs. Costs a record per message, of 100,000 at most:
+   * the check of a file with more stops there (`TOO_MANY_RECORDS`). Default false.
    */
   readonly summary?: boolean;
 }
@@ -69,9 +70,14 @@ export interface ValidationReport {
   /**
    * The whole file was read. False when the check stopped on a problem that makes the rest of the
    * file unreadable (a cut-off file, a bad UNA string, a message too large for the memory budget):
-   * the issue says which, and what comes after it has not been checked.
+   * `stopped` says which, and what comes after it has not been checked.
    */
   readonly complete: boolean;
+  /**
+   * The issue that stopped the check, null when `complete`. It is one of the issues counted, and may
+   * not be among the ones kept when there are more than `maxIssues` before it.
+   */
+  readonly stopped: ValidationIssue | null;
   /** Messages and interchanges that were read before the check ended. */
   readonly messageCount: number;
   readonly interchangeCount: number;
@@ -95,6 +101,7 @@ class Collector implements IssueSink {
   count = 0;
   errors = 0;
   warnings = 0;
+  stopped: ValidationIssue | null = null;
 
   constructor(
     max: number,
@@ -169,7 +176,9 @@ class Collector implements IssueSink {
       message: error.detail,
       offset: error.offset,
     };
-    this.add(draft, () => ({ line: error.line, column: error.column }), false);
+    const at = () => ({ line: error.line, column: error.column });
+    this.stopped = makeIssue(draft, at);
+    this.add(draft, at, false);
     this.#summaries?.stop(draft);
   }
 
@@ -183,6 +192,27 @@ class Collector implements IssueSink {
   issues(): ValidationIssue[] {
     return this.#kept;
   }
+}
+
+/**
+ * The most interchanges and messages, together, that a summary keeps a record of. A record takes a
+ * few hundred bytes whatever the size of the message, and a message can be of four: without a
+ * limit, the memory would depend on the number of messages and not on the size of the largest.
+ */
+const MAX_RECORDS = 100_000;
+
+function tooManyRecords(item: Message | Envelope): ParseError {
+  const first = item.kind === "message" ? item.unh : (item.segments[0] as Segment);
+  return new ParseError(
+    ParseErrorCode.TooManyRecords,
+    `The file holds more than ${MAX_RECORDS} interchanges and messages, the most that one file is answered for`,
+    {
+      offset: first.start,
+      ...item.interchange.locate(first.start),
+      segment: first.number,
+      tag: first.tag,
+    },
+  );
 }
 
 /** The structure and the data of one message, against the registry that describes it. */
@@ -283,10 +313,20 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
   const stream = parseMessages(bytes, parseOptions);
   let complete = true;
   let messageCount = 0;
-  const interchanges = new Set<number>();
+  // Counted, not collected: an index is that of the last interchange, or of a new one.
+  let interchangeCount = 0;
+  let lastInterchange = -1;
   try {
     for (const item of stream.items()) {
-      interchanges.add(item.interchange.index);
+      if (item.interchange.index !== lastInterchange) {
+        lastInterchange = item.interchange.index;
+        interchangeCount++;
+      }
+      if (summaries !== null && summaries.records >= MAX_RECORDS) {
+        complete = false;
+        collector.addStop(tooManyRecords(item));
+        break;
+      }
       summaries?.begin(item);
       if (item.kind === "message") {
         messageCount++;
@@ -320,8 +360,9 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     warningCount: collector.warnings,
     valid: collector.errors === 0,
     complete,
+    stopped: collector.stopped,
     messageCount,
-    interchangeCount: interchanges.size,
+    interchangeCount,
     interchanges: summaries?.list ?? [],
   };
 }

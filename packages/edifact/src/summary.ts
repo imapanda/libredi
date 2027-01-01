@@ -72,12 +72,18 @@ type InterchangeRecord = { -readonly [K in keyof InterchangeSummary]: Interchang
   messages: MessageRecord[];
 };
 
+/** The composites that are kept (S002, S003, S009) have seven components at most. */
+const MAX_COMPONENTS = 8;
+
 const components = (segment: Segment, element: number): string[] | null => {
-  const view = segment.element(element);
-  if (view === undefined) {
-    return null;
+  const out: string[] = [];
+  for (let c = 1; c <= MAX_COMPONENTS; c++) {
+    const text = segment.text(element, c);
+    if (text === undefined) {
+      break;
+    }
+    out.push(text);
   }
-  const out = view.components.map((component) => component.text());
   while (out.length > 0 && out[out.length - 1] === "") {
     out.pop();
   }
@@ -87,6 +93,8 @@ const components = (segment: Segment, element: number): string[] | null => {
 /** Collects the summary while the file is read. */
 export class Summaries {
   readonly list: InterchangeRecord[] = [];
+  /** Interchanges and messages recorded: what the memory of a summary depends on. */
+  records = 0;
   #interchange: InterchangeRecord | null = null;
   #target: Counting | null = null;
   /** Issues found in values since the last item was handed out: they belong to that item. */
@@ -123,6 +131,7 @@ export class Summaries {
         firstError: null,
       };
       interchange.messages.push(record);
+      this.records++;
       this.#target = record;
     } else {
       this.#target = interchange;
@@ -199,6 +208,7 @@ export class Summaries {
       firstError: null,
     };
     this.list.push(record);
+    this.records++;
     this.#interchange = record;
     this.#target = record;
     return record;
@@ -229,6 +239,7 @@ export class Summaries {
       firstError: null,
     };
     this.list.push(record);
+    this.records++;
     this.#interchange = record;
     return record;
   }

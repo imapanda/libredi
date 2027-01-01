@@ -9,7 +9,14 @@ import { ParseError, ParseErrorCode } from "./errors.ts";
 import { type LineColumn, LineCursor } from "./line-index.ts";
 import type { Separators } from "./separators.ts";
 import { Source } from "./source.ts";
-import { BudgetExceeded, MAX_REPETITIONS, type Store, type StoreBuilder } from "./store.ts";
+import {
+  BudgetExceeded,
+  MAX_REPETITIONS,
+  MAX_RUN_SEGMENTS,
+  MAX_SEGMENT_BYTES,
+  type Store,
+  type StoreBuilder,
+} from "./store.ts";
 import { Tokenizer } from "./tokenizer.ts";
 import { TokenKind } from "./tokens.ts";
 import {
@@ -334,6 +341,9 @@ export class Splitter {
   }
 
   terminator(end: number): Unit | null {
+    if (end - this.segmentStart > MAX_SEGMENT_BYTES) {
+      throw this.segmentTooLong(end);
+    }
     let done: Unit | null = null;
     if (this.inMessage) {
       this.messageSegments++;
@@ -341,6 +351,8 @@ export class Splitter {
       if (this.tagCode === UNT) {
         done = this.finishUnit(true);
       }
+    } else if (this.#builder !== null && this.#builder.segments >= MAX_RUN_SEGMENTS) {
+      done = this.finishUnit(false);
     }
     const node = this.node as InterchangeFacts;
     if (this.tagCode === UNB) {
@@ -486,6 +498,22 @@ export class Splitter {
       }
     }
     return { kind: "run", interchange: node, store };
+  }
+
+  /** The error for a segment that is longer than one may be, placed where it starts. */
+  segmentTooLong(end: number): ParseError {
+    const { line, column } = this.source.locate(this.segmentStart);
+    return new ParseError(
+      ParseErrorCode.SegmentTooLong,
+      `The segment that starts here has ${end - this.segmentStart} bytes, and a segment may have ${MAX_SEGMENT_BYTES}; look for a segment terminator that is missing, or that another character stands for`,
+      {
+        offset: this.segmentStart,
+        line,
+        column,
+        segment: this.segmentNumber,
+        tag: tagName(this.tagCode),
+      },
+    );
   }
 
   /** The error for a unit that the arrays cannot hold, placed where that unit starts. */
