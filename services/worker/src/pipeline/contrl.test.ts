@@ -283,6 +283,23 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
   });
 
+  it("fails a CONTRL whose sender another partner could own too, names neither, and touches nothing", async () => {
+    // As identifiers recorded before the api refused such a pair (#485) can be: the other
+    // partner's, without qualifier (which takes any), has the value Sample Retail sends under.
+    store.identifiers.set("Other Retail", [{ value: "9520000000011", qualifier: "" }]);
+    const sent = await sentAndDelivered();
+    const contrl = await receiveContrl(partnerContrl(sent.edifact));
+    const last = store.transitions.get(contrl)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("parsed>failed");
+    expect(last?.error?.code).toBe("CONTRL_SENDER_AMBIGUOUS");
+    expect(last?.error?.message).not.toMatch(/Retail|9520000000011/);
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+    // Once the other partner's identifier has its own qualifier, the CONTRL is read.
+    store.identifiers.set("Other Retail", [{ value: "9520000000011", qualifier: "ZZ" }]);
+    await receiveContrl(partnerContrl(sent.edifact));
+    expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
+  });
+
   it("checks the sender of what it reads of a damaged CONTRL, without throwing", async () => {
     const sent = await sentAndDelivered();
     const damaged = `${new TextDecoder().decode(partnerContrl(sent.edifact))}UNB+UNOA:3+A`;

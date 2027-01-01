@@ -177,7 +177,9 @@ The worker runs the flows the api stores, in each environment, never files (#452
 1. **Partners**, in the console: the partner and its identifiers, among them the one its
    interchanges and its CONTRL give as sender (UNB), with its qualifier: without it, every inbound
    file of the partner is refused ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)),
-   and its CONTRL too.
+   and its CONTRL too. An identifier without a qualifier takes any, so it cannot share its value
+   with another partner's: give the qualifier whenever the partner has one
+   ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)).
 2. **Endpoints**, in the console: how its files come and go, secrets by name only, and the endpoint
    the worker delivers to (the ERP's folder for an inbound flow, the partner's for an outbound one).
    Their names are those of the connectors' endpoints.

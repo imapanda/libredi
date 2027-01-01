@@ -2,7 +2,9 @@
 
 ## Reference flows
 
-Six flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
+Seven flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
+[Starting flows](../docs/starting-flows.md) says which to start from for what a first production
+needs, CONTRL included.
 The partners, companies, products and numbers are fictitious, like the
 [sample corpus](../samples/edifact/README.md).
 
@@ -11,6 +13,7 @@ The partners, companies, products and numbers are fictitious, like the
 | [`orders-to-csv`](flows/orders-to-csv) | inbound | ORDERS D.96A → partner mapping → canonical order → CSV of the ERP (header and line rows) |
 | [`csv-to-ordrsp`](flows/csv-to-ordrsp) | outbound | CSV of the ERP → ERP mapping → canonical order response → partner mapping → ORDRSP D.96A |
 | [`csv-to-desadv`](flows/csv-to-desadv) | outbound | CSV of the ERP → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
+| [`csv-to-invoic`](flows/csv-to-invoic) | outbound | CSV of the customer invoices of the ERP (an H row, L rows and T rows per invoice) → ERP mapping → canonical invoice or credit note → partner mapping → INVOIC D.96A, the message that `invoic-to-csv` reads |
 | [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
 | [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (each line with the SSCC of its pallet) |
 | [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate, the invoice a credit note refers to) |

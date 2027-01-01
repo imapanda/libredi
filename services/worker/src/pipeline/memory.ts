@@ -10,11 +10,13 @@ import {
   FlowNotConfigured,
   type FlowRequest,
   type Flows,
+  type InterchangeKey,
   MappingFailed,
   type MessageStore,
   type OutputFile,
   type PartnerIdentifier,
   type References,
+  type RepeatedInterchange,
   type StoredMessage,
   type Translator,
 } from "./ports.ts";
@@ -87,6 +89,45 @@ export class MemoryMessageStore implements MessageStore {
     this.transitions.set(message.id, []);
   }
 
+  /**
+   * The message of the original of each interchange claimed, by environment and UNB key. Unlike
+   * PostgreSQL (api.worker_claim_interchanges), a claim is not undone when the step that made it
+   * throws later, an unknown or outbound message claims nothing instead of raising, and a replay
+   * records no row.
+   */
+  readonly interchanges = new Map<string, string>();
+
+  async claimInterchanges(
+    _client: unknown,
+    id: string,
+    keys: readonly InterchangeKey[],
+  ): Promise<RepeatedInterchange[]> {
+    const message = this.messages.get(id);
+    if (message === undefined || message.replayOf !== undefined) return [];
+    const keyOf = (key: InterchangeKey) =>
+      JSON.stringify([
+        message.environment,
+        key.sender,
+        key.senderQualifier,
+        key.recipient,
+        key.recipientQualifier,
+        key.reference,
+      ]);
+    // As the unique index does: a key claimed earlier in the same file repeats it too.
+    const claimed = new Map<string, string>();
+    const repeated: RepeatedInterchange[] = [];
+    for (const [i, key] of keys.entries()) {
+      const original = claimed.get(keyOf(key)) ?? this.interchanges.get(keyOf(key));
+      if (original === undefined || (original === id && !claimed.has(keyOf(key)))) {
+        claimed.set(keyOf(key), id);
+      } else {
+        repeated.push({ position: i + 1, originalMessageId: original });
+      }
+    }
+    if (repeated.length === 0) for (const key of claimed.keys()) this.interchanges.set(key, id);
+    return repeated;
+  }
+
   async get(_client: unknown, id: string): Promise<StoredMessage | undefined> {
     return this.messages.get(id);
   }
@@ -142,6 +183,22 @@ export class MemoryMessageStore implements MessageStore {
 
   async partnerIdentifiers(_client: unknown, partner: string): Promise<PartnerIdentifier[]> {
     return this.identifiers.get(partner) ?? [];
+  }
+
+  /** The partners of `identifiers` that could own a sender: one environment, as in the tests. */
+  async senderPartners(
+    _client: unknown,
+    _environment: string,
+    value: string,
+    qualifier: string,
+  ): Promise<number> {
+    return [...this.identifiers.values()].filter((identifiers) =>
+      identifiers.some(
+        (identifier) =>
+          identifier.value === value &&
+          (identifier.qualifier === "" || identifier.qualifier === qualifier),
+      ),
+    ).length;
   }
 
   /** The mapping versions each output was recorded with. */

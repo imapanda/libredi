@@ -159,7 +159,9 @@ with the promotion of its first flow, which copies it there with its identifiers
   them, and is refused otherwise
   ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). Two partners of an
   environment cannot have identifiers one sender could carry: the same value with the same
-  qualifier, or with no qualifier on either side, whatever the scheme.
+  qualifier, or with no qualifier on either side, whatever the scheme. A sender that identifiers
+  recorded before this rule name for two partners is refused
+  ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)), until each has its own.
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
 

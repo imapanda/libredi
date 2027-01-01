@@ -88,8 +88,8 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`. |
-| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`. |
+| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -255,6 +255,7 @@ against the partner's identifiers. So (#480):
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, and the example configuration of Alertmanager with `amtool`, which it downloads at pinned versions; nothing is started ([Health dashboards](health-dashboards.md), [monitoring](monitoring.md)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
+| `scripts/test-connectors-resilience.sh` | Cut and slow the network in front of a real SFTP server (OpenSSH behind Toxiproxy, in containers), and check that the connectors end their polls and pushes in time, stop on a changed host key and take a folder of 10,000 files in bounded polls (needs `docker`): see [When a partner's server misbehaves](connectors.md#when-a-partners-server-misbehaves). |
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 
 Go, from `services/connectors`:
@@ -268,6 +269,15 @@ Without a local Go installation, from the repository root:
 ```bash
 docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.5 go test -race ./...
 ```
+
+Some tests need servers, and are skipped without them: PostgreSQL with pgmq
+(`LIBREDI_TEST_DATABASE_URL`, the image of `infra/postgres`) for the leases and the jobs, and an
+SFTP and FTP server for the replicas that poll them under leases (#109):
+`LIBREDI_TEST_SFTP_ADDR`, `LIBREDI_TEST_FTP_ADDR` (plain FTP), `LIBREDI_TEST_SERVER_USER` and
+`LIBREDI_TEST_SERVER_PASSWORD`, a user of both. The Go job of the CI starts SFTPGo, the image
+of `compose.yaml` (in memory, with one fictitious user), for them. The test of a replica that
+dies ends its PostgreSQL session with `pg_terminate_backend`, which needs a superuser or
+`pg_signal_backend`: point it at a test database, never a production one.
 
 ## TypeScript conventions
 
@@ -363,8 +373,10 @@ fixed later, and the proxy is the one container that faces the network.
 [`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
 (Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
 binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
-binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability, so it
-starts with `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` and `no-new-privileges`. To update
+binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability. In
+`compose.yaml` it starts with `cap_drop: [ALL]`, no capability added, `no-new-privileges`, and the
+sysctl `net.ipv4.ip_unprivileged_port_start=0`; a container that adds `NET_BIND_SERVICE` instead
+(as `scripts/smoke-proxy-image.sh` does) still starts, thanks to the file capability. To update
 Caddy, change its version in `go.mod` and run `go mod tidy` in `infra/caddy`; to take the fix of a
 library before Caddy does, `go get <module>@<version>` there. Dependabot proposes both, and the base
 images of the Dockerfile. `scripts/scan-image.sh proxy` fails on a high or critical vulnerability

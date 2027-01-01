@@ -43,6 +43,23 @@ export interface StoredMessage {
    * api.mapping_versions, which run instead of those of the flow.
    */
   readonly mappingVersionIds?: readonly string[];
+  /** A replay: the message it repeats. Its interchanges are not claimed. */
+  readonly replayOf?: string;
+}
+
+/** An inbound interchange as its UNB names it: the second duplicate key of ADR 5 (#556). */
+export interface InterchangeKey {
+  readonly sender: string;
+  readonly senderQualifier: string;
+  readonly recipient: string;
+  readonly recipientQualifier: string;
+  readonly reference: string;
+}
+
+/** An interchange that an original claimed already: its position in the file (from 1), and the original. */
+export interface RepeatedInterchange {
+  readonly position: number;
+  readonly originalMessageId: string;
 }
 
 export interface OutputFile {
@@ -99,6 +116,16 @@ export interface MessageStore {
     id: string,
     sha256: string,
   ): Promise<"unknown" | "already" | "some" | "all">;
+  /**
+   * Claims the interchanges of an inbound message, all or none, so that the same interchange is
+   * processed once whatever file it comes in: empty when it claimed them (or had already), else
+   * the interchanges an original claimed already, and then it claimed none. A replay claims none.
+   */
+  claimInterchanges(
+    client: SqlClient,
+    id: string,
+    interchanges: readonly InterchangeKey[],
+  ): Promise<RepeatedInterchange[]>;
   /** Records what an outbound message sent, for the acknowledgement to come. */
   setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
   /** The delivered outbound messages of an environment, with what they sent. */
@@ -118,6 +145,17 @@ export interface MessageStore {
   ): Promise<StoredMessage[]>;
   /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
   partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
+  /**
+   * How many partners of the environment could own a sender: those with an identifier of its value
+   * whose qualifier is the same or empty (which takes any). More than one: the sender is
+   * ambiguous. A count, never who they are.
+   */
+  senderPartners(
+    client: SqlClient,
+    environment: string,
+    value: string,
+    qualifier: string,
+  ): Promise<number>;
 }
 
 /** An identifier of a partner, as its settings give it: what its interchanges say it is. */

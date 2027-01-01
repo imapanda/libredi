@@ -44,6 +44,10 @@ run. So:
   until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
+**The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
+connectors from before it refuse a job with a field they do not know. Upgrade the connectors
+before the worker, or both together, as a normal upgrade does.
+
 ## Running an upgrade
 
 1. **Read the release notes** of every version between yours and the new one.
@@ -74,7 +78,7 @@ say to run the script.
 
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
-| `senders` | Migration 0019 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From that version, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
 
 ## Rules for changes
 
@@ -150,6 +154,24 @@ canonical decimal: `012` as `12`, `02.50` as `2.50`, `24.` as `24`, `.5` as `0.5
 sent as `0001` therefore reads `1`. A mapping that compared such a value with its zeros
 (`LIN.e1 = "0001"`) no longer matches: compare the number (`$number(LIN.e1) = 1`), run its
 fixtures with `libredi test`, and make a new version before the upgrade reaches production.
+
+### Mapping documents as written (migration 0033)
+
+From migration 0033, the api keeps each mapping version as written, and the worker, the promotion
+gate and the console read it so: the order of the fields of a mapping is the order of its output
+(#533). The versions stored before it lost their order, as PostgreSQL's jsonb keeps the keys of an
+object its own way (shortest first), and they keep running in that order. Their files, imported
+again with `libredi flow import`, give each mapping a new version in the order written, to promote
+as any other. An api of the earlier version, still running during a rolling upgrade, stores its
+new versions, and the drafts it changes, in jsonb's order: import them again once the upgrade is
+over. The migration waits 5 seconds at most for the lock of `api.mapping_versions`, which the
+workers read at every step: if it times out, it has changed nothing, and the upgrade can be run
+again.
+
+Upgrade the api before using `libredi flow import` of this version against it: an api of an
+earlier version gives the versions in jsonb's order, so the command, which compares them as
+written, makes a new version at every import until then. The `sha256` of a version stays that of
+its document with the keys sorted: two versions whose fields only moved have the same one.
 
 ### PostgreSQL itself
 

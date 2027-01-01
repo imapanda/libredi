@@ -46,9 +46,10 @@ describe("the reference flows", () => {
   const pool = createMappingPool({ size: 2 });
   afterAll(() => pool.close());
 
-  it("are the six of the examples", () => {
+  it("are the seven of the examples", () => {
     expect(names.sort()).toEqual([
       "csv-to-desadv",
+      "csv-to-invoic",
       "csv-to-ordrsp",
       "desadv-to-csv",
       "invoic-to-csv",
@@ -155,5 +156,39 @@ describe("the reference flows", () => {
         }
       }
     });
+  });
+});
+
+// What the ERP's invoice file must hold, refused in words rather than sent (review of #520).
+describe("the invoice flow of the ERP (csv-to-invoic)", () => {
+  const pool = createMappingPool({ size: 1 });
+  afterAll(() => pool.close());
+  const folder = `${flows}csv-to-invoic/`;
+  const file = readFileSync(`${folder}fixtures/inv-2030-0101.csv`, "utf8");
+  const convert = async (csv: string) =>
+    convertOutbound(
+      await loadFlow(`${folder}flow.yaml`),
+      { "customer-invoices.csv": new TextEncoder().encode(csv) },
+      corpusRegistries,
+      pool,
+      { reference: "IC000950", preparedAt: "2030-10-30T10:00" },
+    );
+
+  it("refuses an invoice without its VAT per rate", async () => {
+    const changed = file.replace("T;20;24,00;4,80\r\n", "");
+    expect(changed).not.toBe(file);
+    await expect(convert(changed)).rejects.toThrow(/CN-2030-0101 has no T row/);
+  });
+
+  it("refuses a rate without an agreed category", async () => {
+    const changed = file.replace("SUP-003;6;PCE;12,00;72,00;20", "SUP-003;6;PCE;12,00;72,00;0");
+    expect(changed).not.toBe(file);
+    await expect(convert(changed)).rejects.toThrow(/no VAT category for the rate 0/);
+  });
+
+  it("refuses a line without its unit price", async () => {
+    const changed = file.replace("SUP-003;6;PCE;12,00;72,00;20", "SUP-003;6;PCE;;72,00;20");
+    expect(changed).not.toBe(file);
+    await expect(convert(changed)).rejects.toThrow(/UNIT_PRICE/);
   });
 });
