@@ -29,7 +29,7 @@ go-live is written ([below](#the-record-of-the-go-live)).
 | 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; no flow folders left in `.env`; the connectors' intake in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
 | 7 | [SFTP gateway](#7-sftp-gateway) | Each user: keys only, a session limit, no file of `in/` overwritten; the rules of this version; the sweeper set, with its key and its account, and what its last sweep met; the admin API on the machine only, and closed | Host key fingerprints given |
 | 8 | [Retention](#8-retention) | `LIBREDI_RETENTION_APPLY` of `.env`, when set | What is kept, and for how long, agreed |
-| 9 | [Upgrades and access](#9-upgrades-and-access) | Installed with `install.sh`; token files the install left (`first-admin-token`, `.auth`, `.sftpgo-auth`) | An upgrade from the previous release tried on a copy |
+| 9 | [Upgrades and access](#9-upgrades-and-access) | Installed with `install.sh`; token files the install left (`first-admin-token`, `.auth`, and the `.sftpgo-auth` of earlier guides) | An upgrade from the previous release tried on a copy |
 
 ## 1. The stack
 
@@ -213,9 +213,9 @@ a box to tick. The command shows `LIBREDI_RETENTION_APPLY` of
 - **The first admin token**, which `install.sh` wrote to `first-admin-token`: once an admin has a
   token of their own (console, *API tokens*), revoke it there and remove the file
   ([sign in](install.md#sign-in)). The command notes the file while it is there, and the token
-  while it is active; likewise `.auth` and `.sftpgo-auth`, which the install guide's commands
-  write. `LIBREDI_ADMIN_TOKEN`, the bootstrap token of `.env`, stops working once an admin token
-  exists: still set, it is a note, to empty
+  while it is active; likewise `.auth`, which the install guide's commands write, and
+  `.sftpgo-auth`, which those of earlier versions wrote. `LIBREDI_ADMIN_TOKEN`, the bootstrap token
+  of `.env`, stops working once an admin token exists: still set, it is a note, to empty
   ([key custody](security-operations.md#key-custody)).
 - **The images**: their signatures checked before the first start
   ([verifying an image](ci-cd.md#verifying-an-image)), a box to tick.

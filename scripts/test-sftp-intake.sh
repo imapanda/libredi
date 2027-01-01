@@ -6,7 +6,7 @@
 #
 #   scripts/test-sftp-intake.sh [arguments of go test]
 #
-# One container, whose data is in memory. Needs docker, go, curl, jq and ssh-keygen. Removes the
+# One container, whose data is in memory. Needs docker, go, node, curl, jq and ssh-keygen. Removes the
 # container, whatever happens. Fictitious data only.
 set -eu
 
@@ -34,7 +34,7 @@ sed -n 's/^ *\(SFTPGO_COMMON__[A-Z0-9_]*\|SFTPGO_SFTPD__[A-Z0-9_]*\): *"\{0,1\}\
 grep -q '^SFTPGO_COMMON__UPLOAD_MODE=1$' "$work/settings" || { echo "cannot read the gateway's settings in compose.yaml" >&2; exit 1; }
 SFTPGO_ADMIN_PASSWORD=$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')
 export SFTPGO_ADMIN_PASSWORD
-free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+free_port() { node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); })"; }
 hook_port=$(free_port)
 docker run --detach --name "$name" --add-host connectors:host-gateway --env-file "$work/settings" \
   --env SFTPGO_DATA_PROVIDER__DRIVER=memory --env SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN=true \

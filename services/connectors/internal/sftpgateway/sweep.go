@@ -439,7 +439,7 @@ func (s *Sweeper) list(ctx context.Context, user string) (files []left, folders 
 			switch {
 			case e.Dir():
 				folders[path.Join(dir, e.Name)] = true
-			case e.Regular() && CheckName(e.Name) == nil:
+			case e.Regular():
 				files = append(files, leftIn(dir, e))
 			}
 		}
@@ -447,9 +447,9 @@ func (s *Sweeper) list(ctx context.Context, user string) (files []left, folders 
 	return files, folders, true, nil
 }
 
-// report logs what a person must look at in the in folder of user, once each: a file under a
-// temporary name for more than StaleTemporary, and a folder that is not of the rules, since no rule
-// and no sweep looks into it.
+// report logs what a person must look at in the in folder of user, once each: a file whose name the
+// sweeper cannot send, one under a temporary name for more than StaleTemporary, and a folder that is
+// not of the rules, since no rule and no sweep looks into it.
 func (s *Sweeper) report(user string, files []left, folders map[string]bool) {
 	s.mu.Lock()
 	reported := s.stale[user]
@@ -457,17 +457,23 @@ func (s *Sweeper) report(user string, files []left, folders map[string]bool) {
 	seen := map[string]bool{} // what is no longer there is forgotten
 	for _, f := range files {
 		age := s.now().Sub(f.LastModified)
-		if !Temporary(f.upload) || age < StaleTemporary {
+		named := CheckName(f.Name) == nil
+		if named && (!Temporary(f.upload) || age < StaleTemporary) {
 			continue
 		}
-		if !reported[f.id] {
+		switch {
+		case reported[f.id]:
+		case !named:
+			s.Log.Error("a file of the in folder whose name the sweeper cannot send: a control character, or one SFTPGo's listing does not give as it is; a person must rename it on the gateway",
+				"user", user, "file", strconv.QuoteToASCII(f.path()), "errorCode", "SFTPGO_FILE_NAME")
+		default:
 			s.Log.Warn("a file has kept a temporary name in the in folder for more than a day, so it is not recorded: the client did not rename it, or its name is one Libredi takes for a temporary one; a person must look",
 				"user", user, "file", f.path(), "ageHours", int(age.Hours()))
 		}
 		seen[f.id] = true
 	}
 	for folder := range folders {
-		if folder == ProcessedDir || folder == WaitingDir || folder == RejectedDir || path.Dir(folder) != InDir {
+		if folder == ProcessedDir || folder == WaitingDir || folder == RejectedDir {
 			continue
 		}
 		if !reported[folder] {
@@ -526,7 +532,7 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 		return now().Sub(first)
 	}
 	for _, f := range listed {
-		if Temporary(f.upload) || f.dir == InDir && age(f) < after {
+		if CheckName(f.Name) != nil || Temporary(f.upload) || f.dir == InDir && age(f) < after {
 			continue
 		}
 		if t, ok := previous[f.id]; ok {
@@ -734,8 +740,11 @@ func (s *Sweeper) setAside(ctx context.Context, user string, f left, now time.Ti
 // counts as moved.
 func (s *Sweeper) moveTo(ctx context.Context, user string, f left, dir string, now time.Time, folders map[string]bool) error {
 	if !folders[dir] {
-		if err := s.API.Mkdir(ctx, user, dir); err != nil && !s.madeMeanwhile(ctx, user, dir) {
-			return err
+		if err := s.API.Mkdir(ctx, user, dir); err != nil {
+			// SFTPGo answers 500 for a folder that exists: a rule can have made it since the listing.
+			if made, _ := s.has(ctx, user, dir); !made {
+				return err
+			}
 		}
 		folders[dir] = true
 	}
@@ -746,16 +755,19 @@ func (s *Sweeper) moveTo(ctx context.Context, user string, f left, dir string, n
 	err := s.API.Move(ctx, user, f.path(), path.Join(dir, name))
 	var status *StatusError
 	if errors.As(err, &status) && status.Status == 404 {
+		if there, listErr := s.has(ctx, user, f.path()); listErr != nil || there {
+			delete(folders, dir) // the folder it goes to is what is missing: made again next time
+			return err
+		}
 		return nil
 	}
 	return err
 }
 
-// madeMeanwhile reports whether the in folder has dir, which SFTPGo did not make: a rule can have
-// made it since the folder was listed, and SFTPGo answers 500 for a folder that exists.
-func (s *Sweeper) madeMeanwhile(ctx context.Context, user, dir string) bool {
-	entries, err := s.API.List(ctx, user, InDir)
-	return err == nil && slices.ContainsFunc(entries, func(e Entry) bool { return e.Dir() && path.Join(InDir, e.Name) == dir })
+// has reports whether user has a file or a folder at a path.
+func (s *Sweeper) has(ctx context.Context, user, file string) (bool, error) {
+	entries, err := s.API.List(ctx, user, path.Dir(file))
+	return slices.ContainsFunc(entries, func(e Entry) bool { return e.Name == path.Base(file) }), err
 }
 
 // shortName keeps a name under 200 bytes once prefixed with a time, so that the move does
@@ -773,16 +785,12 @@ func shortName(name string) string {
 	return name[:cut] + "-" + hex.EncodeToString(sum[:8])
 }
 
-// CheckName accepts a plain file name of SFTPGo's listing: no path, no control character.
+// CheckName accepts a plain file name of SFTPGo's listing: no separator, none of the characters the
+// hook refuses, and none that the listing could not write (invalid UTF-8, given as U+FFFD).
 func CheckName(name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || !utf8.ValidString(name) ||
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00\r\n") || !utf8.ValidString(name) ||
 		strings.ContainsRune(name, utf8.RuneError) {
 		return fmt.Errorf("invalid file name %q", name)
-	}
-	for _, r := range name {
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
-			return fmt.Errorf("invalid file name %q", name)
-		}
 	}
 	return nil
 }

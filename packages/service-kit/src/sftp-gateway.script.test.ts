@@ -26,7 +26,12 @@ const secrets = join(folder, "config/secrets");
 const PASSWORD = 'fict"itious\\admin';
 const PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFictitious partner@retail.invalid";
 
-type Body = Record<string, unknown> & { name?: string; username?: string };
+type Body = Record<string, unknown> & {
+  name?: string;
+  username?: string;
+  user?: string;
+  status?: number;
+};
 let objects: Map<string, Body>;
 let calls: string[];
 let server: Server;
@@ -61,11 +66,21 @@ function sftpgo() {
         if (collection === "apikeys") {
           made += 1;
           const id = `newkey${made}`;
-          objects.set(`apikeys/${id}`, { id, user: value.user as string });
+          objects.set(`apikeys/${id}`, {
+            id,
+            ...(value.user === undefined ? {} : { user: value.user }),
+          });
           return answer(201, { key: `${id}.secret${made}` });
         }
         objects.set(`${collection}/${value.username ?? value.name}`, value);
         return answer(201, value);
+      }
+      if (path === "apikeys") {
+        const keys = [...objects].filter(([name]) => name.startsWith("apikeys/"));
+        return answer(
+          200,
+          keys.map(([, key]) => key),
+        );
       }
       if (!objects.has(path)) return answer(404, { message: "Not Found" });
       if (request.method === "PUT") objects.set(path, JSON.parse(body) as Body);
@@ -77,13 +92,17 @@ function sftpgo() {
 
 /** Runs the script: asynchronously, as the API it calls is in this process. */
 function run(...args: string[]) {
+  return runWith({}, ...args);
+}
+function runWith(environment: Record<string, string>, ...args: string[]) {
   const address = server.address() as AddressInfo;
   return new Promise<{ status: number | null; out: string; err: string }>((resolve) => {
     const child = spawn("sh", [join(folder, "scripts/sftp-gateway.sh"), ...args], {
       env: {
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
         SFTPGO_API: `http://127.0.0.1:${address.port}/api/v2`,
         SFTPGO_EXEC: "echo ran:",
+        ...environment,
       },
     });
     let out = "";
@@ -183,6 +202,67 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(readFileSync(join(secrets, "sftpgo-api-key"), "utf8")).toBe("oldkey.oldsecret\n");
   });
 
+  it("makes a new key when asked, and leaves no other key of the account", async () => {
+    await run("sweeper");
+    const first = readFileSync(join(secrets, "sftpgo-api-key"), "utf8");
+    objects.set("apikeys/another", { id: "another", user: "erp" });
+    // A key of the earlier guide, left by a run whose last call failed: any run deletes it.
+    objects.set("apikeys/left", { id: "left", name: "libredi-sweep" });
+    expect((await run("sweeper")).out).toContain("its key");
+    expect(objects.has("apikeys/left")).toBe(false);
+    expect(readFileSync(join(secrets, "sftpgo-api-key"), "utf8")).toBe(first);
+    // The addresses an operator gave the account stay.
+    const account = objects.get("users/libredi-sweeper");
+    objects.set("users/libredi-sweeper", {
+      ...account,
+      filters: { ...(account?.["filters"] as object), allowed_ip: ["192.0.2.7/32"] },
+    });
+    const changed = await run("sweeper", "--new-key");
+    expect(changed.err).toBe("");
+    expect(objects.get("users/libredi-sweeper")).toMatchObject({
+      filters: { allow_api_key_auth: true, allowed_ip: ["192.0.2.7/32"] },
+    });
+    const second = readFileSync(join(secrets, "sftpgo-api-key"), "utf8");
+    expect(second).not.toBe(first);
+
+    // The file removed first, as after a leak: the key it held goes too.
+    rmSync(join(secrets, "sftpgo-api-key"));
+    expect((await run("sweeper")).status).toBe(0);
+    const third = readFileSync(join(secrets, "sftpgo-api-key"), "utf8").split(".")[0];
+    const keys = [...objects.keys()].filter((name) => name.startsWith("apikeys/"));
+    expect(keys.sort()).toEqual(["apikeys/another", `apikeys/${third}`]);
+  });
+
+  it("keeps what the sweeper needs of a user while it has no account, and says so", async () => {
+    mkdirSync(join(folder, "config/connectors"));
+    const connectors = (sweep: unknown) =>
+      writeFileSync(
+        join(folder, "config/connectors/connectors.json"),
+        JSON.stringify({ sftpGateway: { username: "sftpgo", sweep } }),
+      );
+    connectors({ url: "http://sftp-gateway:8080" });
+    const before = await run("user", "retail", "--key", "retail.pub");
+    expect(before.status).toBe(0);
+    expect(before.out).toContain("the sweeper still acts as retail");
+    expect(objects.get("users/retail")).toMatchObject({
+      permissions: { "/in": ["list", "upload", "rename_files", "download", "create_dirs"] },
+      filters: {
+        allow_api_key_auth: true,
+        denied_login_methods: ["password-over-SSH", "keyboard-interactive"],
+      },
+    });
+    connectors({ url: "http://sftp-gateway:8080", account: "libredi-sweeper" });
+    const after = await run("user", "retail");
+    expect(after.out).not.toContain("still acts as");
+    expect(objects.get("users/retail")).toMatchObject({
+      permissions: { "/in": ["list", "upload", "rename_files"] },
+      filters: {
+        allow_api_key_auth: false,
+        denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"],
+      },
+    });
+  });
+
   it("creates a user that overwrites nothing and logs in with its key only, with its folders", async () => {
     const created = await run(
       "user",
@@ -239,7 +319,7 @@ describe("scripts/sftp-gateway.sh", () => {
       max_sessions: 4,
       public_keys: [PUBLIC_KEY],
       quota_size: 1000,
-      permissions: { "/": ["list"] },
+      permissions: { "/": ["list"], "/in": ["list", "upload", "rename_files"], "/in/*": ["list"] },
       filters: {
         allow_api_key_auth: false,
         allowed_ip: ["198.51.100.10/32"],
@@ -281,6 +361,10 @@ describe("scripts/sftp-gateway.sh", () => {
     for (const args of [[], ["user"], ["users"], ["rules", "--hook"], ["sweeper", "now"]]) {
       expect((await run(...args)).status, args.join(" ")).toBe(2);
     }
+
+    const plain = await runWith({ SFTPGO_API: "http://gateway.example/api/v2" }, "sweeper");
+    expect(plain.status).toBe(1);
+    expect(plain.err).toContain("goes over https, or to this machine only");
 
     writeFileSync(join(folder, ".env"), "SFTPGO_ADMIN_PASSWORD=another\n");
     const denied = await run("sweeper");

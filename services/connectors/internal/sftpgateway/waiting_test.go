@@ -2,6 +2,7 @@ package sftpgateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -159,7 +160,7 @@ func TestSweepReportsATemporaryNameThatWaits(t *testing.T) {
 func TestSweepReportsAFolderInTheInFolder(t *testing.T) {
 	fake, _, s, logs := sweepSetup(t)
 	quiet(fake)
-	for _, dir := range []string{ProcessedDir, WaitingDir, RejectedDir, "/in/2027-01"} {
+	for _, dir := range []string{ProcessedDir, WaitingDir, RejectedDir, "/in/2027-01", WaitingDir + "/1797048895164265382-sub"} {
 		fake.files["retail"][dir] = fakeFile{dir: true}
 	}
 	for range 3 {
@@ -167,9 +168,70 @@ func TestSweepReportsAFolderInTheInFolder(t *testing.T) {
 			t.Fatalf("report %+v, %v", report, err)
 		}
 	}
-	if n := strings.Count(logs.String(), "a folder in the in folder"); n != 1 || !strings.Contains(logs.String(), `"folder":"/in/2027-01"`) {
-		t.Fatalf("reported %d times, want once:\n%s", n, logs)
+	if n := strings.Count(logs.String(), "a folder in the in folder"); n != 2 || !strings.Contains(logs.String(), `"folder":"/in/2027-01"`) ||
+		!strings.Contains(logs.String(), `"folder":"/in/.waiting/1797048895164265382-sub"`) {
+		t.Fatalf("reported %d times, want each of the two once:\n%s", n, logs)
 	}
+}
+
+// A name the sweeper cannot send (SFTPGo's listing could not write it, or the hook refuses it too) is
+// said once, and not skipped in silence; the other names the hook takes, the sweeper takes.
+func TestSweepSaysWhichNamesItCannotSend(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	quiet(fake)
+	waiting(fake, "1797048895164265382-a\tb.edi", "UNB+1'", now)
+	waiting(fake, "1797048895164265383-c\u0085d.edi", "UNB+2'", now)
+	waiting(fake, "1797048895164265384-bad\ufffdname.edi", "UNB+3'", now)
+	waiting(fake, "1797048895164265385-line\nfeed.edi", "UNB+4'", now)
+	for range 2 {
+		if _, err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sent []string
+	for _, u := range in.received {
+		sent = append(sent, u.FileName)
+	}
+	if !slices.Equal(sent, []string{"a\tb.edi", "c\u0085d.edi"}) {
+		t.Errorf("sent %q", sent)
+	}
+	if n := strings.Count(logs.String(), "whose name the sweeper cannot send"); n != 2 {
+		t.Errorf("%d names reported, want each of the two once:\n%s", n, logs)
+	}
+}
+
+// A move that SFTPGo answers with 404 is done only when the file is gone: the folder it goes to can be
+// what is missing.
+func TestSweepWhenTheFolderOfTheMoveIsGone(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	quiet(fake)
+	waiting(fake, "1797048895164265382-orders.edi", "UNB+1'", now)
+	fake.files["retail"][ProcessedDir] = fakeFile{dir: true}
+	in := &ledger{}
+	s.Intake = &removesProcessed{ledger: in, fake: fake}
+	if report, err := s.Sweep(t.Context()); !errors.Is(err, errNotMoved) || report != (SweepReport{Failed: 1}) {
+		t.Fatalf("the folder removed meanwhile: %+v, %v", report, err)
+	}
+	s.Intake = in
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) {
+		t.Fatalf("the next sweep: %+v, %v", report, err)
+	}
+	if got := fake.in("retail", ProcessedDir); len(got) != 1 || len(in.got) != 1 {
+		t.Fatalf("in /in/.processed: %v; %d messages", got, len(in.got))
+	}
+}
+
+// removesProcessed is an intake during whose call /in/.processed is removed.
+type removesProcessed struct {
+	*ledger
+	fake *fakeSFTPGo
+}
+
+func (r *removesProcessed) Receive(ctx context.Context, u Upload) (string, error) {
+	r.fake.mu.Lock()
+	delete(r.fake.files["retail"], ProcessedDir)
+	r.fake.mu.Unlock()
+	return r.ledger.Receive(ctx, u)
 }
 
 // The rule and the sweeper both make /in/.processed: made by one after the other listed /in, it is
@@ -316,6 +378,32 @@ func TestSweepStopsWhenTheGatewayIsFull(t *testing.T) {
 	full = false
 	if _, err := s.Sweep(t.Context()); err != nil || len(in.received) != 1 {
 		t.Fatalf("with room again: %v, %d recorded", err, len(in.received))
+	}
+}
+
+// What SFTPGo says of a file is not a refusal of the caller, whatever the name it quotes: only the
+// whole text of each of its refusals is.
+func TestRefusalInReadsTheWholeAnswer(t *testing.T) {
+	answer := func(text string) []byte {
+		body, err := json.Marshal(map[string]string{"error": text, "message": "Forbidden"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for text, r := range refusals {
+		if got := refusalIn(r.status, answer(strings.ToUpper(text[:1])+text[1:])); got != r.refusal {
+			t.Errorf("%q: %v, want %v", text, got, r.refusal)
+		}
+		for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusInternalServerError} {
+			quoted := fmt.Sprintf("unable to read file %q: permission denied", "/retail/in/.waiting/1-"+text+".edi")
+			if got := refusalIn(status, answer(quoted)); got != notRefused {
+				t.Errorf("%d for a file named after %q: %v, want no refusal", status, text, got)
+			}
+		}
+	}
+	if got := refusalIn(http.StatusUnauthorized, answer("the user associated with the provided api key cannot be authenticated")); got != userRefused {
+		t.Errorf("a refused user: %v", got)
 	}
 }
 

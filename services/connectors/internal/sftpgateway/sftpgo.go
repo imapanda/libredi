@@ -95,24 +95,31 @@ func (r refusal) String() string {
 		"the sweeper's account is refused", "the address is banned"}[r]
 }
 
-// refusalIn reads the refusal in an answer of SFTPGo (v2.8.0: internal/httpd, checkAPIKeyAuth and
-// checkConnection). A 401 whose text is another one is taken for the user's.
+// refusals are the answers of SFTPGo that refuse a call whatever the file it is about, by their whole
+// "error" (v2.8.0, internal/httpd: checkAPIKeyAuth and checkConnection). The whole text: an answer
+// about a file quotes its path there, which is the partner's text and says nothing of the caller.
+var refusals = map[string]struct {
+	status int
+	refusal
+}{
+	"your ip address is blocked":                       {http.StatusForbidden, addressBanned},
+	"you are not allowed to connect":                   {http.StatusForbidden, gatewayFull},
+	"the service is shutting down":                     {http.StatusForbidden, gatewayFull},
+	"the provided api key is not valid":                {http.StatusBadRequest, keyRefused},
+	"the provided api key is invalid for this request": {http.StatusForbidden, keyRefused},
+	"the provided api key cannot be authenticated":     {http.StatusUnauthorized, keyRefused},
+}
+
+// refusalIn reads the refusal in an answer of SFTPGo. Any other 401 is taken for the user's.
 func refusalIn(status int, body []byte) refusal {
 	var answer struct {
 		Error string `json:"error"`
 	}
 	_ = json.Unmarshal(body, &answer)
-	says := func(text string) bool { return strings.Contains(strings.ToLower(answer.Error), text) }
-	switch {
-	case status == http.StatusForbidden && says("address is blocked"):
-		return addressBanned
-	case status == http.StatusForbidden && (says("not allowed to connect") || says("is shutting down")):
-		return gatewayFull
-	case status == http.StatusUnauthorized && says("user associated"):
-		return userRefused
-	case (status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden) && says("api key"):
-		return keyRefused
-	case status == http.StatusUnauthorized:
+	if r, ok := refusals[strings.ToLower(answer.Error)]; ok && r.status == status {
+		return r.refusal
+	}
+	if status == http.StatusUnauthorized {
 		return userRefused
 	}
 	return notRefused

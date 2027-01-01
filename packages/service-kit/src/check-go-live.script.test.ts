@@ -588,12 +588,17 @@ describe("scripts/check-go-live.sh", () => {
     expect(noAccount.out).toContain(
       "note     the sweeper looks at wholesale, which is no active user of the gateway",
     );
+    expect(noAccount.out).not.toContain("let the sweeper send again");
 
     writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n", {
       mode: 0o600,
     });
+    const wide = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo|\n", "/srv/sftpgo|*\n")}`;
+    expect(problems(check({ STUB_SFTP_USERS: wide }).out)).toEqual([
+      "the sweeper's account libredi-sweeper may *, which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)",
+    ]);
     const elsewhere = check({
-      STUB_SFTP_USERS: `${READY.STUB_SFTP_USERS?.replace("/srv/sftpgo/wholesale", "/srv/sftpgo/data/wholesale")}`,
+      STUB_SFTP_USERS: `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo/wholesale", "/srv/sftpgo/data/wholesale")}`,
       STUB_UNSWEPT: "1",
     });
     expect(problems(elsewhere.out)).toEqual([
@@ -601,7 +606,7 @@ describe("scripts/check-go-live.sh", () => {
       "its last sweep could not look at 1 users: docker compose logs connectors | grep SFTPGO_ says why (docs/runbook.md#libredisftpgatewayusersnotswept)",
     ]);
     expect(check({ STUB_UNSWEPT: "" }).out).toContain(
-      "note     the connectors do not say how their last sweep of the gateway went",
+      "note     no figure of the connectors' last sweep of the gateway",
     );
   });
 

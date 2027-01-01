@@ -472,7 +472,9 @@ SELECT count(*) FROM events_rules AS r WHERE r.status = 1 AND r.deleted_at = 0
     WHERE m.rule_id = r.id AND a.name IN ('libredi-move-waiting', 'libredi-move-waiting-renamed'))
 SQL
     ) || rules=""
-    if [ "$rules" = 2 ]; then
+    if [ -z "$rules" ]; then
+      problem "cannot read the gateway's rules (database sftpgo)"
+    elif [ "$rules" = 2 ]; then
       ok "the gateway's rules are those of this version"
     elif [ "$count" -gt 0 ]; then
       problem "the gateway's rules are not those of this version: a file whose hook call fails stays in in/, where the next one of its name meets it (scripts/sftp-gateway.sh rules)"
@@ -499,6 +501,8 @@ SQL
           [ -n "$(printf '%s' "$row" | cut -d'|' -f8)" ]; then
           problem "the sweeper's account $account is not an active user of the gateway with what it needs: a file whose hook call fails is never sent again (scripts/sftp-gateway.sh sweeper)"
         fi
+        [ -z "$row" ] || [ -z "$(printf '%s' "$row" | cut -d'|' -f12)" ] ||
+          problem "the sweeper's account $account may $(printf '%s' "$row" | cut -d'|' -f12), which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)"
         base=$(printf '%s' "$row" | cut -d'|' -f11)
       else
         note "the sweeper has no account of its own, and acts as each user: give it one (docs/sftp-gateway.md#the-sweepers-account)"
@@ -509,7 +513,9 @@ SQL
         if [ -z "$row" ]; then
           note "the sweeper looks at $user, which is no active user of the gateway"
         elif [ -n "$account" ]; then
-          if [ -z "$base" ] || [ "$(printf '%s' "$row" | cut -d'|' -f11)" = "${base%/}/$user" ]; then
+          if [ -z "$base" ]; then
+            continue # no account: said above
+          elif [ "$(printf '%s' "$row" | cut -d'|' -f11)" = "${base%/}/$user" ]; then
             swept=$((swept + 1))
           else
             problem "the home folder of $user is not ${base%/}/$user, where the sweeper looks for its files (docs/sftp-gateway.md#the-sweepers-account)"
@@ -534,7 +540,7 @@ SQL
           .then((t) => console.log(/^libredi_sftp_gateway_unswept_users (\d+)$/m.exec(t)?.[1] ?? ""), () => {});
       ' 2>/dev/null | tr -cd '0-9' || true)
       case "$unswept" in
-        "") note "the connectors do not say how their last sweep of the gateway went: check again once they have run for a few minutes" ;;
+        "") note "no figure of the connectors' last sweep of the gateway (they give it with compose.monitoring.yaml): docker compose logs connectors | grep SFTPGO_ lists what it could not look at" ;;
         0) ok "its last sweep looked at every user" ;;
         *) problem "its last sweep could not look at $unswept users: docker compose logs connectors | grep SFTPGO_ says why (docs/runbook.md#libredisftpgatewayusersnotswept)" ;;
       esac

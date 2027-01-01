@@ -105,6 +105,9 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		files[p] = fakeFile{dir: true}
 		w.WriteHeader(http.StatusCreated)
 	case "POST /api/v2/user/file-actions/move":
+		if f.moveStatus == http.StatusNotFound {
+			delete(files, p) // the rule moved it first
+		}
 		if f.moveStatus != 0 || f.failMove[p] {
 			w.WriteHeader(cmp(f.moveStatus, http.StatusInternalServerError))
 			return

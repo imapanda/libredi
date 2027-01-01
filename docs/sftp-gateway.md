@@ -104,7 +104,7 @@ partner's connection, set `SFTPGO_LOG_LEVEL: debug` for the `sftp-gateway` servi
   the ERP's uploads are never taken for a partner's. Each environment has its endpoints:
   `sftpGateway.environments` says a user's.
   - **A user `endpoints` does not name is refused**, once it names any: each upload is logged at
-    the `error` level with the user, and the file waits in the user's `in/`. Once the user is
+    the `error` level with the user, and the file waits in `in/.waiting/`. Once the user is
     named (and the connectors restarted), the sweeper records what it left there. A forgotten
     user's files are never recorded through another's endpoint. Without `endpoints`, every user
     goes through `sftp-gateway`.
@@ -316,10 +316,10 @@ at. `libredi_sftp_gateway_swept_total` counts what the sweeper did by `outcome`:
 
 A file can also stay in `in/` itself: with the rules of an earlier version, which move nothing when
 the call fails, or when SFTPGo stopped between the end of the upload and the call. The sweeper takes
-it once it is older than `after` (10 minutes by default, at least 10 seconds), and logs it at the
-`error` level. The time of SFTPGo's event is not known then, so the sweeper asks the api first
-whether it has a message of the same user, path and content received since the file was written, in
-the last 3 days.
+it once it is older than `after` (10 minutes by default, at least 10 seconds: under 2 minutes, a slow
+call of the hook can pass for a failed one, and give a duplicate), and logs it at the `error` level.
+The time of SFTPGo's event is not known then, so the sweeper asks the api first whether it has a
+message of the same user, path and content received since the file was written, in the last 3 days.
 
 The sweeper relies on atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that stalls
 or breaks stays in `in/` cut short, and would be recorded as it is.
@@ -352,7 +352,8 @@ or breaks stays in `in/` cut short, and would be recorded as it is.
   user stops at the file, and goes on with the other users. After a 429, that user's files are not
   downloaded again before the time the intake gave (a minute when it gave none, a day at most).
 - A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
-  fits in 255 bytes. Names with control characters are not swept.
+  fits in 255 bytes. A file whose name the sweeper cannot send (a line break, a backslash, text that
+  is not UTF-8) is logged once at the `error` level with `SFTPGO_FILE_NAME`: a person must rename it.
 
 ### The sweeper's account
 
@@ -361,8 +362,10 @@ The sweeper reads and moves the files through SFTPGo's REST API, as a user of it
 (`config/secrets/sftpgo-api-key`). Its home folder is the one that holds the home folders of the
 users (`/srv/sftpgo`), so it reaches `<user>/in` of each, and its permissions are for those folders
 only: list, download, rename a file, create a folder (`.processed`, `.rejected`). It uploads and
-deletes nothing, reaches no `out/`, follows no link, and logs in with its key only, over the REST API
-only. It is named in the connectors' `sftpGateway`:
+deletes nothing, reaches no `out/`, takes no link for a file, and logs in with its key only, over the
+REST API only. Whoever has the key can read every partner's `in/`, and move a file from one to
+another: keep it with the connectors' secrets. `scripts/sftp-gateway.sh sweeper --new-key` replaces
+it, and deletes the others. It is named in the connectors' `sftpGateway`:
 
 ```json
 "sweep": {

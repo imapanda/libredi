@@ -363,8 +363,25 @@ partner() {
     -o UserKnownHostsFile="$old/known_hosts" -o LogLevel=ERROR retail@127.0.0.1
 }
 printf '%s\n' "put $old/po-0302.edi in/po-0302.edi.filepart" 'rename in/po-0302.edi.filepart in/po-0302.edi' | partner
+# Taken by the rule, not by the sweeper, which takes what stays in in/ for 10 seconds here.
+tries=0
+until printf '%s\n' 'ls -1 in/.processed' | partner | grep -q -- '-po-0302\.edi$'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The renamed file was not taken" >&2; exit 1; }
+  sleep 1
+done
+if compose logs --no-color connectors | grep 'left in the in folder' | grep 'po-0302'; then
+  echo "The rules of the gateway did not take the renamed file: the sweeper did" >&2
+  exit 1
+fi
 compose stop connectors >/dev/null 2>&1
 printf '%s\n' "put $old/po-0303.edi in/po-0303.edi" | partner
+tries=0
+until printf '%s\n' 'ls -1 in/.waiting' | partner | grep -q -- '-po-0303\.edi$'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The file whose hook call failed does not wait in in/.waiting" >&2; exit 1; }
+  sleep 1
+done
 compose up --detach --wait connectors >"$old/up.log" 2>&1 || { cat "$old/up.log" >&2; exit 1; }
 tries=0
 until [ "$(query "SELECT count(*) FROM api.messages WHERE state = 'delivered' AND (file_name LIKE '%/in/po-0302.edi' OR file_name LIKE '%/in/po-0303.edi')")" = 2 ]; do

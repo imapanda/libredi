@@ -51,7 +51,8 @@ cannot open what it stores (#509).
 | Backup private key | When a holder leaves; once a year | Add the new public key to `backup-recipients.txt`, keep the old private key while backups made with it are kept ([backup](backup.md#the-keys)) |
 | Backup signing key | When the server is rebuilt or may be compromised | Below |
 | `CONNECTORS_API_SECRET`, database passwords | When someone who had `.env` leaves | Below (the owner's and the gateway's in the database first) |
-| Partners' SSH keys | When the partner renews its key | Replace the user's `public_keys` in the gateway |
+| Partners' SSH keys | When the partner renews its key | `scripts/sftp-gateway.sh user <username> --key <file>`, with the gateway's administrator ([install](install.md#first-partner-over-sftp), steps 2 and 5) |
+| The sweeper's API key | At once when someone who could read `config/secrets/` leaves, or it may have leaked: it reads the files of every partner's `in/` | `scripts/sftp-gateway.sh sweeper --new-key`, then `docker compose restart connectors`: every earlier key of the account is deleted |
 | Gateway host keys | Only when they may be compromised | New keys, and the new fingerprint to every partner first |
 
 Every week, list the tokens that expire within 30 days ([API tokens](operations.md#api-tokens) has
@@ -205,10 +206,9 @@ check them against checksums kept elsewhere.
 
 Someone sends as the partner, or the partner's own system is compromised.
 
-1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above): that is
-   the only control there, since every upload of the gateway comes through one endpoint of the
-   api. From its servers or mailbox, remove the `poll` of the endpoints that reach them from
-   `config/connectors/connectors.json` and restart the connectors
+1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above), which also
+   closes its open sessions. From its servers or mailbox, remove the `poll` of the endpoints that
+   reach them from `config/connectors/connectors.json` and restart the connectors
    (`docker compose restart connectors`), and disable those endpoints in the api
    (`PATCH /api/environments/<env>/endpoints/<id>` with `{"enabled": false}`, or the console),
    which then refuses a polled file that names them.

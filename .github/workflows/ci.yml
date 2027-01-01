@@ -308,6 +308,8 @@ jobs:
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
               - 'scripts/test-sftp-isolation.sh'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/check-go-live.sh'
             database:
               - *ts-shared
               - 'infra/postgres/**'
