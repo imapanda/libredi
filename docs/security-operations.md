@@ -212,9 +212,9 @@ Someone sends as the partner, or the partner's own system is compromised.
    are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
    To stop one way in only, disable its endpoint (`.../endpoints/<id>` with `{"enabled": false}`).
    Over the SFTP gateway, disable its gateway user too (above), which also closes its open sessions:
-   nobody uploads or reads there with its credentials. To stop reaching its servers or its mailbox, remove the `poll` of
-   their endpoints from `config/connectors/connectors.json` and restart the connectors
-   (`docker compose restart connectors`).
+   nobody uploads or reads there with its credentials. To stop reaching its servers or its mailbox,
+   remove the `poll` of their endpoints from `config/connectors/connectors.json` and restart the
+   connectors (`docker compose restart connectors`).
 2. **Stop deliveries** to it if what receives them is compromised: remove its outbound endpoints
    from `connectors.json` and restart the connectors. A delivery for an endpoint they no longer have
    goes to the dead-letter queue at once (`UNKNOWN_ENDPOINT`), from which you send it again later
