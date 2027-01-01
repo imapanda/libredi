@@ -1,8 +1,11 @@
 import { BlockList, isIP } from "node:net";
+import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows, TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
+import { DEFAULT_LIMITS } from "../limits.ts";
+import { Places } from "../places.ts";
 import { sendProblem } from "../problem.ts";
 import {
   ArchivedFile,
@@ -20,7 +23,7 @@ import {
 } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import { IntakeClosed, type IntakeService, type ReplayPolicy } from "./intake.ts";
+import { IntakeClosed, type IntakeService, type OpenFile, type ReplayPolicy } from "./intake.ts";
 import { PartnerBusy, PartnerLimitReached, refusalCounter } from "./partner-limits.ts";
 import {
   type MessageHistory as History,
@@ -45,6 +48,14 @@ export const CONCURRENT_UPLOADS = 4;
  * for as long as a request may last, and would otherwise hold every place of the replica.
  */
 export const CONCURRENT_UPLOADS_PER_TOKEN = 2;
+
+/**
+ * Files one replica sends at once (a message's file, or one of its documents and outputs), and how
+ * many of them to one token. Each is read from the archive as its client takes it, a few parts of
+ * 1 MiB at a time: a client that stops reading holds those, not the file.
+ */
+export const CONCURRENT_DOWNLOADS = 16;
+export const CONCURRENT_DOWNLOADS_PER_TOKEN = 8;
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
 export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -349,6 +360,7 @@ export function registerMessageRoutes(
   intake: IntakeService,
   replayPolicy: ReplayPolicy = NO_REPLAY,
   log?: AuditLog,
+  downloadTimeoutMs = DEFAULT_LIMITS.downloadTimeoutMs,
 ): void {
   const refusals = new Refusals(log);
   /** A message, with the one that took it over when it was replayed. */
@@ -363,16 +375,28 @@ export function registerMessageRoutes(
     timeWindow: 60_000,
     keyGenerator: (request) => `uploads:${request.token?.id ?? ""}`,
   });
-  // The uploads this replica is receiving, with the token of each, and how many each token sends.
-  const uploading = new Map<FastifyRequest, string>();
-  const uploadsOf = new Map<string, number>();
-  const endUpload = (request: FastifyRequest) => {
-    const token = uploading.get(request);
-    if (token === undefined) return;
-    uploading.delete(request);
-    const left = (uploadsOf.get(token) ?? 1) - 1;
-    if (left > 0) uploadsOf.set(token, left);
-    else uploadsOf.delete(token);
+  // The files this replica is receiving, and those it is sending.
+  const uploads = new Places(CONCURRENT_UPLOADS, CONCURRENT_UPLOADS_PER_TOKEN);
+  const downloads = new Places(
+    CONCURRENT_DOWNLOADS,
+    CONCURRENT_DOWNLOADS_PER_TOKEN,
+    downloadTimeoutMs,
+  );
+  const download = async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!downloads.take(request, reply, { replica: "sends", token: "receives" })) return reply;
+  };
+  const sendFile = (reply: FastifyReply, name: string, file: OpenFile) => {
+    if (reply.sent || reply.raw.destroyed) {
+      // Answered meanwhile (the route timed out), or its client left: nobody else closes the file.
+      file.body.destroy();
+      return reply;
+    }
+    return reply
+      .type("application/octet-stream")
+      .header("content-disposition", attachment(name))
+      .header("cache-control", "private, no-store")
+      .header("content-length", file.size)
+      .send(file.body);
   };
   /**
    * Who may say which partner a file comes from (#480). A partner's files come through its
@@ -444,44 +468,15 @@ export function registerMessageRoutes(
           }
           // Whatever the query, which is checked once the body is read: a file is up to 50 MiB,
           // read whole, so a replica takes a few at once, a token a part of them, and uploads have
-          // a rate of their own per token (#469). The place is taken before anything is awaited,
-          // so that a request aborted meanwhile gives it back (onRequestAbort); one aborted before,
-          // while its token was checked, takes none.
-          if (request.raw.aborted || request.socket.destroyed) {
-            // Gone while its token was checked: nothing to answer, and no place to take.
-            reply.hijack();
-            request.raw.destroy();
-            return;
-          }
-          const token = request.token?.id ?? "";
-          if (uploading.size >= CONCURRENT_UPLOADS) {
-            reply.header("retry-after", "5");
-            return sendProblem(request, reply, 503, {
-              detail: `This replica receives ${CONCURRENT_UPLOADS} files at once already. Retry in 5 seconds.`,
-            });
-          }
-          if ((uploadsOf.get(token) ?? 0) >= CONCURRENT_UPLOADS_PER_TOKEN) {
-            reply.header("retry-after", "5");
-            return sendProblem(request, reply, 503, {
-              detail: `A token sends ${CONCURRENT_UPLOADS_PER_TOKEN} files at once to a replica. Retry in 5 seconds.`,
-            });
-          }
-          uploading.set(request, token);
-          uploadsOf.set(token, (uploadsOf.get(token) ?? 0) + 1);
+          // a rate of their own per token (#469).
+          if (!uploads.take(request, reply, { replica: "receives", token: "sends" })) return reply;
           const rate = await perToken(request);
           if (!rate.isAllowed && rate.isExceeded) {
-            endUpload(request);
             reply.header("retry-after", String(rate.ttlInSeconds));
             return sendProblem(request, reply, 429, {
               detail: `A token may send ${UPLOADS_PER_MINUTE} files a minute to the api. Retry in ${rate.ttlInSeconds} seconds.`,
             });
           }
-        },
-        onResponse: async (request) => {
-          endUpload(request);
-        },
-        onRequestAbort: async (request) => {
-          endUpload(request);
         },
       },
       async (request, reply) => {
@@ -615,8 +610,11 @@ export function registerMessageRoutes(
       config: { access: "viewer" },
       schema: {
         params: z.strictObject({ id: z.string() }),
-        response: { 200: z.instanceof(Uint8Array) },
+        response: { 200: z.instanceof(Readable) },
       },
+      onRequest: download,
+      // Fastify would answer HEAD by reading the whole file.
+      exposeHeadRoute: false,
     },
     async (request, reply) => {
       // A message of an environment the token does not have is not there for it (#274). It is
@@ -625,13 +623,8 @@ export function registerMessageRoutes(
       if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
-      const bytes = await intake.content(message);
       const name = message.fileName ?? `${message.id}.bin`;
-      return reply
-        .type("application/octet-stream")
-        .header("content-disposition", attachment(name))
-        .header("cache-control", "private, no-store")
-        .send(Buffer.from(bytes));
+      return sendFile(reply, name, await intake.content(message));
     },
   );
 
@@ -663,8 +656,11 @@ export function registerMessageRoutes(
       config: { access: "viewer" },
       schema: {
         params: z.strictObject({ id: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
-        response: { 200: z.instanceof(Uint8Array) },
+        response: { 200: z.instanceof(Readable) },
       },
+      onRequest: download,
+      // Fastify would answer HEAD by reading the whole file.
+      exposeHeadRoute: false,
     },
     async (request, reply) => {
       const message = await found(intake, request.params.id);
@@ -677,11 +673,7 @@ export function registerMessageRoutes(
           detail: "This message has no document or output file with this SHA-256.",
         });
       }
-      return reply
-        .type("application/octet-stream")
-        .header("content-disposition", attachment(file.name))
-        .header("cache-control", "private, no-store")
-        .send(Buffer.from(file.bytes));
+      return sendFile(reply, file.name, file);
     },
   );
 

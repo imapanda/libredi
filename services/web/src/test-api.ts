@@ -169,7 +169,10 @@ export function fakeApi() {
       if (!["failed", "delivered", "acknowledged"].includes(original.state)) {
         return problem(409, "Conflict");
       }
-      if (config.delivered.has(original.id) && !String(init?.body).includes('"deliverAgain":true')) {
+      if (
+        config.delivered.has(original.id) &&
+        !String(init?.body).includes('"deliverAgain":true')
+      ) {
         return json(409, {
           type: "about:blank",
           title: "Conflict",

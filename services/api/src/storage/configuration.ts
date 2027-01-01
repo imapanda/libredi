@@ -253,10 +253,15 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     return (await this.#endpoints("WHERE e.key = $1 AND en.id = $2::bigint", [environment, id]))[0];
   }
 
-  /** The row until the transaction ends: another change of it waits, then reads this one. */
+  /**
+   * The row until the transaction ends: another change of it waits, then reads this one. The files
+   * received meanwhile, which refer to it, do not wait (NO KEY).
+   */
   async lockEndpoint(id: string): Promise<void> {
     if (!isRowId(id)) return;
-    await this.#pool.query("SELECT FROM api.endpoints WHERE id = $1::bigint FOR UPDATE", [id]);
+    await this.#pool.query("SELECT FROM api.endpoints WHERE id = $1::bigint FOR NO KEY UPDATE", [
+      id,
+    ]);
   }
 
   /** One row by the primary key or by the name, which is unique in an environment. */
@@ -330,7 +335,9 @@ export class PgConfigurationRepository implements ConfigurationRepository {
    */
   async lockMapping(id: string): Promise<void> {
     if (!isRowId(id)) return;
-    await this.#pool.query("SELECT FROM api.mappings WHERE id = $1::bigint FOR UPDATE", [id]);
+    await this.#pool.query("SELECT FROM api.mappings WHERE id = $1::bigint FOR NO KEY UPDATE", [
+      id,
+    ]);
   }
 
   async saveMapping(mapping: Mapping) {
@@ -457,7 +464,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   async lockFlow(id: string): Promise<void> {
     if (!isRowId(id)) return;
-    await this.#pool.query("SELECT FROM api.flows WHERE id = $1::bigint FOR UPDATE", [id]);
+    await this.#pool.query("SELECT FROM api.flows WHERE id = $1::bigint FOR NO KEY UPDATE", [id]);
   }
 
   async saveFlow(flow: Flow) {

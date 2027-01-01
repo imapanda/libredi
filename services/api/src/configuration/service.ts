@@ -187,6 +187,7 @@ export const opensALogin = (name: string, value: unknown): value is Record<strin
   words(name).at(-1) === "auth" &&
   typeof value === "object" &&
   value !== null &&
+  !Array.isArray(value) &&
   !isSecretReference(value);
 
 /** Whether a login may say this part of it in clear. */
@@ -1012,7 +1013,7 @@ export class ConfigurationService {
     return this.#repository.transaction(async () => {
       // The promotion may carry the partner into production, checked against its partners there.
       await this.#repository.lockPartners(target);
-      // Nor does the flow or an endpoint it uses change before it is there.
+      // Nor does the flow change before it is there, or an endpoint of production that it uses.
       await this.#repository.lockFlow(id);
       for (const endpoint of [found.sourceEndpoint, found.destinationEndpoint]) {
         if (endpoint !== null) await this.#repository.lockEndpoint(endpoint.id);

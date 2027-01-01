@@ -74,7 +74,7 @@ export function PromotionPage() {
         SLOW_CALL,
       );
       await Promise.all(
-        [["flows"], ["endpoints"], ["partners"]].map((queryKey) =>
+        [["flows"], ["endpoints"], ["partners"], ["mappings"]].map((queryKey) =>
           queryClient.refetchQueries({ queryKey, type: "active" }, { throwOnError: true }),
         ),
       );
