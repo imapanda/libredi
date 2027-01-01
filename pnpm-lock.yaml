@@ -356,6 +356,9 @@ importers:
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../edifact
+      '@libredi/einvoice':
+        specifier: workspace:*
+        version: link:../einvoice
       '@libredi/erp-formats':
         specifier: workspace:*
         version: link:../erp-formats
@@ -476,19 +479,19 @@ importers:
 
   packages/einvoice:
     dependencies:
-      '@libredi/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 26.6.12
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
       ajv-formats:
         specifier: 'catalog:'
         version: 3.0.1(ajv@8.20.0)
+    devDependencies:
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
       fast-check:
         specifier: 'catalog:'
         version: 4.11.0
@@ -701,6 +704,9 @@ importers:
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../../packages/edifact
+      '@libredi/einvoice':
+        specifier: workspace:*
+        version: link:../../packages/einvoice
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../../packages/mapping
@@ -945,6 +951,9 @@ importers:
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../../packages/edifact
+      '@libredi/einvoice':
+        specifier: workspace:*
+        version: link:../../packages/einvoice
       '@libredi/erp-formats':
         specifier: workspace:*
         version: link:../../packages/erp-formats

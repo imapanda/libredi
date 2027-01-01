@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chainProblem } from "@libredi/contracts/canonical-check";
 import { partiesOf, type RegistryView } from "@libredi/edifact";
+import { loadEInvoiceFormat } from "@libredi/einvoice";
 import {
   LayoutError,
   loadCsvFormat,
@@ -86,8 +87,10 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
       return loadJsonFormat(config) as ErpFormat;
     case "xml":
       return loadXmlFormat(config) as ErpFormat;
+    case "einvoice":
+      return loadEInvoiceFormat(config);
     default:
-      throw new Error("its format must be csv, fixed-width, json or xml");
+      throw new Error("its format must be csv, fixed-width, json, xml or einvoice");
   }
 }
 
@@ -182,6 +185,17 @@ export function flowOfRecord(
           : String(error);
     throw problem(`its ERP format (settings.format) is not valid: ${detail}.`);
   }
+  if (format.format === "einvoice") {
+    // It writes the canonical invoice itself: what an ERP mapping gives is another document.
+    const about = record.mappings[0]?.document["flow"] as
+      | { canonical?: { documentType?: unknown } }
+      | undefined;
+    if (record.mappings.length > 1 || about?.canonical?.documentType !== "invoice") {
+      throw problem(
+        "an e-invoice format writes the canonical invoice itself: the flow has one mapping, from the partner's message to a canonical invoice.",
+      );
+    }
+  }
   const endpoint = record.destinationEndpoint;
   if (endpoint === null) throw problem("it has no destination endpoint to deliver to.");
   const connectorsEndpoint = (name: string, what: string) => {
@@ -224,9 +238,11 @@ export function flowOfRecord(
       message: { type: record.messageType, ...unh, agency },
       format,
       outputName:
-        typeof settings["outputName"] === "string"
-          ? settings["outputName"]
-          : `output.${format.format}`,
+        format.format === "einvoice"
+          ? "invoice.xml"
+          : typeof settings["outputName"] === "string"
+            ? settings["outputName"]
+            : `output.${format.format}`,
       ...(fileNames === "per-message" || fileNames === "as-configured" ? { fileNames } : {}),
       ...(acknowledgements === undefined ? {} : { acknowledgements }),
     };

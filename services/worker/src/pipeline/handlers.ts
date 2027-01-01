@@ -17,6 +17,7 @@ import {
   type ValidationIssue,
   validate,
 } from "@libredi/edifact";
+import { describeProblems, EInvoiceError, writeEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
   readCsv,
@@ -999,27 +1000,82 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
   }
 
+  /** The canonical documents of a message, read from the archive one at a time. */
+  async function* documentsOf(hashes: readonly string[]): AsyncGenerator<unknown, void, void> {
+    for (const sha256 of hashes) yield await parsed(archive, sha256);
+  }
+
+  /**
+   * The files an inbound flow makes of its documents. Electronic invoices are one file each, made
+   * one at a time, so that a file of thousands of them never has them all in memory; the other
+   * formats write one set of files of all the documents.
+   */
+  async function* filesOf(
+    flow: InboundFlow,
+    hashes: readonly string[],
+  ): AsyncGenerator<{ readonly name: string; readonly bytes: Uint8Array }, void, void> {
+    const { format } = flow;
+    if (format.format === "einvoice") {
+      yield* writeEInvoices(format, () => documentsOf(hashes), hashes.length);
+      return;
+    }
+    const documents = (await Promise.all(
+      hashes.map((sha256) => parsed(archive, sha256)),
+    )) as Record<string, unknown>[];
+    switch (format.format) {
+      case "csv":
+        yield* renderCsv(format, documents);
+        break;
+      case "fixed-width":
+        yield* renderFixedWidth(format, documents);
+        break;
+      case "json":
+        yield { name: flow.outputName, bytes: renderJson(format, documents) };
+        break;
+      case "xml":
+        yield { name: flow.outputName, bytes: renderXml(format, documents) };
+        break;
+    }
+  }
+
   async function render(job: Job, client: SqlClient): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "mapped" || message.outputs !== undefined) return;
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
-    const documents = (await Promise.all(
-      (job.payload["outputs"] as string[]).map((sha) => parsed(archive, sha)),
-    )) as Record<string, unknown>[];
-    let files: { name: string; bytes: Uint8Array }[];
+    // Each file is archived as soon as it is written, and nothing is sent before the last one is.
+    const outputs: OutputFile[] = [];
     try {
-      const { format } = flow;
-      files =
-        format.format === "csv"
-          ? renderCsv(format, documents)
-          : format.format === "fixed-width"
-            ? renderFixedWidth(format, documents)
-            : format.format === "json"
-              ? [{ name: flow.outputName, bytes: renderJson(format, documents) }]
-              : [{ name: flow.outputName, bytes: renderXml(format, documents) }];
+      for await (const file of filesOf(flow, job.payload["outputs"] as string[])) {
+        outputs.push({
+          name:
+            (flow.fileNames ?? "per-message") === "per-message"
+              ? perMessage(file.name, message.id)
+              : file.name,
+          sha256: await archive.put(file.bytes),
+          size: file.bytes.length,
+        });
+      }
     } catch (error) {
+      if (error instanceof EInvoiceError) {
+        // What the checks found missing or wrong, by code and place in the canonical invoice: the
+        // operator completes the format's data or asks for a corrected message, once.
+        const { count } = error;
+        await moved(client, message.id, "mapped", "failed", {
+          component,
+          error: {
+            code: "EINVOICE_NOT_WRITTEN",
+            message:
+              `The electronic invoice is not written and nothing is sent. ${count} ${count === 1 ? "problem" : "problems"}: ${describeProblems(error)}.`.slice(
+                0,
+                2000,
+              ),
+            issueCount: count,
+          },
+        });
+        return;
+      }
       if (!(error instanceof FormatError)) throw error;
       // The ERP format refuses what the mapping gave. The cause is usually the partner's document
       // (a value the format requires is missing), and sending the job again would fail the same
@@ -1033,18 +1089,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return;
     }
-    const outputs: OutputFile[] = [];
-    for (const file of files)
-      outputs.push({
-        name:
-          (flow.fileNames ?? "per-message") === "per-message"
-            ? perMessage(file.name, message.id)
-            : file.name,
-        sha256: await archive.put(file.bytes),
-        size: file.bytes.length,
-      });
     if (!(await store.setOutputs(client, message.id, outputs, mappedWith(job)))) return;
-    for (const output of outputs) await deliver(client, job, flow.endpoint, output);
+    const contentType = flow.format.format === "einvoice" ? "application/xml" : undefined;
+    for (const output of outputs) await deliver(client, job, flow.endpoint, output, contentType);
   }
 
   /**

@@ -1,20 +1,23 @@
 import type { Adjustment, Party, Tax } from "@libredi/contracts/canonical/v1";
+import { checkCii, checkInvoice } from "./check.ts";
 import {
   amount,
   CATEGORY,
   cents,
-  checkInvoice,
   dateOf,
   exemptionReason,
-  ICD,
   type Invoice,
+  idsOf,
   legalIdOf,
   number,
+  Problems,
   rate,
+  referencesOf,
+  type Totals,
   unit,
   vatOf,
 } from "./model.ts";
-import { EN16931 } from "./ubl.ts";
+import { EN16931, type WriteOptions } from "./ubl.ts";
 import { el, text } from "./xml.ts";
 
 const NS = {
@@ -30,15 +33,21 @@ const date = (tag: string, value: string | undefined) =>
     ? ""
     : el(tag, {}, text("udt:DateTimeString", dateOf(value).replaceAll("-", ""), { format: "102" }));
 
-function tradeParty(tag: string, p: Party | undefined, fallbackName: string): string {
+/**
+ * A party, with at most `ids` identifiers: the seller may have several, the others one. The delivery
+ * place has no legal registration nor VAT number (`registered` false).
+ */
+function tradeParty(tag: string, p: Party | undefined, ids: number, registered = true): string {
   if (p === undefined) return "";
-  const vat = vatOf(p);
-  const legal = legalIdOf(p);
+  const vat = registered ? vatOf(p) : undefined;
+  const legal = registered ? legalIdOf(p) : undefined;
   return el(
     tag,
     {},
-    p.gln === undefined ? "" : text("ram:GlobalID", p.gln, { schemeID: ICD["gln"] }),
-    text("ram:Name", p.name ?? p.gln ?? vat ?? fallbackName),
+    idsOf(p, registered)
+      .slice(0, ids)
+      .map(({ id, scheme }) => text("ram:GlobalID", id, { schemeID: scheme })),
+    text("ram:Name", p.name),
     legal === undefined
       ? ""
       : el(
@@ -64,7 +73,7 @@ function tradeParty(tag: string, p: Party | undefined, fallbackName: string): st
 
 function tradeTax(
   tax: Tax,
-  extra: { calculated?: string; basis?: string; reason?: string } = {},
+  extra: { calculated?: string; basis?: string; reason?: string | undefined } = {},
 ): string {
   return el(
     "ram:ApplicableTradeTax",
@@ -98,19 +107,22 @@ function allowanceCharge(a: Adjustment, withTax: boolean): string {
 }
 
 /**
- * The invoice as UN/CEFACT Cross Industry Invoice (D16B), following EN 16931: the syntax of
- * Factur-X and ZUGFeRD (without the PDF). Checks the invoice first ({@link checkInvoice}).
+ * The invoice as UN/CEFACT Cross Industry Invoice (D16B), in the syntax of EN 16931 that Factur-X
+ * and ZUGFeRD use (without the PDF). Checks the invoice first ({@link checkInvoice}).
  */
-export function toCii(invoice: Invoice): string {
+export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
   const totals = checkInvoice(invoice);
+  const problems = new Problems();
+  checkCii(invoice, problems);
+  problems.refuse();
+  return writeCii(invoice, totals, options);
+}
+
+/** The same, for an invoice that was checked, with its totals. */
+export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions): string {
   const credit = invoice.invoiceKind === "creditNote";
   const currency = invoice.currency;
-  const refs = invoice.references ?? [];
-  const ref = (type: string) => refs.find((r) => r.type === type);
-  const order = ref("order");
-  const despatch = ref("despatchAdvice");
-  const contract = ref("contract");
-  const corrected = refs.filter((r) => r.type === "invoice");
+  const { order, corrected, despatchAdvice: despatch, contract, others } = referencesOf(invoice);
   const { supplier, buyer, shipTo } = invoice.parties;
   const adjustments = invoice.adjustments ?? [];
 
@@ -181,6 +193,11 @@ export function toCii(invoice: Invoice): string {
     el(
       "rsm:ExchangedDocumentContext",
       {},
+      el(
+        "ram:BusinessProcessSpecifiedDocumentContextParameter",
+        {},
+        text("ram:ID", options.businessProcess),
+      ),
       el("ram:GuidelineSpecifiedDocumentContextParameter", {}, text("ram:ID", EN16931)),
     ),
     el(
@@ -198,18 +215,28 @@ export function toCii(invoice: Invoice): string {
       el(
         "ram:ApplicableHeaderTradeAgreement",
         {},
-        tradeParty("ram:SellerTradeParty", supplier, "Seller"),
-        tradeParty("ram:BuyerTradeParty", buyer, "Buyer"),
+        tradeParty("ram:SellerTradeParty", supplier, 2),
+        tradeParty("ram:BuyerTradeParty", buyer, 1),
         order === undefined
           ? ""
           : el("ram:BuyerOrderReferencedDocument", {}, text("ram:IssuerAssignedID", order.value)),
         contract === undefined
           ? ""
           : el("ram:ContractReferencedDocument", {}, text("ram:IssuerAssignedID", contract.value)),
+        // 916: a document that supports the invoice, and is not with it.
+        others.map(({ id, description }) =>
+          el(
+            "ram:AdditionalReferencedDocument",
+            {},
+            text("ram:IssuerAssignedID", id),
+            text("ram:TypeCode", "916"),
+            text("ram:Name", description),
+          ),
+        ),
       ),
       // The delivery is required by the schema, even empty.
       `<ram:ApplicableHeaderTradeDelivery>${[
-        tradeParty("ram:ShipToTradeParty", shipTo, "Delivery"),
+        tradeParty("ram:ShipToTradeParty", shipTo, 1, false),
         invoice.deliveryDate === undefined
           ? ""
           : el(
@@ -249,14 +276,7 @@ export function toCii(invoice: Invoice): string {
             {
               calculated: amount(cents(subtotal.taxAmount, `taxSubtotals[${i}].taxAmount`)),
               basis: amount(cents(subtotal.taxableAmount, `taxSubtotals[${i}].taxableAmount`)),
-              ...(() => {
-                const reason = exemptionReason(
-                  subtotal.category,
-                  subtotal.exemptionReason,
-                  `taxSubtotals[${i}].exemptionReason`,
-                );
-                return reason === undefined ? {} : { reason };
-              })(),
+              reason: exemptionReason(subtotal.category, subtotal.exemptionReason),
             },
           ),
         ),

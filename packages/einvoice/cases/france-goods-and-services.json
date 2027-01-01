@@ -1,0 +1,204 @@
+{
+  "description": "Goods and services of a seller that opted for the VAT on debits, parties known by their SIRET, delivered to the buyer, with a business process",
+  "format": {
+    "formatVersion": 1,
+    "format": "einvoice",
+    "syntax": "ubl",
+    "requirements": "france",
+    "data": {
+      "operationCategory": "mixed",
+      "vatOnDebits": true,
+      "deliveredToBuyer": true,
+      "businessProcess": {
+        "mixed": "SAMPLE-PROCESS-1"
+      },
+      "notes": ["Late payment: a fictitious rate of 0 %"],
+      "parties": [
+        {
+          "gln": "9520000000035",
+          "name": "SAMPLE SUPPLIER SARL",
+          "address": {
+            "street": "1 RUE FICTIVE",
+            "postalCode": "00000",
+            "city": "EXEMPLEVILLE",
+            "country": "FR"
+          },
+          "identifiers": [
+            {
+              "scheme": "vat",
+              "value": "FR00000000001"
+            }
+          ]
+        },
+        {
+          "name": "SAMPLE RETAIL SA",
+          "address": {
+            "street": "2 RUE FICTIVE",
+            "postalCode": "00000",
+            "city": "EXEMPLEVILLE",
+            "country": "FR"
+          },
+          "identifiers": [
+            {
+              "scheme": "siret",
+              "value": "00000000200001"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "document": {
+    "documentType": "invoice",
+    "schemaVersion": 1,
+    "invoiceKind": "invoice",
+    "documentNumber": "INV-2030-SERVICES",
+    "issueDate": "2030-10-25",
+    "deliveryDate": "2030-10-22",
+    "currency": "EUR",
+    "parties": {
+      "supplier": {
+        "gln": "9520000000035",
+        "identifiers": [
+          {
+            "scheme": "siret",
+            "value": "000000001 00001"
+          }
+        ]
+      },
+      "buyer": {
+        "identifiers": [
+          {
+            "scheme": "siret",
+            "value": "00000000200001"
+          }
+        ]
+      }
+    },
+    "references": [
+      {
+        "type": "order",
+        "value": "PO-0100"
+      },
+      {
+        "type": "order",
+        "value": "PO-0101"
+      },
+      {
+        "type": "despatchAdvice",
+        "value": "DES-0100"
+      },
+      {
+        "type": "despatchAdvice",
+        "value": "DES-0101"
+      },
+      {
+        "type": "contract",
+        "value": "CT-2030-01"
+      },
+      {
+        "type": "contract",
+        "value": "CT-2030-02"
+      },
+      {
+        "type": "orderResponse",
+        "value": "ORS-0100"
+      },
+      {
+        "type": "other",
+        "value": "X-0100",
+        "label": "Fictitious permit"
+      }
+    ],
+    "payment": {
+      "dueDate": "2030-11-24"
+    },
+    "lines": [
+      {
+        "lineNumber": 1,
+        "product": {
+          "gtin": "9520000010010",
+          "supplierItemId": "SUP-001",
+          "description": "SAMPLE DELIVERY"
+        },
+        "quantity": {
+          "value": "12",
+          "unit": "PCE"
+        },
+        "unitPrice": {
+          "amount": "1.00"
+        },
+        "lineAmount": "12.00",
+        "tax": {
+          "category": "standard",
+          "rate": "20"
+        }
+      },
+      {
+        "lineNumber": 2,
+        "product": {
+          "gtin": "9520000010027",
+          "supplierItemId": "SUP-002",
+          "description": "SAMPLE STORAGE"
+        },
+        "quantity": {
+          "value": "24",
+          "unit": "PCE"
+        },
+        "unitPrice": {
+          "amount": "2.50"
+        },
+        "lineAmount": "60.00",
+        "tax": {
+          "category": "standard",
+          "rate": "20"
+        }
+      },
+      {
+        "lineNumber": 3,
+        "product": {
+          "gtin": "9520000010034",
+          "supplierItemId": "SUP-003",
+          "description": "SAMPLE PALLET"
+        },
+        "quantity": {
+          "value": "6",
+          "unit": "PCE"
+        },
+        "unitPrice": {
+          "amount": "12.00"
+        },
+        "lineAmount": "72.00",
+        "tax": {
+          "category": "standard",
+          "rate": "20"
+        }
+      }
+    ],
+    "adjustments": [
+      {
+        "kind": "charge",
+        "amount": "10.00",
+        "reason": "Transport",
+        "tax": {
+          "category": "standard",
+          "rate": "20"
+        }
+      }
+    ],
+    "taxSubtotals": [
+      {
+        "category": "standard",
+        "rate": "20",
+        "taxableAmount": "154.00",
+        "taxAmount": "30.80"
+      }
+    ],
+    "totals": {
+      "netTotal": "154.00",
+      "taxTotal": "30.80",
+      "grossTotal": "184.80",
+      "payableAmount": "184.80"
+    }
+  }
+}

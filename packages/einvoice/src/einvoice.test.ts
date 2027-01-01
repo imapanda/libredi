@@ -4,7 +4,17 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { checkInvoice, EInvoiceError, toCii, toUbl } from "./index.ts";
+import {
+  checkEn16931,
+  checkInvoice,
+  describeProblems,
+  EInvoiceError,
+  type EInvoiceProblem,
+  Problems,
+  toCii,
+  toUbl,
+} from "./index.ts";
+import { BROKEN } from "./testing/broken.ts";
 
 const canonical = new URL("../../../contracts/canonical/v1/", import.meta.url);
 const read = (url: URL) => JSON.parse(readFileSync(url, "utf8"));
@@ -23,6 +33,11 @@ ajv.addSchema(read(new URL("common.schema.json", canonical)));
 const validInvoice = ajv.compile(read(new URL("invoice.schema.json", canonical)));
 
 const clone = (): Invoice => structuredClone(example);
+const problemsOf = (invoice: Invoice) => {
+  const problems = new Problems();
+  checkEn16931(invoice, problems);
+  return problems.kept;
+};
 const failure = (invoice: Invoice): { code: string; path: string; rule: string | undefined } => {
   try {
     checkInvoice(invoice);
@@ -96,6 +111,48 @@ describe("CII", () => {
   });
 });
 
+describe("the references", () => {
+  const references: Invoice["references"] = [
+    { type: "order", value: "PO-1" },
+    { type: "order", value: "PO-2" },
+    { type: "despatchAdvice", value: "DES-1" },
+    { type: "despatchAdvice", value: "DES-2" },
+    { type: "contract", value: "CT-1" },
+    { type: "contract", value: "CT-2" },
+    { type: "orderResponse", value: "ORS-1" },
+    { type: "other", value: "X-1", label: "Fictitious permit" },
+  ];
+
+  it("are all written: the first of each where EN 16931 has one place, the others as documents", () => {
+    const invoice = { ...clone(), references };
+    const ubl = toUbl(invoice);
+    const cii = toCii(invoice);
+    expect(ubl).toContain("<cac:OrderReference><cbc:ID>PO-1</cbc:ID></cac:OrderReference>");
+    expect(cii).toContain("<ram:IssuerAssignedID>PO-1</ram:IssuerAssignedID>");
+    for (const [id, what] of [
+      ["PO-2", "Order"],
+      ["DES-2", "Despatch advice"],
+      ["CT-2", "Contract"],
+      ["ORS-1", "Order response"],
+      ["X-1", "Fictitious permit"],
+    ]) {
+      expect(ubl).toContain(
+        `<cac:AdditionalDocumentReference><cbc:ID>${id}</cbc:ID><cbc:DocumentDescription>${what}</cbc:DocumentDescription>`,
+      );
+      expect(cii).toContain(
+        `<ram:AdditionalReferencedDocument><ram:IssuerAssignedID>${id}</ram:IssuerAssignedID><ram:TypeCode>916</ram:TypeCode><ram:Name>${what}</ram:Name>`,
+      );
+    }
+  });
+
+  it("of a credit note to several invoices are all in UBL, and refused in CII, which has one", () => {
+    const note = read(new URL("credit-note.json", fixtures)) as Invoice;
+    note.references = ["INV-1", "INV-2"].map((value) => ({ type: "invoice" as const, value }));
+    expect(toUbl(note).match(/<cac:BillingReference>/g)).toHaveLength(2);
+    expect(() => toCii(note)).toThrow(/names one corrected invoice, and this one corrects 2/);
+  });
+});
+
 /** The start of a tag this package writes: a prefixed element, the root, or the XML declaration. */
 const OUR_MARKUP =
   /^(<\/?(cbc|cac|ram|rsm|udt|qdt):[A-Za-z]+[ >]|<\/?(Invoice|CreditNote)[ >]|<\?xml )/;
@@ -126,84 +183,57 @@ describe("text from partners", () => {
 });
 
 describe("what EN 16931 refuses, said before writing", () => {
-  it.each([
-    [
-      "an amount with three decimals",
-      (i: Invoice) => {
-        i.totals.payableAmount = "174.365";
-      },
-      { code: "AMOUNT_PRECISION", path: "totals.payableAmount", rule: "BR-DEC" },
-    ],
-    [
-      "a net total that is not the lines and adjustments",
-      (i: Invoice) => {
-        i.totals.netTotal = "150.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.netTotal", rule: "BR-CO-13" },
-    ],
-    [
-      "tax subtotals that do not add up to the tax total",
-      (i: Invoice) => {
-        (i.taxSubtotals[0] as { taxAmount: string }).taxAmount = "4.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.taxTotal", rule: "BR-CO-14" },
-    ],
-    [
-      "a gross total that is not net plus tax",
-      (i: Invoice) => {
-        i.totals.grossTotal = "174.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.grossTotal", rule: "BR-CO-15" },
-    ],
-    [
-      "an amount due that forgets the prepaid amount",
-      (i: Invoice) => {
-        i.totals.prepaidAmount = "10.00";
-      },
-      { code: "TOTALS_MISMATCH", path: "totals.payableAmount", rule: "BR-CO-16" },
-    ],
-    [
-      "a seller without a country",
-      (i: Invoice) => {
-        delete i.parties.supplier.address;
-      },
-      { code: "MISSING_COUNTRY", path: "parties.supplier.address.country", rule: "BR-9" },
-    ],
-    [
-      "a charge on the invoice without its tax",
-      (i: Invoice) => {
-        const [charge] = i.adjustments ?? [];
-        if (charge !== undefined) delete (charge as { tax?: unknown }).tax;
-      },
-      { code: "MISSING_TAX", path: "adjustments[0].tax", rule: "BR-37" },
-    ],
-    [
-      "an exempt subtotal without its reason",
-      (i: Invoice) => {
-        i.taxSubtotals = [
-          { ...(i.taxSubtotals[0] as Invoice["taxSubtotals"][0]), category: "exempt" },
-          i.taxSubtotals[1] as Invoice["taxSubtotals"][0],
-        ];
-      },
-      {
-        code: "MISSING_EXEMPTION_REASON",
-        path: "taxSubtotals[0].exemptionReason",
-        rule: "BR-E-10",
-      },
-    ],
-    [
-      "an amount due without a due date or payment terms",
-      (i: Invoice) => {
-        delete i.payment;
-      },
-      { code: "MISSING_PAYMENT_TERMS", path: "payment", rule: "BR-CO-25" },
-    ],
-  ])("refuses %s", (_label, change, expected) => {
-    const invoice = clone();
+  it.each(BROKEN)("refuses $what", ({ base, change, code, path, rule }) => {
+    const invoice = base === undefined ? clone() : read(new URL(base, fixtures));
     change(invoice);
-    expect(failure(invoice)).toEqual(expected);
+    expect(failure(invoice)).toEqual({ code, path, rule });
     expect(() => toUbl(invoice)).toThrow(EInvoiceError);
     expect(() => toCii(invoice)).toThrow(EInvoiceError);
+  });
+
+  it("refuses another category on an invoice not subject to VAT", () => {
+    const invoice = read(new URL("not-subject.json", fixtures)) as Invoice;
+    (invoice.lines[0] as Invoice["lines"][0]).tax = { category: "zero" };
+    expect(problemsOf(invoice).map(({ code }) => code)).toContain("TAX_CATEGORIES_MIXED");
+  });
+
+  it("compares a tax subtotal with its lines to the cent, as the rules of CII do", () => {
+    const invoice = clone();
+    invoice.taxSubtotals[0].taxableAmount = "72.01";
+    expect(failure(invoice)).toMatchObject({ path: "taxSubtotals[0].taxableAmount" });
+  });
+
+  it("asks a credit note for no day to pay it by", () => {
+    const note = read(new URL("credit-note.json", fixtures)) as Invoice;
+    delete note.payment;
+    expect(failure(note).code).toBe("none");
+  });
+
+  it("takes a tax added up line by line, less than a unit away from the base at its rate", () => {
+    const invoice = clone();
+    invoice.taxSubtotals[0].taxAmount = "4.95";
+    invoice.totals.taxTotal = "21.35";
+    invoice.totals.grossTotal = invoice.totals.payableAmount = "175.35";
+    expect(failure(invoice).code).toBe("none");
+  });
+
+  it("lists every problem, in the order of the document, and cuts the text to what fits", () => {
+    const invoice = clone();
+    delete invoice.parties.supplier.name;
+    invoice.totals.taxTotal = "1.00";
+    invoice.totals.grossTotal = "2.00";
+    const problems = problemsOf(invoice);
+    expect(problems.map(({ path }) => path)).toEqual([
+      "parties.supplier.name",
+      "totals.taxTotal",
+      "totals.grossTotal",
+      "totals.payableAmount",
+    ]);
+    const error = new EInvoiceError(problems as [EInvoiceProblem, ...EInvoiceProblem[]], 9);
+    expect(describeProblems(error)).toMatch(
+      /^MISSING_NAME at parties\.supplier\.name: .* \(BR-06\); TOTALS_MISMATCH at totals\.taxTotal: /,
+    );
+    expect(describeProblems(error, 120)).toMatch(/\(BR-06\); and 8 more$/);
   });
 
   it("accepts the same amounts written with trailing zeros or none", () => {

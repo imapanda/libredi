@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { guardArchive } from "./archive-guard.ts";
+import { ArchiveFileGone, guardArchive } from "./archive-guard.ts";
 import { MemoryArchive } from "./memory.ts";
 import type { Archive } from "./ports.ts";
 
@@ -47,6 +47,27 @@ describe("the archive guard of a job", () => {
     archive.objects.delete(outside);
     await guard.run(async () => undefined);
     expect(archive.objects.has(outside)).toBe(false);
+  });
+
+  it("keeps the bytes of the first files only, and fails the job when one of the others is gone", async () => {
+    const archive = new MemoryArchive();
+    const files = ["first", "other", "third"].map((name) => bytes(`${name}: twenty-odd bytes`));
+    const size = (files[0] as Uint8Array).byteLength;
+    const guard = guardArchive(archive, size * 2);
+    const hashes: string[] = [];
+    const job = (gone: number) => async () => {
+      hashes.length = 0;
+      for (const file of files) hashes.push(await guard.archive.put(file));
+      archive.objects.delete(hashes[gone] as string);
+    };
+    await guard.run(job(1));
+    expect(archive.objects.has(hashes[1] as string)).toBe(true);
+    await expect(guard.run(job(2))).rejects.toBeInstanceOf(ArchiveFileGone);
+    // The next attempt stores it again.
+    await guard.run(async () => {
+      for (const file of files) await guard.archive.put(file);
+    });
+    expect(hashes.every((sha256) => archive.objects.has(sha256))).toBe(true);
   });
 
   it("keeps the files of jobs that run at once apart", async () => {

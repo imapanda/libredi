@@ -2,6 +2,8 @@
 export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   PROCESSING_STOPPED: "Traitement arrêté : le worker a abandonné après ses nouvelles tentatives",
   ERP_FILE_NOT_WRITTEN: "Le fichier de l’ERP ne peut pas être écrit à partir de ce message",
+  EINVOICE_NOT_WRITTEN:
+    "La facture électronique n’est pas écrite\u00A0: il manque des données, ou des montants ne concordent pas",
   ERP_FILE_INVALID: "Le fichier de l’ERP ne peut pas être lu",
   ERP_FILE_EMPTY: "Le fichier de l’ERP ne contient aucun document",
   UNEXPECTED_MESSAGE: "Le message n’est pas du type que le flux lit",

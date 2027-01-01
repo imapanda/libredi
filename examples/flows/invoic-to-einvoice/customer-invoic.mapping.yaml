@@ -1,0 +1,246 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Customer invoices (EDIFACT INVOIC D.96A) to canonical invoice
+description: >-
+  Reads the INVOIC a fictitious supplier sends to its customers, in the EANCOM style, and builds the
+  canonical invoice or credit note: the dates, the order and despatch advice invoiced, the invoice a
+  credit note corrects with its date, the parties as the message names them (often a GLN only) with
+  their VAT number and SIRET when it gives them, the lines with their description, amount and VAT,
+  the VAT per rate and the totals. Amounts are copied as they are written: nothing is computed. What
+  the message does not say is left out, for the e-invoice format of the flow to complete.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: INVOIC
+    version: D.96A
+  canonical:
+    documentType: invoice
+    schemaVersion: 1
+lookups:
+  invoiceKinds:
+    "380": invoice
+    "381": creditNote
+  referenceTypes:
+    ON: order
+    AAK: despatchAdvice
+    IV: invoice
+  # RFF qualifiers of the parties: VA a VAT registration number, GN a government reference number.
+  identifierSchemes:
+    VA: vat
+    GN: siret
+  taxCategories:
+    S: standard
+    Z: zero
+    E: exempt
+    AE: reverseCharge
+fields:
+  documentType:
+    expression: >-
+      ($others := SG2.NAD[$not(e1 in ["SU", "BY", "IV", "DP"])].e1;
+      $exists($others)
+        ? $error("the invoice names parties this mapping does not read: " & $join($others, ", "))
+        : "invoice")
+    note: >-
+      The mapping reads the supplier, the buyer, the invoicee and the delivery party. Another one,
+      such as a payee, changes what the invoice says: it is refused, not left out.
+  schemaVersion:
+    expression: "1"
+  invoiceKind:
+    expression: >-
+      $lookup($lookups.invoiceKinds, BGM.e1.c1) ?? $error("unknown document type " & BGM.e1.c1)
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 1001, document name code (380 commercial invoice, 381 credit note)
+  documentNumber:
+    expression: BGM.e2
+  issueDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "137"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  deliveryDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "35"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  currency:
+    expression: 'SG7.CUX.e1[c1 = "2"].c2 ?? $error("the invoice gives no currency")'
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "SU"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "SU"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "SU"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "SU"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "SU"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "SU"].e9' }
+          identifiers:
+            forEach: 'SG2[NAD.e1 = "SU"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
+            fields:
+              scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
+              value: { expression: e1.c2 }
+      buyer:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "BY"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "BY"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "BY"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "BY"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "BY"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "BY"].e9' }
+          identifiers:
+            forEach: 'SG2[NAD.e1 = "BY"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
+            fields:
+              scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
+              value: { expression: e1.c2 }
+      invoicee:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "IV"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "IV"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "IV"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "IV"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "IV"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "IV"].e9' }
+          identifiers:
+            forEach: 'SG2[NAD.e1 = "IV"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
+            fields:
+              scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
+              value: { expression: e1.c2 }
+      shipTo:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "DP"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "DP"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "DP"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "DP"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "DP"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "DP"].e9' }
+  references:
+    forEach: SG1
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, RFF.e1.c1) ?? $error("unknown reference " & RFF.e1.c1)'
+      value:
+        expression: RFF.e1.c2
+      date:
+        expression: >-
+          ($d := DTM[e1.c1 = "171"].e1.c2;
+          $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  payment:
+    fields:
+      dueDate:
+        expression: >-
+          ($d := DTM[e1.c1 = "13"].e1.c2;
+          $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  lines:
+    forEach: SG25
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'PIA.e2[c2 = "SA"].c1' }
+          description: { expression: 'IMD[e1 = "F"].e3.c4' }
+      quantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = "47"].c2' }
+          unit: { expression: 'QTY.e1[c1 = "47"].c3' }
+      unitPrice:
+        fields:
+          amount: { expression: 'SG28.PRI.e1[c1 = "AAA"].c2' }
+      lineAmount:
+        expression: >-
+          SG26.MOA.e1[c1 = "203"].c2 ?? $error("line " & LIN.e1 & " has no amount (MOA 203)")
+        note: In D.96A the amount of a line is a group of its own, SG26, which MOA opens; its price is SG28.
+      tax:
+        fields:
+          category:
+            expression: >-
+              $lookup($lookups.taxCategories, SG33[0].TAX.e6)
+              ?? $error("unknown tax category " & SG33[0].TAX.e6)
+          rate: { expression: 'SG33[0].TAX.e5.c4' }
+  taxSubtotals:
+    forEach: SG50
+    fields:
+      category:
+        expression: >-
+          $lookup($lookups.taxCategories, TAX.e6) ?? $error("unknown tax category " & TAX.e6)
+      rate: { expression: TAX.e5.c4 }
+      taxableAmount: { expression: 'MOA.e1[c1 = "125"].c2' }
+      taxAmount: { expression: 'MOA.e1[c1 = "124"].c2' }
+  totals:
+    fields:
+      netTotal: { expression: 'SG48.MOA.e1[c1 = "79"].c2' }
+      taxTotal: { expression: 'SG48.MOA.e1[c1 = "176"].c2' }
+      grossTotal: { expression: 'SG48.MOA.e1[c1 = "77"].c2' }
+      payableAmount: { expression: 'SG48.MOA.e1[c1 = "9"].c2' }
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: >-
+        Data element 5025, monetary amount type (79 total line items, 176 total tax, 77 invoice
+        amount, 9 amount due)
+fixtures:
+  - name: a credit note of one line, invoiced to another party than the buyer, all named by GLN only
+    input:
+      BGM: { e1: { c1: "381" }, e2: CN-2030-0202, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301030", c3: "102" } }]
+      SG1:
+        - RFF: { e1: { c1: IV, c2: INV-2030-0201 } }
+          DTM: [{ e1: { c1: "171", c2: "20301025", c3: "102" } }]
+      SG2:
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+          SG3: [{ RFF: { e1: { c1: VA, c2: FR00000000001 } } }]
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: IV, e2: { c1: "9520000000042", c3: "9" } }
+      SG7:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "4" } }
+      SG25:
+        - LIN: { e1: "1", e3: { c1: "9520000010034", c2: EN } }
+          IMD: [{ e1: F, e3: { c4: SAMPLE COFFEE 250G } }]
+          QTY: [{ e1: { c1: "47", c2: "1", c3: PCE } }]
+          SG26: [{ MOA: { e1: { c1: "203", c2: "12.00" } } }]
+          SG28: [{ PRI: { e1: { c1: AAA, c2: "12.00" } } }]
+          SG33:
+            - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "20" }, e6: S }
+      SG48:
+        - MOA: { e1: { c1: "79", c2: "12.00" } }
+        - MOA: { e1: { c1: "176", c2: "2.40" } }
+        - MOA: { e1: { c1: "77", c2: "14.40" } }
+        - MOA: { e1: { c1: "9", c2: "14.40" } }
+      SG50:
+        - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "20" }, e6: S }
+          MOA:
+            - { e1: { c1: "125", c2: "12.00" } }
+            - { e1: { c1: "124", c2: "2.40" } }
+    expected:
+      documentType: invoice
+      schemaVersion: 1
+      invoiceKind: creditNote
+      documentNumber: CN-2030-0202
+      issueDate: "2030-10-30"
+      currency: EUR
+      parties:
+        supplier:
+          gln: "9520000000035"
+          identifiers: [{ scheme: vat, value: FR00000000001 }]
+        buyer: { gln: "9520000000011" }
+        invoicee: { gln: "9520000000042" }
+      references: [{ type: invoice, value: INV-2030-0201, date: "2030-10-25" }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034", description: SAMPLE COFFEE 250G }
+          quantity: { value: "1", unit: PCE }
+          unitPrice: { amount: "12.00" }
+          lineAmount: "12.00"
+          tax: { category: standard, rate: "20" }
+      taxSubtotals:
+        - { category: standard, rate: "20", taxableAmount: "12.00", taxAmount: "2.40" }
+      totals: { netTotal: "12.00", taxTotal: "2.40", grossTotal: "14.40", payableAmount: "14.40" }
