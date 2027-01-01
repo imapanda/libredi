@@ -308,4 +308,17 @@ describe("the smaller slips (#689)", () => {
     await user.click(await screen.findByRole("tab", { name: "Documents" }));
     expect(await screen.findByText(/^The first 1,000 documents are listed/)).toBeTruthy();
   }, 20_000);
+
+  it("a page that stops on an error says so, and the rest of the console goes on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { user } = await open("/partners", (api) => {
+      // Nothing the api may answer: a partner without its identifiers.
+      api.config.partners.push({ id: "1", environment: "test", name: "x" } as never);
+    });
+    expect(await screen.findByText(/^This page stopped on an error/)).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Something went wrong" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load the page again" })).toBeTruthy();
+    await user.click(screen.getByRole("link", { name: "Endpoints" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Endpoints" })).toBeTruthy();
+  });
 });

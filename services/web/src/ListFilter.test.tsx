@@ -115,6 +115,8 @@ describe("finding a line in a long list", () => {
     expect(await screen.findByRole("rowheader", { name: "endpoint-20" })).toBeTruthy();
 
     await user.click(screen.getByRole("link", { name: "Flows" }));
+    // The page before stays until the next one is loaded.
+    await screen.findByRole("heading", { level: 1, name: "Flows" });
     await user.type(await screen.findByRole("searchbox"), "invoic retailer");
     await waitFor(() => expect(lines("Flows")).toBe(1));
     expect(screen.getByRole("rowheader", { name: "flow 3" })).toBeTruthy();

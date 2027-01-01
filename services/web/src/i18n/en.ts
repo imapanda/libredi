@@ -645,6 +645,8 @@ export const en = {
     "Delivered, failed and translation time are counted once the api records the results of processing; until then they stay at 0.",
   "error.title": "Something went wrong",
   "error.notFound": "This page does not exist.",
+  "error.page": "This page stopped on an error. What was saved is saved.",
+  "error.reload": "Load the page again",
   "error.back": "Back to the dashboard",
   "firstRun.title": "Get started",
   "firstRun.intro":

@@ -662,6 +662,8 @@ export const fr: Messages = {
     "Les livraisons, les échecs et le temps de traduction sont comptés dès que l’API enregistre les résultats du traitement\u00A0; d’ici là, ils restent à 0.",
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
+  "error.page": "Cette page s’est arrêtée sur une erreur. Ce qui a été enregistré l’est.",
+  "error.reload": "Recharger la page",
   "error.back": "Retour au tableau de bord",
   "firstRun.title": "Premiers pas",
   "firstRun.intro":

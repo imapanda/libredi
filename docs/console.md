@@ -46,6 +46,9 @@ On every page:
   email or webhook give theirs in UTC.
 - **Signing out** of a token kept on the device signs out the other tabs that had it.
 
+- **An error of a page** stops that page only: it says so, with a button to load it again, and the
+  navigation goes on working.
+
 An error of the API itself gives the id of the request: the log lines of the API have
 it (`reqId`), so the cause can be found in them.
 
