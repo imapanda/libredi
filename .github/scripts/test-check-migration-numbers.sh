@@ -15,7 +15,7 @@ set -euo pipefail
 echo "$*" >>"$ANSWERS/calls"
 case "$1 $2" in
   "api --paginate") n=${3#*/pulls/}; jq -r "$5" "$ANSWERS/files-${n%%/*}.json" ;;
-  "pr list") cat "$ANSWERS/prs.json" ;;
+  "pr list") while [ "$1" != --jq ]; do shift; done; jq "$2" "$ANSWERS/prs.json" ;;
   *) exit 9 ;;
 esac
 GH
@@ -26,10 +26,11 @@ files() { # <pull request> <status>:<path>...
   shift
   printf '%s\n' "$@" | jq -Rn '[inputs | split(":") | {status: .[0], filename: .[1]}]' >"$work/answers/files-$n.json"
 }
-open() { # <pull request> <number of files> <path>...: adds it to the open pull requests
+open() { # <pull request> <number of files> <path>...: adds it to the open pull requests; from a fork with FORK=true
   local n=$1 changed=$2
   shift 2
-  jq --argjson n "$n" --argjson changed "$changed" '. + [{number: $n, changedFiles: $changed, files: [$ARGS.positional[] | {path: .}]}]' \
+  jq --argjson n "$n" --argjson changed "$changed" --argjson fork "${FORK:-false}" \
+    '. + [{number: $n, changedFiles: $changed, isCrossRepository: $fork, files: [$ARGS.positional[] | {path: .}]}]' \
     "$work/answers/prs.json" --args "$@" >"$work/prs.new"
   mv "$work/prs.new" "$work/answers/prs.json"
 }
@@ -55,6 +56,9 @@ open 7 2 "$m/0035_mine.sql" README.md
 open 8 1 "$m/0036_other.sql"
 open 9 1 services/api/0035_not_a_migration.sql
 expect pass "a number of its own" "No other open pull request uses the number"
+
+FORK=true open 13 1 "$m/0035_fork.sql"
+expect pass "the same number in a pull request from a fork" "No other open pull request uses the number"
 
 open 10 2 README.md "$m/0035_theirs.sql"
 expect fail "the number of another pull request" "0035_mine.sql has the number of 0035_theirs.sql in #10"

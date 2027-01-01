@@ -8,7 +8,9 @@
 # merged. Run by the job `changes` of ci.yml, as it needs the network and the token of the run. A pull
 # request that adds no migration asks for its own files only. Drafts count: migrations wait as drafts
 # for their turn. Of two that collide, both fail: renumber the one that merges last. The same file in
-# both is not a collision: one of the two is stacked on the other.
+# both is not a collision: one of the two is stacked on the other. Only the pull requests from branches
+# of this repository are compared with: one from a fork is refused when it takes a number of theirs, and
+# cannot hold up the others by taking all of them.
 set -euo pipefail
 
 repository=${GITHUB_REPOSITORY:?}
@@ -30,7 +32,8 @@ if [ -z "$mine" ]; then
 fi
 
 # One call for every open pull request. It gives 100 files of each: those with more are asked for.
-others=$(gh pr list --repo "$repository" --state open --limit 500 --json number,changedFiles,files)
+others=$(gh pr list --repo "$repository" --state open --limit 500 --json number,changedFiles,files,isCrossRepository \
+  --jq '[.[] | select(.isCrossRepository | not)]')
 # Read first: a failure inside the loop's input would go unseen, and the check would pass.
 list=$(jq -r '.[] | "\(.number) \(.changedFiles)"' <<<"$others")
 status=0
