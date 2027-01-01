@@ -205,9 +205,15 @@ name (`{{.VirtualTargetPath}}`), then moves it to `in/.processed/` as the upload
 SFTPGo matches a rename on its source, and its patterns cannot leave names out (a pattern with
 `inverse_match` widens the rule rather than narrowing it), so the rule takes every rename whose
 source is in `in/` or in the home folder, and the hook leaves out what is not a file of `in/`. The
-moves of the rules themselves fire no event. The partner's user needs the `rename_files`
-permission ([install](install.md)). The sweeper leaves temporary names too: a client that gave
-up before its rename did not send a whole file.
+moves of the rules themselves fire no event; the sweeper's moves, made through SFTPGo's API, do,
+and the hook refuses them (422: their target is in `in/.processed/` or `in/.rejected/`). The
+partner's user needs the `rename_files` permission in `in/` ([install](install.md)).
+
+The sweeper leaves temporary names too: a client that gave up before its rename did not send a
+whole file. A file that keeps a temporary name for more than a day is logged once, at the `warn`
+level (`a file has kept a temporary name in the in folder`), and stays where it is: the client did
+not rename it, or its real name is one Libredi takes for a temporary one (`report.part`), and a
+person must look.
 
 ### Files left in in
 
@@ -304,11 +310,16 @@ and SFTPGo's REST API, which Compose does not publish either (only port 2022 is)
 permissions, not `*`:
 
 ```json
-{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename"],
+{ "/": ["list"],
+  "/in": ["list", "upload", "overwrite", "create_dirs", "rename_files", "download"],
   "/out": ["list", "download"] }
 ```
 
-No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it.
+No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. The
+sweeper acts as the partner's user through SFTPGo's API, which refuses it (403) what the user may
+not do: it needs `download` in `in/` to read a file a failed hook call left there, and
+`rename_files` to move it to `in/.processed/` or `in/.rejected/`. `rename_files`, not `rename`:
+a partner renames files, not folders such as `in/.processed`.
 
 ## Not decided yet
 

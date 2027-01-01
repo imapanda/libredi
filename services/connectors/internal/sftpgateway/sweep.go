@@ -56,7 +56,13 @@ type Sweeper struct {
 	mu    sync.Mutex
 	tries map[string]map[string]tries // user -> file -> its failed sweeps
 	waits map[string]time.Time        // user -> when the intake may take its files again
+	stale map[string]map[string]bool  // user -> files under a temporary name reported already
 }
+
+// StaleTemporary is how long a file may keep a temporary name (Temporary) in an in folder
+// before the sweeper reports it, once: the client did not rename it, or its real name is one
+// Libredi takes for a temporary one ("report.part"). It is not recorded; a person must look.
+const StaleTemporary = 24 * time.Hour
 
 // tries counts the failed sweeps of a file: all of them (the first is logged as an error, the
 // next ones as warnings), and those that recorded the file but could not move it.
@@ -120,7 +126,28 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	maxFiles, maxTries := cmp(s.MaxFiles, 100), cmp(s.MaxTries, 3)
 
 	s.mu.Lock()
-	previous, wait := s.tries[user], s.waits[user]
+	previous, wait, reported := s.tries[user], s.waits[user], s.stale[user]
+	s.mu.Unlock()
+	// Files under a temporary name for more than StaleTemporary, reported once each: the others
+	// of the listing are forgotten.
+	stale := map[string]bool{}
+	for _, e := range entries {
+		if !e.Regular() || !Temporary(e.Name) || CheckName(e.Name) != nil ||
+			now().Sub(e.LastModified) < StaleTemporary {
+			continue
+		}
+		id := e.Name + "\x00" + strconv.FormatInt(e.Size, 10) + "\x00" + e.LastModified.String()
+		if !reported[id] {
+			s.Log.Warn("a file has kept a temporary name in the in folder for more than a day, so it is not recorded: the client did not rename it, or its name is one Libredi takes for a temporary one; a person must look",
+				"user", user, "file", path.Join(InDir, e.Name), "ageHours", int(now().Sub(e.LastModified).Hours()))
+		}
+		stale[id] = true
+	}
+	s.mu.Lock()
+	if s.stale == nil {
+		s.stale = map[string]map[string]bool{}
+	}
+	s.stale[user] = stale
 	s.mu.Unlock()
 	if now().Before(wait) {
 		return nil // the intake asked to wait: nothing is downloaded again before

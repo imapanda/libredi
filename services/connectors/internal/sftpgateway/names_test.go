@@ -1,8 +1,12 @@
 package sftpgateway
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"mime/multipart"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,10 +30,20 @@ func TestRecordable(t *testing.T) {
 		"/orders.edi":               false, // renamed out of in/, to the home folder
 		"/out/orders.edi":           false,
 		"/in/../orders.edi":         false,
-		"/in//orders.edi":           true, // the same file as /in/orders.edi
+		"/in//orders.edi":           false, // not as SFTPGo writes a path: its key would differ
+		"/in/./orders.edi":          false,
+		"/in/sub/../orders.edi":     false,
 		"/in":                       false,
+		"/in/":                      false, // the folder itself
+		"/in/.":                     false,
+		"/in/..":                    false,
+		"":                          false,
+		"/in/.part":                 false,
 		"/in/orders.edi.tmp/x":      false,
 		"/in/archive.tar.partition": true,
+		"/in/orders.tmp ":           true, // a space after the suffix: not a temporary name
+		"/in/a.fİlepart":            true, // only ASCII letters are folded: "İ" is not "i"
+		"/in/A.FILEPART":            false,
 	}
 	for p, want := range cases {
 		if got := Recordable(p); got != want {
@@ -92,5 +106,89 @@ func TestSweepLeavesTemporaryNames(t *testing.T) {
 		if !found {
 			t.Errorf("%s was moved out of /in: %v", name, left)
 		}
+	}
+}
+
+// The user and the path come once each, before the file, as SFTPGo sends them: a path sent
+// again, or after the file, is refused, so that the file recorded is the one whose path was
+// checked (Recordable) before it was archived.
+func TestHookRefusesAUserOrAPathGivenAgainOrAfterTheFile(t *testing.T) {
+	type field struct{ name, value string }
+	body := func(fields ...field) (io.Reader, string) {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		for _, f := range fields {
+			if f.name == FieldFile {
+				fw, err := w.CreateFormFile(FieldFile, "orders.edi")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.WriteString(fw, f.value)
+				continue
+			}
+			_ = w.WriteField(f.name, f.value)
+		}
+		_ = w.Close()
+		return &buf, w.FormDataContentType()
+	}
+	user, file := field{FieldUser, "retail"}, field{FieldFile, "UNB+UNOA:3+RETAIL'"}
+	cases := map[string][]field{
+		"a temporary path after the file": {user, {FieldPath, "/in/orders.edi"}, file, {FieldPath, "/in/orders.tmp"}},
+		"another user after the file":     {user, {FieldPath, "/in/orders.edi"}, file, {FieldUser, "globex"}},
+		"the path given twice":            {user, {FieldPath, "/in/orders.edi"}, {FieldPath, "/in/orders.tmp"}, file},
+		"the user given twice":            {user, user, {FieldPath, "/in/orders.edi"}, file},
+		"the file before the path":        {user, file, {FieldPath, "/in/orders.edi"}},
+	}
+	for name, fields := range cases {
+		var received []Upload
+		hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: &archive.Memory{},
+			Intake: intakeFunc(func(_ context.Context, u Upload) (string, error) {
+				received = append(received, u)
+				return "m-1", nil
+			})}
+		b, ct := body(fields...)
+		if w := post(t, hook, "sftpgo", "hook-secret", b, ct); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, w.Code)
+		}
+		if len(received) != 0 {
+			t.Errorf("%s: the intake got %+v, want nothing", name, received)
+		}
+	}
+}
+
+// A file left under a temporary name for more than a day is reported once, and not recorded:
+// the client did not rename it, or its real name looks like a temporary one ("report.part").
+func TestSweepReportsATemporaryNameLeftForADay(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	fake.files["retail"]["/in/report.part"] = fakeFile{body: "UNB+UNOA:3+OLD", modified: now.Add(-25 * time.Hour)}
+	fake.files["retail"]["/in/po-0104.edi.filepart"] = fakeFile{body: "UNB+UNOA:3+NEW", modified: now.Add(-time.Hour)}
+	const reported = "has kept a temporary name"
+	for range 2 {
+		if _, err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(logs.String(), reported); n != 1 {
+		t.Fatalf("the stale temporary name was reported %d times over two sweeps, want once:\n%s", n, logs)
+	}
+	if !strings.Contains(logs.String(), `"file":"/in/report.part"`) || strings.Contains(logs.String(), "po-0104") {
+		t.Errorf("the report names the wrong file:\n%s", logs)
+	}
+	for _, u := range in.received {
+		if Temporary(u.FileName) {
+			t.Errorf("the sweeper sent %s", u.FileName)
+		}
+	}
+	// Renamed, then under a temporary name again: a new file, reported again.
+	delete(fake.files["retail"], "/in/report.part")
+	if _, err := s.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fake.files["retail"]["/in/report.part"] = fakeFile{body: "UNB+UNOA:3+OLD2", modified: now.Add(-30 * time.Hour)}
+	if _, err := s.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(logs.String(), reported); n != 2 {
+		t.Errorf("a new stale file under the same name was reported %d times in all, want 2", n)
 	}
 }

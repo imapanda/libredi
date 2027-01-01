@@ -301,7 +301,8 @@ token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .e
 (umask 077 && printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth)
 call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
 jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
-  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs", "rename_files"]}}' |
+  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"],
+  "/in": ["list", "upload", "create_dirs", "rename_files", "download"]}}' |
   call users
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
   '.event_actions[] | if .type == 1 then .options.http_config.password.payload = $pw else . end' \
@@ -311,10 +312,12 @@ jq -c '.event_rules[]' infra/sftpgo/upload-rule.json |
 ```
 
 `retail.pub` is the partner's public SSH key, which it sends you. The partner logs in as `retail`
-with its key, creates `in/` once, and uploads into it; it may list, upload, and rename its files (a
-client that uploads under a temporary name, `.filepart` or `.tmp`, then renames), nothing else. To
-limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses) and
-`max_sessions`.
+with its key, creates `in/` once, and uploads into it; it may list and upload, and in `in/` rename
+its files (a client that uploads under a temporary name, `.filepart` or `.tmp`, then renames) and
+download them, nothing else. The connectors' sweeper needs both in `in/`: it reads and moves the
+files a failed hook call left there as the partner's user, through SFTPGo's API, which refuses it
+(403) what the user may not do. To limit the user further, SFTPGo has `filters.allowed_ip` (the
+partner's addresses) and `max_sessions`.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep

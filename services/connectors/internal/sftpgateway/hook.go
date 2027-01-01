@@ -175,6 +175,7 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 	mr := multipart.NewReader(body, params["boundary"])
 	var u Upload
 	var gotFile bool
+	given := map[string]bool{} // the user and the path parts read so far
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -185,6 +186,12 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 		}
 		switch part.FormName() {
 		case FieldUser, FieldPath:
+			// Once each, before the file, as SFTPGo sends them: a user or a path given again, or
+			// after the file, would not be the one checked before the file was archived.
+			if gotFile || given[part.FormName()] {
+				return Upload{}, http.StatusBadRequest
+			}
+			given[part.FormName()] = true
 			v, err := io.ReadAll(io.LimitReader(part, 4097))
 			if err != nil {
 				return Upload{}, statusOf(err)

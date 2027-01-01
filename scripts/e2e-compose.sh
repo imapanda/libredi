@@ -168,12 +168,18 @@ sftpgo_post() {
   curl --silent --show-error --fail --header "Authorization: Bearer $token" \
     --header 'Content-Type: application/json' --data-binary @- "$sftpgo/$1" >/dev/null
 }
-# The second partner's and the ERP's users (#546), with the same key of this run.
+# The second partner's and the ERP's users (#546), with the same key of this run. The partner
+# retail has the permissions docs/install.md gives a partner, so that its steps below (a rename,
+# the sweeper of #421 reading and moving its file) prove they are enough; the others have all.
 for sftp_user in retail globex erp forgotten; do
   SFTP_USER=$sftp_user PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
+    const permissions = process.env.SFTP_USER === 'retail'
+      ? { '/': ['list', 'upload', 'create_dirs'],
+          '/in': ['list', 'upload', 'create_dirs', 'rename_files', 'download'] }
+      : { '/': ['*'] };
     console.log(JSON.stringify({ username: process.env.SFTP_USER, status: 1,
       home_dir: '/srv/sftpgo/' + process.env.SFTP_USER, public_keys: [process.env.PUBLIC_KEY],
-      permissions: { '/': ['*'] }, filters: { allow_api_key_auth: true } }));
+      permissions, filters: { allow_api_key_auth: true } }));
   " | sftpgo_post users
 done
 HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
