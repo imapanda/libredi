@@ -33,7 +33,12 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
-import type { MessageFigures, MessageFiguresSource } from "../metrics.ts";
+import type {
+  AwaitedAcknowledgements,
+  MessageFigures,
+  MessageFiguresSource,
+  StateCount as StateFigure,
+} from "../metrics.ts";
 import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
@@ -757,12 +762,19 @@ export class PgDuplicateCheck implements DuplicateCheck {
   }
 }
 
+/** The steps of processing, received to mapped: a message there has not reached its end. */
+const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
+
 /**
  * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
  * environment are in each state, how long the oldest in a step of processing has been there, and
  * the delivered outbound messages that wait for a CONTRL, as
- * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited. No index has
- * `state` (0003_messages.sql): each count reads the table once, every minute.
+ * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited.
+ *
+ * One statement, so one snapshot and one pass over api.messages: no index has `state`
+ * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
+ * api. The time of a message's last transition is looked up only for the messages it is needed
+ * for (in a step, or waiting for an acknowledgement), by the index of api.transitions.
  */
 export class PgMessageFigures implements MessageFiguresSource {
   readonly #pool: pg.Pool;
@@ -772,59 +784,66 @@ export class PgMessageFigures implements MessageFiguresSource {
   }
 
   async read(): Promise<MessageFigures> {
-    const states = await this.#pool.query<{ environment: string; state: string; count: string }>(
-      `SELECT e.key AS environment, s.state, count(m.id) AS count
-        FROM api.environments e
-        CROSS JOIN api.message_states s
-        LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = s.state
-        GROUP BY e.key, s.state`,
-    );
-    // `since`: when the message entered its state, its last transition or its receipt.
-    const inProgress = await this.#pool.query<{ environment: string; oldest_seconds: number }>(
-      `SELECT e.key AS environment,
-          coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
-        FROM api.environments e
-        LEFT JOIN LATERAL (
-          SELECT coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
-              m.received_at) AS since
-          FROM api.messages m
-          WHERE m.environment_id = e.id AND m.state IN ('received', 'parsed', 'validated', 'mapped')
-        ) w ON true
-        GROUP BY e.key`,
-    );
-    const acknowledgements = await this.#pool.query<{
+    const { rows } = await this.#pool.query<{
       environment: string;
+      state: string;
+      count: string;
       awaited: string;
       oldest_seconds: number;
     }>(
-      `SELECT e.key AS environment, count(w.id) AS awaited,
-          coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
-        FROM api.environments e
-        LEFT JOIN LATERAL (
-          SELECT m.id,
-            coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
-              m.received_at) AS since
-          FROM api.messages m
-          WHERE m.environment_id = e.id AND m.direction = 'outbound' AND m.state = 'delivered'
-            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id)
-        ) w ON true
-        GROUP BY e.key`,
+      `WITH m AS (
+        SELECT m.id, m.environment_id, m.state, m.received_at,
+          m.state = ANY ($1::text[]) AS in_progress,
+          -- In this order: the interchange is looked for only for a delivered outbound message.
+          m.state = 'delivered' AND m.direction = 'outbound'
+            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting
+        FROM api.messages m
+      ), per AS (
+        -- since: when the message entered its state, its last transition or its receipt.
+        SELECT environment_id, state, count(*) AS count, count(*) FILTER (WHERE awaiting) AS awaited,
+          min(CASE WHEN in_progress OR awaiting THEN
+              coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+                received_at)
+            END) AS since
+        FROM m
+        GROUP BY environment_id, state
+      )
+      SELECT e.key AS environment, s.state, coalesce(p.count, 0) AS count,
+        coalesce(p.awaited, 0) AS awaited,
+        coalesce(extract(epoch FROM now() - p.since), 0)::float8 AS oldest_seconds
+      FROM api.environments e
+      CROSS JOIN api.message_states s
+      LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state`,
+      [IN_PROGRESS],
     );
+    const states: StateFigure[] = [];
+    const inProgress = new Map<string, number>();
+    const acknowledgements: AwaitedAcknowledgements[] = [];
+    for (const row of rows) {
+      const oldestSeconds = Math.max(0, Number(row.oldest_seconds));
+      states.push({ environment: row.environment, state: row.state, count: Number(row.count) });
+      if (IN_PROGRESS.includes(row.state)) {
+        // The oldest of the steps; every environment is told, 0 when none of its messages is.
+        inProgress.set(
+          row.environment,
+          Math.max(inProgress.get(row.environment) ?? 0, oldestSeconds),
+        );
+      }
+      if (row.state === "delivered") {
+        acknowledgements.push({
+          environment: row.environment,
+          awaited: Number(row.awaited),
+          oldestSeconds,
+        });
+      }
+    }
     return {
-      states: states.rows.map((row) => ({
-        environment: row.environment,
-        state: row.state,
-        count: Number(row.count),
+      states,
+      inProgress: [...inProgress].map(([environment, oldestSeconds]) => ({
+        environment,
+        oldestSeconds,
       })),
-      inProgress: inProgress.rows.map((row) => ({
-        environment: row.environment,
-        oldestSeconds: Math.max(0, Number(row.oldest_seconds)),
-      })),
-      acknowledgements: acknowledgements.rows.map((row) => ({
-        environment: row.environment,
-        awaited: Number(row.awaited),
-        oldestSeconds: Math.max(0, Number(row.oldest_seconds)),
-      })),
+      acknowledgements,
     };
   }
 }

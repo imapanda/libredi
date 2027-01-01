@@ -32,8 +32,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     await database?.drop();
   });
 
-  /** A message of the test environment, moved through `states` from `received`. */
-  async function message(direction: "inbound" | "outbound", states: string[]): Promise<string> {
+  /** A message of the environment, test by default, moved through `states` from `received`. */
+  async function message(
+    direction: "inbound" | "outbound",
+    states: string[],
+    environment = "test",
+  ): Promise<string> {
     const id = uuidv7(Date.now());
     const sha = Buffer.alloc(32, ++made);
     await owner.query(
@@ -42,8 +46,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     );
     await owner.query(
       `INSERT INTO api.messages (id, environment_id, direction, file_sha256)
-        SELECT $1, id, $2, $3 FROM api.environments WHERE key = 'test'`,
-      [id, direction, sha],
+        SELECT $1, id, $2, $3 FROM api.environments WHERE key = $4`,
+      [id, direction, sha, environment],
     );
     let from = "received";
     for (const to of states) {
@@ -123,5 +127,57 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
       awaited: 0,
       oldestSeconds: 0,
     });
+  });
+
+  it("ages a message from its last transition, not from its receipt, and awaits only what was sent", async () => {
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('staging', 'Staging')");
+    const ago = (id: string, received: string, moved: string) =>
+      Promise.all([
+        owner.query(`UPDATE api.messages SET received_at = now() - $2::interval WHERE id = $1`, [
+          id,
+          received,
+        ]),
+        owner.query(`UPDATE api.transitions SET at = now() - $2::interval WHERE message_id = $1`, [
+          id,
+          moved,
+        ]),
+      ]);
+    // Received three hours ago, parsed ten minutes ago: in its step for ten minutes.
+    const parsed = await message("inbound", ["parsed"], "staging");
+    await ago(parsed, "3 hours", "10 minutes");
+    // Received five hours ago, delivered two hours ago: its CONTRL awaited for two hours.
+    const sent = await message(
+      "outbound",
+      ["parsed", "validated", "mapped", "delivered"],
+      "staging",
+    );
+    await interchange(sent, "2001");
+    await ago(sent, "5 hours", "2 hours");
+    // Older, but awaits nothing: an outbound message without an interchange, and an inbound one.
+    const file = await message(
+      "outbound",
+      ["parsed", "validated", "mapped", "delivered"],
+      "staging",
+    );
+    await ago(file, "9 hours", "8 hours");
+    const received = await message(
+      "inbound",
+      ["parsed", "validated", "mapped", "delivered"],
+      "staging",
+    );
+    await interchange(received, "2002");
+    await ago(received, "9 hours", "8 hours");
+
+    const figures = await new PgMessageFigures(api).read();
+    const stuck = figures.inProgress.find((f) => f.environment === "staging")?.oldestSeconds ?? 0;
+    expect(stuck).toBeGreaterThanOrEqual(600);
+    expect(stuck).toBeLessThan(700);
+    const awaited = figures.acknowledgements.find((f) => f.environment === "staging");
+    expect(awaited?.awaited).toBe(1);
+    expect(awaited?.oldestSeconds).toBeGreaterThanOrEqual(7200);
+    expect(awaited?.oldestSeconds).toBeLessThan(7300);
+    expect(
+      figures.states.find((f) => f.environment === "staging" && f.state === "delivered")?.count,
+    ).toBe(3);
   });
 });
