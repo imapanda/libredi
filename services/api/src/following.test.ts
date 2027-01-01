@@ -37,15 +37,16 @@ function commands(page: string): string[] {
     .filter((block) => block.includes("docker compose logs --no-log-prefix api worker"));
 }
 
-/** What a block prints when `docker compose logs` gives `lines`. */
-function run(block: string, lines: readonly string[], messageId: string): string[] {
+/**
+ * What a block prints when `docker compose logs` gives `lines`. The block runs as it is written: it is
+ * the lines that get the id of the page, in place of `id`.
+ */
+function run(block: string, lines: readonly string[], id: string): string[] {
+  const LINES_OF_LOG = lines.join("\n").replaceAll(id, ID_OF_PAGE);
   const output = execFileSync(
     "bash",
-    [
-      "-c",
-      `docker() { printf '%s\\n' "$LINES_OF_LOG"; }\n${block.replaceAll(ID_OF_PAGE, messageId)}`,
-    ],
-    { encoding: "utf8", env: { ...process.env, LINES_OF_LOG: lines.join("\n") } },
+    ["-c", `docker() { printf '%s\\n' "$LINES_OF_LOG"; }\n${block}`],
+    { encoding: "utf8", env: { ...process.env, LINES_OF_LOG } },
   );
   return output.split("\n").filter((line) => line !== "");
 }
