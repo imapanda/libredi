@@ -99,17 +99,17 @@ A failed send (partner down, error MDN) is retried by its resender module after 
 
 ### The gate, automated
 
-On 2027-01-02 the spike of [#167](https://github.com/imapanda/libredi/issues/167) turned the tests above
-into a matrix that runs by itself ([`matrix.py`](../../infra/as2-eval/README.md)), with phase2 6.3.2 and
-mendelson opensource AS2 1.1 b69 as two more partners. It runs on the image Libredi would deploy
-([`infra/as2-gateway`](../../infra/as2-gateway/README.md)), not on OpenAS2 as it ships.
-[The report](../../infra/as2-eval/results/matrix.md) lists every case.
+On 2027-01-02 the spike of [#167](https://github.com/imapanda/libredi/issues/167) turned the tests
+above into a matrix that runs by itself ([`matrix.py`](../../infra/as2-eval/README.md)), with
+phase2 6.3.2 and mendelson opensource AS2 1.1 b69 as two more partners. It runs on the image
+Libredi would deploy ([`infra/as2-gateway`](../../infra/as2-gateway/README.md)), not on OpenAS2 as
+it ships. [The report](../../infra/as2-eval/results/matrix.md) lists every case.
 
 @TABLE@
 
-**OpenAS2 implements the protocol reliably; it is not safe as it ships.** Its defaults suit a station
-that an administrator watches, not a gateway that decides alone that an invoice was delivered. This is
-what Libredi sets or adds, where, and what proves it:
+**OpenAS2 implements the protocol reliably; it is not safe as it ships.** Its defaults suit a
+station that an administrator watches, not a gateway that decides alone that an invoice was
+delivered. This is what Libredi sets or adds, where, and what proves it:
 
 | Rule | How | Outside OpenAS2's code | Proved by |
 | --- | --- | --- | --- |
@@ -123,29 +123,30 @@ what Libredi sets or adds, where, and what proves it:
 | The REST API, the console, the tracking database and their libraries are not there | configuration, image | yes | scan of the image |
 
 All but one hold from outside OpenAS2's code, through its configuration and the extension points it
-documents: 450 lines of Java, which an upgrade compiles against the new version and runs the matrix on.
-The last one is a patch; if it stops applying, the build fails.
+documents: 450 lines of Java, which an upgrade compiles against the new version and runs the matrix
+on. The last one is a patch; if it stops applying, the build fails.
 
 What is left, and accepted:
 
-- **A message is held in memory** while it is handled, several times its size. The limits above, the heap
-  (512 MiB) and the proxy bound it; a full heap stops the container, which starts again and says what it
-  was sending.
+- **A message is held in memory** while it is handled, several times its size. The limits above,
+  the heap (512 MiB) and the proxy bound it; a full heap stops the container, which starts again
+  and says what it was sending.
 - **Duplicates are not detected** (rule 4).
 - **One replica sends**; any number receive. A stopped sender delays the deliveries, it loses none.
-- **A partner that requires another Message-ID at each attempt** is not served: none of the four does.
-- **A partner still on SHA-1 or 3DES is understood**: Libredi never sends with them (rule 7), and does not
-  refuse a partner for its old station.
+- **A partner that requires another Message-ID at each attempt** is not served: none of the four
+  does.
+- **A partner still on SHA-1 or 3DES is understood**: Libredi never sends with them (rule 7), and
+  does not refuse a partner for its old station.
 - **The single maintainer** (rule 6).
 
-**The gate passes, and the recommendation stands: OpenAS2, wrapped.** What surrounds it is written and
-tested: 450 lines of Java, a patch of 22 lines and one configuration file. A receiver of our own, even for
-the part Libredi needs, would start from the 1,000 lines of the prototype and owe the persistence, the
-retries, the certificate rotation and a review of the cryptography that the estimate below puts at 25
-days; it would also lose what the matrix shows best, two certificates at once on both sides and partners
-that understand it at the first try. What would change the answer is a rule above that stops holding
-after an upgrade and cannot be added from outside: the matrix is there to tell. The choice remains the
-founder's.
+**The gate passes, and the recommendation stands: OpenAS2, wrapped.** What surrounds it is written
+and tested: 450 lines of Java, a patch of 22 lines and one configuration file. A receiver of our
+own, even for the part Libredi needs, would start from the 1,000 lines of the prototype and owe the
+persistence, the retries, the certificate rotation and a review of the cryptography that the
+estimate below puts at 25 days; it would also lose what the matrix shows best, two certificates at
+once on both sides and partners that understand it at the first try. What would change the answer
+is a rule above that stops holding after an upgrade and cannot be added from outside: the matrix is
+there to tell. The choice remains the founder's.
 
 ### The project
 
@@ -204,14 +205,14 @@ the measurements above, under the rules below; every deployment and every upgrad
    `infra/as2-eval` before each upgrade). If it stops being maintained, Libredi forks it
    (GPL-3.0), or falls back to its own gateway, starting from the AS2 test partner of
    `tools/as2-partner` (from #342), which the bench keeps working against OpenAS2.
-7. **Hardened configuration**: Libredi sends with AES and SHA-2 only; the REST API is off, the health
-   check answers on the loopback only, no example partners.
+7. **Hardened configuration**: Libredi sends with AES and SHA-2 only; the REST API is off, the
+   health check answers on the loopback only, no example partners.
 8. **A delivery counts only on a complete receipt**: signed by the partner, naming the message, its
    MIC the one of what was sent. Any other makes the delivery fail.
-9. **Names are the gateway's**: a Message-ID is one nobody can guess, the same at every attempt, and a
-   file is stored under a name made by the gateway, never one the message chose.
-10. **Behind the reverse proxy only**: it ends TLS and bounds the size and the rate of the requests. The
-    gateway's ports are never published.
+9. **Names are the gateway's**: a Message-ID is one nobody can guess, the same at every attempt,
+   and a file is stored under a name made by the gateway, never one the message chose.
+10. **Behind the reverse proxy only**: it ends TLS and bounds the size and the rate of the
+    requests. The gateway's ports are never published.
 
 ### Integration plan (milestone M8, about 8 days)
 
@@ -253,6 +254,6 @@ review of the cryptography), without the ten years of partners OpenAS2 has met.
 - [ADR 3](0003-reuse-before-build.md) foresaw OpenAS2 "unless our own service passes the
   interoperability gate": this ADR closes that question in favour of OpenAS2.
 - phase2 and mendelson, also named by #167, are stations of the matrix since 2027-01-02.
-- `infra/as2-eval` stays in the repository as a documented tool. Its matrix runs in the CI when the AS2
-  files change, and by hand before each upgrade of OpenAS2; the measurements above were made once, by
-  hand.
+- `infra/as2-eval` stays in the repository as a documented tool. Its matrix runs in the CI when the
+  AS2 files change, and by hand before each upgrade of OpenAS2; the measurements above were made
+  once, by hand.

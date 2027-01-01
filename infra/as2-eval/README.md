@@ -1,18 +1,19 @@
 # AS2 test bench
 
 The bench behind [ADR 13](../../docs/adr/0013-as2-gateway.md): the AS2 gateway of Libredi
-([`infra/as2-gateway`](../as2-gateway/README.md), OpenAS2 as Libredi builds and sets it) against four
-partners that share no code with it, and against a partner that breaks the rules one at a time. It is a
-tool for that decision and for each upgrade of OpenAS2, not part of a Libredi deployment.
+([`infra/as2-gateway`](../as2-gateway/README.md), OpenAS2 as Libredi builds and sets it) against
+four partners that share no code with it, and against a partner that breaks the rules one at a
+time. It is a tool for that decision and for each upgrade of OpenAS2, not part of a Libredi
+deployment.
 
 Only test certificates, made by `scripts/setup.sh`, and synthetic files are used. Never put a
 partner's certificate or file here.
 
 ## The interoperability matrix
 
-`matrix.py` builds the stations, makes the certificates and the configuration, runs every case, writes
-a report and removes its containers. Its exit code is 1 when a case does not end as expected. It
-needs Docker, Python 3, about 4 GB of disk and ten minutes:
+`matrix.py` builds the stations, makes the certificates and the configuration, runs every case,
+writes a report and removes its containers. Its exit code is 1 when a case does not end as
+expected. It needs Docker, Python 3, about 4 GB of disk and ten minutes:
 
 ```sh
 (cd ../../tools/as2-partner && CGO_ENABLED=0 go build -o "$OLDPWD/run/bin/as2-partner" .)
@@ -25,22 +26,22 @@ python3 matrix.py --stations openssl,go    # some of them
 - with each partner, both ways: signed (SHA-256) and encrypted (AES-256-CBC) messages, compressed or
   not, with a synchronous and an asynchronous signed MDN whose MIC is checked, and a 50 MB file; the
   content is compared by its SHA-256;
-- messages the gateway must refuse, and store nothing of: not signed, signed with another key or with an
-  expired certificate, changed after the signature, encrypted to another certificate, from or to an
-  unknown station, over the limit once announced or once expanded; and those it must take: both
-  certificates of a rotation, on either side, a message compressed after its signature, an old station on
-  SHA-1 and 3DES, a Message-ID made like a path, of which no file takes the name;
-- receipts that must not count as a delivery: not signed, without a MIC, with another MIC, naming another
-  message, signed with another key or an expired certificate, negative, none at all (synchronous or
-  asynchronous), HTTP errors, nobody there;
+- messages the gateway must refuse, and store nothing of: not signed, signed with another key or
+  with an expired certificate, changed after the signature, encrypted to another certificate, from
+  or to an unknown station, over the limit once announced or once expanded; and those it must take:
+  both certificates of a rotation, on either side, a message compressed after its signature, an old
+  station on SHA-1 and 3DES, a Message-ID made like a path, of which no file takes the name;
+- receipts that must not count as a delivery: not signed, without a MIC, with another MIC, naming
+  another message, signed with another key or an expired certificate, negative, none at all
+  (synchronous or asynchronous), HTTP errors, nobody there;
 - the gateway stopped (SIGTERM, SIGKILL) in the middle of a 50 MB transfer, both ways.
 
-Every rule that Libredi sets or adds to OpenAS2 has its case here, which fails when OpenAS2's default
-comes back: a new version of OpenAS2 is taken once the matrix passes on it.
+Every rule that Libredi sets or adds to OpenAS2 has its case here, which fails when OpenAS2's
+default comes back: a new version of OpenAS2 is taken once the matrix passes on it.
 
-The CI runs it with the stations `openssl`, `go` and `phase2` when this folder, the gateway or the Go
-station changes (job "AS2 interoperability matrix"). `mendelson` is left to the runs by hand: its archive
-comes from SourceForge at each build.
+The CI runs it with the stations `openssl`, `go` and `phase2` when this folder, the gateway or the
+Go station changes (job "AS2 interoperability matrix"). `mendelson` is left to the runs by hand:
+its archive comes from SourceForge at each build.
 
 ## Stations
 
@@ -58,5 +59,5 @@ nowhere; none of them is linked with Libredi's code. All were downloaded without
 without accepting a licence.
 
 Alpine's OpenSSL is built without zlib, so compression on the OpenSSL side is done by
-[`tools/cmszlib.py`](tools/cmszlib.py) (RFC 3274). [`tools/smimesplit.py`](tools/smimesplit.py) splits a
-`multipart/signed` body so that OpenSSL can check a binary signature.
+[`tools/cmszlib.py`](tools/cmszlib.py) (RFC 3274). [`tools/smimesplit.py`](tools/smimesplit.py)
+splits a `multipart/signed` body so that OpenSSL can check a binary signature.

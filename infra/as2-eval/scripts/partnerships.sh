@@ -67,7 +67,7 @@ partners | while read -r n alias url options; do
   cat <<XML
   <partner name="$id" as2_id="$id" x509_alias="$cert"$old email="$alias@example.test"/>
   <partnership name="$n-out">
-    <sender name="LIBREDI"/>
+    <sender name="LIBREDI" endpoint="$n"/>
     <receiver name="$id" endpoint="$n"/>
     <pollerConfig enabled="true"/>
     <attribute name="protocol" value="as2"/>

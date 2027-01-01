@@ -1,9 +1,9 @@
 # AS2 gateway
 
-The image of Libredi's `as2-gateway`: [OpenAS2](https://github.com/OpenAS2/OpenAs2App) 4.15.0, built
-from its tagged commit, with a configuration of our own and four small modules that connect it to the
-connectors. Why OpenAS2, and under which rules:
-[ADR 13](../../docs/adr/0013-as2-gateway.md). What proves that it holds them: the
+The image of Libredi's `as2-gateway`: [OpenAS2](https://github.com/OpenAS2/OpenAs2App) 4.15.0,
+built from its tagged commit, with a configuration of our own and four small modules that connect
+it to the connectors. Why OpenAS2, and under which rules: [ADR
+13](../../docs/adr/0013-as2-gateway.md). What proves that it holds them: the
 [matrix](../as2-eval/README.md), run on this image.
 
 The gateway signs, encrypts, sends, receives and answers receipts. It knows nothing else: it has no
@@ -48,11 +48,11 @@ rename, and what starts with a dot is still being written.
 | `AS2_SENDS` | `true` | `false` for a replica that only receives: any number receive, one sends |
 | `LOG_LEVEL` | `INFO` | The log is JSON, on the standard output |
 
-Ports: 10080 (messages), 10081 (asynchronous receipts), both for the reverse proxy only, and 10099 on
-the loopback for the health check. Publish none of them.
+Ports: 10080 (messages), 10081 (asynchronous receipts), both for the reverse proxy only, and 10099
+on the loopback for the health check. Publish none of them.
 
 ## Licence
 
 OpenAS2 is under the GPL-3.0, and so are `modules/` and `patches/`, which are linked with it
-([LICENSE](LICENSE)). The other files are Libredi's (AGPL-3.0). The gateway runs in its own container, and
-no service of Libredi is linked with it.
+([LICENSE](LICENSE)). The other files are Libredi's (AGPL-3.0). The gateway runs in its own
+container, and no service of Libredi is linked with it.

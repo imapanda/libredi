@@ -209,7 +209,7 @@ final class Inbox {
                         "sha256", HexFormat.of().formatHex(sha.digest()), "size", size);
             } catch (Exception ex) {
                 throw new AS2DispositionException(DispositionType.createError("unexpected-processing-error"),
-                        "An error occured while storing the data to the file system.", ex);
+                        "An error occurred while storing the data to the file system.", ex);
             }
         }
     }
