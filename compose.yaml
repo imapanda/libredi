@@ -34,7 +34,9 @@ name: libredi
 # containers reach no service of the machine (its SSH port, say), and no process of the machine
 # reaches them (PostgreSQL, say) but through Docker. A published port needs a network that is not
 # internal: where the service behind it has no reason to go out, that network does not masquerade
-# its addresses, so that no answer comes back to a connection opened from it.
+# its addresses, so that no answer comes back to a connection opened from it, and the service asks
+# no resolver for outside names (`dns: 127.0.0.1`, where nothing answers: Docker itself answers for
+# the names of the services).
 # packages/contracts/src/compose-networks.test.ts says who is on what, and fails on any other
 # network or service; scripts/smoke-compose.sh tries the connections. To give a service another way
 # (a port for a tool, a collector of traces outside), add a network in compose.override.yaml
@@ -355,6 +357,7 @@ services:
     # The image's own user; it listens on 2022 and 8080, above the ports that need a capability.
     user: sftpgo
     networks: [edge-sftp, sftp]
+    dns: 127.0.0.1
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: postgresql
       SFTPGO_DATA_PROVIDER__NAME: sftpgo
@@ -437,6 +440,7 @@ services:
     build: ./infra/caddy
     restart: unless-stopped
     networks: [edge, app]
+    dns: 127.0.0.1
     environment:
       <<: *proxy-limits
       # Host names the proxy answers to; any other Host header gets 421 (DNS rebinding).

@@ -235,12 +235,13 @@ In Compose the gateway has two networks ([networks](operations.md#networks)):
   sweeper that calls SFTPGo's REST API). It reaches neither the api, nor the MCP server, nor the
   proxies.
 
-What stays open from `edge-sftp`: names resolve (Docker asks the machine's resolver), packets that
-need no answer leave the machine with a private source address, which the router of a cloud network
-drops, and the services that the machine itself listens with on all its addresses (its SSH port,
-say) answer. Where that matters, or with a storage backend outside the machine, which needs a way
-out, put an egress firewall on the host (Docker's `DOCKER-USER` chain), or a TCP proxy (or the load
-balancer) in front of the gateway, with the gateway itself on internal networks only.
+It resolves no outside name either (`dns: 127.0.0.1`). What stays open from `edge-sftp`: packets
+that need no answer leave the machine with a private source address, which the router of a cloud
+network drops, and the services that the machine itself listens with on all its addresses (its SSH
+port, say) answer. Where that matters, behind a router that rewrites any source address, or with a
+storage backend outside the machine, which needs a way out, put an egress firewall on the host
+(Docker's `DOCKER-USER` chain), or a TCP proxy (or the load balancer) in front of the gateway, with
+the gateway itself on internal networks only.
 
 ## From an upload to a Libredi message
 

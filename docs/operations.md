@@ -234,8 +234,12 @@ connection to the Internet: the connectors, and the proxy of the `tls` profile.
   process of the machine reaches PostgreSQL through `docker compose exec` only. Docker publishes no
   port on them, and says nothing of a `ports:` that it ignores.
 - **`edge` and `edge-sftp`** publish a port, so they are not internal, but they do not masquerade the
-  addresses of their containers: a connection opened from one gets no answer from the Internet. They
-  do reach the services that the machine listens with on all its addresses (its SSH port, say).
+  addresses of their containers: a connection opened from one leaves the machine with a private
+  source address, and no answer comes back from the Internet. That holds on a cloud network and on a
+  machine with a public address; behind a router that rewrites any source address (the NAT of some
+  hypervisors), add a rule that drops what those networks open (Docker's `DOCKER-USER` chain). Their
+  services resolve no outside name (`dns: 127.0.0.1`). They do reach the services that the machine
+  listens with on all its addresses (its SSH port, say).
 - **To give a service another way**, add a network in `compose.override.yaml`. A port of the
   api for a tool on the machine, and a collector of traces outside it:
 
@@ -248,6 +252,7 @@ connection to the Internet: the connectors, and the proxy of the `tls` profile.
   services:
     api:
       networks: [api-port]
+      dns: 127.0.0.1                                              # no outside name either
       ports: ["127.0.0.1:8081:8080"]
     worker:
       networks: [traces]
