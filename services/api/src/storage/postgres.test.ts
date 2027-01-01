@@ -24,7 +24,12 @@ import {
   type StoredMessage,
 } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
-import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
+import {
+  PgAcknowledgementStore,
+  PgAlertMessageSource,
+  PgAlertOutbox,
+  PgAlertSettingsRepository,
+} from "./alerts.ts";
 import { EnvironmentMissing } from "./configuration.ts";
 import {
   PARTNER_USAGE_SQL,
@@ -893,6 +898,141 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           }
         })(),
       ).rejects.toThrow(/permission denied/);
+    });
+
+    it("keeps the alert settings of each environment, which the worker reads (#548)", async () => {
+      const settings = new AlertSettingsService(
+        new PgAlertSettingsRepository(api),
+        new PgAlertOutbox(api),
+      );
+      expect(await settings.view("test")).toEqual({
+        settings: expect.objectContaining({ environment: "test", channels: [] }),
+        savedAt: null,
+      });
+      const input = {
+        failed: true,
+        stuckAfterMinutes: 45,
+        acknowledgementWithinMinutes: 1440,
+        consoleUrl: "https://edi.example.org",
+        channels: [
+          { type: "email" as const, to: ["edi-team@example.org"], endpoint: "alerts-mail" },
+          {
+            type: "webhook" as const,
+            url: "https://hooks.example.org/edi",
+            endpoint: "alerts-hook",
+          },
+        ],
+      };
+      const first = await settings.save("test", input);
+      const read = await settings.view("test");
+      expect(read.savedAt).toEqual(first.savedAt);
+      expect(read.settings).toEqual({
+        ...input,
+        environment: "test",
+        channels: [input.channels[0], { ...input.channels[1], secret: "" }],
+      });
+      // Saved again: replaced, and the other environment untouched.
+      await settings.save("test", { ...input, stuckAfterMinutes: null, channels: [] });
+      expect((await settings.get("test")).stuckAfterMinutes).toBeNull();
+      expect((await settings.view("production")).savedAt).toBeNull();
+      // The incidents of the console use the saved thresholds, as the worker's sweeps do.
+      expect((await settings.get("test")).acknowledgementWithinMinutes).toBe(1440);
+
+      // The row is an entry of the worker's file, without the environment and without a secret.
+      const reader = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      try {
+        await settings.save("test", input);
+        const { rows } = await reader.query("SELECT api.worker_alert_settings('test') AS s");
+        expect(rows[0].s).toEqual({
+          failed: true,
+          stuckAfterMinutes: 45,
+          acknowledgementWithinMinutes: 1440,
+          consoleUrl: "https://edi.example.org",
+          channels: input.channels,
+        });
+        await expect(reader.query("SELECT 1 FROM api.alert_settings")).rejects.toThrow(
+          /permission denied/,
+        );
+
+        // A test alert is a request the worker's next sweep takes, once.
+        const asked = await settings.sendTest("test");
+        expect(asked).toEqual({ id: expect.stringMatching(/^[0-9a-f]{64}$/), channels: 2 });
+        // One request at most waits per environment.
+        await expect(settings.sendTest("test")).rejects.toThrow(/already waits/);
+        const taken = await reader.query("SELECT id FROM api.worker_take_alert_tests('test')");
+        expect(taken.rows).toEqual([{ id: asked.id }]);
+        expect(
+          (await reader.query("SELECT id FROM api.worker_take_alert_tests('test')")).rows,
+        ).toEqual([]);
+        // Taken: another may be asked.
+        const waiting = await settings.sendTest("test");
+        expect(waiting.id).not.toBe(asked.id);
+
+        // A request no sweep takes (the file is used, or the channels went) does not block the
+        // tests for good: after 10 minutes a new one replaces it, and the worker drops it unsent.
+        await expect(settings.sendTest("test")).rejects.toThrow(/already waits/);
+        await owner.query(
+          "UPDATE api.alert_tests SET requested_at = now() - interval '11 minutes' WHERE id = $1",
+          [waiting.id],
+        );
+        const replacing = await settings.sendTest("test");
+        expect(
+          (await owner.query("SELECT id FROM api.alert_tests WHERE taken_at IS NULL")).rows,
+        ).toEqual([{ id: replacing.id }]);
+        await owner.query(
+          "UPDATE api.alert_tests SET requested_at = now() - interval '11 minutes' WHERE id = $1",
+          [replacing.id],
+        );
+        expect(
+          (await reader.query("SELECT id FROM api.worker_take_alert_tests('test')")).rows,
+        ).toEqual([]);
+        expect(
+          (await owner.query("SELECT id FROM api.alert_tests WHERE id = $1", [replacing.id])).rows,
+        ).toEqual([]);
+      } finally {
+        await reader.end();
+      }
+    });
+
+    it("answers a stored row it cannot read as no saved settings, which can be saved over", async () => {
+      const settings = new AlertSettingsService(
+        new PgAlertSettingsRepository(api),
+        new PgAlertOutbox(api),
+      );
+      const environment = (await owner.query("SELECT id FROM api.environments WHERE key = 'test'"))
+        .rows[0].id;
+      for (const broken of [
+        { channels: [null] },
+        { failed: true, channels: [{ type: "sms" }] },
+        {
+          failed: "yes",
+          stuckAfterMinutes: null,
+          acknowledgementWithinMinutes: null,
+          consoleUrl: "https://edi.example.org",
+          channels: [],
+        },
+      ]) {
+        await owner.query(
+          `INSERT INTO api.alert_settings (environment_id, settings) VALUES ($1, $2::jsonb)
+            ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings`,
+          [environment, JSON.stringify(broken)],
+        );
+        // Edited by hand: the worker logs it and alerts from its file; the api says the same.
+        expect(await settings.view("test")).toMatchObject({ savedAt: null });
+      }
+      await settings.save("test", {
+        failed: true,
+        stuckAfterMinutes: 60,
+        acknowledgementWithinMinutes: null,
+        consoleUrl: "https://edi.example.org",
+        channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" }],
+      });
+      expect((await settings.view("test")).savedAt).not.toBeNull();
+      await owner.query("DELETE FROM api.alert_settings WHERE environment_id = $1", [environment]);
     });
   });
 
