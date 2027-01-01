@@ -571,7 +571,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
         }
       }
     }
-    // Neither an outbound flow, which names what it sends itself, nor one without a format.
+    // Nor what no version runs or reads: an outbound flow, which names what it sends itself, one
+    // without a format, a disabled one, and a name that is not a text.
+    await owner.query(
+      `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings, enabled)
+        SELECT $1::smallint, min(id), 'disabled', 'inbound', 'DESADV', 'D.96A', $2::jsonb, false FROM api.partners
+        UNION ALL SELECT $1::smallint, min(id), 'object', 'inbound', 'ORDRSP', 'D.96A', $3::jsonb, true FROM api.partners`,
+      [
+        environment,
+        JSON.stringify({ format: json, outputName: "a:b" }),
+        JSON.stringify({ format: json, outputName: { "a:b": 1 } }),
+      ],
+    );
     await owner.query(
       `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings)
         SELECT $1::smallint, min(id), 'outbound', 'outbound', 'DESADV', 'D.96A', $2::jsonb FROM api.partners

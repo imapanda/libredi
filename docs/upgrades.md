@@ -49,14 +49,17 @@ connectors from before it refuse a job with a field they do not know. The other 
 connectors since #486 refuse the file name that a worker from before gave its alert mails
 (`[Libredi] Production: message ….txt`, with a colon): such a job fails as `INVALID_JOB`, and the
 alert is lost. So neither order is safe while deliveries wait. Upgrade the worker and the connectors
-together, as a normal upgrade does, with nothing left to deliver: stop the worker, wait until this
-gives 0, then upgrade.
+together, as a normal upgrade does, with no alert left to deliver. `install.sh --upgrade` stops both
+at once and does not wait: before you run it, stop the worker, leave the connectors running, and wait
+until this gives 0. It counts the alert mails of the former version that still wait, not the files.
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -Atc "SELECT count(*) FROM pgmq.q_connectors_deliver"
+docker compose stop worker
+docker compose exec -T postgres psql -U libredi -d libredi -Atc "SELECT count(*) FROM pgmq.q_connectors_deliver WHERE message -> 'payload' ->> 'fileName' LIKE '[Libredi]%:%'"
 ```
 
-A letter in `connectors_deliver_dlq` that the connectors refused for its name is an alert nobody
+When it does not reach 0, the mail server does not take them: upgrade all the same, and read on the
+console the messages they are about. A letter in `connectors_deliver_dlq` that the connectors refused for its name is an alert nobody
 received: the message it is about is on the console.
 
 ## Running an upgrade
