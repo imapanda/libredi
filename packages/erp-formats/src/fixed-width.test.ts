@@ -297,6 +297,33 @@ describe("loadFixedWidthFormat", () => {
       `${at}/overflow only a string field can be truncated`,
     ]);
     expect(problems({ value: "ABCD" })).toEqual([`${at}/value is longer than the width, 3`]);
+    // 10 padded with ones would read back as 0, and -12 padded with signs as 12.
+    for (const pad of ["1", "-", "+", "."]) {
+      for (const type of ["integer", "decimal"]) {
+        expect(problems({ field: "a", type, pad })).toEqual([
+          `${at}/pad a number is padded with spaces or zeros: another character could be a part of it`,
+        ]);
+      }
+    }
+    expect(problems({ field: "a", type: "integer", pad: "0" })).toEqual([]);
+    expect(problems({ field: "a", align: "right", pad: "*" })).toEqual([]);
+    // A constant must come out of its padding as it went in.
+    expect(problems({ value: "01", align: "right", pad: "0" })).toEqual([
+      `${at}/value starts with the padding character, which a reader drops`,
+    ]);
+    for (const value of ["A ", " "]) {
+      expect(problems({ value })).toEqual([
+        `${at}/value ends with the padding character, which a reader drops`,
+      ]);
+    }
+    expect(problems({ value: "" })).toEqual([]);
+    expect(problems({ value: " A" })).toEqual([]);
+    expect(problems({ field: "a", emptyAs: "-\n" })).toEqual([
+      `${at}/emptyAs holds a line break, and a record is one line`,
+    ]);
+    expect(problems({ value: "\ud800" })).toEqual([
+      `${at}/value holds U+D800 (a lone surrogate), which utf-8 cannot write`,
+    ]);
     expect(problems({ field: "a" })).toEqual([]);
     expect(problems({ field: "a", width: 0 })).toEqual([`${at}/width must be >= 1`]);
     expect(problems({ field: "a", separator: ";" })).toEqual([

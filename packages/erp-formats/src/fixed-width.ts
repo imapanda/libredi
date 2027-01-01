@@ -7,6 +7,7 @@ import {
   firstUnencodable,
   refuseBomLike,
   type TextEncoding,
+  unwritableProblem,
 } from "./encoding.ts";
 import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
 import {
@@ -158,12 +159,26 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
             message: "only a string field can be truncated",
           });
         }
+        if (isNumber(column) && column.pad !== " " && column.pad !== "0") {
+          problems.push({
+            path: `${at}/pad`,
+            message:
+              "a number is padded with spaces or zeros: another character could be a part of it",
+          });
+        }
         for (const key of ["value", "emptyAs"] as const) {
-          if ([...(column[key] ?? "")].length > column.width) {
-            problems.push({
-              path: `${at}/${key}`,
-              message: `is longer than the width, ${column.width}`,
-            });
+          const text = column[key];
+          if (text === undefined) continue;
+          const problem = (message: string) => problems.push({ path: `${at}/${key}`, message });
+          if ([...text].length > column.width) problem(`is longer than the width, ${column.width}`);
+          const unwritable = unwritableProblem(text, format.encoding);
+          if (unwritable !== undefined) problem(unwritable);
+          if (/[\r\n]/.test(text)) problem("holds a line break, and a record is one line");
+          // What a reader gets out of the padding must be the constant that was written.
+          if (key === "value" && text !== "" && strip(column, text) !== text) {
+            problem(
+              `${column.align === "left" ? "ends" : "starts"} with the padding character, which a reader drops`,
+            );
           }
         }
       });
@@ -337,6 +352,10 @@ export function* readFixedWidthRecords(
     const start = lineStart;
     const ended = newline >= 0;
     const content = text.slice(start, ended && text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd);
+    if (format.blankLines === "skip" && isBlank(content)) {
+      lineStart = ended ? newline + 1 : text.length;
+      continue;
+    }
     if (content.length > longest) {
       throw new FormatError(
         `is ${content.length} characters long, and the longest record type is ${longest / 2}`,
@@ -356,10 +375,6 @@ export function* readFixedWidthRecords(
         "a carriage return not followed by a line feed",
         at([...content.slice(0, carriageReturn)].length),
       );
-    }
-    if (format.blankLines === "skip" && isBlank(content)) {
-      lineStart = newline < 0 ? text.length : newline + 1;
-      continue;
     }
     if (chars.length === 0) throw new FormatError("is empty", at(0));
     const slice = (start: number, width: number) => chars.slice(start, start + width).join("");

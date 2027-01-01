@@ -74,7 +74,7 @@
           "enum": ["left", "right"]
         },
         "pad": {
-          "description": "Character that fills the column. A pad other than a space needs align: right. An empty value is always written as spaces, so that it cannot be read as zero.",
+          "description": "Character that fills the column. A pad other than a space needs align: right; a decimal or an integer column takes a space or 0, and a date a space. An empty value is always written as spaces, so that it cannot be read as zero.",
           "type": "string",
           "minLength": 1,
           "maxLength": 1,

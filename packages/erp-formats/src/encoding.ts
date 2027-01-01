@@ -178,6 +178,13 @@ export function firstUnencodable(text: string, encoding: TextEncoding): number {
   return -1;
 }
 
+/** Why an encoding cannot write a text that a format always writes, if it cannot. */
+export function unwritableProblem(text: string, encoding: TextEncoding): string | undefined {
+  const bad = firstUnencodable(text, encoding);
+  if (bad >= 0) return `holds ${describeCharacter(text, bad)}, which ${encoding} cannot write`;
+  return undefined;
+}
+
 /** The byte of a character in an encoding of one byte per character, or undefined. */
 function singleByte(code: number, encoding: SingleByte): number | undefined {
   if (code === 0) return undefined;

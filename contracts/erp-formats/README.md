@@ -291,7 +291,7 @@ are the same.
 | --- | --- | --- |
 | `width` | | Number of characters of the column. |
 | `align` | `right` for numbers, `left` otherwise | Side of the value; the padding fills the other side. |
-| `pad` | a space | Character that fills the column. A pad other than a space needs `align: right`. An empty value is always written as spaces, so that it is never read as zero; a minus sign goes before zeros of padding (`-0012.50`). |
+| `pad` | a space | Character that fills the column. A pad other than a space needs `align: right`, and a number takes a space or `0` only. An empty value is always written as spaces, so that it is never read as zero; a minus sign goes before zeros of padding (`-0012.50`). |
 | `overflow` | `error` | A value longer than the width is an error, or, for a string field, is cut to the width (`truncate`). |
 
 With `sign: trailing`, the last character of the column is for the sign: `-`, or a space when the
