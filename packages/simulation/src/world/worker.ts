@@ -46,21 +46,18 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
   const events = createEventHandler({ store });
   const heartbeat = new SimPool(database, process, SHARED_CONNECTIONS);
 
-  const wakeups = [MESSAGES_QUEUE, EVENTS_QUEUE].map(
-    (queue) =>
-      [
-        queue,
-        new Wakeup(
-          async () => new SimClient(database, process) as unknown as pg.Client,
-          queue,
-          () => {},
-        ),
-      ] as const,
-  );
-  await Promise.all(wakeups.map(([, wakeup]) => wakeup.start()));
-  const wait = new Map(wakeups.map(([queue, wakeup]) => [queue, wakeup.wait]));
+  // Each queue has its wake-up: `consume` would otherwise wait on a timer of the machine.
+  const wakeupOf = (queue: string) =>
+    new Wakeup(
+      async () => new SimClient(database, process) as unknown as pg.Client,
+      queue,
+      () => {},
+    );
+  const wakeups = { messages: wakeupOf(MESSAGES_QUEUE), events: wakeupOf(EVENTS_QUEUE) };
+  await Promise.all([wakeups.messages.start(), wakeups.events.start()]);
   signal.addEventListener("abort", () => {
-    for (const [, wakeup] of wakeups) void wakeup.close();
+    void wakeups.messages.close();
+    void wakeups.events.close();
   });
 
   const told = (queue: string) => (outcome: Outcome) => {
@@ -71,24 +68,24 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
         : `${queue} job ${outcome.msgId}: ${outcome.result}`,
     );
   };
-  const common = (queue: string) => ({
+  const common = (queue: string, { wait }: Wakeup) => ({
     signal,
     heartbeat,
+    wait,
     onOutcome: told(queue),
-    ...(wait.has(queue) ? { wait: wait.get(queue) as Wakeup["wait"] } : {}),
   });
   const connection = (): SqlClient => new SimClient(database, process);
 
   await Promise.all([
     ...Array.from({ length: world.options.workerConcurrency }, () =>
       consume(connection(), pipelineJobs, MESSAGES_QUEUE, pipeline, {
-        ...common(MESSAGES_QUEUE),
+        ...common(MESSAGES_QUEUE, wakeups.messages),
         batch: world.options.workerBatch,
         visibilitySeconds: 60,
         retry: PIPELINE_RETRY,
         onDeadLetter: createDeadLetterHandler({ store }),
       }),
     ),
-    consume(connection(), eventJobs, EVENTS_QUEUE, events, common(EVENTS_QUEUE)),
+    consume(connection(), eventJobs, EVENTS_QUEUE, events, common(EVENTS_QUEUE, wakeups.events)),
   ]);
 }

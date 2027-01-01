@@ -13,7 +13,8 @@ export interface VirtualGlobals {
   readonly now: () => number;
   readonly random: () => number;
   readonly setTimer: (callback: () => void, delayMs: number, repeat: boolean) => object;
-  readonly clearTimer: (timer: unknown) => void;
+  /** False for a timer that is not of the run. */
+  readonly clearTimer: (timer: unknown) => boolean;
 }
 
 const real = {
@@ -77,8 +78,12 @@ export function installGlobals(virtual: VirtualGlobals): () => void {
   globalThis.Date = VirtualDate as unknown as DateConstructor;
   globalThis.setTimeout = timer(false) as unknown as typeof setTimeout;
   globalThis.setInterval = timer(true) as unknown as typeof setInterval;
-  globalThis.clearTimeout = virtual.clearTimer as typeof clearTimeout;
-  globalThis.clearInterval = virtual.clearTimer as typeof clearInterval;
+  // A timer set before the run is cleared for good.
+  const clear = (timer: unknown) => {
+    if (!virtual.clearTimer(timer)) real.clearTimeout(timer as NodeJS.Timeout | undefined);
+  };
+  globalThis.clearTimeout = clear as typeof clearTimeout;
+  globalThis.clearInterval = clear as typeof clearInterval;
   Math.random = virtual.random;
   // The named imports of a built-in module (`import { randomBytes } from "node:crypto"`) follow
   // its default export once it is synchronised.

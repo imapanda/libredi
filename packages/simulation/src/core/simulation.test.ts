@@ -133,6 +133,51 @@ describe("the scheduler", () => {
     expect(seen).toEqual(["starts 1", "starts 2", "goes on 2"]);
   });
 
+  it("gives a process back to the code that an event wakes: its timers and calls are its own", async () => {
+    const seen: string[] = [];
+    await play((simulation) => {
+      const service = simulation.service("one", async (process) => {
+        if (process.incarnation > 1) return forever;
+        // An event of the process that no code awaits, as the loss of a connection is.
+        simulation.after(
+          100,
+          () => {
+            seen.push(simulation.current.name);
+            setInterval(() => seen.push("tick"), 100);
+          },
+          process,
+        );
+        return forever;
+      });
+      simulation.after(350, () => service.current.kill());
+    });
+    expect(seen).toEqual(["one", "tick", "tick"]);
+  });
+
+  it("ends a process whose timer throws, as Node.js does", async () => {
+    const simulation = await play((run) => {
+      run.service("one", async (process) => {
+        if (process.incarnation === 1) {
+          setTimeout(() => {
+            throw new Error("not caught");
+          }, 100);
+        }
+        return forever;
+      });
+    });
+    expect(simulation.trace.map((line) => line.text)).toContain("uncaught: Error: not caught");
+    expect(simulation.trace.some((line) => line.text.startsWith("is gone"))).toBe(true);
+  });
+
+  it("stops the run when its own error is caught by the code under test", async () => {
+    const broken = play((simulation) => {
+      simulation.after(10, () => {
+        void (async () => simulation.sleep(1))().catch(() => undefined);
+      });
+    });
+    await expect(broken).rejects.toThrow("no process is running this code");
+  });
+
   it("starts a service again when its code fails", async () => {
     let starts = 0;
     const simulation = await play((run) => {

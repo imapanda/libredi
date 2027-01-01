@@ -157,8 +157,11 @@ export class Simulation {
   /** The process whose code is running. */
   get current(): SimProcess {
     const process = this.#context.getStore();
-    if (process === undefined) throw new HarnessError("no process is running this code");
-    return process;
+    if (process !== undefined) return process;
+    // The code under test may catch it: the run stops all the same.
+    const error = new HarnessError("no process is running this code");
+    this.break(error);
+    throw error;
   }
 
   count(what: string, by = 1): void {
@@ -193,7 +196,7 @@ export class Simulation {
 
   // Events.
 
-  /** Plans `run` in `delay` ms; `owner` is the process it belongs to, if any. */
+  /** Plans `run` in `delay` ms, as the process it belongs to, if any. */
   after(delay: number, run: () => void, owner?: SimProcess): SimEvent {
     const event: SimEvent = {
       at: this.now + Math.max(0, delay),
@@ -280,7 +283,9 @@ export class Simulation {
     const back = this.#delay(`${address} back`);
     this.count("calls");
 
-    if (fault?.kind === "pause") caller.pausedUntil = this.now + fault.ms;
+    if (fault?.kind === "pause") {
+      caller.pausedUntil = Math.max(caller.pausedUntil, this.now + fault.ms);
+    }
     if (fault?.kind === "clock") this.moveClock(caller.name, fault.ms);
     if (fault?.kind === "stop") this.stop(caller);
     if (fault?.kind === "crash") {
@@ -335,6 +340,8 @@ export class Simulation {
         const unwatch = server?.onExit(() => settle(back, () => reject(call.lost())));
         const done = (act: () => void) => {
           unwatch?.();
+          // The caller gave up, or lost who answers: it has its error, and no fault is added to it.
+          if (settled) return;
           if (fault?.kind === "crash-after") {
             this.after(0, () => caller.kill());
           } else if (fault?.kind === "lost-answer") {
@@ -379,7 +386,9 @@ export class Simulation {
       random: () => this.#random(),
       setTimer: (callback, delay, repeat) => this.#timer(callback, delay, repeat),
       clearTimer: (timer) => {
-        if (typeof timer === "object" && timer !== null) (timer as SimTimer).clear?.();
+        if (!(timer instanceof SimTimer)) return false;
+        timer.clear();
+        return true;
       },
     });
     try {
@@ -390,7 +399,7 @@ export class Simulation {
         if (event === undefined) return options.settled() ? "settled" : "out of time";
         if (event.at > options.limitMs) return "out of time";
         this.now = Math.max(this.now, event.at);
-        event.run();
+        this.#happen(event);
         // The code this woke runs to its next wait: its microtasks end before the next immediate.
         await new Promise<void>((resolve) => realSetImmediate(() => resolve()));
         if (this.#broken !== undefined) throw this.#broken;
@@ -402,12 +411,28 @@ export class Simulation {
     }
   }
 
+  /** An event happens to its process; an error nothing catches ends the process, as Node.js does. */
+  #happen(event: SimEvent): void {
+    const { owner, run } = event;
+    if (owner === undefined) {
+      run();
+      return;
+    }
+    try {
+      this.as(owner, run);
+    } catch (error) {
+      if (error instanceof HarnessError) throw error;
+      this.note(owner.name, () => `uncaught: ${String(error)}`);
+      owner.kill();
+    }
+  }
+
   #timer(callback: () => void, delay: number, repeat: boolean): SimTimer {
     const owner = this.#context.getStore();
     const inContext = AsyncLocalStorage.snapshot();
-    let event: SimEvent | undefined;
+    const timer = new SimTimer();
     const arm = () => {
-      event = this.after(
+      timer.event = this.after(
         Math.max(1, delay),
         () => {
           if (repeat) arm();
@@ -417,13 +442,6 @@ export class Simulation {
       );
     };
     arm();
-    const timer: SimTimer = {
-      clear: () => {
-        if (event !== undefined) event.cancelled = true;
-      },
-      ref: () => timer,
-      unref: () => timer,
-    };
     return timer;
   }
 
@@ -481,8 +499,19 @@ export class Simulation {
   }
 }
 
-interface SimTimer {
-  readonly clear: () => void;
-  readonly ref: () => SimTimer;
-  readonly unref: () => SimTimer;
+/** What `setTimeout` gives in a run. */
+class SimTimer {
+  event: SimEvent | undefined;
+
+  clear(): void {
+    if (this.event !== undefined) this.event.cancelled = true;
+  }
+
+  ref(): this {
+    return this;
+  }
+
+  unref(): this {
+    return this;
+  }
 }
