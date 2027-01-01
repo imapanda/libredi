@@ -82,10 +82,10 @@ flowchart LR
   [simulation](../packages/simulation/README.md) of the message pipeline, always the same ones,
   so that a pull request fails for its own change only. Other seeds are for a longer run, by hand
   (`node packages/simulation/src/main.ts --from 1000000 --runs 1000000 --seconds 3600`); a nightly
-  one would start from the number of its run, file what it finds, and is not enabled. It also runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read
-  them, to check how the containers run and that pages such as the runbook, the
-  [permissions](permissions.md) and the limits of the [threat model](threat-model.md) say what the
-  code does.
+  one would start from the number of its run, file what it finds, and is not enabled. It also
+  runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read them, to check
+  how the containers run and that pages such as the runbook, the [permissions](permissions.md)
+  and the limits of the [threat model](threat-model.md) say what the code does.
 - **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
