@@ -79,6 +79,8 @@ export class MappingChecker {
     const child = this.#child;
     if (child === undefined) return;
     const exited = new Promise((resolve) => child.once("exit", resolve));
+    // Held, so that the event loop waits for the exit of an idle (unreferenced) process.
+    child.ref();
     this.#stop();
     this.#settle()?.reject(new MappingChecksBusy());
     await exited;

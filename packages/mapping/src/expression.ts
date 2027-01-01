@@ -12,6 +12,7 @@ import {
   linearDistinct,
   linearSpread,
   nativeSort,
+  weighedMerge,
 } from "./functions.ts";
 import type { Limits } from "./limits.ts";
 import type { Scale } from "./weigh.ts";
@@ -260,6 +261,7 @@ export function functionsFor(limits: Limits): Definitions {
   define("distinct", linearDistinct(scaleOf), "<x:x>");
   define("spread", linearSpread(limits, scaleOf), "<x-:a<o>>");
   define("sort", nativeSort(), "<af?:a>");
+  define("merge", weighedMerge(scaleOf), "<a<o>:o>");
   const check = (focus: Focus): void => checkTime(runOf(focus.environment), limits);
   const ours = lookupIn(source);
   const builtin = lookupIn(jsonata("1"));

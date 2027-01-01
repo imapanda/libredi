@@ -58,7 +58,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /**
  * The shape the runner relies on, so that a mapping that skipped its schema fails with a message
  * instead of a TypeError, and its size, before anything is parsed: the api compiles a mapping it is
- * given in its own process. The schema of contracts/mapping says more: validate against it first.
+ * given, in a process of its own. The schema of contracts/mapping says more: validate against it first.
  */
 export function checkShape(mapping: unknown, limits: Limits): { readonly expressions: number } {
   const fail = (field: string | null, message: string) =>
