@@ -28,9 +28,9 @@ clone of Libredi (no `.env` is needed: the image is built alone, not by Compose)
 image=libredi-postgres
 docker build --quiet --tag "$image" infra/postgres
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys" \
-  --entrypoint age-keygen "$image" -o /keys/libredi-backup.key
+  --entrypoint age-keygen libredi-postgres -o /keys/libredi-backup.key
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys:ro" \
-  --entrypoint age-keygen "$image" -y /keys/libredi-backup.key >libredi-backup.pub
+  --entrypoint age-keygen libredi-postgres -y /keys/libredi-backup.key >libredi-backup.pub
 ```
 
 Without a clone, the published image of your release does the same: skip the build, and set
