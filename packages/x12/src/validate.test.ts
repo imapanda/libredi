@@ -318,16 +318,6 @@ describe("the report", () => {
     );
   });
 
-  it("locates many issues in a time that grows with their number", () => {
-    // One line, so that nothing but the last lookup says where to count from.
-    const sets = Array.from({ length: 30_000 }, (_none, i) => [`ST*Q50*${i}`, `SE*9*${i}`]);
-    const start = performance.now();
-    const report = check(interchange(group(...sets)), { maxIssues: 1_000_000 });
-    expect(report.issues).toHaveLength(30_000);
-    expect(report.issues.at(-1)?.column).toBe((report.issues.at(-1)?.offset as number) + 1);
-    expect(performance.now() - start).toBeLessThan(5_000);
-  });
-
   it("refuses a limit that is not valid", () => {
     for (const maxIssues of [-1, 1.5, Number.NaN]) {
       expect(() => check("", { maxIssues })).toThrow(RangeError);

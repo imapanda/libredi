@@ -277,19 +277,24 @@ describe("limits", () => {
     expect(() => readSegments(new ArrayBuffer(3) as unknown as Uint8Array)).toThrow(TypeError);
   });
 
-  it("reads a file of many segments in a time that grows with its size", () => {
-    // Segments without a single element: looking for a separator must stop at the end of each.
-    const run = (count: number): number => {
-      const bytes = bytesOf(`${isa()}~${"QX~".repeat(count)}`);
-      const start = performance.now();
-      let elements = 0;
-      for (const segment of readSegments(bytes)) {
-        elements += segment.elementCount;
+  it("searches each byte of a file once, whatever its segments hold", () => {
+    // Counts the bytes that are searched: with a search for what a segment does not have that goes on to the
+    // end of the file, they would be thousands of times more.
+    let searched = 0;
+    class Counted extends Uint8Array {
+      override indexOf(byte: number, from = 0): number {
+        const at = super.indexOf(byte, from);
+        searched += (at < 0 ? this.length : at + 1) - from;
+        return at;
       }
-      expect(elements).toBe(16);
-      return performance.now() - start;
-    };
-    run(50_000);
-    expect(run(400_000)).toBeLessThan(5_000);
+    }
+    const bytes = new Counted(bytesOf(`${isa()}~${"QX~".repeat(20_000)}`));
+    let elements = 0;
+    for (const segment of readSegments(bytes)) {
+      elements += segment.elementCount + segment.elements.length;
+    }
+    expect(elements).toBe(32);
+    expect(searched).toBeGreaterThan(0);
+    expect(searched).toBeLessThanOrEqual(bytes.length);
   });
 });
