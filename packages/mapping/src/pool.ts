@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { createRequire } from "node:module";
+import nodeModule from "node:module";
 import { availableParallelism } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,10 +54,11 @@ export interface PoolOptions {
    */
   readonly maxQueue?: number;
   /**
-   * Where each worker runs. `thread` (the default): a worker thread, light (about 16 MiB) and
-   * quick to start, but a document that exhausts its heap can now and then abort the whole
-   * process instead of the worker alone. `process`: a child process of its own (about 40 MiB),
-   * whose end never takes the pool down; use it where hostile mappings run, as in the translator.
+   * Where each worker runs. `thread` (the default): a worker thread, light (about 55 MiB once it
+   * has worked) and quick to start, but a document that exhausts its heap can now and then abort
+   * the whole process instead of the worker alone. `process`: a child process of its own (about
+   * 100 MiB), whose end never takes the pool down and which can reach nothing; use it where hostile
+   * mappings run, as in the translator.
    */
   readonly isolation?: "thread" | "process";
   /**
@@ -292,7 +293,10 @@ function confinement(processUrl: URL | undefined): string[] {
     processUrl === undefined
       ? [
           fileURLToPath(new URL("..", import.meta.url)),
-          dirname(realpathSync(createRequire(import.meta.url).resolve("jsonata/package.json"))),
+          // Not by its name alone: a bundle may declare `createRequire` in its banner, as the api's.
+          dirname(
+            realpathSync(nodeModule.createRequire(import.meta.url).resolve("jsonata/package.json")),
+          ),
         ]
       : [realPath(fileURLToPath(processUrl))];
   return [

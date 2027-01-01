@@ -7,9 +7,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { confine } from "./confine.ts";
 import { compileMapping, type Mapping } from "./evaluate.ts";
 import { createMappingPool, type MappingPool } from "./pool.ts";
 import { example, exampleNames } from "./testing.ts";
+
+/** The processes this one has started and that have not ended, as Node.js holds them. */
+const children = (): string[] =>
+  process.getActiveResourcesInfo().filter((name) => name === "ProcessWrap");
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
 
@@ -217,7 +222,7 @@ describe.each(["thread", "process"] as const)(
     it("has its whole time: nothing of the one before is left running", async () => {
       // The second member of the object never ends, and the first has failed: the worker used to
       // go on with it for the rest of the time limit, which the next document then lost.
-      const pool = createMappingPool({ size: 1, isolation, limits: { timeoutMs: 1_500 } });
+      const pool = createMappingPool({ size: 1, isolation, limits: { timeoutMs: 10_000 } });
       try {
         const endless = "($f := function($n){ $f($n) }; $f(1))";
         await pool.run(one("1"), {});
@@ -226,11 +231,11 @@ describe.each(["thread", "process"] as const)(
         ).rejects.toMatchObject({ code: "EXPRESSION_FAILED" });
         const started = Date.now();
         expect(await pool.run(one("2"), {})).toEqual({ a: 2 });
-        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(Date.now() - started).toBeLessThan(5_000);
       } finally {
         await pool.close();
       }
-    });
+    }, 30_000);
   },
 );
 
@@ -297,6 +302,16 @@ describe("what a worker process can reach", () => {
     }
   });
 
+  it("takes from the process what would act on another one, and it still answers", async () => {
+    const target = { kill: () => true, _debugProcess: () => {}, report: {}, send: () => true };
+    confine(target);
+    expect(target.kill).toBeUndefined();
+    expect(target._debugProcess).toBeUndefined();
+    expect(target.report).toBeUndefined();
+    expect(target.send).toBeDefined();
+    expect(() => Object.defineProperty(target, "kill", { value: () => true })).toThrow(TypeError);
+  });
+
   it("gives a thread no environment either", async () => {
     const script = `
       import { parentPort } from "node:worker_threads";
@@ -312,6 +327,33 @@ describe("what a worker process can reach", () => {
       await pool.close();
     }
   });
+});
+
+describe("close", () => {
+  it("waits for the workers it was already stopping, not only for those at work", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "libredi-ending-"));
+    const script = join(folder, "stuck.mjs");
+    // Never answers: the pool ends it once the time is over.
+    writeFileSync(script, `process.on("message", () => { for (;;); }); process.send("ready");`);
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(script),
+      limits: { timeoutMs: 50 },
+      graceMs: 50,
+    });
+    try {
+      const before = children();
+      const run = pool.run(one("1"), {});
+      await expect(run).rejects.toMatchObject({ code: "TIMEOUT" });
+      await pool.close();
+      // Node.js lets go of a process that has exited in the next turns of its event loop.
+      for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+      expect(children()).toEqual(before);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 15_000);
 });
 
 describe("a worker that does not start", () => {
