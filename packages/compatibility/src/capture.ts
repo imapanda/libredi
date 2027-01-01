@@ -14,7 +14,11 @@ import { programsOf } from "./programs.ts";
  */
 
 const [release, checkout] = process.argv.slice(2);
-if (release === undefined || checkout === undefined || !/^v\d+\.\d+\.\d+/.test(release)) {
+if (
+  release === undefined ||
+  checkout === undefined ||
+  !/^v\d+\.\d+\.\d+(-rc\.\d+)?$/.test(release)
+) {
   console.error("Usage: pnpm --filter @libredi/compatibility capture <release> <checkout>");
   process.exit(2);
 }
@@ -32,6 +36,10 @@ const write = (name: string, content: unknown) =>
   writeFileSync(new URL(name, import.meta.url), `${JSON.stringify(content, null, 2)}\n`);
 
 const programs = await programsOf(folder);
+const sizes = [programs.tools.mcp, programs.tools["mcp-local"], programs.commands];
+if (sizes.some((one) => Object.keys(one).length === 0)) {
+  throw new Error("a server without tools, or a program without commands: they were not read");
+}
 mkdirSync(new URL("generated/", import.meta.url), { recursive: true });
 write("generated/programs.json", programs);
 for (const path of CONNECTORS_FILES) {

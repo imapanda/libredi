@@ -123,7 +123,8 @@ export function scripts(tree: Tree): Map<string, Set<string>> {
   for (const path of tree.paths) {
     if (!/^scripts\/[a-z0-9-]+\.sh$/.test(path) || TOOLING.test(path)) continue;
     const options = new Set<string>();
-    const labels = /^\s*((?:-[a-z]|--[a-z][a-z-]*)(?:\s*\|\s*(?:-[a-z]|--[a-z][a-z-]*))*)\s*\)/gm;
+    const labels =
+      /^\s*((?:-[a-z]|--[a-z][a-z0-9-]*)(?:\s*\|\s*(?:-[a-z]|--[a-z][a-z0-9-]*))*)\s*\)/gm;
     for (const match of tree.text(path).matchAll(labels)) {
       for (const option of (match[1] as string).split("|")) options.add(option.trim());
     }
@@ -140,8 +141,8 @@ function documentedCodes(tree: Tree): Set<string> {
   );
 }
 
-/** The codes that the services write (`FLOW_NOT_CONFIGURED`): the constants of their sources. */
-export function codes(tree: Tree): Set<string> {
+/** The constants of the sources written like a code, `FLOW_NOT_CONFIGURED`. */
+function constants(tree: Tree): Set<string> {
   const found = new Set<string>();
   for (const path of sources(tree)) {
     for (const match of tree.text(path).matchAll(/["'`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)["'`]/g)) {
@@ -151,14 +152,39 @@ export function codes(tree: Tree): Set<string> {
   return found;
 }
 
-/** What is gone from one version to the other, one line each. */
+/**
+ * The codes that the services write (`FLOW_NOT_CONFIGURED`): the constants of their sources that the
+ * documentation names. The others (a variable, a constant of the code) mean nothing to a user.
+ */
+export function codes(tree: Tree): Set<string> {
+  const constant = /(?<![A-Z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Z0-9_])/g;
+  const documented = new Set<string>();
+  for (const path of tree.paths.filter((one) => /^(docs|packages|contracts)\/.*\.md$/.test(one))) {
+    for (const [name] of tree.text(path).matchAll(constant)) documented.add(name);
+  }
+  const variables = settings(tree);
+  return new Set(
+    [...constants(tree)].filter(
+      (name) =>
+        documented.has(name) && !variables.has(name) && !/^(LIBREDI|SFTPGO|OTEL)_/.test(name),
+    ),
+  );
+}
+
+/**
+ * What is gone from one version to the other, one line each. Every surface must have something in
+ * the earlier version: one that is empty was not read, and comparing it would say that all is well.
+ */
 export function compareSurfaces(before: Tree, after: Tree): string[] {
   const found: string[] = [];
   const gone = (names: Iterable<string>, now: { has(name: string): boolean }, what: string) => {
-    for (const name of names) if (!now.has(name)) found.push(`${what} ${name}: is removed`);
+    const listed = [...names];
+    if (listed.length === 0) throw new Error(`no ${what} is found in ${before.name}`);
+    for (const name of listed) if (!now.has(name)) found.push(`${what} ${name}: is removed`);
   };
 
   const [metricsBefore, metricsAfter] = [metrics(before), metrics(after)];
+  if (metricsBefore.size === 0) throw new Error(`no metric is found in ${before.name}`);
   for (const [name, { type, labels }] of metricsBefore) {
     const now = metricsAfter.get(name);
     if (now === undefined) {
@@ -187,7 +213,7 @@ export function compareSurfaces(before: Tree, after: Tree): string[] {
       found.push(`setting ${name}: default ${was.default} becomes ${now.default ?? "none"}`);
     }
     // init-env.sh, which every upgrade runs, adds to .env what it knows.
-    const added = after.text("scripts/init-env.sh").includes(name);
+    const added = new RegExp(`\\b${name}\\b`).test(after.text("scripts/init-env.sh"));
     if (now.required && was?.required !== true && !added) {
       found.push(`setting ${name}: is now required, and scripts/init-env.sh does not add it`);
     }
@@ -207,14 +233,17 @@ export function compareSurfaces(before: Tree, after: Tree): string[] {
     }
   }
 
-  const scriptsAfter = scripts(after);
-  for (const [path, options] of scripts(before)) {
+  const [scriptsBefore, scriptsAfter] = [scripts(before), scripts(after)];
+  if (![...scriptsBefore.values()].some((options) => options.size > 0)) {
+    throw new Error(`no option of a script is found in ${before.name}`);
+  }
+  for (const [path, options] of scriptsBefore) {
     const now = scriptsAfter.get(path);
     if (now === undefined) found.push(`${path}: is removed`);
-    else gone(options, now, `${path}: option`);
+    else if (options.size > 0) gone(options, now, `${path}: option`);
   }
 
   gone(documentedCodes(before), documentedCodes(after), "error code of docs/validation-errors.md");
-  gone(codes(before), codes(after), "code");
+  gone(codes(before), constants(after), "code");
   return found;
 }

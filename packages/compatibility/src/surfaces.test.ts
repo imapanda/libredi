@@ -137,6 +137,21 @@ describe("a change of what people rely on", () => {
     expect(compareSurfaces(now, tree)).toEqual(expected);
   });
 
+  it("is never compared with nothing: a surface that is not found stops the comparison", () => {
+    const empty = (path: RegExp) => ({
+      ...now,
+      text: (one: string) => (path.test(one) ? "" : now.text(one)),
+    });
+    for (const [path, message] of [
+      [/\.(ts|go)$/, /no metric is found/],
+      [/alerts\.yml$/, /no alert is found/],
+      [/^scripts\//, /no option of a script is found/],
+      [/validation-errors\.md$/, /no error code of .* is found/],
+    ] as const) {
+      expect(() => compareSurfaces(empty(path), now), String(path)).toThrow(message);
+    }
+  });
+
   it("a script that is gone", () => {
     const has = (path: string) => path !== "scripts/backup.sh" && now.has(path);
     const tree = { ...now, has, paths: now.paths.filter(has) };

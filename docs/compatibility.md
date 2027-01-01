@@ -1,7 +1,7 @@
 # Compatibility
 
 > Status: **proposed**, to be confirmed by the founder before v1.0.0. The choices that the code and
-> the documentation did not already make are marked **Decision taken overnight (2027-01-02)**, and
+> the documentation did not already make are marked **Decision taken overnight (2027-01-01)**, and
 > listed [at the end](#decisions-to-confirm).
 
 What you can build on Libredi, and what an upgrade never takes away from under it: for the person
@@ -35,13 +35,13 @@ you know and ignore the rest ([how to write what lasts](#write-what-lasts)).
 | Contract | What you can rely on | What may change in a minor version |
 | --- | --- | --- |
 | **The REST api** ([`api.yaml`](../contracts/openapi/api.yaml)) | The operations, their parameters, the fields and statuses of their answers and what they mean; the least role and the environments each needs ([permissions](permissions.md)) | New operations, optional parameters and fields, new values in the enumerations of answers, lower roles. The text of `title`, `detail` and `message` |
-| **Codes** ([validation errors](validation-errors.md), `error.code` of a message) | A code keeps its name and its meaning | New codes; a case may get a more precise one of its own, which the notes say. The text beside a code |
+| **Codes** ([validation errors](validation-errors.md), `error.code` of a message) | A code keeps its name and its meaning, and a case that has one keeps it | New codes, for what is not reported today. The text beside a code |
 | **The MCP tools**, [remote](mcp-remote.md) and [local](mcp-local.md) | Their names, their inputs, and what each answers about | New tools and optional inputs. The descriptions and the form of the text, which are for the assistant to read, not for a program to parse |
-| **The canonical documents** ([`canonical/v1`](../contracts/canonical/README.md)) | A valid document stays valid, and means the same. Version 1 stays as long as version 1 of Libredi, next to any later one | New optional properties. Never a new value in an enumeration: your mappings list them |
-| **The files you write**: [flows](../contracts/flow/README.md), [mappings](../contracts/mapping/README.md), [ERP formats](../contracts/erp-formats/README.md), [overrides](../contracts/overrides/README.md), [retention](../contracts/retention/README.md) | A file that loads keeps loading, and gives the same output for the same input, byte for byte for an ERP file. A key you leave out keeps its default | New optional keys, which an earlier version refuses |
+| **The canonical documents** ([`canonical/v1`](../contracts/canonical/README.md)) | A valid document stays valid, and means the same. Version 1 stays, next to any later one, as long as a promoted mapping targets it | New optional properties. Never a new value in an enumeration: your mappings list them |
+| **The files you write**: [flows](../contracts/flow/README.md), [mappings](../contracts/mapping/README.md), [ERP formats](../contracts/erp-formats/README.md), [overrides](../contracts/overrides/README.md), [retention](../contracts/retention/README.md) | A file that loads keeps loading, and gives the same output for the same input, byte for byte for an ERP file. A key you leave out keeps its default | New optional keys, which an earlier version refuses (of an overrides file, with a new `schemaVersion`) |
 | **The configuration of the connectors** ([connectors](connectors.md)) | A file that loads keeps loading, and its endpoints keep running | New optional keys, which an earlier version refuses |
 | **The settings**: `.env`, and the Compose files | The names of the variables and their defaults; the names of the services, of the volumes and of the profiles, which your `compose.override.yaml` uses; the names of the images | New variables with a safe default, or that `scripts/init-env.sh` adds. Limits of memory, the internal networks, everything else inside `compose.yaml`: change it in an override, never in the file |
-| **The `libredi` program** ([CLI](../packages/cli/README.md)) and [the scripts of an installation](operations.md) | Commands, options and exit statuses; the JSON of `--json`, while its `schemaVersion` is the same | New commands, options and JSON fields. The text written for a person |
+| **The `libredi` program** ([CLI](../packages/cli/README.md)) and [the scripts of an installation](operations.md) | Commands, options and exit statuses; the fields of `--json` and their meaning, while its `schemaVersion` is the same | New commands, options and JSON fields. The text written for a person |
 | **Metrics and alerts** ([observability](observability.md), [health dashboards](health-dashboards.md)) | The name, the type and the labels of a metric, the names of the shipped alerts | New metrics and alerts; a new label on a metric, so aggregate with `sum by (...)`; the thresholds of an alert |
 | **The webhooks of the alerts** ([schema](../contracts/alerts/alert-event.schema.json)) and the signature of webhooks ([connectors](connectors.md)) | The fields, and how the signature is made | New fields, new kinds of alert |
 | **What is stored**: messages, their files and history, flows, mapping versions, the audit log | Every later version reads what an earlier one stored. A message can be opened and replayed as long as the [retention](operations.md) keeps it, and a promoted mapping version is never edited | How it is stored. Going back is a [restored backup](upgrades.md#rolling-back), not a downgrade |
@@ -72,7 +72,7 @@ These change in any release, without a note:
 
 ## How something goes away
 
-**Decision taken overnight (2027-01-02).**
+**Decision taken overnight (2027-01-01).**
 
 1. A **minor** version deprecates it: the release notes, the documentation and the contract
    (`deprecated: true` in `api.yaml`) say so, and what replaces it, which exists from that version
@@ -112,22 +112,24 @@ What the promise above asks of a client, so that an addition never breaks it:
 - **Send what the contract says, and nothing else**: a parameter it does not list may be refused, or
   get a meaning later.
 - **Give a script the least role it needs**, in the one environment it works in.
-- **Keep your own changes in the files meant for them**: `.env`, `config/`, `compose.override.yaml`.
-  An upgrade replaces the others.
+- **Keep your own changes in the files meant for them**: `.env`, the `config/` folder of an
+  installation, `compose.override.yaml`. An upgrade replaces the others.
 
 ## How it is kept
 
 The [compatibility tests](../packages/compatibility/README.md) run on every pull request. They take
 the files of the last release from the Git history, run its example flows on the new code and
-compare every contract above with the new one: a change that would break you fails until it is made
+compare the contracts above with the new ones: a change that would break you fails until it is made
 compatible, or until a maintainer accepts it in a reviewed file with its reason and its upgrade
-note. The [upgrade drill](upgrades.md#the-upgrade-drill) upgrades a real installation of the last
-release, with its data. If an upgrade breaks something this page promises, it is a bug:
+note. What they do not see is the reviewers' to catch: a field that keeps its name and changes its
+meaning, the JSON of the commands other than `inspect`, the names of the images, the signature of
+the webhooks. The [upgrade drill](upgrades.md#the-upgrade-drill) upgrades a real installation of the
+last release, with its data. If an upgrade breaks something this page promises, it is a bug:
 [tell us](../SUPPORT.md).
 
 ## Decisions to confirm
 
-**Decisions taken overnight (2027-01-02)**, each the more careful choice, for the founder to confirm
+**Decisions taken overnight (2027-01-01)**, each the more careful choice, for the founder to confirm
 or change before v1.0.0:
 
 | Decision | Why | Alternative |

@@ -19,6 +19,10 @@ interface Parameter {
   readonly in: string;
   readonly required?: boolean;
   readonly schema?: Schema;
+  readonly style?: string;
+  readonly explode?: boolean;
+  /** Which part of the address a path parameter is: its name is not in the address. */
+  readonly position?: number;
 }
 interface Body {
   readonly required?: boolean;
@@ -52,10 +56,13 @@ class Document {
         const inherited = shared
           .map((one) => this.part(one))
           .filter((one) => !names.has(`${one["in"]} ${one["name"]}`));
+        const places = [...path.matchAll(/\{([^}]*)\}/g)].map((match) => match[1]);
         this.operations.set(key, {
           title,
           operation,
-          parameters: [...inherited, ...own] as unknown as Parameter[],
+          parameters: ([...inherited, ...own] as unknown as Parameter[]).map((one) =>
+            one.in === "path" ? { ...one, position: places.indexOf(one.name) } : one,
+          ),
         });
       }
     }
@@ -68,6 +75,13 @@ class Document {
       part = this.schemas.resolve(part["$ref"], "").schema as Json;
     }
     return part;
+  }
+
+  /** What a client sends for a scheme: how, and under which name. */
+  scheme(name: string): string {
+    const components = (this.raw["components"] ?? {}) as Record<string, Json>;
+    const scheme = this.part(components["securitySchemes"]?.[name] ?? {});
+    return ["type", "scheme", "in", "name"].map((key) => scheme[key] ?? "-").join(" ");
   }
 
   /** The schemes one of which must be satisfied; empty: no authentication. */
@@ -128,19 +142,21 @@ export function compareOpenApi(beforeRaw: unknown, afterRaw: unknown, name: stri
     }
 
     for (const parameter of parameters) {
-      const same = (one: Parameter) => one.in === parameter.in && one.name === parameter.name;
+      const same = (one: Parameter) => one.in === parameter.in && nameOf(one) === nameOf(parameter);
       const kept = now.parameters.find(same);
       const what = `${where}: ${parameter.in} parameter ${parameter.name}`;
       if (kept === undefined) {
-        // The name of a path parameter is not in the address.
-        if (parameter.in !== "path") found.push(`${what}: is removed`);
+        found.push(`${what}: is removed`);
         continue;
       }
       if (kept.required && !parameter.required) found.push(`${what}: is now required`);
+      // How a list is written in the address.
+      const form = ({ style, explode }: Parameter) => `${style ?? "-"} ${explode ?? "-"}`;
+      if (form(parameter) !== form(kept)) found.push(`${what}: style or explode changes`);
       schema(what, "accepts", parameter.schema, kept.schema);
     }
     for (const added of now.parameters) {
-      const known = parameters.some((one) => one.in === added.in && one.name === added.name);
+      const known = parameters.some((one) => one.in === added.in && nameOf(one) === nameOf(added));
       if (!known && added.required && added.in !== "path") {
         found.push(`${where}: ${added.in} parameter ${added.name}: is added and required`);
       }
@@ -167,12 +183,26 @@ export function compareOpenApi(beforeRaw: unknown, afterRaw: unknown, name: stri
         else if (described.required && !kept.required) {
           found.push(`${what}: header ${header} may now be missing`);
         }
+        if (kept !== undefined) {
+          schema(`${what}: header ${header}`, "gives", described.schema, kept.schema);
+        }
       }
     }
     found.push(...access(where, [before, operation], [after, now.operation]));
   }
+  const schemes = Object.keys(
+    ((before.raw["components"] ?? {}) as Record<string, Json>)["securitySchemes"] ?? {},
+  );
+  for (const scheme of schemes) {
+    const [one, other] = [before.scheme(scheme), after.scheme(scheme)];
+    if (one !== other) found.push(`${name}: authentication ${scheme}: ${one} becomes ${other}`);
+  }
   return [...new Set(found)];
 }
+
+/** A parameter as it is compared: a header has no case, and a part of the address no name. */
+const nameOf = ({ in: where, name, position }: Parameter): string =>
+  where === "path" ? String(position) : where === "header" ? name.toLowerCase() : name;
 
 /** What a token needs to call an operation: more of it is a break. */
 function access(

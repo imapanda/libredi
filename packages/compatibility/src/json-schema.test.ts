@@ -181,6 +181,18 @@ describe("what users write (accepts)", () => {
       { type: "object", if: { required: ["a"] }, then: { required: ["b"] } },
       ['a: if, then, else change: {"if":{"required":["a"]},"then":{"required":["b"]}}'],
     ],
+    [
+      "a bound that leaves its number out",
+      { type: "number", minimum: 0 },
+      { type: "number", exclusiveMinimum: 0 },
+      ["a: exclusiveMinimum minimum 0 becomes 0"],
+    ],
+    [
+      "fewer of what an array must contain",
+      { type: "array", contains: text },
+      { type: "array", contains: text, maxContains: 1 },
+      ["a: maxContains changes: 1"],
+    ],
   ])("%s", (_, before, after, expected) => {
     expect(accepts(before, after)).toEqual(expected);
   });
@@ -215,6 +227,11 @@ describe("what users write (accepts)", () => {
       "a name moved to a definition",
       closed({ a: text }),
       { ...closed({ a: { $ref: "#/$defs/t" } }), $defs: { t: text } },
+    ],
+    [
+      "a bound further away, whichever keyword says it",
+      { type: "number", minimum: 0, exclusiveMaximum: 5 },
+      { type: "number", exclusiveMinimum: -1, maximum: 5 },
     ],
   ])("lets through %s", (_, before, after) => {
     expect(accepts(before, after)).toEqual([]);
@@ -262,6 +279,12 @@ describe("what Libredi writes (gives)", () => {
       { oneOf: [closed({ k: { const: "a" } }, ["k"]), closed({ k: { const: "b" } }, ["k"])] },
       { oneOf: [closed({ k: { const: "a" } }, ["k"])] },
       ['a: [alternative 2].k: the value ["b"] becomes ["a"]'],
+    ],
+    [
+      "a new alternative of another type",
+      { oneOf: [text, { type: "integer" }] },
+      { oneOf: [text, { type: "integer" }, { type: "null" }] },
+      ["a: type integer or string becomes null or integer or string"],
     ],
   ])("%s", (_, before, after, expected) => {
     expect(gives(before, after)).toEqual(expected);
@@ -311,8 +334,17 @@ describe("the comparison", () => {
     expect(one).not.toBe(other);
   });
 
-  it("stops on a keyword it does not know, rather than let it through", () => {
-    expect(() => accepts(text, { ...text, minimumLength: 2 })).toThrow(/minimumLength: teach it/);
+  it("lists a keyword it does not know when it changes, and only then", () => {
+    const odd = { ...text, minimumLength: 2 };
+    const found = ["a: minimumLength changes, which the comparison cannot read"];
+    expect(accepts(text, odd)).toEqual(found);
+    expect(gives(odd, text)).toEqual(found);
+    expect(accepts({ ...odd, maxLength: 1 }, { ...odd, maxLength: 2 })).toEqual([]);
+    expect(accepts(text, { ...text, externalDocs: { url: "https://example.com" } })).toEqual([]);
+  });
+
+  it("refuses a reference it cannot follow", () => {
+    expect(() => accepts(text, { $ref: "#name" })).toThrow(/no anchor/);
   });
 
   it("finds no difference between a contract of this repository and itself", () => {

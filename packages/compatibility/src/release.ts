@@ -21,14 +21,17 @@ interface MappingFile extends Mapping {
   readonly fixtures: readonly { name: string; input: unknown; expected: unknown }[];
 }
 
-/** The mappings of a release: those of the examples, and those of the contract. */
-export const mappingsOf = (tree: Tree): string[] =>
-  tree.paths.filter((path) => path.endsWith(".mapping.yaml"));
+/** The files of a release of one kind: none would mean that they are looked for in the wrong place. */
+function filesOf(tree: Tree, kind: RegExp): string[] {
+  const files = tree.paths.filter((path) => kind.test(path));
+  if (files.length === 0) throw new Error(`${tree.name} has no file ${kind.source}`);
+  return files;
+}
 
 /** Each mapping of the release gives, on its own fixtures, what they expect. */
 export async function mappingBreaks(tree: Tree): Promise<Break[]> {
   const breaks: Break[] = [];
-  for (const path of mappingsOf(tree)) {
+  for (const path of filesOf(tree, /\.mapping\.yaml$/)) {
     const ran = await cli(["test", `${tree.folder}${path}`]);
     if (ran.status === 0) continue;
     if (ran.status !== 1) {
@@ -39,6 +42,7 @@ export async function mappingBreaks(tree: Tree): Promise<Break[]> {
     const mapping = parse(tree.text(path)) as MappingFile;
     const compiled = compileMapping(mapping);
     const problems = fixtureProblems(mapping);
+    const known = breaks.length;
     for (const { name, input, expected } of mapping.fixtures) {
       const what = `${path}: fixture "${name}"`;
       try {
@@ -52,6 +56,7 @@ export async function mappingBreaks(tree: Tree): Promise<Break[]> {
       const problem = problems.get(name);
       if (problem !== undefined) breaks.push({ what: `${what}: is not valid`, how: problem });
     }
+    if (breaks.length === known) breaks.push({ what: `${path}: fails`, how: ran.out });
   }
   return breaks;
 }
@@ -68,7 +73,7 @@ interface FlowFile {
 }
 
 export const flowsOf = (tree: Tree): string[] =>
-  tree.paths.filter((path) => /^examples\/flows\/[^/]+\/flow\.yaml$/.test(path));
+  filesOf(tree, /^examples\/flows\/[^/]+\/flow\.yaml$/);
 
 /**
  * Each flow of the release converts its fixtures to the same files, byte for byte. `registries` is a
@@ -78,7 +83,9 @@ export async function flowBreaks(tree: Tree, registries: string, work: string): 
   const breaks: Break[] = [];
   for (const path of flowsOf(tree)) {
     const at = (file: string) => readFile(join(tree.folder, dirname(path), file));
-    for (const [i, fixture] of (parse(tree.text(path)) as FlowFile).fixtures.entries()) {
+    const { fixtures } = parse(tree.text(path)) as FlowFile;
+    if (fixtures.length === 0) throw new Error(`${path} has no fixture to convert`);
+    for (const [i, fixture] of fixtures.entries()) {
       const what = `${path}: fixture "${fixture.name}"`;
       const folder = join(work, dirname(path), String(i));
       await mkdir(join(folder, "in"), { recursive: true });
@@ -140,14 +147,20 @@ interface ExpectedSample {
 /** Each EDIFACT sample of the release is as valid as it was, with the same errors. */
 export async function sampleBreaks(tree: Tree, registries: string): Promise<Break[]> {
   const breaks: Break[] = [];
-  const samples = tree.paths.filter((path) => /^samples\/edifact\/.*\.edi$/.test(path));
-  for (const path of samples) {
+  for (const path of filesOf(tree, /^samples\/edifact\/.*\.edi$/)) {
     const sample = JSON.parse(
       tree.text(path.replace(/\.edi$/, ".expected.json")),
     ) as ExpectedSample;
     const expected = (sample.expectedErrors ?? []).map(({ code }) => code);
     const file = `${tree.folder}${path}`;
     const ran = await cli(["inspect", file, "--json", "--registry", registries]);
+    if (ran.status > 1) {
+      breaks.push({
+        what: `${path}: is not read`,
+        how: `libredi inspect (${ran.status}): ${ran.err}`,
+      });
+      continue;
+    }
     const report = JSON.parse(ran.out) as { issues: { code: string; severity: string }[] };
     const errors = report.issues.filter(({ severity }) => severity === "error");
     const given = errors.map(({ code }) => code);
@@ -190,8 +203,7 @@ export function exampleBreaks(tree: Tree, now: Tree = workingTree()): Break[] {
   }
   const validators = new Map<string, ValidateFunction>();
   const breaks: Break[] = [];
-  for (const path of tree.paths) {
-    if (!/^contracts\/.*\/examples\/[^/]+\.json$/.test(path)) continue;
+  for (const path of filesOf(tree, /^contracts\/.*\/examples\/[^/]+\.json$/)) {
     for (const [schema, value] of checksOf(path, JSON.parse(tree.text(path)))) {
       if (!now.has(schema)) {
         breaks.push({ what: `${path}: has no schema`, how: `no ${schema}` });

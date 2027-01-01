@@ -41,7 +41,8 @@ It lists what breaks, one line each, such as
 2. **Otherwise, accept the break** in [`accepted-breaks.yaml`](accepted-breaks.yaml): the lines as
    the test wrote them, why, and the note of the documentation that tells the users what to do,
    usually in [the upgrade guide](../../docs/upgrades.md). The reviewer sees the break there.
-   - `unreleased: true` when only the comparison with `main` sees it: no release had it.
+   - `unreleased: true` when only the comparison with `main` sees it: no release had it, so it needs
+     no note.
    - `issue: <link>` when the break is a defect that is being fixed: the entry may outlive it.
 
 An accepted break that is no longer one fails too, so that the file says what an upgrade really
@@ -76,7 +77,12 @@ and run the tests: nothing should break.
   ([`json-schema.test.ts`](src/json-schema.test.ts)).
 - It lets through a new optional property of an object that was open: a name that the contract does
   not define is not promised.
-- It does not see a field that keeps its name and its type and changes its meaning: that is the
-  reviewer's to catch.
+- A default written where there was none passes: it usually says what the code did already. Say so in
+  the review when it does not.
+- It does not see a field that keeps its name and its type and changes its meaning, the JSON of the
+  commands other than `inspect`, the names of the published images, nor how a webhook is signed:
+  these are the reviewer's to catch.
+- A code is looked for by its name in all the sources: one that no case gives any more, and that
+  some code still names, passes. Only the codes that the documentation names count.
 - Metrics, settings, script options and codes are read from the sources by their usual form (a
   metric registered by its literal name, `--option)` in a `case`).

@@ -50,6 +50,13 @@ const isOpenApi = (path: string) => /^contracts\/openapi\/[a-z-]+\.yaml$/.test(p
 /** What breaks in the contracts of contracts/ from one version to the other, one line each. */
 export function compareContracts(before: Tree, after: Tree): string[] {
   const found: string[] = [];
+  // A list that matches no file would say that all is well.
+  const lists = [/^contracts\/openapi\/api\.yaml$/, ...SCHEMAS.map(({ files }) => files)];
+  for (const files of lists) {
+    if (!before.paths.some((path) => files.test(path))) {
+      throw new Error(`${before.name} has no file ${files.source}`);
+    }
+  }
   for (const path of before.paths.filter(isOpenApi)) {
     if (!after.has(path)) found.push(`${path}: is removed`);
     else found.push(...compareOpenApi(parse(before.text(path)), parse(after.text(path)), path));

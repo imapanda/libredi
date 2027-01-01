@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   AS_A_WHOLE,
   atomOf,
+  type Branches,
   branchesOf,
   casesOf,
   type Facts,
@@ -220,6 +221,12 @@ class Comparison {
       // A new alternative is for a reader what a new value of an enumeration is. Each one it knows
       // must still be given.
       found.push(...this.compare(inA.rest, inB.rest, place, whole));
+      const types = (one: Branches, set: SchemaSet) =>
+        new Set(one.list.flatMap((branch) => [...factsOf([...one.rest, branch], set).types]));
+      const [now, known] = [types(inA, this.#sub), types(inB, this.#sup)];
+      if ([...now].some((atom) => !known.has(atom))) {
+        found.push(this.#becomes(place, "type", typeNames(now), typeNames(known)));
+      }
       inB.list.forEach((alternative, i) => {
         const tried = inA.list.map((branch) =>
           this.compare([...inA.rest, branch], [alternative], this.#alternative(place, i), false),
@@ -263,12 +270,19 @@ class Comparison {
 
   #facts(a: Facts, b: Facts, place: Place, whole: boolean): string[] {
     const found: string[] = [];
-    for (const { schema } of b.parts) {
-      const unknown = Object.keys(schema).filter((k) => !KNOWN.has(k) && !isAnnotation(k));
-      if (unknown.length > 0) {
-        throw new Error(
-          `${at(place)}: the comparison does not know ${unknown.join(", ")}: teach it (packages/compatibility)`,
-        );
+    // A keyword that is not compared, and that changed: a person reads it.
+    const unknown = (facts: Facts) =>
+      facts.parts.flatMap(({ schema }) =>
+        Object.entries(schema).filter(([k]) => !KNOWN.has(k) && !isAnnotation(k)),
+      );
+    const [unknownA, unknownB] = [unknown(a), unknown(b)];
+    for (const [one, other] of [
+      [unknownA, unknownB],
+      [unknownB, unknownA],
+    ] as const) {
+      for (const entry of one) {
+        if (other.some((same) => isDeepStrictEqual(same, entry))) continue;
+        found.push(`${at(place)}: ${entry[0]} changes, which the comparison cannot read`);
       }
     }
 
@@ -354,10 +368,29 @@ class Comparison {
   }
 
   #numbers(a: Facts, b: Facts, place: Place): string[] {
-    const found = [
-      ...this.#limits(a, b, place, "minimum", "maximum"),
-      ...this.#limits(a, b, place, "exclusiveMinimum", "exclusiveMaximum"),
-    ];
+    const found: string[] = [];
+    for (const [end, exclusive, strongest] of [
+      ["minimum", "exclusiveMinimum", Math.max],
+      ["maximum", "exclusiveMaximum", Math.min],
+    ] as const) {
+      // Whichever of the two stops first; at the same number, the one that leaves it out.
+      const bound = (facts: Facts) => {
+        const [within, without] = [end, exclusive].map((k) => limitOf(facts, k, strongest));
+        if (without === undefined) return within === undefined ? undefined : { at: within, end };
+        const tighter = within === undefined || strongest(within, without) === without;
+        return tighter ? { at: without, end: exclusive } : { at: within as number, end };
+      };
+      const [before, after] = [bound(a), bound(b)];
+      if (after === undefined) continue;
+      const tighter =
+        before === undefined ||
+        (before.at === after.at
+          ? after.end === exclusive && before.end === end
+          : strongest(before.at, after.at) === after.at);
+      if (!tighter) continue;
+      const other = before === undefined || before.end === after.end ? "" : `${before.end} `;
+      found.push(this.#becomes(place, after.end, `${other}${shown(before?.at)}`, shown(after.at)));
+    }
     const step = limitOf(b, "multipleOf", Math.max);
     const before = limitOf(a, "multipleOf", Math.max);
     const whole = before ?? (a.types.has("fraction") ? undefined : 1);

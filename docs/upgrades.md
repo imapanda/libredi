@@ -14,12 +14,14 @@ supported, how to run one, and the rules a change must follow to keep them safe.
   [Conventional Commits](https://www.conventionalcommits.org/) of the merged pull requests
   (`release-please-config.json`): the images of every service carry the same version.
 - **Semantic versioning.** From 1.0, a major version is a breaking change (a contract, a
-  configuration, a migration that needs a manual step), a minor version adds, a patch fixes.
+  configuration, a file to change by hand), a minor version adds, a patch fixes. A minor version may
+  ask for a procedure, such as stopping the services for a migration that is not rolling: its
+  release notes say so.
   **Before 1.0**, a breaking change raises the minor version (`bump-minor-pre-major`), and the
   release notes say what to do.
 - **Release notes** list every step an operator must take; a release that needs none says so.
-- **What an upgrade may change, and never does**, contract by contract (the api, the files you write,
-  the settings, the metrics, what is stored), is in [Compatibility](compatibility.md).
+- **What an upgrade may change, and never does**, contract by contract (the api, the files you
+  write, the settings, the metrics, what is stored), is in [Compatibility](compatibility.md).
 
 ## Supported upgrades
 
@@ -106,19 +108,19 @@ the folder of the stack:
    `scripts/init-env.sh`, which adds to `.env` the settings the new version needs and never
    changes one that is set (until it has run, `docker compose` refuses to start).
 2. **Check the data and the mappings against the new version**, with the stack of the current
-   version still running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
-   of the new version on the database, reading only, and lists what that version would refuse.
-   Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
-   with 1 while something is listed. It reaches the database through `docker compose`, so run it
-   with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
-   Then check the promoted and retired mappings against the new engine, with an API token of the
-   running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api
-   <url of its api>`. A promoted version is frozen but the engine that runs it is not: the version
-   of `jsonata` is in the release notes, and each mapped message records the engine of the
-   worker's release (`engine` in the `detail` of its move to `mapped`, in `api.transitions`).
-   Every version must pass: one that fails would map its messages differently after the upgrade;
-   fix it in test and promote it again first. A release that changes the engine is best upgraded
-   all at once, not one service at a time.
+   version still running: `scripts/check-upgrade.sh`. It runs the
+   [checks before an upgrade](#checks-before-an-upgrade) of the new version on the database, reading
+   only, and lists what that version would refuse. Fix what it lists, run it again until it says
+   there is nothing to fix, then go on. It exits with 1 while something is listed. It reaches the
+   database through `docker compose`, so run it with the same `COMPOSE_PROJECT_NAME` as the running
+   stack, if you set one. Then check the promoted and retired mappings against the new engine, with
+   an API token of the running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli
+   libredi recheck --api <url of its api>`. A promoted version is frozen but the engine that runs it
+   is not: the version of `jsonata` is in the release notes, and each mapped message records the
+   engine of the worker's release (`engine` in the `detail` of its move to `mapped`, in
+   `api.transitions`). Every version must pass: one that fails would map its messages differently
+   after the upgrade; fix it in test and promote it again first. A release that changes the engine
+   is best upgraded all at once, not one service at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
@@ -269,19 +271,22 @@ by the version before and after it ([contracts](../contracts/README.md)):
 ### Contracts changed since 1.0.0-rc.1
 
 A script, a dashboard, a flow or a configuration written for 1.0.0-rc.1 works as it is with this
-version, except for what follows. The list is complete as far as the
-[compatibility tests](../packages/compatibility/README.md) see: they compare every contract with that
-release and run its example flows, and a pull request that breaks something else fails until it is
-added here.
+version, except for what follows, and for the [flow folders](#flows-from-files-to-the-database-452)
+and the [padded numbers](#numbers-read-from-edifact-534) below. The list is complete as far as the
+[compatibility tests](../packages/compatibility/README.md) see: they compare every contract with
+that release and run its example flows, and a pull request that breaks something else fails until it
+is added here.
 
 | What changed | What to do |
 | --- | --- |
 | `POST /messages` needs the partner the file counts for, `partnerId` ([#480](https://github.com/imapanda/libredi/issues/480)) | Add it to the scripts that post files |
 | In production, only an admin token sends a file as a partner, with `POST /messages` or `POST /messages/archived` without an endpoint | Give those scripts an admin token of production, or send the files through an endpoint |
 | A replay (`POST .../messages/{id}/replay`) needs an `Idempotency-Key` | Send one that is the same for every retry of one replay, such as a UUID made once |
+| The contract now says in a field that a replay in production needs an admin token | Nothing: 1.0.0-rc.1 already asked for it |
 | `GET /messages` refuses a `cursor` that is not one it gave | Pass back the `nextCursor` of the page before, and nothing else |
 | The channels of the alert settings name an `endpoint` of the connectors, which holds the mail server or the secret of the webhook; `secret` and `secretSet` are gone | Write the settings again, in the console or the api. 1.0.0-rc.1 kept them in memory: none are stored |
-| The names of delivered files follow the rules of [the connectors](connectors.md): at most 200 bytes, none of `/ \ : * ? " < >` or the vertical bar, no space or dot at an end ([#654](https://github.com/imapanda/libredi/issues/654)) | Before the upgrade, change the `outputName` or the format of the flows whose names break them, and let the queue `connectors_deliver` empty |
+| The names of delivered files follow the rules of [the connectors](connectors.md): at most 200 bytes; no control or invisible character, none of `/ \ : * ? " < >` or the vertical bar; no space or dot at an end; no name that Windows reserves, such as `CON` or `NUL` ([#654](https://github.com/imapanda/libredi/issues/654)) | Before the upgrade, change the `outputName` or the format of the flows whose names break them, and let the queue `connectors_deliver` empty |
+| A mailbox (`imap`) endpoint without the `authServId` of its mail server stays off ([#489](https://github.com/imapanda/libredi/issues/489)) | Give it to every mailbox of the connectors' configuration before the upgrade ([mailboxes](#running-an-upgrade)) |
 | `LIBREDI_MASTER_KEYS` is replaced by `LIBREDI_SEAL_PRIVATE_KEYS` (the connectors) and `LIBREDI_SEAL_PUBLIC_KEY` (the api) | `scripts/init-env.sh` adds both. Then store the secrets of the endpoints again ([the sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
 | The metric `libredi_acknowledgements_overdue`, which the shipped alert read and no service wrote, is gone | In your own alerts, read `libredi_acknowledgement_oldest_wait_seconds` |
 | The fixtures of a mapping must be valid canonical documents to promote it ([#537](https://github.com/imapanda/libredi/issues/537)); two of `examples/flows/csv-to-desadv` were not | A mapping already promoted keeps running. Run `libredi test` on your mapping files and complete the fixtures it names |
@@ -290,9 +295,9 @@ added here.
 ### Flows from files to the database (#452)
 
 Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
-`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
-ignores those variables with a warning at start. Before upgrading, import each folder into its
-test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
+`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and ignores
+those variables with a warning at start. Before upgrading, import each folder into its test
+environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
 says:
 
 ```bash

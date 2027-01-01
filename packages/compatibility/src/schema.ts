@@ -36,6 +36,9 @@ export class SchemaSet {
 
   resolve(ref: string, from: string): Located & { readonly name: string } {
     const [path = "", pointer = ""] = ref.split("#");
+    if (pointer !== "" && !pointer.startsWith("/")) {
+      throw new Error(`${from} refers to ${ref}: only a path into the document is read, no anchor`);
+    }
     const file = path === "" ? from : posix.join(posix.dirname(from), path);
     let schema = this.#document(file);
     const keys = pointer
@@ -65,6 +68,12 @@ const ANNOTATIONS = new Set([
   "deprecated",
   "readOnly",
   "writeOnly",
+  // They describe a value to a program that shows or stores it.
+  "contentEncoding",
+  "contentMediaType",
+  "discriminator",
+  "externalDocs",
+  "xml",
 ]);
 export const isAnnotation = (keyword: string) =>
   ANNOTATIONS.has(keyword) || keyword.startsWith("x-");
@@ -73,6 +82,8 @@ export const isAnnotation = (keyword: string) =>
 export const AS_A_WHOLE = [
   "prefixItems",
   "contains",
+  "minContains",
+  "maxContains",
   "dependentSchemas",
   "unevaluatedItems",
 ] as const;
@@ -85,9 +96,7 @@ export const KNOWN = new Set<string>([
   ..."minimum maximum exclusiveMinimum exclusiveMaximum multipleOf minItems maxItems uniqueItems".split(
     " ",
   ),
-  ..."items minContains maxContains required properties patternProperties additionalProperties".split(
-    " ",
-  ),
+  ..."items required properties patternProperties additionalProperties".split(" "),
   ..."unevaluatedProperties propertyNames minProperties maxProperties dependentRequired".split(" "),
 ]);
 

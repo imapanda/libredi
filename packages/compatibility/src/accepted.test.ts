@@ -19,7 +19,12 @@ describe("the accepted breaks", () => {
     const found = ["metric a: is removed"];
     expect(noLongerBreaks(file(entry), found)).toEqual(["metric b: is removed"]);
     expect(noLongerBreaks(file({ ...entry, unreleased: true }), found)).toEqual([]);
-    expect(noLongerBreaks(file({ ...entry, issue: "https://example.com/1" }), found)).toEqual([]);
+    expect(
+      noLongerBreaks(
+        file({ ...entry, issue: "https://github.com/imapanda/libredi/issues/1" }),
+        found,
+      ),
+    ).toEqual([]);
   });
 
   it("need a reason, a note that exists, and the release that is the baseline", () => {
@@ -29,7 +34,7 @@ describe("the accepted breaks", () => {
       {
         since: "v0.1.0",
         accepted: [
-          { ...entry, why: "because" },
+          { ...entry, why: "because", unreleased: "yes" as never, issue: "#654" },
           { ...entry, breaks: ["metric d: is removed"], note: "docs/upgrades.md#no-such-heading" },
           { ...entry, breaks: ["metric d: is removed"], note: "docs/no-such-page.md#contracts" },
         ],
@@ -40,6 +45,8 @@ describe("the accepted breaks", () => {
     expect(problems).toEqual([
       `since is v0.1.0, and the baseline ${baseline.release}`,
       "metric a: is removed: why says too little",
+      "metric a: is removed: unreleased is true, or absent",
+      "metric a: is removed: issue is not the address of an issue",
       "metric d: is removed: there is no heading docs/upgrades.md#no-such-heading",
       "metric d: is removed: is accepted twice",
       "metric d: is removed: there is no heading docs/no-such-page.md#contracts",

@@ -100,14 +100,21 @@ export function workingTree(): Tree {
  * What a change is compared with besides the release: `main` as it was before it. In the CI, the
  * checkout of a pull request is its merge into `main`, and the one of a push is a squashed commit:
  * the first parent of both is `main` before the change. On a branch, the commit it left `main` at;
- * undefined where there is no `origin/main` to look at.
+ * undefined where there is no `origin/main` to look at. The CI must have it: a comparison that is
+ * skipped there would pass.
  */
 export function commitBefore(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const commit = (...args: string[]) =>
     git(...args)
       .toString("utf8")
       .trim();
-  if (env["GITHUB_ACTIONS"] === "true") return commit("rev-parse", "--verify", "HEAD^1");
+  if (env["GITHUB_ACTIONS"] === "true") {
+    try {
+      return commit("rev-parse", "--verify", "HEAD^1");
+    } catch {
+      throw new Error("main before this change is not in this checkout: fetch-depth must be 2");
+    }
+  }
   try {
     return commit("merge-base", "origin/main", "HEAD");
   } catch {

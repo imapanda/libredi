@@ -62,11 +62,14 @@ export async function installationBreaks(tree: Tree): Promise<Break[]> {
         params: { environment: "test", id: flow.id },
       });
       // A field of low confidence waits for a person: the gate of every release refuses it, and an
-      // example has one on purpose.
+      // example has one on purpose. Any other reason is a break.
       const failed = report.mappings.flatMap(({ fixtures }) => fixtures.filter((f) => !f.passed));
-      if (failed.length > 0 || report.problems.length > 0) {
-        const how = JSON.stringify([...failed, ...report.problems], null, 2);
-        breaks.push({ what: `${path}: cannot be promoted`, how });
+      const waits = report.mappings.some(({ lowConfidence }) => lowConfidence.length > 0);
+      if (failed.length > 0 || report.problems.length > 0 || !(report.passed || waits)) {
+        breaks.push({
+          what: `${path}: cannot be promoted`,
+          how: JSON.stringify(failed.length > 0 ? failed : report, null, 2),
+        });
       }
     }
   } finally {

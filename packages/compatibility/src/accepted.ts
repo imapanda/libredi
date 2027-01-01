@@ -12,8 +12,8 @@ export interface AcceptedBreak {
   /** The breaks, as the tests write them. */
   readonly breaks: readonly string[];
   readonly why: string;
-  /** Where the documentation tells the users, as `docs/upgrades.md#a-heading`. */
-  readonly note: string;
+  /** Where the documentation tells the users, as `docs/upgrades.md#a-heading`; no user yet, no note. */
+  readonly note?: string;
   /**
    * Something that no release has had yet: it breaks nobody but whoever runs `main`, and only the
    * comparison with `main` sees it.
@@ -28,9 +28,11 @@ interface AcceptedBreaks {
   readonly accepted: readonly AcceptedBreak[];
 }
 
-export const acceptedBreaks: AcceptedBreaks = parse(
+const file = parse(
   readFileSync(new URL("../accepted-breaks.yaml", import.meta.url), "utf8"),
-);
+) as AcceptedBreaks;
+// `accepted:` with nothing under it, as just after a release.
+export const acceptedBreaks: AcceptedBreaks = { ...file, accepted: file.accepted ?? [] };
 
 /** A break that running something shows: what it is, and how it shows, for whoever must fix it. */
 export interface Break {
@@ -54,8 +56,8 @@ export function notAccepted(
 const slug = (heading: string): string =>
   heading
     .toLowerCase()
-    .replace(/[`*_]|\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/[`*]|\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
     .trim()
     .replace(/\s/g, "-");
 
@@ -66,7 +68,7 @@ export function problemsOf(file: AcceptedBreaks, baseline: Baseline, tree: Tree)
     problems.push(`since is ${file.since}, and the baseline ${baseline.release}`);
   }
   const seen = new Set<string>();
-  for (const { breaks, why, note } of file.accepted) {
+  for (const { breaks, why, note, unreleased, issue } of file.accepted) {
     const first = breaks[0] ?? "an entry without breaks";
     for (const one of breaks) {
       if (seen.has(one)) problems.push(`${one}: is accepted twice`);
@@ -75,6 +77,13 @@ export function problemsOf(file: AcceptedBreaks, baseline: Baseline, tree: Tree)
     if (typeof why !== "string" || why.trim().length < 20) {
       problems.push(`${first}: why says too little`);
     }
+    if (unreleased !== undefined && unreleased !== true) {
+      problems.push(`${first}: unreleased is true, or absent`);
+    }
+    if (issue !== undefined && !/^https:\/\/github\.com\/.+\/issues\/\d+$/.test(issue)) {
+      problems.push(`${first}: issue is not the address of an issue`);
+    }
+    if (unreleased === true && note === undefined) continue;
     const [path = "", anchor = ""] = String(note).split("#");
     const headings = tree.has(path)
       ? [...tree.text(path).matchAll(/^#{1,6} (.+)$/gm)].map((match) => slug(match[1] as string))

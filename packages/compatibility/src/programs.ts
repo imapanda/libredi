@@ -114,10 +114,10 @@ export async function programsOf(folder: string, samples = folder): Promise<Prog
   const commands: Record<string, Command> = {};
   const list = (USAGE as string).split("Commands:")[1]?.split("\nRun `")[0] ?? "";
   // `  flow import <flow.yaml> --api <url>`: two spaces, then the words before its arguments.
-  for (const [, name] of list.matchAll(/^ {2}([a-z]+(?: [a-z]+)*)(?= |$)/gm)) {
+  for (const [, name] of list.matchAll(/^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)(?= |$)/gm)) {
     const text = await help(...(name as string).split(" "));
     commands[name as string] = {
-      options: [...new Set(text.match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [])].sort(),
+      options: [...new Set(text.match(/(?<![\w-])--[a-z][a-z0-9-]*/g) ?? [])].sort(),
       // `  0  converted`, or `Exit status: 0 when the flow is imported, 1 when ...`.
       statuses: [
         ...new Set(

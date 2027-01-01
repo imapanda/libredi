@@ -122,6 +122,30 @@ describe("a change of the contract of the api", () => {
       ["api: response Message.size: type integer becomes null or integer"],
     ],
     [
+      "a path parameter of another type, under another name",
+      (d) => {
+        const item = d.paths["/messages/{id}"];
+        d.paths["/messages/{number}"] = item;
+        delete d.paths["/messages/{id}"];
+        Object.assign(parameter(item.get, "id"), { name: "number", schema: { type: "integer" } });
+      },
+      ["api: GET /messages/{id}: path parameter id: type string becomes integer"],
+    ],
+    [
+      "a list written in another way",
+      (d) => {
+        parameter(messages(d).get, "state").explode = false;
+      },
+      ["api: GET /messages: query parameter state: style or explode changes"],
+    ],
+    [
+      "another way to send the token",
+      (d) => {
+        d.components.securitySchemes.bearerToken = { type: "apiKey", in: "header", name: "X-Key" };
+      },
+      ["api: authentication bearerToken: http bearer - - becomes apiKey - header X-Key"],
+    ],
+    [
       "a status that is gone",
       (d) => {
         delete messages(d).post.responses["201"];
@@ -205,6 +229,13 @@ describe("a change of the contract of the api", () => {
         d.paths["/messages/{messageId}"] = d.paths["/messages/{id}"];
         parameter(d.paths["/messages/{messageId}"].get, "id").name = "messageId";
         delete d.paths["/messages/{id}"];
+      },
+    ],
+    [
+      "another case of a header",
+      (d) => {
+        const { post } = d.paths["/environments/{environment}/messages/{id}/replay"];
+        parameter(post, "Idempotency-Key").name = "idempotency-key";
       },
     ],
     [

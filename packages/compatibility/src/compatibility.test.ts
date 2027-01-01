@@ -21,11 +21,12 @@ import { compareSurfaces } from "./surfaces.ts";
  */
 
 const now = workingTree();
-const all: (Break | string)[] = [];
+/** What each test found, for the last one. */
+const found: (readonly (Break | string)[])[] = [];
 
 /** Keeps what breaks for the last test, and gives what nobody accepted. */
 function unexpected(breaks: readonly (Break | string)[]): string[] {
-  all.push(...breaks);
+  found.push(breaks);
   return notAccepted(breaks);
 }
 
@@ -87,7 +88,9 @@ describe(`what ${baseline.release} promised still holds`, () => {
   // Last: the tests above say what breaks.
   it("and nothing else is accepted", () => {
     expect(problemsOf(acceptedBreaks, baseline, now)).toEqual([]);
-    expect(noLongerBreaks(acceptedBreaks, all), "to take out of accepted-breaks.yaml").toEqual([]);
+    if (found.length < 8) throw new Error("only when the 8 tests above ran: see those that failed");
+    const stale = noLongerBreaks(acceptedBreaks, found.flat());
+    expect(stale, "to take out of accepted-breaks.yaml").toEqual([]);
   });
 });
 
