@@ -596,7 +596,7 @@ The codes and the reasons are stable; the messages may be improved without notic
 | `NOT_ONE_RESULT` | `$single()` finds no result, or several | Narrow its condition, or take the first with `[0]` |
 | `WRONG_KEY` | The name of a property of an object is not a text, or is there twice | Put names in quotes: `{"name": value}` |
 | `NOT_DATA` | The field gives a function, or a number that JSON cannot hold | Call the function: `$string(x)`, not `$string` |
-| `RAISED` | The mapping itself refused the document, with `$error()` or `$assert()` | The message is the one its author wrote |
+| `RAISED` | The mapping itself refused the document, with `$error()` or `$assert()` | The message is the one its author wrote, 300 characters at most: what it quotes of the document is their choice |
 | `OTHER` | Another error of JSONata, in its own words | |
 
 A field that is **missing** is not an error: the property is left out of the output, and the

@@ -311,16 +311,11 @@ interface Call {
   readonly position: number;
 }
 
-/**
- * The call, or the operator, that a failed evaluation was in: the one that the step that ended last
- * was evaluated for. JSONata gives the position of the outermost call, `$map` where the `$number`
- * it applies has failed, with the name of the innermost one.
- */
-function callAround(ast: unknown, last: object | undefined): Call | undefined {
-  if (last === undefined) return undefined;
+/** The innermost call or operator around the node that is looked for, or that is at a position. */
+function callAround(ast: unknown, sought: object | number): Call | undefined {
   const seen = new Set<object>();
   const find = (node: unknown, around: Call | undefined): Call | undefined | false => {
-    if (node === last) return around;
+    if (node === sought) return around;
     if (!isNode(node) || seen.has(node)) return false;
     seen.add(node);
     let call = around;
@@ -329,6 +324,7 @@ function callAround(ast: unknown, last: object | undefined): Call | undefined {
       const procedure = node["procedure"] as { value?: unknown } | undefined;
       if (type === "function") call = { name: String(procedure?.value ?? ""), position };
       if (type === "binary") call = { name: String(node["value"]), position };
+      if (call !== around && position === sought) return call;
     }
     for (const child of Object.values(node)) {
       const found = find(child, call);
@@ -362,10 +358,19 @@ function explained(
     const code = "EXPRESSION_FAILED";
     return new MappingError({ code, message, field: null, position: given, expression: source });
   }
-  const call = callAround(ast, last);
-  // Members of an object are evaluated side by side: the last step may be of another one.
-  const exact = call !== undefined && (error.token === undefined || call.name === error.token);
-  const position = exact ? call.position : given;
+  // JSONata gives the position of the outermost call, `$map` for a `$number` in the function it
+  // applies, with the name of the innermost one. When they are not one call, the one that failed is
+  // that for which the step that ended last was evaluated. Not always: the members of an object are
+  // evaluated side by side, and the last step may be of another one.
+  const named = (call: Call | undefined): boolean => call?.name === error.token;
+  const inner =
+    given === null ||
+    last === undefined ||
+    error.token === undefined ||
+    named(callAround(ast, given))
+      ? undefined
+      : callAround(ast, last);
+  const position = inner !== undefined && named(inner) ? inner.position : given;
   const { reason, message, reads, found } = explain({
     error,
     source,

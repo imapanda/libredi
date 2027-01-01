@@ -90,13 +90,13 @@ export function argumentsAt(source: string, position: number): string[] {
 }
 
 /** What ends an operand of any operator, outside brackets. */
-const ENDS = new Set([",", ";", ":", ":=", "?", "??", "?:", "~>", "and", "or", "|"]);
+const ENDS = new Set([",", ";", ":", ":=", "?", "??", "?:", "and", "or", "|"]);
 /** The operators by the strength of their hold on what is next to them, the strongest first. */
 const STRENGTH: readonly ReadonlySet<string>[] = [
   new Set(["*", "/", "%"]),
   new Set(["+", "-", "&"]),
+  new Set(["=", "!=", "<", ">", "<=", ">=", "in", "~>"]),
   new Set([".."]),
-  new Set(["=", "!=", "<", ">", "<=", ">=", "in"]),
 ];
 
 /** The two sides of an operator, as written, from the position JSONata gives it: its end. */

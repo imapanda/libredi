@@ -132,7 +132,7 @@ const READ: [expression: string, reason: string, message: string, at: string][] 
   [
     "$substring(QTY, 1)",
     "WRONG_ARGUMENT",
-    "$substring() needs a text as its argument 1: QTY gives a list of 2 items. Pick one of them, such as QTY[0], or go through them, QTY.$substring($, ...).",
+    "$substring() needs a text as its argument 1: QTY gives a list of 2 items. Pick one of them, such as QTY[0], or go through them, QTY.$substring($, 1).",
     "$substring(",
   ],
   [
@@ -160,11 +160,29 @@ const READ: [expression: string, reason: string, message: string, at: string][] 
     "$uppercase() needs a text as its argument 1: BGM gives an object (e2). Read one of its elements.",
     "$uppercase(",
   ],
+  [
+    "$replace(BGM.e2, 'P', 1)",
+    "WRONG_ARGUMENT",
+    "One of the arguments of $replace() is of another kind than it takes: a text, a text or a function or a regular expression, a text or a function or a regular expression, a number.",
+    "$replace(",
+  ],
+  [
+    "QTY ~> $join(',')",
+    "WRONG_ARGUMENT",
+    "$join() needs a list of texts as its argument 1 (the left of ~> is the first): QTY gives a list of 2 items. One of its items is of another kind.",
+    "$join(",
+  ],
+  [
+    "$number(LIN.e2) ~> $formatBase('2')",
+    "WRONG_ARGUMENT",
+    "$formatBase() needs a number as its argument 2 (the left of ~> is the first): it is \"2\". Turn it into a number: $number('2').",
+    "$formatBase(",
+  ],
   // Dates.
   [
     '$toMillis(DTM.e1.c2, "[Y0001][M01][D01]")',
     "NOT_A_DATE",
-    '$toMillis() cannot read a date that exists: DTM.e1.c2 gives "20301315", with the picture "[Y0001][M01][D01]". Check the order of the day and the month in the picture.',
+    '$toMillis() cannot read a date that exists: DTM.e1.c2 gives "20301315", with the picture "[Y0001][M01][D01]". Check the date, then the order of the day and the month in the picture.',
     "$toMillis(",
   ],
   [
@@ -219,6 +237,34 @@ describe("an error of a mapping says what was read, what it gave and what to cha
     });
   });
 
+  it("blames the member that failed when several do, side by side", async () => {
+    const input = { c: { d: "zz" }, e: "yy" };
+    for (const expression of [
+      "[$number(c.d), $number(e)]",
+      '{"p": $number(c.d), "q": $number(e)}',
+      "[$number(e), $number(c.d)]",
+      "c.d * 2 + e * 2",
+    ]) {
+      const { reads, found, message, position } = await failure(expression, input);
+      const values: Record<string, string> = { "c.d": '"zz"', e: '"yy"' };
+      expect(found, expression).toBe(values[reads ?? ""]);
+      expect(message).toContain(`${reads} gives ${found}`);
+      // And the place is that of the same member.
+      const after = expression.slice((position ?? 0) - 1);
+      const before = expression.slice(0, position ?? 0);
+      expect(after.startsWith(`(${reads})`) || before.endsWith(`${reads} *`), before).toBe(true);
+    }
+  });
+
+  it("keeps the words of JSONata for its other errors", async () => {
+    expect((await failure("$formatBase(1, 99)")).message).toBe(
+      "The radix of the formatBase function must be between 2 and 36. It was given 99",
+    );
+    expect((await failure("$sqrt(-4)")).message).toBe(
+      "The sqrt function cannot be applied to a negative number: -4",
+    );
+  });
+
   it("follows its own advice: what it says to write works", async () => {
     for (const [expression, advice, value] of [
       ["$number(QTY[0].e1.c2)", '$number($replace(QTY[0].e1.c2, ",", "."))', 12.5],
@@ -227,6 +273,9 @@ describe("an error of a mapping says what was read, what it gave and what to cha
       ["$sum(QTY[1].e1.c2)", "QTY[1].e1.c2.$number($)", 7],
       ["$uppercase(5)", "$string(5)", "5"],
       ["$substring(QTY, 1)", "QTY[0]", { e1: { c2: "12,50" } }],
+      ["$uppercase(QTY.e1.c2)", "QTY.e1.c2.$uppercase($)", ["12,50", "7"]],
+      ["$substring(QTY.e1.c2, 0, 1)", "QTY.e1.c2.$substring($, 0, 1)", ["1", "7"]],
+      ["$round(LIN.e2, 1)", "$number(LIN.e2)", 7],
     ] as const) {
       expect((await failure(expression)).message, expression).toContain(advice);
       const output = await compileMapping({ fields: { f: { expression: advice } } }).run(INPUT);
@@ -335,6 +384,8 @@ describe("the parts of an explanation", () => {
     const values: [unknown, string][] = [
       ["12,50", '"12,50"'],
       ["x".repeat(33), `"${"x".repeat(32)}..."`],
+      ["a\u0007b\n".repeat(20), `"${"a?b?".repeat(8)}..."`],
+      ['"'.repeat(40), `"${'"'.repeat(32)}..."`],
       [5, "5"],
       [null, "null"],
       [undefined, "nothing"],
@@ -354,7 +405,7 @@ describe("the parts of an explanation", () => {
       ["<s-nn?:s>", 4, undefined],
       ["<a<n>:n>", 1, "a list of numbers"],
       ["<a<s>s?:s>", 2, "a text"],
-      ["<s-(sf)(sf)n?:s>", 2, "a text or a function"],
+      ["<s-(sf)(sf)n?:s>", 2, "a text or a function or a regular expression"],
       ["<s-f<s:o>n?:a<o>>", 3, "a number"],
       ["<x-b?:s>", 1, "a value"],
     ];

@@ -63,9 +63,8 @@ const cut = (text: string, most: number): string =>
 export function excerpt(value: unknown): string {
   if (value === undefined) return "nothing";
   if (isFunction(value)) return "a function";
-  if (typeof value === "string") {
-    return JSON.stringify(cut(value, MOST_FOUND));
-  }
+  // One character for one, so that the limit holds whatever the text is.
+  if (typeof value === "string") return `"${cut(value.replace(/\p{Cc}/gu, "?"), MOST_FOUND)}"`;
   if (Array.isArray(value)) return `a list of ${value.length} item${value.length === 1 ? "" : "s"}`;
   if (typeof value === "object" && value !== null) {
     const names: string[] = [];
@@ -88,7 +87,7 @@ const KINDS: Readonly<Record<string, string>> = {
   l: "null",
   o: "an object",
   a: "a list",
-  f: "a function",
+  f: "a function or a regular expression",
 };
 const MANY: Readonly<Record<string, string>> = {
   s: "texts",
@@ -181,6 +180,35 @@ function numberHint(value: unknown, reads: string): string {
   return "Read another element, or guard the field for the messages that have no number there.";
 }
 
+/** What to write instead of an argument of another kind than a function takes. */
+function argumentHint(
+  code: string,
+  kind: string,
+  value: unknown,
+  reads: string,
+  call: { readonly name: string; readonly others: readonly string[] | undefined },
+): string {
+  if (code === "T0412") {
+    return kind === "a list of numbers"
+      ? ` The values of a message are texts: convert each, ${reads}.$number($).`
+      : " One of its items is of another kind.";
+  }
+  if (Array.isArray(value)) {
+    const each =
+      call.others === undefined
+        ? ""
+        : `, or go through them, ${reads}.$${call.name}(${["$", ...call.others].join(", ")})`;
+    return ` Pick one of them, such as ${reads}[0]${each}.`;
+  }
+  if (typeof value === "number" && kind.startsWith("a text")) {
+    return ` Turn it into a text: $string(${reads}).`;
+  }
+  if (typeof value === "string" && kind === "a number") {
+    return ` Turn it into a number: $number(${reads}).`;
+  }
+  return typeof value === "object" && value !== null ? " Read one of its elements." : "";
+}
+
 /** What the explanation is made from. */
 export interface Failure {
   readonly error: JsonataError;
@@ -248,8 +276,13 @@ export function explain(failure: Failure): Explanation {
 
   if (code.startsWith("S")) return say("SYNTAX", syntax(failure, code));
 
+  const given = position === null ? [] : argumentsAt(source, position);
+  // `list ~> $join(",")`: what is on the left is the first argument.
+  const applied = position !== null && /~>\s*\$\w+\s*\($/.test(source.slice(0, position));
+  const leftOf = (): string | undefined =>
+    sidesAt(source, source.lastIndexOf("~>", position ?? 0) + 2)?.left;
   const argument = (at: number): string | null => {
-    const text = position === null ? undefined : argumentsAt(source, position)[at - 1];
+    const text = applied ? (at === 1 ? leftOf() : given[at - 2]) : given[at - 1];
     return text === undefined || text === "" ? null : quoted(text);
   };
   const side = (which: "left" | "right"): string | null => {
@@ -310,16 +343,21 @@ export function explain(failure: Failure): Explanation {
       const reads = argument(index);
       const signature = failure.signatureOf(token);
       const kind = (signature && kindAt(signature, index)) ?? "another kind of value";
-      const wanted = `${name} needs ${kind} as its argument ${index}`;
+      const place = applied ? " (the left of ~> is the first)" : "";
+      const wanted = `${name} needs ${kind} as its argument ${index}${place}`;
       if (code === "T0411") {
-        // JSONata then tried the current item in the place of the argument, whose value it lost.
-        return say(
-          "WRONG_ARGUMENT",
-          reads === null
-            ? `${wanted}, and there is none: the current item, ${found}, is not one.`
-            : `${wanted}, and ${reads} is of another kind.`,
-          reads,
-        );
+        // JSONata then tried the current item in the place of the first argument, and lost which
+        // one is wrong.
+        if (given.length === 0) {
+          const message = `${wanted}, and there is none: the current item, ${found}, is not one.`;
+          return say("WRONG_ARGUMENT", message);
+        }
+        if (given.length === 1 && !applied) {
+          return say("WRONG_ARGUMENT", `${wanted}, and ${reads} is of another kind.`, reads);
+        }
+        const kinds = [1, 2, 3, 4].map((at) => signature && kindAt(signature, at)).filter(Boolean);
+        const message = `One of the arguments of ${name} is of another kind than it takes: ${kinds.join(", ")}${place}.`;
+        return say("WRONG_ARGUMENT", message);
       }
       if (error.value === undefined) {
         const extra = signature !== undefined && kindAt(signature, index) === undefined;
@@ -337,19 +375,13 @@ export function explain(failure: Failure): Explanation {
         );
       }
       const hint =
-        code === "T0412" && kind === "a list of numbers"
-          ? ` The values of a message are texts: convert each, ${reads ?? "the list"}.$number($).`
-          : code === "T0412"
-            ? " One of its items is of another kind."
-            : Array.isArray(error.value)
-              ? ` Pick one of them, such as ${reads ?? "the list"}[0], or go through them, ${reads ?? "the list"}.${name.slice(0, -1)}$, ...).`
-              : typeof error.value === "number" && kind.startsWith("a text")
-                ? ` Turn it into a text: $string(${reads ?? "the value"}).`
-                : typeof error.value === "string" && kind === "a number"
-                  ? ` Turn it into a number: $number(${reads ?? "the value"}).`
-                  : typeof error.value === "object" && error.value !== null
-                    ? " Read one of its elements."
-                    : "";
+        reads === null
+          ? ""
+          : argumentHint(code, kind, error.value, reads, {
+              name: token,
+              // The call on each item, with its other arguments as they are.
+              others: index === 1 && !applied ? given.slice(1) : undefined,
+            });
       return say("WRONG_ARGUMENT", `${wanted}: ${gives(reads)}.${hint}`, reads, found);
     }
     case "T1005":
@@ -402,7 +434,7 @@ export function explain(failure: Failure): Explanation {
       const message =
         picture === null
           ? `$toMillis() cannot read a date: ${gives(reads)}. Without a picture it reads 2030-10-15 or 2030-10-15T08:30:00Z: give the picture of the date, such as "[Y0001][M01][D01]" for 20301015.`
-          : `$toMillis() cannot read a date that exists: ${gives(reads)}, with the picture ${picture}. Check the order of the day and the month in the picture.`;
+          : `$toMillis() cannot read a date that exists: ${gives(reads)}, with the picture ${picture}. Check the date, then the order of the day and the month in the picture.`;
       return say("NOT_A_DATE", message, reads, found);
     }
     case "D3138":
@@ -437,20 +469,14 @@ export function explain(failure: Failure): Explanation {
       return say("RAISED", raised);
     }
   }
-  if (/^D3(0[89]|13|14)/.test(code) && code !== "D3140") {
-    const text = String(error.message ?? "").replace(/\s+/g, " ");
-    return say("WRONG_PICTURE", `The picture given to ${name} is wrong. ${cut(text, MOST_RAISED)}`);
+  // Another error of JSONata: its own words, with little of the values they quote.
+  let text = String(error.message ?? "").replace(/\s+/g, " ");
+  for (const value of [error.value, error.value2]) {
+    const whole = value === undefined ? undefined : JSON.stringify(value);
+    if (whole !== undefined) text = text.split(whole).join(excerpt(value));
   }
-  // Another error of JSONata: its own words, without the value, which they may quote whole.
-  const message = String(error.message ?? "");
-  const hasValue = error.value !== undefined || error.value2 !== undefined;
-  const text = hasValue
-    ? message.replace(/[:.]?\s*(Given |got: |base=)?["{[\d-].*$/s, "")
-    : message;
-  return say(
-    "OTHER",
-    `${cut(text, MOST_RAISED)}${hasValue ? `: ${found}` : ""}`,
-    null,
-    hasValue ? found : null,
-  );
+  text = cut(text, MOST_RAISED);
+  return /^D3(0[89]|13|14)/.test(code) && code !== "D3140"
+    ? say("WRONG_PICTURE", `The picture given to ${name} is wrong. ${text}`)
+    : say("OTHER", text, null, error.value === undefined ? null : found);
 }
