@@ -52,7 +52,8 @@ export function SavedSettings({ environment }: { environment: EnvironmentKey }) 
       {canEdit && settings.data !== undefined && (
         // A new key when the environment or the saved settings change: the form starts over.
         <AlertSettingsForm
-          key={`${environment}-${settings.data.savedAt ?? "none"}`}
+          // Kept across a save (what it holds is what was saved) and across a refetch (an edit in
+          // progress is not thrown away); this section is keyed on its environment.
           environment={environment}
           settings={settings.data}
           onSaved={setSaved}

@@ -377,7 +377,7 @@ export const fr: Messages = {
   "alerts.consoleUrl": "Adresse de la console, vers laquelle pointent les alertes",
   "alerts.channels": "Où partent les alertes",
   "alerts.endpointHint":
-    "Chaque canal nomme le point d’échange sortant des connecteurs qui l’envoie\u00A0: un point d’échange smtp pour un e-mail, un point d’échange webhook pour un webhook. Le point d’échange porte le serveur, ses identifiants et le secret de signature du webhook. Son nom\u00A0: lettres minuscules, chiffres, points, tirets et soulignés.",
+    "Chaque canal nomme le point d’échange sortant des connecteurs qui l’envoie\u00A0: un point d’échange smtp pour un e-mail, un point d’échange webhook pour un webhook. Le point d’échange porte le serveur, ses identifiants et le secret de signature du webhook, et décide où part une alerte\u00A0: indiquez ici les adresses ou l’URL vers lesquelles il l’envoie, pour que la console montre où partent les alertes. Son nom\u00A0: lettres minuscules, chiffres, points, tirets et soulignés.",
   "alerts.noChannel":
     "Aucun canal\u00A0: enregistrées ainsi, les alertes ne partent nulle part dans cet environnement.",
   "alerts.email": "Canal e-mail {number}",

@@ -743,6 +743,25 @@ describe("alerts", () => {
     expect(screen.queryByText(/^The alert settings are saved/)).toBeNull();
   });
 
+  it("keeps the focus on the channels as they are added and removed", async () => {
+    const api = fakeApi();
+    renderApp(api, "/alerts");
+    const user = await signIn(api.add("root", "admin"));
+    const form = await screen.findByRole("form", {
+      name: "Change the settings of this environment",
+    });
+    await user.click(within(form).getByRole("button", { name: "Add an email channel" }));
+    // The new channel's first field, not the page.
+    expect(document.activeElement).toBe(within(form).getByLabelText("Addresses, one per line"));
+    await user.click(within(form).getByRole("button", { name: "Add a webhook" }));
+    expect(document.activeElement).toBe(within(form).getByLabelText("Webhook URL"));
+    await user.click(within(form).getByRole("button", { name: "Remove channel 2" }));
+    // Its button went with it: the focus goes to the button that adds a channel.
+    expect(document.activeElement).toBe(
+      within(form).getByRole("button", { name: "Add an email channel" }),
+    );
+  });
+
   it.each(["viewer", "operator"] as const)("offers no form to a %s", async (role) => {
     const api = fakeApi();
     renderApp(api, "/alerts");

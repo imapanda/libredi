@@ -1,6 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
@@ -98,6 +98,23 @@ export function AlertSettingsForm({
     mutationFn: () => api.sendTestAlert({ params: { environment } }),
   });
   const savedChannels = settings.savedAt === null ? 0 : settings.channels.length;
+  // Adding a channel takes the focus to its first field; removing one, whose button goes with it,
+  // to the button that adds an email channel.
+  const channelList = useRef<HTMLFieldSetElement>(null);
+  const addEmail = useRef<HTMLButtonElement>(null);
+  const [focusAfter, setFocusAfter] = useState<"added" | "removed" | undefined>(undefined);
+  useEffect(() => {
+    if (focusAfter === undefined) return;
+    if (focusAfter === "removed") addEmail.current?.focus();
+    else {
+      // The last channel's fieldset, a child of the list's (a selector would also match the list).
+      const channelSets = [...(channelList.current?.children ?? [])].filter(
+        (element) => element.tagName === "FIELDSET",
+      );
+      channelSets.at(-1)?.querySelector<HTMLElement>("textarea, input")?.focus();
+    }
+    setFocusAfter(undefined);
+  }, [focusAfter]);
 
   const change = (index: number, value: Partial<ChannelDraft>) => {
     onSaved(false);
@@ -177,7 +194,7 @@ export function AlertSettingsForm({
         />
       </fieldset>
 
-      <fieldset>
+      <fieldset ref={channelList}>
         <legend>{t("alerts.channels")}</legend>
         <p className="hint" id={`${id}-endpoint`}>
           {t("alerts.endpointHint")}
@@ -229,6 +246,7 @@ export function AlertSettingsForm({
               onClick={() => {
                 onSaved(false);
                 setChannels((current) => current.filter((_, i) => i !== index));
+                setFocusAfter("removed");
               }}
             >
               {t("alerts.remove", { number: String(index + 1) })}
@@ -237,20 +255,23 @@ export function AlertSettingsForm({
         ))}
         <div className="row">
           <button
+            ref={addEmail}
             type="button"
             disabled={channels.length >= 10}
-            onClick={() =>
-              setChannels((current) => [...current, { type: "email", to: "", endpoint: "" }])
-            }
+            onClick={() => {
+              setChannels((current) => [...current, { type: "email", to: "", endpoint: "" }]);
+              setFocusAfter("added");
+            }}
           >
             {t("alerts.addEmail")}
           </button>
           <button
             type="button"
             disabled={channels.length >= 10}
-            onClick={() =>
-              setChannels((current) => [...current, { type: "webhook", url: "", endpoint: "" }])
-            }
+            onClick={() => {
+              setChannels((current) => [...current, { type: "webhook", url: "", endpoint: "" }]);
+              setFocusAfter("added");
+            }}
           >
             {t("alerts.addWebhook")}
           </button>

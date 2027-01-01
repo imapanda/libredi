@@ -365,7 +365,7 @@ export const en = {
   "alerts.consoleUrl": "Address of the console, which alerts link to",
   "alerts.channels": "Where alerts go",
   "alerts.endpointHint":
-    "Each channel names the outbound endpoint of the connectors that sends it: an smtp endpoint for an email, a webhook endpoint for a webhook. The endpoint holds the server, its credentials and the webhook's signing secret. Its name: lowercase letters, digits, dots, dashes and underscores.",
+    "Each channel names the outbound endpoint of the connectors that sends it: an smtp endpoint for an email, a webhook endpoint for a webhook. The endpoint holds the server, its credentials and the webhook's signing secret, and it decides where an alert goes: give here the addresses or the URL it sends to, so that the console shows where alerts go. Its name: lowercase letters, digits, dots, dashes and underscores.",
   "alerts.noChannel": "No channel: saved like this, alerts go nowhere in this environment.",
   "alerts.email": "Email channel {number}",
   "alerts.webhook": "Webhook channel {number}",
