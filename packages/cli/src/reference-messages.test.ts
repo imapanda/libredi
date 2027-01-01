@@ -190,11 +190,14 @@ describe.each(TYPES)("$type", (tested) => {
     );
   });
 
-  it.each(wrong)("is refused with %s changed to %s", async (from, to, says, of = fixture) => {
-    const message = readFileSync(`${flows}${inbound}/fixtures/${of}.edi`, "latin1");
-    expect(message).toContain(from);
-    await expect(read(counted(message.replace(from, to)))).rejects.toThrow(says);
-  });
+  it.each(wrong.map(([from, to, says, of = fixture]) => ({ from, to, says, of })))(
+    "is refused with $from changed to $to",
+    async ({ from, to, says, of }) => {
+      const message = readFileSync(`${flows}${inbound}/fixtures/${of}.edi`, "latin1");
+      expect(message).toContain(from);
+      await expect(read(counted(message.replace(from, to)))).rejects.toThrow(says);
+    },
+  );
 
   it.each(wrongFile)(
     "is not written from an ERP file with %s changed to %s",
