@@ -102,6 +102,15 @@ describe("the rules", () => {
     },
   );
 
+  it("leave to the database whether a DO block closes a function to everyone", async () => {
+    expect(
+      await lint(`CREATE FUNCTION api.f() RETURNS int LANGUAGE sql SECURITY DEFINER
+          SET search_path = pg_catalog, pg_temp AS 'SELECT 1';
+        -- lint: allow unchecked-sql: closes api.f to everyone
+        DO $$ BEGIN EXECUTE format('REVOKE ALL ON FUNCTION api.%I FROM PUBLIC', 'f'); END $$;`),
+    ).toMatchObject([{ rule: "unchecked-sql", allowed: "closes api.f to everyone" }]);
+  });
+
   it("count a lock taken by hand as held until the end", async () => {
     const validate = "ALTER TABLE api.messages VALIDATE CONSTRAINT short;";
     expect(await lint(`LOCK TABLE api.messages IN ROW SHARE MODE; ${validate}`)).toEqual([]);

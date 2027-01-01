@@ -150,6 +150,8 @@ export class Scope {
   readonly #known: Known;
   /** The tables and functions this migration makes. */
   readonly #created = new Set<string>();
+  /** Whether the file has a DO block, which may close functions to PUBLIC by their names. */
+  #hasBlock = false;
   /** The functions the file closes to PUBLIC. */
   readonly #closed = new Set<string>();
   /** The tables an earlier statement of this migration holds a strong lock on. */
@@ -185,6 +187,7 @@ export class Scope {
   }
 
   readAhead(node: Node): void {
+    if ("DoStmt" in node) this.#hasBlock = true;
     if (!("GrantStmt" in node)) return;
     const { is_grant, grantees, objtype, objects } = node.GrantStmt;
     if (is_grant === true || !roles(grantees).includes("PUBLIC")) return;
@@ -456,9 +459,9 @@ export class Scope {
     const found: Found[] = [];
     const path = searchPath(statement.options);
     if (path === undefined || !isFixed(path)) found.push({ rule: "definer-search-path", object });
-    // PostgreSQL lets everyone run a new function; one that is replaced keeps its privileges. (Until
-    // 0032, some files closed theirs in a DO block: observe.test.ts checks what they left.)
-    const isClosed = this.#closed.has(key) || this.#closed.has(object);
+    // PostgreSQL lets everyone run a new function; one that is replaced keeps its privileges. What a
+    // DO block closes is not read here: observe.test.ts looks at the database that is left.
+    const isClosed = this.#hasBlock || this.#closed.has(key) || this.#closed.has(object);
     if (isNew && !isClosed && this.#version > LEAST_PRIVILEGE) {
       found.push({ rule: "excess-grant", object: `${object}, open to PUBLIC,` });
     }
