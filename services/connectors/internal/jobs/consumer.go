@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -440,9 +441,13 @@ func (c *Consumer) complete(ctx, runCtx context.Context, r *run, kind string, lo
 		obs.LogError(ctx, log, "job done but not completed: trying again with the same claim", qerr,
 			"attempt", job.Attempt, "completeTries", try, "delayMs", wait.Milliseconds())
 		timer := time.NewTimer(wait)
+		lost := runCtx.Done()
+		if runCtx.Err() != nil && !errors.Is(context.Cause(runCtx), errLost) {
+			lost = nil // stopped past NoReturn: the claim is still ours
+		}
 		select {
 		case <-timer.C:
-		case <-runCtx.Done():
+		case <-lost:
 		case <-c.halted:
 		}
 		timer.Stop()
@@ -547,7 +552,7 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		if !retry.IsPermanent(err) {
 			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
 		}
-		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason, c.result(job, err)...)
+		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, storable(reason), c.result(job, err)...)
 		switch {
 		case qerr != nil:
 			obs.LogError(ctx, log, "could not give the failed job back", qerr)
@@ -566,6 +571,18 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		c.count(job, kind, "retried")
 		obs.LogWarn(ctx, log, "job will be tried again", err, "attempt", job.Attempt, "delayMs", delay.Milliseconds())
 	}
+}
+
+// maxReason is the longest reason kept with a dead letter, in bytes.
+const maxReason = 4 << 10
+
+// storable is a reason as PostgreSQL can keep it: an error may quote what a server answered, of
+// any length and with any bytes, and a job whose reason is refused would never end.
+func storable(reason string) string {
+	if len(reason) > maxReason {
+		reason = reason[:maxReason] + "…"
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
 }
 
 // endingGrace is how long Stop waits for the jobs past NoReturn that it cancelled.

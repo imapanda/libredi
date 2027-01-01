@@ -3,10 +3,12 @@ package jobs
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -78,18 +80,63 @@ func TestAJobPastNoReturnIsNotTriedAgainForItsTimeout(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			return errors.New("cut short")
-		case <-time.After(300 * time.Millisecond): // well past the timeout
+		case <-time.After(1500 * time.Millisecond): // well past the timeout
 			return nil
 		}
 	}, func(o *Options) {
 		got.option(o)
-		o.Timeout = 50 * time.Millisecond
+		o.Timeout = time.Second
 	})
 	c.Start()
 	defer c.Stop(time.Second)
 	eventually(t, "the job ended", func() bool { return len(got.all()) > 0 })
 	if errs := got.all(); len(errs) != 1 || errs[0] != nil || runs.Load() != 1 {
 		t.Fatalf("results %v after %d runs, want one success", errs, runs.Load())
+	}
+}
+
+// A job whose handler succeeds while Stop waits for it is completed as any other, and when the
+// database does not answer, tried again at its pace, not in a loop.
+func TestStopLetsAJobPastNoReturnComplete(t *testing.T) {
+	q := &unreliable{Memory: &Memory{}}
+	q.down.Store(true)
+	send(t, q, `{}`)
+	var got outcomes
+	past := make(chan struct{})
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		err := NoReturn(ctx)
+		close(past)
+		<-ctx.Done()
+		return err
+	}, func(o *Options) {
+		got.option(o)
+		o.CompleteRetry = 100 * time.Millisecond
+	})
+	c.Start()
+	<-past
+	if report := c.Stop(time.Millisecond); report != (StopReport{Completing: 1}) {
+		t.Fatalf("stop: %+v, want the job left to its lease", report)
+	}
+	// 100, 200, 400, 800, 1600 ms: a few in the 3 s of endingGrace.
+	if n := q.completes.Load(); n < 2 || n > 10 {
+		t.Fatalf("%d completions tried, want a few", n)
+	}
+}
+
+// What an error quotes of a server's answer is kept as PostgreSQL can store it, or the job would
+// never be given up on.
+func TestTheReasonOfADeadLetterCanBeStored(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{}`)
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error {
+		return retry.Permanent(errors.New("550 no\x00thing \xff" + strings.Repeat("é", maxReason)))
+	}, nil)
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the dead letter", func() bool { return len(q.Dead("deliver")) == 1 })
+	reason := q.Dead("deliver")[0].Reason
+	if !utf8.ValidString(reason) || strings.Contains(reason, "\x00") || len(reason) > maxReason+10 || !strings.HasPrefix(reason, "550 no") {
+		t.Fatalf("a reason of %d bytes: %.40q", len(reason), reason)
 	}
 }
 

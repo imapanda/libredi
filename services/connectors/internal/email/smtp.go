@@ -84,7 +84,7 @@ type Mail struct {
 	// the receiver can drop duplicates. Generated when empty.
 	MessageID string
 	// Ending, when set, is called before the end of the mail is sent, which is when the server may
-	// take it: an error gives the mail up, not sent, as an error of the network would.
+	// take it: with an error, the mail is given up, not sent, and not tried again by Send.
 	Ending func(context.Context) error
 }
 
@@ -152,19 +152,33 @@ func (s *Sender) Send(ctx context.Context, m Mail) (string, error) {
 	}
 	tries, cancel := context.WithTimeout(ctx, sending)
 	defer cancel()
+	var ended error // by Ending, which is not a failure of the mail
 	_, err = retry.Do(tries, policy, func(tries context.Context, _ int) error {
 		err := s.submit(ctx, tries, m, h, int64(size))
+		if errors.As(err, new(givenUp)) {
+			ended = err
+			return retry.Permanent(err)
+		}
 		var smtpErr *smtp.SMTPError
 		if errors.As(err, &smtpErr) && smtpErr.Code >= 500 {
 			return retry.Permanent(err)
 		}
 		return err
 	})
+	if ended != nil {
+		err = ended
+	}
 	if err != nil {
 		return id, fmt.Errorf("smtp %s: %w", s.Config.Host, err)
 	}
 	return id, nil
 }
+
+// givenUp is the error of Mail.Ending.
+type givenUp struct{ err error }
+
+func (g givenUp) Error() string { return g.err.Error() }
+func (g givenUp) Unwrap() error { return g.err }
 
 type counter int64
 
@@ -288,7 +302,11 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	}
 	from, _ := mail.ParseAddress(c.From)
 	to := addresses(m.To)
-	if err := client.Mail(from.Address, &smtp.MailOptions{Size: size, UTF8: !isASCII(append(to, from.Address)...)}); err != nil {
+	international := !isASCII(append(to, from.Address)...)
+	if ok, _ := client.Extension("SMTPUTF8"); international && !ok {
+		return retry.Permanent(errors.New("the mail server takes no address outside ASCII (SMTPUTF8)"))
+	}
+	if err := client.Mail(from.Address, &smtp.MailOptions{Size: size, UTF8: international}); err != nil {
 		return err
 	}
 	// Every recipient or none: one refused, and the mail goes to nobody.
@@ -308,7 +326,7 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	}
 	if m.Ending != nil {
 		if err := m.Ending(tries); err != nil {
-			return err
+			return givenUp{err}
 		}
 	}
 	if !untilTheEnd() {
@@ -322,13 +340,18 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	client.SubmissionTimeout = answer
 	// In all, for a server that answers a byte at a time.
 	defer time.AfterFunc(answer, func() { _ = conn.Close() }).Stop()
-	sent := conn.sent.Load()
 	if err := data.Close(); err != nil {
-		var refused *smtp.SMTPError
-		if errors.As(err, &refused) || conn.sent.Load() == sent {
-			return err // the server's word, or the end never left
+		var answered *smtp.SMTPError
+		switch {
+		case errors.As(err, &answered) && answered.Code >= 400 && answered.Code < 600:
+			return err // the server did not take it
+		case errors.As(err, &answered) && answered.Code >= 200 && answered.Code < 300:
+			// It did, with another code than the usual 250 (RFC 5321, section 4.2.1).
+		case conn.cut.Load():
+			return err // the end did not leave
+		default:
+			return retry.Permanent(fmt.Errorf("%w: %w", ErrUnconfirmed, err))
 		}
-		return retry.Permanent(fmt.Errorf("%w: %w", ErrUnconfirmed, err))
 	}
 	// The server took the mail. An error from now on (a connection reset or closed by it, a TLS
 	// close error) must not send it again: QUIT is a courtesy.
@@ -376,7 +399,8 @@ func (s *Sender) connect(conn net.Conn) (*smtp.Client, error) {
 	}
 	if err := client.Auth(login); err != nil {
 		var refused *smtp.SMTPError
-		if errors.As(err, &refused) && refused.Code >= 500 {
+		// RFC 4954, section 6: the user or the password, or this way to give them.
+		if errors.As(err, &refused) && (refused.Code == 535 || refused.Code == 534 || refused.Code == 538) {
 			return nil, fmt.Errorf("%w: %w", ErrLogin, err)
 		}
 		return nil, err

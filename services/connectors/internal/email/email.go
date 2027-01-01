@@ -115,7 +115,7 @@ func Allowed(address string, patterns []string) bool {
 type idleConn struct {
 	net.Conn
 	idle atomic.Int64 // a time.Duration
-	sent atomic.Int64 // the bytes that left
+	cut  atomic.Bool  // a write failed: what it held did not leave whole
 }
 
 // wait sets how long the next reads and writes may take.
@@ -129,7 +129,9 @@ func (c *idleConn) Read(b []byte) (int, error) {
 func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.SetWriteDeadline(time.Now().Add(time.Duration(c.idle.Load())))
 	n, err := c.Conn.Write(b)
-	c.sent.Add(int64(n))
+	if err != nil {
+		c.cut.Store(true)
+	}
 	return n, err
 }
 

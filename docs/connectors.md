@@ -442,19 +442,20 @@ character but tab, line feed, carriage return and form feed; any other file fail
 without a retry, with the code `NOT_TEXT`.
 
 A mail goes to every address of `to`, or to none: when the mail server refuses one of them, nothing
-is sent. `to` and `from` take plain addresses, with a name or not (`Orders <orders@partner.example>`).
-The login uses `PLAIN`, or `LOGIN` with a server that only offers that one. The file goes from the
-archive to the mail server as it is read, never held in memory; the connectors read it once before
-they connect, so a file missing or damaged in the archive is known before anything is sent, and a mail
-over the size the server announces (`SIZE`) is not sent: `TOO_LARGE`. A mail is a third larger than its
-file.
+is sent. `to` and `from` take plain addresses, with a name or not
+(`Orders <orders@partner.example>`). The login uses `PLAIN`, or `LOGIN` with a server that only
+offers that one. The file goes from the archive to the mail server as it is read, never held in
+memory. The connectors read it once before they connect, so a file missing or damaged in the archive
+is known before anything is sent. A mail over the size the server announces (`SIZE`) is not sent
+(`TOO_LARGE`); a mail is a third larger than its file.
 
 **A mail is not sent twice.** SMTP has one moment when the sender cannot know: it sent the end of the
 mail, and no answer came. The connectors:
 
 - wait 10 minutes for that answer, as
   [RFC 5321](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.2.6) asks, since a server may scan
-  a mail or hand it on before it answers; every other step has the endpoint's `timeout` (30 s);
+  a mail or hand it on before it answers. Before that, a server that says nothing for the endpoint's
+  `timeout` (30 s) is given up, and so is a mail whose tries take more than 5 minutes in all;
 - check, just before the end of the mail, that the delivery is still theirs, and give it up if not:
   a mail without its end is no mail;
 - try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
@@ -464,12 +465,13 @@ mail, and no answer came. The connectors:
   the message if it did not.
 
 Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
-What is left is a crash (a power cut, a process killed) after the end of the mail and before the
-delivery is recorded: the mail is then sent again when the connectors are back, with the same
+What is left is the time between the end of the mail and the record of its delivery. A crash then (a
+power cut, a process killed), or a database that cannot be reached for longer than the lease of the
+job (30 s), lets another replica, or the same one once it is back, send the mail again, with the same
 Message-ID, which is made of the delivery's key.
 
-A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for the login, `REJECTED` for the
-rest.
+A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
+`REJECTED` for the rest.
 
 ## Outbound destinations
 

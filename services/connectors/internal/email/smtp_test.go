@@ -193,6 +193,7 @@ func TestSMTPFailuresBeforeTheEndOfTheMail(t *testing.T) {
 		relay     *relay
 		user      bool
 		content   string
+		to        string
 		permanent bool
 		is        error
 	}{
@@ -207,7 +208,9 @@ func TestSMTPFailuresBeforeTheEndOfTheMail(t *testing.T) {
 		{name: "the second recipient, never", relay: &relay{answers: map[string]string{"RCPT 2": "550 no such user"}}, permanent: true},
 		{name: "the mail, later", relay: &relay{answers: map[string]string{"DATA": "452 no space"}}},
 		{name: "the mail, never", relay: &relay{answers: map[string]string{"DATA": "554 no valid recipients"}}, permanent: true},
-		{name: "hangs up in the middle of the mail", relay: &relay{cut: 1000}, content: large},
+		{name: "an address that needs SMTPUTF8", relay: &relay{}, permanent: true, to: "orders@b\u00fccher.test"},
+		{name: "a login refused for another reason", user: true, permanent: true,
+			relay: &relay{extensions: []string{"AUTH PLAIN"}, answers: map[string]string{"AUTH": "530 start TLS first"}}},
 		{name: "a refused password", user: true, permanent: true, is: ErrLogin,
 			relay: &relay{extensions: []string{"AUTH PLAIN"}, answers: map[string]string{"AUTH": "535 wrong password"}}},
 		{name: "a login, later", user: true,
@@ -231,7 +234,14 @@ func TestSMTPFailuresBeforeTheEndOfTheMail(t *testing.T) {
 			if c.content == "" {
 				c.content = "UNH+1+ORDERS'"
 			}
-			_, err := s.Send(t.Context(), orders(t, a, c.content))
+			m := orders(t, a, c.content)
+			if c.to != "" {
+				m.To = []string{c.to}
+			}
+			_, err := s.Send(t.Context(), m)
+			if errors.Is(err, ErrLogin) != errors.Is(c.is, ErrLogin) {
+				t.Fatalf("got %v: a refused login or not?", err)
+			}
 			if err == nil || retry.IsPermanent(err) != c.permanent || c.is != nil && !errors.Is(err, c.is) || errors.Is(err, ErrUnconfirmed) {
 				t.Fatalf("got %v (permanent: %v)", err, retry.IsPermanent(err))
 			}
@@ -243,6 +253,21 @@ func TestSMTPFailuresBeforeTheEndOfTheMail(t *testing.T) {
 				t.Fatalf("%d connections and %d whole mails, want %d and none", connections, mails, want)
 			}
 		})
+	}
+}
+
+// A relay that hangs up in the middle of a mail does not have it: it is sent again. The file is larger
+// than what the system holds for a connection, or the end could have left before the hanging up was
+// known, and nobody could tell.
+func TestSMTPHangingUpInTheMiddleOfAMail(t *testing.T) {
+	r := &relay{cut: 1000}
+	s := sender(t, r.start(t), endless{size: 48 << 20})
+	_, err := s.Send(t.Context(), Mail{To: []string{"orders@partner.test"}, Attachments: []Attachment{{Filename: "large.edi"}}})
+	if err == nil || retry.IsPermanent(err) {
+		t.Fatalf("got %v, want an error to try again", err)
+	}
+	if connections, mails, _ := r.counts(); connections != 3 || mails != 0 {
+		t.Fatalf("%d connections, %d whole mails; want 3 and none", connections, mails)
 	}
 }
 
@@ -258,6 +283,8 @@ func TestSMTPEndOfTheMail(t *testing.T) {
 		code  int
 	}{
 		{name: "taken", end: always("250 taken"), mails: 1},
+		{name: "taken, with another code", end: always("251 queued elsewhere"), mails: 1},
+		{name: "a code that says neither", end: always("354 go on"), mails: 1, is: ErrUnconfirmed},
 		{name: "refused for now, then taken", mails: 2, end: func(n int) string {
 			if n == 1 {
 				return "451 try again"
@@ -369,27 +396,28 @@ func TestSMTPAsksBeforeTheEndOfTheMail(t *testing.T) {
 	s := sender(t, r.start(t), a)
 	m := orders(t, a, "UNH+1+ORDERS'")
 	lost := errors.New("the job is another's")
-	m.Ending = func(context.Context) error { return retry.Permanent(lost) }
-	if _, err := s.Send(t.Context(), m); !errors.Is(err, lost) {
+	m.Ending = func(context.Context) error { return lost }
+	// Not for good: the job is tried again, or not, by whoever has it. But not here and now.
+	if _, err := s.Send(t.Context(), m); !errors.Is(err, lost) || retry.IsPermanent(err) {
 		t.Fatalf("got %v, want %v", err, lost)
 	}
 	if connections, mails, _ := r.counts(); connections != 1 || mails != 0 {
 		t.Fatalf("%d connections, %d whole mails; want one and none", connections, mails)
 	}
 
-	silent := &relay{end: func(int) string { return "" }}
-	s = sender(t, silent.start(t), a)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	m.Ending = func(context.Context) error {
-		time.AfterFunc(100*time.Millisecond, cancel)
-		return nil
+	silent := &relay{end: func(int) string {
+		cancel() // the relay has the end, and the job is stopped
+		return ""
+	}}
+	s = sender(t, silent.start(t), a)
+	m.Ending = func(context.Context) error { return nil }
+	if _, err := s.Send(ctx, m); !errors.Is(err, ErrUnconfirmed) || !retry.IsPermanent(err) {
+		t.Fatalf("got %v, want %v", err, ErrUnconfirmed)
 	}
-	if _, err := s.Send(ctx, m); !errors.Is(err, ErrUnconfirmed) && !errors.Is(err, context.Canceled) {
-		t.Fatalf("got %v", err)
-	}
-	if _, mails, _ := silent.counts(); mails > 1 {
-		t.Fatalf("%d mails, want one at most", mails)
+	if connections, mails, _ := silent.counts(); connections != 1 || mails != 1 {
+		t.Fatalf("%d connections, %d mails; want one of each", connections, mails)
 	}
 }
 
