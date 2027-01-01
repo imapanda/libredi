@@ -395,11 +395,10 @@ its endpoint, so two partners cannot share one, and the ERP's must have no partn
    Replace `2` with `echo $second_partner`, then `docker compose restart connectors`. For a user
    in production, create the same partner and endpoints in the production environment, and add
    `"environments": { "globex": "production" }`. Every user of the gateway must then be in
-   `endpoints`: a user it does not name is refused, its files left in its `in/` with an error
-   line naming it, until it is named. An endpoint name the api does not know, a
-   partner other than its endpoint's, or a partner on the ERP's endpoint (a partner's user mapped
-   to `erp-sftp` by mistake) is a refusal for good too: the file goes to the user's
-   `in/.rejected/`, logged at the `error` level.
+   `endpoints`. The files of a user it does not name wait in the user's `in/.waiting/`, with an
+   `error` line of the connectors, until it is named. So do those of an endpoint name the api does
+   not know, of a partner other than its endpoint's, or of a partner on the ERP's endpoint (a
+   partner's user mapped to `erp-sftp` by mistake).
 
    The ERP's user can make Libredi send EDI to partners: give it the ERP's addresses only
    (`--address`), or keep the ERP on a folder endpoint
@@ -418,7 +417,9 @@ has seven to start from, listed in [starting flows](starting-flows.md)) into tes
 command line, on a workstation with Node.js and a
 checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
 versions, and the flow of the partner, with the endpoint its files come through and the one it
-delivers to ([partner onboarding](partner-onboarding.md), step 7):
+delivers to ([partner onboarding](partner-onboarding.md), step 7). Give each flow an endpoint of its
+own to come from: two flows on one source do not tell their files apart yet
+([why](starting-flows.md#one-endpoint-for-each-flow-today)):
 
 ```bash
 ssh -N -L 8080:127.0.0.1:8080 you@edi.example.org &     # the api, on the workstation

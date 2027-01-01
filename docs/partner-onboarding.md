@@ -189,7 +189,8 @@ The worker runs the flows the api stores, in each environment, never files (#452
    endpoint's *Secrets* or named, and the endpoint the worker delivers to (the ERP's folder for an
    inbound flow, the partner's for an outbound one). **That alone moves no file**: the connectors
    read `connectors.json`, where each has its entry, under the same name
-   ([connectors](connectors.md#endpoints)).
+   ([connectors](connectors.md#endpoints)). One source endpoint for each flow, today
+   ([why](starting-flows.md#one-endpoint-for-each-flow-today)).
 3. **Import the flow**: an administrator imports the flow file, its mappings and its ERP format
    through the api. Each mapping becomes a new version, unless one has the same document; the flow
    of the same partner and message is updated, or created. `--acknowledgements <endpoint>` sends
