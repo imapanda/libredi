@@ -783,6 +783,22 @@ describe("an interchange received again (#556)", () => {
     expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
   });
 
+  it("is processed again after a file refused for its parties, which claimed nothing", async () => {
+    flow = {
+      ...(await ordersFlow()),
+      parties: [{ function: "BY", identifiers: ["9520000000011"] }],
+    };
+    const original = await text();
+    // The same interchange, first with another buyer than the flow expects, then corrected.
+    const refused = await receiveBytes(
+      bytes(original.replace("NAD+BY+9520000000011", "NAD+BY+9520000000097")),
+    );
+    const corrected = await receiveBytes(bytes(original));
+    await work(undefined, new MemoryFlows([flow]), true);
+    expect(store.transitions.get(refused)?.at(-1)?.error?.code).toBe("UNEXPECTED_PARTY");
+    expect(states(corrected)).toEqual(["parsed", "validated", "mapped"]);
+  });
+
   it("is processed for a replay, which is a message of its own with the same interchanges", async () => {
     const first = await receive(PO);
     await work(undefined, undefined, true);
@@ -791,5 +807,44 @@ describe("an interchange received again (#556)", () => {
     store.messages.set(replay, { ...(message as NonNullable<typeof message>), replayOf: first });
     await work(undefined, undefined, true);
     expect(states(replay)).toEqual(["parsed", "validated", "mapped"]);
+  });
+});
+
+describe("the flow's expected parties, inbound", () => {
+  it("passes the order of the reference flow, which names the buyer the flow expects", async () => {
+    flow = {
+      ...(await ordersFlow()),
+      parties: [{ function: "BY", identifiers: ["9520000000011"] }],
+    };
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    await work(undefined, new MemoryFlows([flow]), true);
+    expect(store.messages.get(id)?.state).toBe("mapped");
+    expect(await deliveries()).toHaveLength(1);
+  });
+
+  it("refuses a message that names another buyer, before mapping it, by position only", async () => {
+    flow = {
+      ...(await ordersFlow()),
+      parties: [{ function: "BY", identifiers: ["9520000000097"], agency: "9" }],
+    };
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const translator = new LocalTranslator(archive);
+    await work(translator, new MemoryFlows([flow]), true);
+    expect(translator.calls).toBe(0);
+    expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+      "received>parsed",
+      "parsed>failed",
+    ]);
+    const { error } = store.transitions.get(id)?.at(-1) ?? {};
+    expect(error).toMatchObject({
+      code: "UNEXPECTED_PARTY",
+      issueCount: 1,
+      issues: [{ code: "UNEXPECTED_PARTY", tag: "NAD", element: 2, component: 1, found: null }],
+    });
+    // Neither the buyer of the file nor the one expected is quoted.
+    expect(JSON.stringify(error)).not.toMatch(/952000000/);
+    // The trees of its messages are kept, for the console to show the NAD at fault.
+    expect(store.documents.get(id)?.[0]?.edifact).toBeDefined();
+    expect(await deliveries()).toEqual([]);
   });
 });

@@ -25,7 +25,7 @@ for await (const chunk of archive.read(sha256)) {
 | --- | --- |
 | `put(content, { expectedSha256? })` | Stores bytes (a `Uint8Array`, or any async iterable of them, such as a Node.js stream) and returns `{ sha256, size, created }`. `created` is false when the same bytes were already there. With `expectedSha256`, bytes that hash to something else are refused (`HASH_MISMATCH`) and nothing is stored |
 | `get(sha256)` | The bytes, after checking that they still hash to their address |
-| `read(sha256)` | The bytes as a stream of chunks of 1 MiB, for a large file. The check is made before the last chunk: a damaged object throws instead of finishing, so act on what you read only once the stream ends |
+| `read(sha256)` | The bytes as a stream of chunks of 1 MiB at most, for a large file (the filesystem archive reads a small file in one chunk of its size). The check is made before the last chunk: a damaged object throws instead of finishing, so act on what you read only once the stream ends |
 | `stat(sha256)`, `has(sha256)` | The size of an object, or whether it exists, without reading it |
 
 Every failure is an `ArchiveError` with a `code`:
