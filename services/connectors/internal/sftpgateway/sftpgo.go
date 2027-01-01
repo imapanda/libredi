@@ -94,13 +94,21 @@ func refusalIn(status int, body []byte) refusal {
 	return notRefused
 }
 
-// refusalOf is the refusal an error holds, if any.
+// refusalOf is the refusal an error holds, if any: of errors joined, the gravest.
 func refusalOf(err error) refusal {
-	var status *StatusError
-	if errors.As(err, &status) {
-		return status.Refused
+	switch e := err.(type) {
+	case nil:
+		return notRefused
+	case *StatusError:
+		return e.Refused
+	case interface{ Unwrap() []error }:
+		worst := notRefused
+		for _, inner := range e.Unwrap() {
+			worst = max(worst, refusalOf(inner))
+		}
+		return worst
 	}
-	return notRefused
+	return refusalOf(errors.Unwrap(err))
 }
 
 func (a *API) client() *http.Client {

@@ -422,3 +422,31 @@ func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
 		t.Fatalf("Errors holds %v (%v)", st, err)
 	}
 }
+
+// A mail the intake does not take for a reason it says is not the file's stops the poll, but not
+// the mails after it for ever: the next polls try it last.
+func TestIMAPTriesTheMailItStoppedAtLast(t *testing.T) {
+	verdict := []string{"mx.libredi.test; dmarc=pass header.from=partner.test"}
+	cfg, _ := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "1@partner.test", verdict, "stuck"),
+		signedMessage(t, "orders@partner.test", "2@partner.test", verdict, "two"),
+		signedMessage(t, "orders@partner.test", "3@partner.test", verdict, "three"))
+	cfg.RequireAuthentication, cfg.AuthServID = "", "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(_ context.Context, r Received) error {
+		if r.MessageID == "1@partner.test" {
+			return retry.Later(errors.New("intake answered 422"))
+		}
+		return nil
+	}
+	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 0 {
+		t.Fatalf("first poll: got %+v, %v; want it to stop at the first mail", got, err)
+	}
+	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 2 {
+		t.Fatalf("second poll: got %+v, %v; want the two others, then the first again", got, err)
+	}
+}

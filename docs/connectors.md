@@ -310,8 +310,9 @@ is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
 `libredi_connector_endpoint_disabled` at 1; the other endpoints run.
 
 The check relies on the receiving mail server, which must do three things (RFC 8601, section 5):
-add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
-in; remove the ones that arrive from outside with that id; and quote the values it copies from
+add its `Authentication-Results` headers, with its authserv-id, at the top of every mail it takes
+in, with a result of the method chosen here even when there is none to check (`dmarc=none`,
+`dkim=none`); remove the ones that arrive from outside with that id; and quote the values it copies from
 the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add one,
 the topmost header can be one the sender wrote. The server may write one header for all its checks,
 or one per check, as OpenDKIM and OpenDMARC behind Postfix do (#662): Libredi reads the headers

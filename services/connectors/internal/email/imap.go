@@ -152,6 +152,7 @@ type Poller struct {
 	// mailbox keeps its UIDVALIDITY. PollOnce is not called concurrently (Run calls it in turn).
 	cut      []imap.UID
 	validity uint32
+	stopped  map[imap.UID]bool // the messages earlier polls stopped at: they go last
 }
 
 // NewPoller validates the configuration and reads the password once.
@@ -265,7 +266,7 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		return nil, false, fmt.Errorf("imap %s: select %s: %w", c.Host, mailbox, err)
 	}
 	if selected.UIDValidity != p.validity {
-		p.cut, p.validity = nil, selected.UIDValidity
+		p.cut, p.stopped, p.validity = nil, nil, selected.UIDValidity
 		clear(tried) // the UIDs name other messages now
 	}
 	search, err := client.UIDSearch(&imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}}, nil).Wait()
@@ -274,9 +275,20 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 	}
 	unseen := search.AllUIDs()
 	p.cut = slices.DeleteFunc(p.cut, func(uid imap.UID) bool { return !slices.Contains(unseen, uid) })
-	// The messages cut before go first, so that a new cut does not leave them for a later poll.
+	stopped := map[imap.UID]bool{}
+	for _, uid := range unseen {
+		if p.stopped[uid] {
+			stopped[uid] = true
+		}
+	}
+	p.stopped = stopped
+	// The messages cut before go first, so that a new cut does not leave them for a later poll;
+	// those an earlier poll stopped at go last, so that they do not hold the others back.
 	slices.SortStableFunc(unseen, func(a, b imap.UID) int {
-		return cmpBool(!slices.Contains(p.cut, a), !slices.Contains(p.cut, b))
+		if c := cmpBool(!slices.Contains(p.cut, a), !slices.Contains(p.cut, b)); c != 0 {
+			return c
+		}
+		return cmpBool(p.stopped[a], p.stopped[b])
 	})
 	var errs []error
 	for _, uid := range unseen {
@@ -290,7 +302,9 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		r, err := p.process(ctx, client, conn, h, uid)
 		got = append(got, r...)
 		if _, later := retry.AfterOf(err); later {
-			// The intake asked to wait (a partner's quota): no other message before it says.
+			// The intake asked to wait (a partner's quota), or refuses what is not the file's: no
+			// other message in this poll.
+			p.stopped[uid] = true
 			return got, false, errors.Join(append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))...)
 		}
 		if err != nil {

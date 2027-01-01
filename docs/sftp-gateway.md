@@ -156,8 +156,10 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   SFTPGo first) is two events of 3 points: two such calls within 10 minutes ban the connectors, for
   every user, and each call made while they are banned adds 15 minutes to the ban (#646, seen on
   v2.8.0). So the sweeper tries one refused user at a time, 11 minutes apart, and stays away for an
-  hour, then two, and so on up to a day, once it is banned. Keep `LIBREDI_SFTP_BAN_SCORE` above 6, or put the connectors'
-  address on the safe list as above.
+  hour, then two, and so on up to a day, once it is banned. Keep `LIBREDI_SFTP_BAN_SCORE` above 6. It
+  does not remember its calls across restarts: connectors restarted twice within 10 minutes while
+  such a user is configured can still be banned (`docker compose restart sftp-gateway connectors` lifts it).
+  With the connectors' address on the safe list, as above, none of this applies.
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`); an address opens at most 10 SFTP connections a second
   (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so

@@ -594,10 +594,11 @@ func (s *Service) intakeAnswered(f intake.File, err error) {
 		return
 	}
 	var refused *intake.StatusError
+	isStatus := errors.As(err, &refused)
 	switch {
-	case err == nil:
+	case err == nil, isStatus && refused.RefusesTheFile():
 		s.metrics.intakeRefused.Set(0, f.EndpointID, f.Environment)
-	case errors.As(err, &refused) && refused.RefusesTheCaller():
+	case isStatus && refused.RefusesTheCaller():
 		s.metrics.intakeRefused.Set(1, f.EndpointID, f.Environment)
 	}
 }
