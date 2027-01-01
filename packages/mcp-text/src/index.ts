@@ -90,15 +90,19 @@ const escaped = (text: string) =>
 
 /** How many characters of a text fit in `most` once it is shown: never half a character. */
 export function fits(text: string, most: number = MOST_DATA): number {
-  // Shown, a text is never shorter: what follows cannot fit.
+  // Shown, a text is never shorter than it is: what follows cannot fit.
   const start = text.slice(0, most);
   let added = 0;
+  let end = start.length;
   for (const { 0: hidden, index } of start.matchAll(HIDDEN)) {
-    const more = shownAs(hidden).length;
-    if (index + added + more > most) return index;
-    added += more - hidden.length;
+    const shown = shownAs(hidden).length;
+    if (index + added + shown > most) {
+      end = index;
+      break;
+    }
+    added += shown - hidden.length;
   }
-  const end = Math.min(start.length, most - added);
+  end = Math.min(end, most - added);
   const last = text.charCodeAt(end - 1);
   return end < text.length && last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
 }

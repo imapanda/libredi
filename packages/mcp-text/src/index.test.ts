@@ -142,7 +142,7 @@ describe("text from outside", () => {
       fc.property(fc.string({ unit: "binary", maxLength: 300 }), fc.nat(200), (text, most) => {
         const end = fits(text, most);
         const shown = visible(text.slice(0, end));
-        expect(shown.length).toBeLessThanOrEqual(most + 8);
+        expect(shown.length).toBeLessThanOrEqual(most);
         if (end < text.length) expect(visible(text.slice(0, end + 2)).length).toBeGreaterThan(most);
       }),
       { numRuns: 1_000 },
