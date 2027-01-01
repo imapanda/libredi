@@ -174,6 +174,11 @@ environment, in a transaction, with no gap on retries (#78).
   `message` for UNH 0062 when a partner wants it unique across interchanges). It holds the next
   number, and how a number is written: a prefix and a width (`IC` and 6 give `IC000042`), at most
   14 characters in all (an..14).
+- An administrator sets the prefix, the width and the next number of the interchanges to a partner,
+  to go on from the numbers of another EDI provider (#784), with `api.set_interchange_numbering`
+  (the api's role has no right to write the counters). `starts_at` remembers the number set: while
+  it is the next one, none was given, and any other number may still be set; after, a number before
+  the next one is refused (55000). It waits for the transaction that numbers, if there is one.
 - `api.allocate_reference(environment, partner, kind)` creates the counter on first use and
   increments it, **in the caller's transaction**. The row stays locked until that transaction
   ends: transactions that number for one partner take turns, and one that rolls back gives its
@@ -497,12 +502,12 @@ works in a database of its own, copied from a template.
   that claims another environment; a partner, its name and identifiers per environment, and an
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
   a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
-  lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
-  no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
-  read the tables of the api, the api cannot change a state directly, write a transition, move a
-  counter back or change an audit entry, no service writes in `public` or another service's schema;
-  a queue created by a migration used by the services it was granted to, and refused to the others;
-  a promoted mapping version frozen.
+  lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a
+  message no longer in the expected state, the error kept and cleared by a late delivery; the worker
+  cannot read the tables of the api, the api cannot change a state directly, write a transition,
+  move a counter back or change an audit entry, no service writes in `public` or another service's
+  schema; a queue created by a migration used by the services it was granted to, and refused to the
+  others; a promoted mapping version frozen.
 - **Outbox**: a move and its job in one call; a move that sends a job refused without it, and the
   reverse; a job about another message refused, with nothing sent; and a fast-check property with
   several workers at once, faults (stale state, wrong message, rollback): the jobs of the queue

@@ -105,7 +105,8 @@ address, and nothing reaches a database that is not restored yet.
    no `next_value`) starts it again at 1: if interchanges or messages were sent to it since, give
    it a counter now, with the prefix and width agreed with it, the environment and partner taken
    from the list. Where a partner or the ERP tells you the last reference it received, set its
-   counter past it:
+   counter past it, here or, once the stack runs, on the console
+   ([numbers of the interchanges](console.md#numbers-of-the-interchanges)):
 
    ```bash
    docker compose exec postgres psql -U libredi -d libredi -c "SELECT e.key AS environment, p.environment_id, p.id AS partner_id, p.name, k.kind, c.prefix, c.width, c.next_value FROM api.partners p JOIN api.environments e ON e.id = p.environment_id CROSS JOIN (VALUES ('interchange'), ('message')) AS k(kind) LEFT JOIN api.reference_counters c ON c.partner_id = p.id AND c.environment_id = p.environment_id AND c.kind = k.kind ORDER BY 1, 3, 5;"
@@ -207,8 +208,8 @@ What it does not count, and what to add to it for a real machine:
 - **The images**: a release pulls them instead of building them, a few hundred MB, which depends
   on the network.
 - **The size of the archive**: the restore grows with it. Most of the 70 s is the copy of the
-  objects into the archive, still one at a time ([#503](https://github.com/imapanda/libredi/issues/503)).
-  At this pace, a day of 100,000 messages of one file each takes about 6 minutes to restore, and
-  a month about 3 hours. A message usually has several files in the archive (the file received,
-  its documents, what it was written to): count a few times that until #503 is done
-  ([storage](operations.md#storage)).
+  objects into the archive, still one at a time
+  ([#503](https://github.com/imapanda/libredi/issues/503)). At this pace, a day of 100,000 messages
+  of one file each takes about 6 minutes to restore, and a month about 3 hours. A message usually
+  has several files in the archive (the file received, its documents, what it was written to): count
+  a few times that until #503 is done ([storage](operations.md#storage)).

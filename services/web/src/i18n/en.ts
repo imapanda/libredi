@@ -127,6 +127,29 @@ export const en = {
   "partners.scheme.edifact": "EDIFACT identifier",
   "partners.scheme.x12": "X12 identifier",
   "partners.scheme.other": "Other",
+
+  "numbering.title": "Numbers of the interchanges to “{name}”",
+  "numbering.form": "Numbers of the interchanges",
+  "numbering.hint":
+    "Each interchange to this partner, acknowledgements included, has the number after the last one. If another EDI provider sent it some before, go on after the provider’s last number, written the same way: a partner refuses a number it has received already, or takes the interchange for a duplicate and drops it.",
+  "numbering.loading": "Loading the numbers…",
+  "numbering.error": "The numbers could not be loaded.",
+  "numbering.state.unset":
+    "Nobody has set these numbers, and no interchange was sent: the first one will be number 1.",
+  "numbering.state.set":
+    "An administrator set these numbers, and no interchange was sent since: they can still be changed.",
+  "numbering.state.used": "Interchanges were sent: the next number can only go forward.",
+  "numbering.next": "Next number",
+  "numbering.prefix": "Prefix",
+  "numbering.prefixHint": "Capital letters and digits before the number, such as IC.",
+  "numbering.width": "Digits",
+  "numbering.widthHint": "Zeros are added before the number to make that many; 0 adds none.",
+  "numbering.preview": "The next interchange will have the reference",
+  "numbering.saved": "Saved. The next interchange will have the reference",
+  "numbering.none":
+    "This makes no reference: one has at most 14 characters, and the number fits in its digits.",
+  "numbering.save": "Save the numbers",
+  "numbering.saveError": "The numbers could not be saved.",
   "endpoints.title": "Endpoints",
   "endpoints.new": "New endpoint",
   "endpoints.loading": "Loading endpoints…",
@@ -245,6 +268,8 @@ export const en = {
   "promotion.newInProduction": "This flow is not in production yet: the promotion creates it.",
   "promotion.partnerCopied":
     "Production has no partner named “{name}” yet: the promotion copies it there, with its identifiers.",
+  "promotion.numbersUnset":
+    "In production, the interchanges to “{name}” start at number 1, acknowledgements included. If another EDI provider sent it some before, set the next number first, on the Partners page of production (create the partner there, with the same name, if it is missing): a promoted flow runs at once.",
   "promotion.noChange": "Production already has this flow as it is in test.",
   "promotion.changes": "{count} differences with production.",
   "promotion.diffCaption": "Differences between test and production",
@@ -451,6 +476,7 @@ export const en = {
   "audit.action.token.rotate": "API token rotated",
   "audit.action.partner.create": "Partner created",
   "audit.action.partner.update": "Partner changed",
+  "audit.action.partner.numbering": "Interchange numbers of a partner set",
   "audit.action.endpoint.create": "Endpoint created",
   "audit.action.endpoint.update": "Endpoint changed",
   "audit.action.endpoint.test": "Endpoint connection tested",

@@ -18,12 +18,19 @@ import {
   type Flow,
   type FlowMapping,
   flowKey,
+  type InterchangeNumbering,
   type Mapping,
   type MappingVersion,
   type Partner,
   type PartnerIdentifier,
 } from "./model.ts";
-import { type ConfigurationRepository, InMemoryConfigurationRepository } from "./repository.ts";
+import {
+  type ConfigurationRepository,
+  InMemoryConfigurationRepository,
+  type NewNumbering,
+  NumberingGoesBack,
+  NumberingTooLong,
+} from "./repository.ts";
 
 /** A configuration request the service refuses, with the HTTP status that says why. */
 export class ConfigurationError extends Error {
@@ -331,6 +338,46 @@ export class ConfigurationService {
       await this.#repository.savePartner(updated);
       return updated;
     });
+  }
+
+  /** How the interchanges to a partner are numbered: the worker's, CONTRLs included. */
+  async numbering(environment: string, id: string): Promise<InterchangeNumbering> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    return this.#repository.getNumbering(partner.id);
+  }
+
+  async setNumbering(
+    environment: string,
+    id: string,
+    input: NewNumbering,
+  ): Promise<{ partner: Partner; numbering: InterchangeNumbering }> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    if (input.prefix.length + input.width > 14) {
+      throw new ConfigurationError(
+        400,
+        "A reference is at most 14 characters, its prefix included.",
+      );
+    }
+    try {
+      return { partner, numbering: await this.#repository.setNumbering(partner.id, input) };
+    } catch (error) {
+      const next = async () => (await this.#repository.getNumbering(partner.id)).next;
+      if (error instanceof NumberingGoesBack) {
+        throw new ConfigurationError(
+          409,
+          `The next interchange to this partner is number ${await next()}: numbers were given before it, and only go forward.`,
+        );
+      }
+      if (error instanceof NumberingTooLong) {
+        throw new ConfigurationError(
+          400,
+          `The number ${input.next ?? (await next())} does not fit: give it more digits, or a shorter prefix (14 characters in all).`,
+        );
+      }
+      throw error;
+    }
   }
 
   /** A name is unique in an environment: promotion finds production's partner by it. */

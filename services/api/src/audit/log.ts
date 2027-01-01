@@ -9,6 +9,7 @@ export const AUDIT_ACTIONS = [
   "token.rotate",
   "partner.create",
   "partner.update",
+  "partner.numbering",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",

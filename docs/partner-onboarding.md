@@ -165,10 +165,11 @@ from the canonical document to its rows when the ERP needs another shape. One ER
 every partner whose mappings produce the same canonical document.
 
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
-envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
-turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
-the validator on the EDIFACT side. The reference flows of `examples/flows` show such chains, in
-both directions: orders, order responses, despatch advices and invoices.
+envelope of outbound interchanges, and [`libredi
+convert`](../packages/cli/README.md#libredi-convert) turns a sample into the files of the ERP, or
+the files of the ERP into an interchange, checked by the validator on the EDIFACT side. The
+reference flows of `examples/flows` show such chains, in both directions: orders, order responses,
+despatch advices and invoices.
 
 ## 7. Put it in test, and promote it
 
@@ -227,7 +228,11 @@ The worker runs the flows the api stores, in each environment, never files (#452
    does not: it is recorded as a `duplicate` of the failed message, and nothing runs. On a file
    refused for its sender (`SENDER_NOT_PARTNER`), the message's page shows the sender its
    interchanges name (UNB): add it to the partner's identifiers if it is theirs.
-5. **Promote**: *Review and promote* shows the differences with production, field by field, and
+5. **Did another EDI provider send this partner interchanges?** Then set the numbers of its
+   interchanges in production first, after the provider's last one ([numbers of the
+   interchanges](console.md#numbers-of-the-interchanges)): a partner refuses a number that it has
+   already, acknowledgements included.
+6. **Promote**: *Review and promote* shows the differences with production, field by field, and
    runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
    has low confidence; once it passes, its mapping versions are frozen and production runs them.
    Production runs promoted versions only: a message of a flow whose chain holds a draft or a

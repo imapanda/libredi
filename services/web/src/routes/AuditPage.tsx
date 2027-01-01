@@ -18,6 +18,7 @@ export const AUDIT_ACTIONS: readonly Action[] = [
   "token.rotate",
   "partner.create",
   "partner.update",
+  "partner.numbering",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
