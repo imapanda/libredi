@@ -51,24 +51,37 @@ marked as the current step, and the later ones say they come after the previous 
 
 1. **A partner**: a name and one identifier in test; with a token that has production, *Also create
    the partner in production* adds its own identifier there, because partners are per environment.
-2. **An endpoint**: a partner's account on the SFTP gateway, or a partner's remote server that the
-   connectors poll. It needs settings and secrets, so the step links to the Endpoints page.
+   A partner of that name made by an earlier try is kept; one with other identifiers is another
+   partner, and the guide asks for another name.
+2. **Two endpoints**: the partner's (its account on the SFTP gateway, or its remote server that the
+   connectors poll) and the ERP's, with no partner (the folder the ERP reads or writes). They need
+   settings and secrets, so the step links to the Endpoints page.
 3. **A flow from an example**: choose a bundled example (orders to CSV, inbound; CSV to DESADV,
-   outbound), the partner and its endpoint. The guide adds the mappings, or reuses the ones of the
-   same name and their latest version when the document is the same, then creates the flow in
-   test. The ERP file format is not part of what the api takes when a flow is created: finish
-   the flow on the Flows page.
+   outbound), the partner, the partner's endpoint and the ERP's. The destination is required: the
+   ERP's endpoint for an inbound flow, the partner's for an outbound one. The guide adds the
+   mappings, or reuses the ones of the same name and their latest version when the document is
+   the same. It then creates the flow in test, with what `libredi flow import` stores: the
+   directory of the partner's message (`D.96A`), the example's ERP format and, outbound, its
+   envelope in the flow's settings, so the worker can run it at once. A click again after a lost
+   answer updates that flow instead of making a second one.
 4. **A test message**: *Send the example file* posts the first file of the example to the intake
-   of test for the partner, with an idempotency key made at each click, then links to the message,
-   whose page says what happened to it or why it failed.
+   of test for the partner, with an idempotency key kept until the file is received, then links to
+   the message, whose page says what happened to it or why it failed. When the last test message
+   failed, the step says so and links to it.
 5. **Promotion to production**: *Review and promote* opens the promotion page of the flow. A token
    without production sees that production is for an administrator of production.
 
 A step is done when the data of the test environment says so, not because a flag was set, so the
-guide is right after a reload and when a step was done from another page: a partner exists, an
-endpoint of a partner exists, a flow exists, a message exists, and (with production) production
-has a flow. A done step says *Done* and links to the thing. After an action, the focus moves to the
-heading of the next step.
+guide is right after a reload and when a step was done from another page:
+
+- a partner exists;
+- an endpoint of a partner and one of the ERP exist;
+- a flow exists;
+- a message was delivered or acknowledged, not only received, and not failed;
+- with production, production has a flow.
+
+A done step says *Done* and links to the thing. After an action, the focus moves to the heading of
+the next step.
 
 *Hide this guide* (also offered once every step is done) is remembered by this browser only; the
 dashboard then shows *Show the getting-started guide*, which brings it back. Operators and

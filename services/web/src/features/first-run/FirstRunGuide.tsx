@@ -7,7 +7,7 @@ import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { identifierProblem } from "../../routes/PartnersPage.tsx";
 import { roleAllows, useMe, useSession } from "../../session.tsx";
 import { readSetting, writeSetting } from "../../storage.ts";
-import { canonicalJson, EXAMPLES, type ExampleFlow, readMapping } from "./examples.ts";
+import { canonicalJson, EXAMPLES, type ExampleFlow, exampleOf, readMapping } from "./examples.ts";
 
 type Identifier = Components["schemas"]["PartnerIdentifier"];
 type Partner = Components["schemas"]["Partner"];
@@ -26,6 +26,11 @@ const SCHEMES: readonly Identifier["scheme"][] = [
 ];
 
 type StepState = "done" | "current" | "later" | "unavailable";
+
+/** A partner of the name asked exists with other identifiers: the guide says it in words. */
+class OtherPartner extends Error {
+  override readonly name = "OtherPartner";
+}
 
 /**
  * The first-run guide of the dashboard: a partner, an endpoint, a flow from an example, a test
@@ -101,7 +106,7 @@ function GuideBody({
   });
   const messages = useQuery({
     queryKey: ["messages", "first-run"],
-    queryFn: () => api.listMessages({ query: { environment: "test", limit: "1" } }),
+    queryFn: () => api.listMessages({ query: { environment: "test", limit: "20" } }),
   });
   const productionFlows = useQuery({
     queryKey: ["flows", "production"],
@@ -116,11 +121,16 @@ function GuideBody({
   const failed = queries.find((query) => query.isError);
   const loading = queries.some((query) => query.isPending);
 
+  const testEndpoints = endpoints.data?.items ?? [];
+  const recent = messages.data?.items ?? [];
   const done = [
     (partners.data?.items.length ?? 0) > 0,
-    (endpoints.data?.items ?? []).some((endpoint) => endpoint.partnerId !== null),
+    // A flow needs both: the partner's endpoint and the ERP's (an endpoint of no partner).
+    testEndpoints.some((endpoint) => endpoint.partnerId !== null) &&
+      testEndpoints.some((endpoint) => endpoint.partnerId === null),
     (flows.data?.items.length ?? 0) > 0,
-    (messages.data?.items.length ?? 0) > 0,
+    // A message that went through, not one that failed: the flow works.
+    recent.some((message) => message.state === "delivered" || message.state === "acknowledged"),
     !production || (productionFlows.data?.items.length ?? 0) > 0,
   ];
   const current = loading ? -2 : done.indexOf(false);
@@ -235,7 +245,11 @@ function GuideBody({
               flow={target}
               example={targetExample}
               partner={testPartners.find((partner) => partner.id === target?.partnerId)}
-              firstMessageId={messages.data?.items[0]?.id}
+              firstMessageId={
+                recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
+                recent[0]?.id
+              }
+              lastFailed={recent[0]?.state === "failed" ? recent[0].id : undefined}
               onProgress={progressed}
             />,
           )}
@@ -278,15 +292,34 @@ function PartnerStep({
     mutationFn: async () => {
       setStatus("");
       const named = name.trim();
-      // A partner of that name already made (by an earlier try) is kept, not made twice.
-      const ensure = async (environment: "test" | "production", identifier: Identifier) =>
-        (await api.listPartners({ params: { environment } })).items.find(
+      // A partner of that name already made (by an earlier try) is kept, not made twice; one
+      // with other identifiers is another partner, which the guide does not take for this one.
+      const ensure = async (environment: "test" | "production", identifier: Identifier) => {
+        const found = (await api.listPartners({ params: { environment } })).items.find(
           (partner) => partner.name === named,
-        ) ??
-        (await api.createPartner({
-          params: { environment },
-          body: { name: named, identifiers: [identifier] },
-        }));
+        );
+        if (found === undefined) {
+          return api.createPartner({
+            params: { environment },
+            body: { name: named, identifiers: [identifier] },
+          });
+        }
+        const same = found.identifiers.some(
+          (known) =>
+            known.scheme === identifier.scheme &&
+            known.qualifier === identifier.qualifier &&
+            known.value === identifier.value.trim(),
+        );
+        if (!same) {
+          throw new OtherPartner(
+            t("firstRun.partner.otherIdentifiers", {
+              name: named,
+              environment: t(`environment.${environment}`),
+            }),
+          );
+        }
+        return found;
+      };
       // Production first: the test partner marks the step done and closes the form, so a refusal
       // in production must come while the form is still there to try again.
       if (alsoProduction) await ensure("production", live);
@@ -401,7 +434,12 @@ function PartnerStep({
           </button>
         </form>
       )}
-      {save.isError && <ProblemMessage error={save.error} message="partners.saveError" />}
+      {save.isError &&
+        (save.error instanceof OtherPartner ? (
+          <p role="alert">{save.error.message}</p>
+        ) : (
+          <ProblemMessage error={save.error} message="partners.saveError" />
+        ))}
       <p role="status">{status}</p>
     </>
   );
@@ -414,6 +452,7 @@ function EndpointStep({ state }: { state: StepState }) {
       <ul>
         <li>{t("firstRun.endpoint.sftpFolder")}</li>
         <li>{t("firstRun.endpoint.remote")}</li>
+        <li>{t("firstRun.endpoint.erp")}</li>
       </ul>
       <p>{t("firstRun.endpoint.settings")}</p>
       {state === "done" && (
@@ -449,21 +488,31 @@ function FlowStep({
   const id = useId();
   const [exampleId, setExampleId] = useState<ExampleFlow["id"]>("orders-to-csv");
   const [partnerId, setPartnerId] = useState("");
-  const [endpointId, setEndpointId] = useState<string | undefined>();
+  const [partnerEndpointId, setPartnerEndpointId] = useState<string | undefined>();
+  const [erpEndpointId, setErpEndpointId] = useState<string | undefined>();
   const [status, setStatus] = useState("");
-  const example = EXAMPLES.find((candidate) => candidate.id === exampleId) as ExampleFlow;
+  const example = exampleOf(exampleId);
   const chosenPartner = partnerId === "" ? (partners[0]?.id ?? "") : partnerId;
   const ofPartner = endpoints.filter((endpoint) => endpoint.partnerId === chosenPartner);
-  const chosenEndpoint =
-    endpointId !== undefined && (endpointId === "" || ofPartner.some((e) => e.id === endpointId))
-      ? endpointId
-      : (ofPartner[0]?.id ?? "");
+  // The ERP's endpoints are those of no partner: the folder it reads, or writes.
+  const ofErp = endpoints.filter((endpoint) => endpoint.partnerId === null);
+  const pick = (chosen: string | undefined, among: typeof endpoints) =>
+    chosen !== undefined && (chosen === "" || among.some((e) => e.id === chosen))
+      ? chosen
+      : (among[0]?.id ?? "");
+  const chosenPartnerEndpoint = pick(partnerEndpointId, ofPartner);
+  const chosenErpEndpoint = pick(erpEndpointId, ofErp);
+  const inbound = example.direction !== "outbound";
+  // The worker delivers to the destination (#478): the ERP's endpoint for an inbound flow, the
+  // partner's for an outbound one. It is required; the source may be left out.
+  const destination = inbound ? chosenErpEndpoint : chosenPartnerEndpoint;
+  const source = inbound ? chosenPartnerEndpoint : chosenErpEndpoint;
 
   const create = useMutation({
     mutationFn: async () => {
       setStatus("");
       const known = await api.listMappings();
-      const steps: { mappingId: string; version: number }[] = [];
+      const steps: NonNullable<Components["schemas"]["NewFlow"]["mappings"]>[number][] = [];
       for (const file of example.mappings) {
         const { name, document } = readMapping(file.text);
         const mapping =
@@ -483,20 +532,38 @@ function FlowStep({
         }
         steps.push({ mappingId: mapping.id, version });
       }
-      const endpoint = chosenEndpoint === "" ? null : chosenEndpoint;
+      // What `libredi flow import` sends: the settings of the example (its ERP format and
+      // envelope), its endpoints and its chain.
+      const fields = {
+        name: example.flowName,
+        sourceEndpointId: source === "" ? null : source,
+        destinationEndpointId: destination,
+        settings: { ...example.settings },
+        mappings: steps as Components["schemas"]["NewFlow"]["mappings"],
+      };
+      // One flow handles a message of a partner in an environment: a click again after a lost
+      // answer, or an example made before, updates that flow instead of asking for a second.
+      const existing = (await api.listFlows({ params: { environment: "test" } })).items.find(
+        (flow) =>
+          flow.partnerId === chosenPartner &&
+          flow.direction === example.direction &&
+          flow.messageType === example.messageType &&
+          flow.messageVersion === example.messageVersion &&
+          flow.associationCode === example.associationCode,
+      );
+      if (existing !== undefined) {
+        return api.updateFlow({ params: { environment: "test", id: existing.id }, body: fields });
+      }
       return api.createFlow({
         params: { environment: "test" },
         body: {
+          ...fields,
           partnerId: chosenPartner,
-          name: example.flowName,
           direction: example.direction,
           syntax: "edifact",
           messageType: example.messageType,
           messageVersion: example.messageVersion,
           ...(example.associationCode === "" ? {} : { associationCode: example.associationCode }),
-          sourceEndpointId: example.direction === "inbound" ? endpoint : null,
-          destinationEndpointId: example.direction === "outbound" ? endpoint : null,
-          mappings: steps as Components["schemas"]["NewFlow"]["mappings"],
         },
       });
     },
@@ -550,21 +617,49 @@ function FlowStep({
               </option>
             ))}
           </select>
-          <label htmlFor={`${id}-endpoint`}>{t("firstRun.flow.endpoint")}</label>
+          <label htmlFor={`${id}-partner-endpoint`}>
+            {t(inbound ? "firstRun.flow.partnerSource" : "firstRun.flow.partnerDestination")}
+          </label>
           <select
-            id={`${id}-endpoint`}
-            value={chosenEndpoint}
-            onChange={(event) => setEndpointId(event.target.value)}
+            id={`${id}-partner-endpoint`}
+            required={!inbound}
+            value={chosenPartnerEndpoint}
+            onChange={(event) => setPartnerEndpointId(event.target.value)}
           >
-            <option value="">{t("flows.noEndpoint")}</option>
+            {inbound && <option value="">{t("flows.noEndpoint")}</option>}
             {ofPartner.map((endpoint) => (
               <option key={endpoint.id} value={endpoint.id}>
                 {endpoint.name}
               </option>
             ))}
           </select>
-          <p>{t("firstRun.flow.missing")}</p>
-          <button type="submit" disabled={create.isPending || chosenPartner === ""}>
+          <label htmlFor={`${id}-erp-endpoint`}>
+            {t(inbound ? "firstRun.flow.erpDestination" : "firstRun.flow.erpSource")}
+          </label>
+          <select
+            id={`${id}-erp-endpoint`}
+            required={inbound}
+            value={chosenErpEndpoint}
+            onChange={(event) => setErpEndpointId(event.target.value)}
+          >
+            {!inbound && <option value="">{t("flows.noEndpoint")}</option>}
+            {ofErp.map((endpoint) => (
+              <option key={endpoint.id} value={endpoint.id}>
+                {endpoint.name}
+              </option>
+            ))}
+          </select>
+          {destination === "" && (
+            <p role="alert">
+              {t(inbound ? "firstRun.flow.needsErp" : "firstRun.flow.needsPartnerEndpoint")}{" "}
+              <Link to="/endpoints">{t("firstRun.endpoint.add")}</Link>
+            </p>
+          )}
+          <p className="hint">{t("firstRun.flow.settings")}</p>
+          <button
+            type="submit"
+            disabled={create.isPending || chosenPartner === "" || destination === ""}
+          >
             {t("firstRun.flow.create")}
           </button>
         </form>
@@ -581,6 +676,7 @@ function MessageStep({
   example,
   partner,
   firstMessageId,
+  lastFailed,
   onProgress,
 }: {
   state: StepState;
@@ -588,6 +684,8 @@ function MessageStep({
   example: ExampleFlow | undefined;
   partner: Partner | undefined;
   firstMessageId: string | undefined;
+  /** The last test message, when it failed: the step says so and links to why. */
+  lastFailed: string | undefined;
   onProgress: () => void;
 }) {
   const { t } = useI18n();
@@ -649,6 +747,14 @@ function MessageStep({
       )}
       {send.isError && <ProblemMessage error={send.error} message="firstRun.message.error" />}
       <p role="status">{status}</p>
+      {state !== "done" && lastFailed !== undefined && (
+        <p>
+          {t("firstRun.message.failed")}{" "}
+          <Link to="/messages/$id" params={{ id: lastFailed }}>
+            {t("firstRun.message.why")}
+          </Link>
+        </p>
+      )}
       {messageId !== undefined && (state === "done" || sent !== undefined) && (
         <p>
           <Link to="/messages/$id" params={{ id: messageId }}>

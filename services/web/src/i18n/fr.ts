@@ -578,6 +578,8 @@ export const fr: Messages = {
   "firstRun.partner.create": "Créer le partenaire",
   "firstRun.partner.createdTest": "Le partenaire {name} a été créé en test.",
   "firstRun.partner.createdBoth": "Le partenaire {name} a été créé en test et en production.",
+  "firstRun.partner.otherIdentifiers":
+    "Un partenaire nommé {name} existe déjà en {environment} avec d’autres identifiants\u00A0: choisissez un autre nom, ou complétez ce partenaire sur la page Partenaires.",
   "firstRun.endpoint.title": "Un point d’échange",
   "firstRun.endpoint.sftpFolder":
     "Un compte du partenaire sur la passerelle SFTP\u00A0: le partenaire dépose ses fichiers chez Libredi, ou récupère ceux que Libredi a préparés (type sftp-folder).",
@@ -585,7 +587,10 @@ export const fr: Messages = {
     "Le serveur distant du partenaire\u00A0: les connecteurs de Libredi le consultent en SFTP ou en FTP (types sftp-remote et ftp-remote).",
   "firstRun.endpoint.settings":
     "Un point d’échange demande des réglages et des secrets que la page des points d’échange gère.",
-  "firstRun.endpoint.done": "L’environnement de test a un point d’échange d’un partenaire.",
+  "firstRun.endpoint.erp":
+    "Un point d’échange de l’ERP, sans partenaire\u00A0: le dossier où l’ERP lit les fichiers d’un flux entrant, ou écrit ceux d’un flux sortant.",
+  "firstRun.endpoint.done":
+    "L’environnement de test a un point d’échange d’un partenaire et un de l’ERP.",
   "firstRun.endpoint.link": "Voir les points d’échange",
   "firstRun.endpoint.add": "Ajouter un point d’échange",
   "firstRun.flow.title": "Un flux depuis un exemple",
@@ -594,9 +599,17 @@ export const fr: Messages = {
   "firstRun.flow.done": "L’environnement de test a {count} flux.",
   "firstRun.flow.link": "Voir les flux",
   "firstRun.flow.example": "Exemple",
-  "firstRun.flow.endpoint": "Point d’échange du partenaire",
-  "firstRun.flow.missing":
-    "Le flux n’a pas encore de format de fichier ERP (la disposition du CSV) et n’a que le point d’échange choisi ci-dessus\u00A0: l’API ne les prend pas à la création d’un flux. Complétez-le sur la page des flux.",
+  "firstRun.flow.partnerSource":
+    "Point d’échange du partenaire d’où viennent les fichiers (facultatif)",
+  "firstRun.flow.partnerDestination": "Point d’échange du partenaire où vont les fichiers",
+  "firstRun.flow.erpDestination": "Point d’échange de l’ERP où vont les fichiers",
+  "firstRun.flow.erpSource": "Point d’échange de l’ERP d’où viennent les fichiers (facultatif)",
+  "firstRun.flow.needsErp":
+    "Le flux livre à un point d’échange de l’ERP, et l’environnement de test n’en a pas encore.",
+  "firstRun.flow.needsPartnerEndpoint":
+    "Le flux livre à un point d’échange du partenaire, et ce partenaire n’en a pas encore.",
+  "firstRun.flow.settings":
+    "Le flux reprend le format de fichier ERP de l’exemple, et pour un flux sortant son enveloppe, comme libredi flow import\u00A0: le worker peut l’exécuter aussitôt.",
   "firstRun.flow.create": "Créer le flux",
   "firstRun.flow.created": "Le flux {name} a été créé en test.",
   "firstRun.example.orders-to-csv": "Commandes (ORDERS D.96A) vers un fichier CSV, entrant",
@@ -615,6 +628,8 @@ export const fr: Messages = {
   "firstRun.message.sent": "Le fichier {file} a été envoyé.",
   "firstRun.message.link": "Ouvrir le message",
   "firstRun.message.error": "Le fichier n’a pas pu être envoyé.",
+  "firstRun.message.failed": "Le dernier message de test a échoué.",
+  "firstRun.message.why": "Voir pourquoi",
   "firstRun.promotion.title": "Passage en production",
   "firstRun.promotion.text":
     "La production a aussi besoin du partenaire et du point d’échange, et la promotion le vérifie avant de copier le flux.",

@@ -334,10 +334,21 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     first.unmount();
     sessionStorage.clear();
 
-    // A partner, an endpoint and a flow, no message yet: the step of the test message.
+    // A partner, its endpoint and the ERP's, and a flow, no message yet: the step of the test
+    // message.
     const api = fakeApi();
     api.config.partners.push(...seed().config.partners);
-    api.config.endpoints.push(...seed().config.endpoints);
+    api.config.endpoints.push(...seed().config.endpoints, {
+      id: "3",
+      environment: "test",
+      partnerId: null,
+      name: "erp orders",
+      kind: "local-folder",
+      settings: {},
+      enabled: true,
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    } as (typeof api.config.endpoints)[number]);
     api.config.flows.push({
       id: "30",
       environment: "test",
@@ -346,10 +357,10 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
       direction: "inbound",
       syntax: "edifact",
       messageType: "ORDERS",
-      messageVersion: "D96A",
+      messageVersion: "D.96A",
       associationCode: "",
       sourceEndpointId: "2",
-      destinationEndpointId: null,
+      destinationEndpointId: "3",
       validation: "strict",
       acknowledgement: "none",
       settings: {},

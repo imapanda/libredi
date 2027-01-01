@@ -564,6 +564,8 @@ export const en = {
   "firstRun.partner.create": "Create the partner",
   "firstRun.partner.createdTest": "The partner {name} was created in test.",
   "firstRun.partner.createdBoth": "The partner {name} was created in test and in production.",
+  "firstRun.partner.otherIdentifiers":
+    "A partner named {name} already exists in {environment} with other identifiers: choose another name, or complete that partner on the Partners page.",
   "firstRun.endpoint.title": "An endpoint",
   "firstRun.endpoint.sftpFolder":
     "A partner's account on the SFTP gateway: the partner sends its files to Libredi, or fetches the ones Libredi prepared (kind sftp-folder).",
@@ -571,7 +573,9 @@ export const en = {
     "A partner's remote server: the connectors of Libredi poll it over SFTP or FTP (kinds sftp-remote and ftp-remote).",
   "firstRun.endpoint.settings":
     "An endpoint needs settings and secrets that the Endpoints page handles.",
-  "firstRun.endpoint.done": "The test environment has an endpoint of a partner.",
+  "firstRun.endpoint.erp":
+    "An endpoint of the ERP, with no partner: the folder the ERP reads the files of an inbound flow from, or writes those of an outbound flow to.",
+  "firstRun.endpoint.done": "The test environment has an endpoint of a partner and one of the ERP.",
   "firstRun.endpoint.link": "See the endpoints",
   "firstRun.endpoint.add": "Add an endpoint",
   "firstRun.flow.title": "A flow from an example",
@@ -580,9 +584,16 @@ export const en = {
   "firstRun.flow.done": "The test environment has {count} flow(s).",
   "firstRun.flow.link": "See the flows",
   "firstRun.flow.example": "Example",
-  "firstRun.flow.endpoint": "Endpoint of the partner",
-  "firstRun.flow.missing":
-    "The flow has no ERP file format yet (the CSV layout) and only the endpoint chosen above: the api does not take them when a flow is created. Complete it on the Flows page.",
+  "firstRun.flow.partnerSource": "Endpoint of the partner the files come from (optional)",
+  "firstRun.flow.partnerDestination": "Endpoint of the partner the files go to",
+  "firstRun.flow.erpDestination": "Endpoint of the ERP the files go to",
+  "firstRun.flow.erpSource": "Endpoint of the ERP the files come from (optional)",
+  "firstRun.flow.needsErp":
+    "The flow delivers to an endpoint of the ERP, and the test environment has none yet.",
+  "firstRun.flow.needsPartnerEndpoint":
+    "The flow delivers to an endpoint of the partner, and this partner has none yet.",
+  "firstRun.flow.settings":
+    "The flow takes the ERP file format of the example, and for an outbound flow its envelope, as libredi flow import does: the worker can run it at once.",
   "firstRun.flow.create": "Create the flow",
   "firstRun.flow.created": "The flow {name} was created in test.",
   "firstRun.example.orders-to-csv": "Orders (ORDERS D.96A) to a CSV file, inbound",
@@ -601,6 +612,8 @@ export const en = {
   "firstRun.message.sent": "The file {file} was sent.",
   "firstRun.message.link": "Open the message",
   "firstRun.message.error": "The file could not be sent.",
+  "firstRun.message.failed": "The last test message failed.",
+  "firstRun.message.why": "See why",
   "firstRun.promotion.title": "Promotion to production",
   "firstRun.promotion.text":
     "Production needs the partner and the endpoint too, and promotion checks it before it copies the flow.",

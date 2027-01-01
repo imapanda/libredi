@@ -551,6 +551,15 @@ export function fakeApi() {
       config.flows.push(flow);
       return json(201, flow);
     }
+    const flowUpdate = /^\/environments\/(\w+)\/flows\/(\w+)$/.exec(path);
+    if (flowUpdate !== null && method === "PATCH") {
+      const flow = config.flows.find(
+        (f) => f.environment === flowUpdate[1] && f.id === flowUpdate[2],
+      );
+      if (flow === undefined) return problem(404, "Not Found");
+      Object.assign(flow, body());
+      return json(200, flow);
+    }
     if (path.endsWith("/promotion") && method === "POST") {
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
       if (flow?.name.includes("broken")) {

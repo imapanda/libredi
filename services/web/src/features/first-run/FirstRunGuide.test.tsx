@@ -25,7 +25,8 @@ function seedPartner(api: Api) {
     ...stamp,
   });
 }
-function seedEndpoint(api: Api) {
+/** The partner's endpoint, and (unless asked not to) one of the ERP: a flow needs both. */
+function seedEndpoint(api: Api, erp = true) {
   api.config.endpoints.push({
     id: "2",
     environment: "test",
@@ -36,6 +37,18 @@ function seedEndpoint(api: Api) {
     enabled: true,
     ...stamp,
   });
+  if (erp) {
+    api.config.endpoints.push({
+      id: "3",
+      environment: "test",
+      partnerId: null,
+      name: "erp orders",
+      kind: "local-folder",
+      settings: { folder: "/srv/erp/in" },
+      enabled: true,
+      ...stamp,
+    } as (typeof api.config.endpoints)[number]);
+  }
 }
 function seedFlow(api: Api) {
   api.config.flows.push({
@@ -46,10 +59,10 @@ function seedFlow(api: Api) {
     direction: "inbound",
     syntax: "edifact",
     messageType: "ORDERS",
-    messageVersion: "D96A",
+    messageVersion: "D.96A",
     associationCode: "",
     sourceEndpointId: "2",
-    destinationEndpointId: null,
+    destinationEndpointId: "3",
     validation: "strict",
     acknowledgement: "none",
     settings: {},
@@ -171,15 +184,18 @@ describe("the first-run guide", () => {
       { path: "/mappings/100/versions", body: { document: mapping } },
     ]);
     expect(api.config.flows).toHaveLength(1);
+    // What the worker needs to run it (contracts/flow, "In the database"): the directory as it
+    // matches UNH, the ERP's endpoint as the destination, and the ERP format in the settings.
     expect(api.config.flows[0]).toMatchObject({
       environment: "test",
       partnerId: "1",
       name: "Distributor orders to the ERP",
       direction: "inbound",
       messageType: "ORDERS",
-      messageVersion: "D96A",
+      messageVersion: "D.96A",
       sourceEndpointId: "2",
-      destinationEndpointId: null,
+      destinationEndpointId: "3",
+      settings: { format: { format: "csv", name: "ERP orders, header and lines in one file" } },
       mappings: [{ mappingId: "100", version: 1 }],
     });
     const next = await step("A test message");
@@ -219,9 +235,15 @@ describe("the first-run guide", () => {
     expect(api.config.flows[0]).toMatchObject({
       direction: "outbound",
       messageType: "DESADV",
+      messageVersion: "D.96A",
       associationCode: "EAN007",
-      sourceEndpointId: null,
+      // Outbound: from the ERP's endpoint, delivered to the partner's, with the envelope.
+      sourceEndpointId: "3",
       destinationEndpointId: "2",
+      settings: {
+        format: { format: "csv", name: "ERP despatches" },
+        envelope: { sender: { id: "9520000000035", qualifier: "14" }, lineBreak: "lf" },
+      },
       mappings: [
         { mappingId: "7", version: 2 },
         { mappingId: "100", version: 1 },
@@ -251,9 +273,99 @@ describe("the first-run guide", () => {
     );
     const link = await screen.findByRole("link", { name: "Open the message" });
     expect(link.getAttribute("href")).toMatch(/^\/messages\/01900000-0000-7000-8000-/);
-    // The step is done, from the data: a message exists in test.
+    // Received is not done: the step waits for a message that got through.
     const heading = await step("A test message");
-    await waitFor(() => expect(heading.closest("li")?.textContent).toContain("Done"));
+    expect(heading.closest("li")?.textContent).not.toContain("Done");
+  });
+
+  it("says when the last test message failed, and counts only one that got through", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    seedEndpoint(api);
+    seedFlow(api);
+    const failed = api.addMessage({ partnerId: "1", state: "failed" });
+    await open(api);
+    const heading = await step("A test message");
+    expect(current()?.contains(heading)).toBe(true);
+    expect(
+      within(heading.closest("li") as HTMLElement).getByText("The last test message failed."),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "See why" }).getAttribute("href")).toBe(
+      `/messages/${failed}`,
+    );
+  });
+
+  it("waits for an endpoint of the ERP too, where an inbound flow delivers", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    seedEndpoint(api, false);
+    await open(api);
+    // The partner's endpoint alone does not do: the worker needs a destination.
+    const endpoints = await step("An endpoint");
+    expect(current()?.contains(endpoints)).toBe(true);
+    expect(
+      within(endpoints.closest("li") as HTMLElement).getByText(
+        /^An endpoint of the ERP, with no partner/,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create the flow" })).toBeNull();
+  });
+
+  it("does not take a partner of the same name with other identifiers for the new one", async () => {
+    const api = fakeApi();
+    api.config.partners.push({
+      id: "9",
+      environment: "production",
+      name: "Retailer",
+      active: true,
+      identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000042" }],
+      ...stamp,
+    });
+    const { user } = await open(api);
+    await step("A partner");
+    await user.type(screen.getByLabelText("Name"), "Retailer");
+    const test = screen.getByRole("group", { name: "Identifier in test" });
+    await user.type(within(test).getByLabelText("Value"), "9520000000011");
+    await user.click(screen.getByLabelText("Also create the partner in production"));
+    const production = screen.getByRole("group", { name: "Identifier in production" });
+    await user.type(within(production).getByLabelText("Value"), "9520000000028");
+    await user.click(screen.getByRole("button", { name: "Create the partner" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "A partner named Retailer already exists in Production with other identifiers",
+    );
+    // Nothing made in test: the form is still there to choose another name.
+    expect(api.config.partners.map((partner) => partner.environment)).toEqual(["production"]);
+  });
+
+  it("updates the flow it made when its answer was lost, instead of making a second", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    seedEndpoint(api);
+    // The api makes the flow, but its answer is lost on the way back: the admin clicks again.
+    let lost = false;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await api.fetch(input, init);
+      const url = new URL(String(input), "http://console.test");
+      if (!lost && init?.method === "POST" && url.pathname === "/api/environments/test/flows") {
+        lost = true;
+        return new Response(null, { status: 502 });
+      }
+      return answer;
+    }) as typeof globalThis.fetch;
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    render(<App baseUrl="/api" fetch={fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("someone", "admin"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await step("A flow from an example");
+    await user.click(screen.getByRole("button", { name: "Create the flow" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Create the flow" }));
+    await screen.findByText("The flow Distributor orders to the ERP was created in test.");
+    expect(api.config.flows).toHaveLength(1);
+    expect(
+      api.calls.filter((call) => call.startsWith("PATCH /api/environments/test/flows/")),
+    ).toHaveLength(1);
   });
 
   it("sends no example file to a flow that was not made from an example, and says why", async () => {
@@ -275,7 +387,7 @@ describe("the first-run guide", () => {
     seedPartner(api);
     seedEndpoint(api);
     seedFlow(api);
-    api.addMessage({ partnerId: "1" });
+    api.addMessage({ partnerId: "1", state: "delivered" });
     const { user } = await open(api);
     const heading = await step("Promotion to production");
     await waitFor(() => expect(current()?.contains(heading)).toBe(true));
@@ -290,7 +402,7 @@ describe("the first-run guide", () => {
     seedPartner(api);
     seedEndpoint(api);
     seedFlow(api);
-    api.addMessage({ partnerId: "1" });
+    api.addMessage({ partnerId: "1", state: "delivered" });
     await open(api, "admin", ["test"]);
     await step("Promotion to production");
     expect(
