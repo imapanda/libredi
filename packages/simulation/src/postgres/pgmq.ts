@@ -18,6 +18,7 @@ export async function send(
   queue: string,
   message: unknown,
   delaySeconds = 0,
+  headers: JobRow["headers"] = null,
 ): Promise<number> {
   const id = tx.database.serial();
   const now = tx.database.clock();
@@ -28,6 +29,7 @@ export async function send(
     visibleAt: now + delaySeconds * 1000,
     enqueuedAt: now,
     message,
+    headers,
   });
   // The trigger updates the row of the queue when it is due: a sender that finds it so waits for
   // another that has just updated it, until that one commits, then finds it is no longer due.
@@ -108,7 +110,8 @@ export async function delay(
 }
 
 const READ = /^SELECT .* FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
-const SEND = /^SELECT pgmq\.send\(\$1, \$2::jsonb(?:, \$3::integer)?\)(?:::text AS (\w+))?$/;
+const SEND =
+  /^SELECT pgmq\.send\(\$1, \$2::jsonb(, \$3::jsonb)?(?:, \$[34]::integer)?\)(?:::text AS (\w+))?$/;
 const FENCED_DELETE =
   /^DELETE FROM pgmq\."q_(\w+)" WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
 const FENCED_DELAY =
@@ -137,9 +140,16 @@ export async function pgmqStatement(
   }
   const sending = SEND.exec(text);
   if (sending !== null) {
-    const message: unknown = JSON.parse(String(values[1]));
-    const id = await send(tx, String(values[0]), message, Number(values[2] ?? 0));
-    return rows([{ [sending[1] ?? "send"]: String(id) }]);
+    const [queue, message, ...more] = values;
+    const headers = sending[1] === undefined ? null : more.shift();
+    const id = await send(
+      tx,
+      String(queue),
+      JSON.parse(String(message)),
+      Number(more[0] ?? 0),
+      headers == null ? null : JSON.parse(String(headers)),
+    );
+    return rows([{ [sending[2] ?? "send"]: String(id) }]);
   }
   const deleting = FENCED_DELETE.exec(text);
   if (deleting !== null) {

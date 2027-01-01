@@ -3,8 +3,7 @@ import { PgIntakeUnitOfWork, PgMessageRepository } from "@libredi/api/storage";
 import type pg from "pg";
 import { HarnessError, type SimProcess } from "../core/simulation.ts";
 import { SimPool } from "../postgres/client.ts";
-import type { Table } from "../postgres/engine.ts";
-import { endpoints, partners } from "../postgres/schema.ts";
+import { endpoints } from "../postgres/schema.ts";
 import type { World } from "./world.ts";
 
 /** What the intake answers to a connector: a status, and the message when it recorded one. */
@@ -31,7 +30,6 @@ export class SimApi {
     };
     const pool = new SimPool(world.database, process, CONNECTIONS) as unknown as pg.Pool;
     const { archive, database } = world;
-    const configured = <Row>(of: Table<Row>) => [...database.committed(of).values()];
     this.#intake = new IntakeService({
       // The files of a run come through the connectors, which store them: the intake looks at them.
       archive: {
@@ -46,14 +44,13 @@ export class SimApi {
         },
       },
       messages: new PgMessageRepository(pool),
-      // Read at once, without a statement: the configuration does not change during a run.
+      // Read at once, without a statement: the configuration does not change during a run. Files
+      // come through an endpoint, whose partner is known: there is none to check.
       endpoints: {
         endpoint: async (environment, name) =>
-          configured(endpoints).find(
+          [...database.committed(endpoints).values()].find(
             (row) => row.environment === environment && (row.name === name || row.id === name),
           ),
-        partner: async (environment, id) =>
-          configured(partners).some((row) => row.environment === environment && row.id === id),
       },
       unitOfWork: new PgIntakeUnitOfWork(pool),
     });

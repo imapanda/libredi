@@ -307,18 +307,18 @@ const PROLOGUE: readonly Step[] = [
         receivedAt: new Date(1_900_000_000_000),
       }),
   })),
-  ...[1, 2, 3].map((n) => ({
+  // A job in each form of the send: with a group for the readers (#776), and a delay.
+  ...[
+    { n: 1, sent: "$1, $2::jsonb", more: [] },
+    { n: 2, sent: "$1, $2::jsonb, $3::jsonb", more: ['{"x-pgmq-group":"test/1"}'] },
+    { n: 3, sent: "$1, $2::jsonb, $3::jsonb, $4::integer", more: [null, 0] },
+  ].map(({ n, sent, more }) => ({
     session: "one",
-    ...statement("SELECT pgmq.send($1, $2::jsonb)", [
-      MESSAGES_QUEUE,
-      JSON.stringify({ type: "message.parse", messageId: uuid(n) }),
-    ]),
+    says: `send ${n}`,
     // The ids differ between the two sides: only that it was sent counts.
     run: async (client: SqlClient) => {
-      await client.query("SELECT pgmq.send($1, $2::jsonb)", [
-        MESSAGES_QUEUE,
-        JSON.stringify({ type: "message.parse", messageId: uuid(n) }),
-      ]);
+      const job = JSON.stringify({ type: "message.parse", messageId: uuid(n) });
+      await client.query(`SELECT pgmq.send(${sent})`, [MESSAGES_QUEUE, job, ...more]);
     },
   })),
   // The first claimed its interchange; the third was sent, in two files, and waits for its CONTRL.
@@ -536,7 +536,14 @@ const tablesOf = (database: Database): string[] => {
       ),
     ),
     ...lines([...database.committed(counters)].map(([key, c]) => ["counter", key, c.next])),
-    ...lines(all(jobsOf(MESSAGES_QUEUE)).map((j) => ["job", j.readCount, messageOf(j.message)])),
+    ...lines(
+      all(jobsOf(MESSAGES_QUEUE)).map((j) => [
+        "job",
+        j.readCount,
+        messageOf(j.message),
+        j.headers?.["x-pgmq-group"] ?? null,
+      ]),
+    ),
   ];
 };
 const messageOf = (job: unknown) => (job as { messageId: string }).messageId;
@@ -552,7 +559,7 @@ const TABLES: readonly string[] = [
       FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id`,
   `SELECT 'counter', e.key || ' ' || c.partner_id || ' ' || c.kind, c.next_value
       FROM api.reference_counters c JOIN api.environments e ON e.id = c.environment_id`,
-  "SELECT 'job', read_ct, message->>'messageId' FROM pgmq.q_messages",
+  "SELECT 'job', read_ct, message->>'messageId', headers->>'x-pgmq-group' FROM pgmq.q_messages",
 ];
 
 async function tellModel(seed: number): Promise<string[]> {
