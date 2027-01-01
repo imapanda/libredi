@@ -43,6 +43,53 @@ first): one row per partner by name, and one for the messages from the ERP; a co
 that has messages, and the total. Failures are marked. It refreshes every minute
 (`GET /messages/counts`).
 
+### The getting-started guide
+
+An administrator whose token has the test environment sees a guide above the service status, until
+it is hidden. Five steps take an empty installation to production, one at a time: the next one is
+marked as the current step, and the later ones say they come after the previous step.
+
+1. **A partner**: a name and one identifier in test; with a token that has production, *Also create
+   the partner in production* adds its own identifier there, because partners are per environment.
+   A partner of that name made by an earlier try is kept; one with other identifiers is another
+   partner, and the guide asks for another name.
+2. **Two endpoints**: the partner's (its account on the SFTP gateway, or its remote server that the
+   connectors poll) and the ERP's, with no partner (the folder the ERP reads or writes). They need
+   settings and secrets, so the step links to the Endpoints page.
+3. **A flow from an example**: choose a bundled example (orders to CSV, inbound; CSV to DESADV,
+   outbound), the partner, the partner's endpoint and the ERP's. The destination is required: the
+   ERP's endpoint for an inbound flow, the partner's for an outbound one. So is the ERP's endpoint
+   of an outbound flow, its source: a file of the ERP finds its flow by the endpoint it came
+   through. The guide adds the mappings, or reuses the ones of the same name and their latest
+   version when the document is the same. It then creates the flow in test, with what
+   `libredi flow import` stores: the directory of the partner's message (`D.96A`), the example's
+   ERP format and, outbound, its envelope in the flow's settings, so the worker can run it at
+   once. A click again after a lost answer updates that flow instead of making a second one.
+4. **A test message**: inbound, *Send the example file* posts the first file of the example to
+   the intake of test as the flow's partner's, with an idempotency key kept until the file is
+   received, then links to the message, whose page says what happened to it or why it failed.
+   Outbound, the file is the ERP's, and the intake records every file it is sent as a partner's:
+   the guide offers the file to download and names the ERP's endpoint to put it in, the flow's
+   source. When the last test message failed, the step says so and links to it.
+5. **Promotion to production**: *Review and promote* opens the promotion page of the flow. A token
+   without production sees that production is for an administrator of production.
+
+A step is done when the data of the test environment says so, not because a flag was set, so the
+guide is right after a reload and when a step was done from another page:
+
+- a partner exists;
+- an endpoint of a partner and one of the ERP exist;
+- a flow exists;
+- a message was delivered or acknowledged, not only received, and not failed;
+- with production, production has a flow.
+
+A done step says *Done* and links to the thing. After an action, the focus moves to the heading of
+the next step.
+
+*Hide this guide* (also offered once every step is done) is remembered by this browser only; the
+dashboard then shows *Show the getting-started guide*, which brings it back. Operators and
+read-only users do not see the guide.
+
 ## Messages
 
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.

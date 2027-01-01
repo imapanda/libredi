@@ -6,6 +6,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { FirstRunGuide } from "../features/first-run/FirstRunGuide.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { useMe, useSession } from "../session.tsx";
@@ -28,6 +29,7 @@ export function DashboardPage() {
     <section>
       <PageHeading title="dashboard.title" />
       <p>{t("dashboard.signedInAs", { name: me.name, role: t(`role.${me.role}`) })}</p>
+      <FirstRunGuide />
       <h2>{t("dashboard.service")}</h2>
       <p role="status">
         {readiness.isPending

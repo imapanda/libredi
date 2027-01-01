@@ -52,6 +52,15 @@ export function fakeApi() {
     usage: [] as Schemas["UsageRow"][],
     /** Documents of mapping versions, by "mappingId@version". */
     versions: new Map<string, Record<string, unknown>>(),
+    /** The bodies of the POSTs that created mappings and versions, and the files sent to the intake. */
+    mappingPosts: [] as { path: string; body: unknown }[],
+    intakes: [] as {
+      environment: string | null;
+      partnerId: string | null;
+      fileName: string | null;
+      key: string | null;
+      bytes: Uint8Array;
+    }[],
   };
   /** The Libredi-Client header of each call. */
   const clients: (string | null)[] = [];
@@ -279,6 +288,33 @@ export function fakeApi() {
         headers: { "content-type": "application/octet-stream" },
       });
     }
+    if (path === "/messages" && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      // As the api (#480): a file sent to the intake is a partner's, who must be named.
+      if (!url.searchParams.get("partnerId")) return problem(422, "Unprocessable Content");
+      const sent = init?.body;
+      // Bytes from another realm (jsdom, node) are not `instanceof Uint8Array`: look at the view.
+      const bytes = ArrayBuffer.isView(sent)
+        ? new Uint8Array(sent.buffer.slice(sent.byteOffset, sent.byteOffset + sent.byteLength))
+        : new TextEncoder().encode(String(sent ?? ""));
+      config.intakes.push({
+        environment: url.searchParams.get("environment"),
+        partnerId: url.searchParams.get("partnerId"),
+        fileName: url.searchParams.get("fileName"),
+        key: new Headers(init?.headers).get("idempotency-key"),
+        bytes,
+      });
+      const id = addMessage({
+        environment: url.searchParams.get("environment") as "test" | "production",
+        partnerId: url.searchParams.get("partnerId"),
+        fileName: url.searchParams.get("fileName") ?? "file",
+        size: bytes.length,
+      });
+      return json(
+        201,
+        messages.find((m) => m.id === id),
+      );
+    }
     if (path === "/messages" && method === "GET") {
       const query = url.searchParams;
       const limit = Number(query.get("limit") ?? "50");
@@ -481,6 +517,36 @@ export function fakeApi() {
           : { passed: true, mappings: [], problems: [] },
       );
     }
+    if (path === "/mappings" && method === "POST") {
+      const mapping = {
+        id: String(nextId++),
+        latestVersion: null,
+        createdAt: stamp.createdAt,
+        ...body(),
+      } as unknown as Schemas["Mapping"];
+      config.mappings.push(mapping);
+      config.mappingPosts.push({ path, body: body() });
+      return json(201, mapping);
+    }
+    const versionPost = /^\/mappings\/(\w+)\/versions$/.exec(path);
+    if (versionPost !== null && method === "POST") {
+      const mapping = config.mappings.find((m) => m.id === versionPost[1]);
+      if (mapping === undefined) return problem(404, "Not Found");
+      const version = (mapping.latestVersion ?? 0) + 1;
+      mapping.latestVersion = version;
+      const document = body()["document"] as Record<string, unknown>;
+      config.versions.set(`${mapping.id}@${version}`, document);
+      config.mappingPosts.push({ path, body: body() });
+      return json(201, {
+        mappingId: mapping.id,
+        version,
+        status: "draft",
+        sha256: "0".repeat(64),
+        document,
+        createdAt: stamp.createdAt,
+        promotedAt: null,
+      });
+    }
     if (path.endsWith("/partners") && method === "POST") {
       const partner = {
         id: String(nextId++),
@@ -524,6 +590,15 @@ export function fakeApi() {
       } as unknown as Schemas["Flow"];
       config.flows.push(flow);
       return json(201, flow);
+    }
+    const flowUpdate = /^\/environments\/(\w+)\/flows\/(\w+)$/.exec(path);
+    if (flowUpdate !== null && method === "PATCH") {
+      const flow = config.flows.find(
+        (f) => f.environment === flowUpdate[1] && f.id === flowUpdate[2],
+      );
+      if (flow === undefined) return problem(404, "Not Found");
+      Object.assign(flow, body());
+      return json(200, flow);
     }
     if (path.endsWith("/promotion") && method === "POST") {
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
