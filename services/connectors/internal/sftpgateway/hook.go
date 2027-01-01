@@ -5,12 +5,14 @@
 // renamed into it (a client that uploads under a temporary name, then renames): an HTTP
 // action posts the file, as multipart form data, to Hook. Hook checks the caller, writes the file to the
 // shared archive, and hands its reference to an Intake (the api's intake by reference,
-// POST /messages/archived) with an idempotency key derived from the user, the path and
-// the content. It answers 2xx only once the intake
+// POST /messages/archived) with an idempotency key derived from the user, the path, the
+// content and the time of SFTPGo's event. It answers 2xx only once the intake
 // recorded the message; only then does the next action of the rule move the file to
-// "in/.processed". On any other answer the file stays in "in", and sending it again gives
-// the same idempotency key, hence the same message: an upload produces one message, even
-// with retries.
+// "in/.processed". On any other answer the rule moves the file to "in/.waiting", under the time of
+// its event and its name, where the Sweeper finds it and sends it with the same key: an upload
+// produces one message, even with retries.
+// The same file uploaded again, under the same name, is another upload: the api records it as a
+// duplicate of the first (#579).
 package sftpgateway
 
 import (
@@ -25,6 +27,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +84,7 @@ type Hook struct {
 	// slot for SlotWait, less than SFTPGo waits for an answer. Each streams its file to the
 	// archive, so memory does not grow with the size of the uploads.
 	MaxConcurrent int
+	Now           func() time.Time // time.Now when nil
 
 	slotsOnce sync.Once
 	slots     chan struct{}
@@ -90,7 +94,10 @@ type Hook struct {
 const (
 	FieldUser = "user" // {{.Name}}
 	FieldPath = "path" // {{.VirtualPath}}, or {{.VirtualTargetPath}} for a rename
-	FieldFile = "file" // the file itself
+	// FieldTime is the time of SFTPGo's event, in nanoseconds: it tells an upload from the same
+	// file uploaded again. Left out by the rules loaded before it was added.
+	FieldTime = "timestamp" // {{.Timestamp}}
+	FieldFile = "file"      // the file itself
 )
 
 // ServeHTTP answers 200 with {"messageId": ...} once the intake recorded the file; 401
@@ -175,7 +182,13 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 	mr := multipart.NewReader(body, params["boundary"])
 	var u Upload
 	var gotFile bool
-	given := map[string]bool{} // the user and the path parts read so far
+	// SFTPGo calls once per upload. So without the event's time each call is an upload.
+	now := time.Now
+	if h.Now != nil {
+		now = h.Now
+	}
+	when := calledAt(now())
+	given := map[string]bool{} // the user, the path and the time parts read so far
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -185,7 +198,7 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 			return Upload{}, statusOf(err)
 		}
 		switch part.FormName() {
-		case FieldUser, FieldPath:
+		case FieldUser, FieldPath, FieldTime:
 			// Once each, before the file, as SFTPGo sends them: a user or a path given again, or
 			// after the file, would not be the one checked before the file was archived.
 			if gotFile || given[part.FormName()] {
@@ -199,10 +212,17 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 			if len(v) > 4096 {
 				return Upload{}, http.StatusBadRequest // a name, not a file
 			}
-			if part.FormName() == FieldUser {
+			switch part.FormName() {
+			case FieldUser:
 				u.User = string(v)
-			} else {
+			case FieldPath:
 				u.Path = string(v)
+			case FieldTime:
+				nanoseconds, err := strconv.ParseUint(string(v), 10, 63)
+				if err != nil {
+					return Upload{}, http.StatusBadRequest
+				}
+				when = eventAt(nanoseconds)
 			}
 		case FieldFile:
 			// One file, after the user and the path, as SFTPGo sends them: nothing is archived
@@ -237,18 +257,29 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 		return Upload{}, http.StatusBadRequest
 	}
 	u.FileName = path.Base(u.Path)
-	u.IdempotencyKey = uploadKey(u.User, u.Path, string(u.Ref))
+	u.IdempotencyKey = uploadKey(u.User, u.Path, string(u.Ref), when)
 	return u, 0
 }
 
-// uploadKey is the idempotency key of an upload: the user, the path and the content, by its
-// SHA-256 in hexadecimal (its archive reference). The hook and the sweeper use it both, so that
-// a file the sweeper sends again after a failed hook gives the message the hook may have
-// recorded. The key is the one of earlier versions, which hashed the bytes themselves.
-func uploadKey(user, path, sha256Hex string) string {
-	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + sha256Hex))
+// uploadKey is the idempotency key of an upload: the user, the path, the content, by its SHA-256
+// in hexadecimal (its archive reference), and when: what tells this upload from the same file
+// uploaded again (#579). The hook has the time of SFTPGo's event, and so has the sweeper for a file
+// of WaitingDir, by its name: one key. For a file left in the in folder itself, it has only the time
+// of the file, so the keys differ: it asks the api first for the message of the hook.
+func uploadKey(user, path, sha256Hex, when string) string {
+	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + sha256Hex + "\x00" + when))
 	return "sftp:" + hex.EncodeToString(key[:])
 }
+
+// eventAt is the "when" of an event of SFTPGo, by its time in nanoseconds.
+func eventAt(nanoseconds uint64) string { return "event:" + strconv.FormatUint(nanoseconds, 10) }
+
+// calledAt is the "when" of a call of the hook whose rule does not send the event's time.
+func calledAt(t time.Time) string { return "call:" + strconv.FormatInt(t.UnixNano(), 10) }
+
+// leftSince is the "when" of a file the sweeper found in the in folder: its modification time,
+// the same at every sweep until another upload replaces the file.
+func leftSince(modified time.Time) string { return "file:" + strconv.FormatInt(modified.Unix(), 10) }
 
 func statusOf(err error) int {
 	var tooLarge *http.MaxBytesError

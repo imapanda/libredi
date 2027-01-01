@@ -19,6 +19,9 @@ import type { MappingDocument } from "./mapping-file.ts";
  * is checked as this release checks it in production. Nothing is written or sent.
  */
 
+/** The most messages a page of the API holds. */
+const PAGE = 100;
+
 /** The states of a message that was mapped, and did not fail since. */
 const MAPPED = ["mapped", "delivered", "acknowledged"] as const;
 
@@ -110,20 +113,22 @@ export async function recheckMessages(
   const seen = new Set<string>();
   const count = { messages: 0, documents: 0, failing: 0, unmapped: 0, gone: 0, beyond: 0 };
 
-  /** One message, document by document: whether this release takes them all. */
+  /**
+   * One message, document by document: whether this release takes them all, or null when no mapping
+   * ever ran on it, as on an acknowledgement (CONTRL).
+   */
   async function accepts(
     environment: string,
     message: { readonly id: string; readonly direction: "inbound" | "outbound" },
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     const { id, direction } = message;
     const history = await kept(api.getMessageHistory({ params: { id } }));
     if (history === undefined) {
       count.gone++;
       return true;
     }
-    const versions = (history.processedWith?.mappings ?? []).map((ref) =>
-      versionNow(promoted, ref),
-    );
+    if (history.processedWith === null) return null;
+    const versions = history.processedWith.mappings.map((ref) => versionNow(promoted, ref));
     if (versions.length === 0 || versions.includes(undefined)) {
       count.unmapped++;
       return true;
@@ -168,12 +173,17 @@ export async function recheckMessages(
   try {
     for (const { name } of (await api.listEnvironments()).items) {
       for (const state of MAPPED) {
-        const query = { environment: name, state, limit: String(options.most) };
+        // A whole page, for the acknowledgements among them, which take no place of the others.
+        const query = { environment: name, state, limit: String(PAGE) };
+        let taken = 0;
         for (const message of (await api.listMessages({ query })).items) {
+          if (taken === options.most) break;
           // A message delivered between two lists is in both.
           if (seen.has(message.id)) continue;
           seen.add(message.id);
-          if (!(await accepts(name, message))) count.failing++;
+          const accepted = await accepts(name, message);
+          if (accepted !== null) taken++;
+          if (accepted === false) count.failing++;
         }
       }
     }
