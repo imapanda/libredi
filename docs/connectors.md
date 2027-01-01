@@ -287,6 +287,34 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
+pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
+empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need not
+cover the From header, and its alignment here (the signing domain or a parent of it) goes without
+the public suffix list, which the receiving server applies for DMARC. The verdict is read in the topmost
+`Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
+server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
+mail must have a single From header, the address the allow-list checks.
+`"requireAuthentication": "none"` turns the check off and takes the From header as written, for a
+mailbox that only a trusted relay writes to; the service warns about it when it starts. A mailbox
+without `authServId` while the check is on, as a configuration written before it was the default,
+is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
+`libredi_connector_endpoint_disabled` at 1; the other endpoints run.
+
+The check relies on the receiving mail server, which must do three things (RFC 8601, section 5):
+add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
+in; remove the ones that arrive from outside with that id; and quote the values it copies from
+the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add one,
+the topmost header can be one the sender wrote. Libredi reads only the topmost header, refuses a
+mail that has a second one with the same id below, which a server that removes them never lets
+through, and refuses a mail whose header holds a pass and another result of the method for the
+same domain. `authServId` is the id exactly as the server writes it: a server that appends a job
+id to it (OpenDMARC's `AuthservIDWithJobID`) never matches, so turn that off.
+
+A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
+`errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or
+`SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at the debug level.
+
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
 the parts of an EDI type (`application/edifact`, `application/edi-x12`,
@@ -564,6 +592,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

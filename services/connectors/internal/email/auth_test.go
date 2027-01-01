@@ -29,18 +29,40 @@ func TestAuthenticated(t *testing.T) {
 	}{
 		{"dkim pass", []string{mx + "; dkim=pass header.d=partner.test header.s=s1"}, "partner.test", AuthDKIM, true},
 		{"dkim parent domain", []string{mx + "; dkim=pass header.d=partner.test"}, "mail.partner.test", AuthDKIM, true},
-		{"dkim header.i", []string{mx + "; dkim=pass header.i=@partner.test"}, "partner.test", AuthDKIM, true},
+		{"dkim header.i is the signer's choice", []string{mx + "; dkim=pass header.d=evil.test header.i=@partner.test"}, "partner.test", AuthDKIM, false},
+		{"dkim header.i alone", []string{mx + "; dkim=pass header.i=@partner.test"}, "partner.test", AuthDKIM, false},
+		{"dkim top-level domain", []string{mx + "; dkim=pass header.d=test"}, "partner.test", AuthDKIM, false},
+		{"a verdict quoted in the sender's address", []string{mx + `; spf=pass smtp.mailfrom="x;dmarc=pass header.from=partner.test x"@evil.test; dmarc=fail header.from=partner.test`}, "partner.test", AuthDMARC, false},
+		{"a verdict in an escaped quote", []string{mx + `; spf=pass smtp.mailfrom="x\";dmarc=pass header.from=partner.test"@evil.test`}, "partner.test", AuthDMARC, false},
+		{"a verdict in a nested comment", []string{mx + "; dmarc=fail (a (b) ; dmarc=pass header.from=partner.test) header.from=partner.test"}, "partner.test", AuthDMARC, false},
+		{"a quoted header.from", []string{mx + `; dmarc=pass header.from="partner.test"`}, "partner.test", AuthDMARC, true},
+		{"after a quoted string with a semicolon", []string{mx + `; spf=pass smtp.mailfrom="a;b"@partner.test; dmarc=pass header.from=partner.test`}, "partner.test", AuthDMARC, true},
 		{"dkim other domain", []string{mx + "; dkim=pass header.d=evil.test"}, "partner.test", AuthDKIM, false},
 		{"dkim suffix trick", []string{mx + "; dkim=pass header.d=rtner.test"}, "partner.test", AuthDKIM, false},
 		{"dkim fail", []string{mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
 		{"forged by the sender", []string{"mx.evil.test; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
 		{"another server above ours", []string{"mx.evil.test; dkim=pass header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
 		{"forged with our id below our fail", []string{mx + "; dkim=fail header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"our pass above a forged fail", []string{mx + "; dkim=pass header.d=partner.test", mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"our pass above another of our id", []string{mx + "; dkim=pass header.d=partner.test", mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"our pass above another server's", []string{mx + "; dkim=pass header.d=partner.test", "mx.other.test; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, true},
 		{"dmarc pass with comment", []string{mx + " 1; spf=pass smtp.mailfrom=partner.test; dmarc=pass (p=reject dis=none) header.from=Partner.Test"}, "partner.test", AuthDMARC, true},
 		{"dmarc other domain", []string{mx + "; dmarc=pass header.from=evil.test"}, "partner.test", AuthDMARC, false},
 		{"dkim does not satisfy dmarc", []string{mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDMARC, false},
 		{"no header", nil, "partner.test", AuthDKIM, false},
+		// From the review: forms RFC 8601 allows, and forms that must fail closed.
+		{"white space around =", []string{mx + "; dkim = pass header.d = partner.test"}, "partner.test", AuthDKIM, true},
+		{"dmarc with = apart", []string{mx + "; dmarc= pass header.from =partner.test"}, "partner.test", AuthDMARC, true},
+		{"a folded header", []string{mx + ";\r\n dkim=pass\r\n\theader.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"a method version", []string{mx + "; dkim/1=pass header.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"in upper case", []string{strings.ToUpper(mx) + "; DKIM=PASS HEADER.D=PARTNER.TEST"}, "partner.test", AuthDKIM, true},
+		{"a signature ending with = before header.d", []string{mx + "; dkim=pass header.b=abc= header.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"no authserv-id", []string{"; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"an unterminated quote", []string{mx + `; spf=pass smtp.mailfrom="x; dkim=pass header.d=partner.test`}, "partner.test", AuthDKIM, false},
+		{"an unterminated comment", []string{mx + "; dkim=fail (x; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"a no-break space is no white space", []string{mx + ";\u00a0dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"a fail and a pass for the same domain", []string{mx + "; dmarc=fail header.from=partner.test; dmarc=pass header.from=partner.test"}, "partner.test", AuthDMARC, false},
+		{"a pass, then a fail let in for the same domain", []string{mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"a pass, and a fail of another signer", []string{mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=esp.example"}, "partner.test", AuthDKIM, true},
 	}
 	for _, c := range cases {
 		if got := Authenticated(c.headers, c.domain, mx, c.method); got != c.want {
@@ -86,7 +108,7 @@ func TestIMAPRequiresTheReceivingServersVerdict(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(_, id string) { rejected = append(rejected, id) }
+	p.Rejected = func(_, _, id string) { rejected = append(rejected, id) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
@@ -95,13 +117,16 @@ func TestIMAPRequiresTheReceivingServersVerdict(t *testing.T) {
 		t.Fatalf("rejected %v", rejected)
 	}
 	cfg.AuthServID = ""
-	if cfg.Validate() == nil {
-		t.Fatal("requireAuthentication without authServId accepted")
+	if cfg.Validate() != nil || cfg.SenderCheck() == nil {
+		t.Fatal("requireAuthentication without authServId: the file must load, the mailbox must stay off")
+	}
+	if _, err := NewPoller("mailbox-1", cfg, env); err == nil {
+		t.Fatal("a poller without authServId was made")
 	}
 }
 
 func TestIMAPMovesOversizedMessagesToTheErrorMailbox(t *testing.T) {
-	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", nil, strings.Repeat("x", 4096)))
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("x", 4096)))
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +166,10 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test"), // forged by the sender
 		raw("orders@partner.test", "2@partner.test",
 			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
-			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test"), // a stray one below
+			"Authentication-Results: mx.other.test; dkim=fail header.d=partner.test"), // another server's below
+		raw("orders@partner.test", "3@partner.test",
+			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
+			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test"), // our id twice: not stripped
 	)
 	cfg.RequireAuthentication, cfg.AuthServID = AuthDKIM, mx
 	p, err := NewPoller("mailbox-1", cfg, env)
@@ -151,12 +179,12 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(_, id string) { rejected = append(rejected, id) }
+	p.Rejected = func(_, _, id string) { rejected = append(rejected, id) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if len(rejected) != 1 || !strings.Contains(rejected[0], "1@partner.test") {
+	if len(rejected) != 2 || !strings.Contains(rejected[0], "1@partner.test") || !strings.Contains(rejected[1], "3@partner.test") {
 		t.Fatalf("rejected %v", rejected)
 	}
 }
@@ -165,7 +193,7 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 // to the error mailbox and is reported once, instead of failing at every poll. The rest of the
 // message is not read: the connection is closed, and the next one moves the message.
 func TestIMAPMovesAMessageWithAnAttachmentOverTheMaximumToTheErrorMailbox(t *testing.T) {
-	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "2@partner.test", nil, strings.Repeat("x", 4096)))
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "2@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("x", 4096)))
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +227,8 @@ func TestIMAPMovesAMessageWithAnAttachmentOverTheMaximumToTheErrorMailbox(t *tes
 // refused for good sends its message to the error mailbox instead of stopping the poller.
 func TestIMAPWaitsWhenTheIntakeAsksAndSetsAsideARefusal(t *testing.T) {
 	cfg, user := startIMAP(t,
-		signedMessage(t, "orders@partner.test", "3@partner.test", nil, "UNH+1+ORDERS'"),
-		signedMessage(t, "orders@partner.test", "4@partner.test", nil, "UNH+2+ORDERS'"))
+		signedMessage(t, "orders@partner.test", "3@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+1+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "4@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+2+ORDERS'"))
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -236,9 +264,9 @@ func TestIMAPWaitsWhenTheIntakeAsksAndSetsAsideARefusal(t *testing.T) {
 // them, and moves each to the error mailbox, through a new connection after each cut.
 func TestIMAPMovesEveryMessageOverItsLimitInOnePoll(t *testing.T) {
 	cfg, user := startIMAP(t,
-		signedMessage(t, "orders@partner.test", "1@partner.test", nil, strings.Repeat("x", 4096)),
-		signedMessage(t, "orders@partner.test", "2@partner.test", nil, "UNH+1+ORDERS'"),
-		signedMessage(t, "orders@partner.test", "3@partner.test", nil, strings.Repeat("y", 4096)))
+		signedMessage(t, "orders@partner.test", "1@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("x", 4096)),
+		signedMessage(t, "orders@partner.test", "2@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+1+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "3@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("y", 4096)))
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +299,7 @@ func TestIMAPMovesEveryMessageOverItsLimitInOnePoll(t *testing.T) {
 // cannot do: the cut is set by hand) is moved to the error mailbox without being read again;
 // while the move fails, it stays to be moved.
 func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
-	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", nil, "UNH+1+ORDERS'"))
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+1+ORDERS'"))
 	cfg.ErrorMailbox = "Errors" // not created yet: the move fails
 	p, err := NewPoller("mailbox-1", cfg, env)
 	if err != nil {

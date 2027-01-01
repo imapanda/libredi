@@ -75,7 +75,7 @@ func TestIMAPTriesALoginAgainAfterATemporaryFailure(t *testing.T) {
 			p, err := NewPoller("mailbox-1", IMAPConfig{
 				Server: Server{Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "MAIL_PASSWORD"},
 					CAFile: caFile, Timeout: config.Duration(5 * time.Second)},
-				AllowedSenders: []string{"@partner.test"}}, env)
+				AllowedSenders: []string{"@partner.test"}, AuthServID: testMX}, env)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +158,7 @@ func TestIMAPWaitsLongerAfterEachFailedLogin(t *testing.T) {
 	p, err := NewPoller("mailbox-1", IMAPConfig{
 		Server: Server{Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "MAIL_PASSWORD"},
 			CAFile: caFile, Timeout: config.Duration(5 * time.Second)},
-		AllowedSenders: []string{"@partner.test"}}, env)
+		AllowedSenders: []string{"@partner.test"}, AuthServID: testMX}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
