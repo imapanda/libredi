@@ -1052,7 +1052,10 @@ type AlertIncidentList struct {
 type ApiToken struct {
 	// Assistant Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
 	// in production, and the operations without `x-libredi-assistant` that change something
-	// (promotions, tokens, secrets) answer 403. Each of its calls is in the audit log.
+	// (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+	// secret by a variable or a file, and the first alert settings of an environment. Its
+	// calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+	// MCP server asks of a draft (a confidence and a source for each field) is asked there.
 	Assistant bool      `json:"assistant"`
 	CreatedAt time.Time `json:"createdAt"`
 

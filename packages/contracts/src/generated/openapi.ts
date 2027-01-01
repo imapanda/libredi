@@ -2746,7 +2746,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "assistant": {
             "type": "boolean",
-            "description": "Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing\nin production, and the operations without `x-libredi-assistant` that change something\n(promotions, tokens, secrets) answer 403. Each of its calls is in the audit log.\n"
+            "description": "Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing\nin production, and the operations without `x-libredi-assistant` that change something\n(promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a\nsecret by a variable or a file, and the first alert settings of an environment. Its\ncalls are in the audit log, 300 a minute at most: beyond, they answer 429. What the\nMCP server asks of a draft (a confidence and a source for each field) is asked there.\n"
           },
           "createdAt": {
             "type": "string",

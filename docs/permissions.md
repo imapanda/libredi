@@ -93,7 +93,7 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `listFlows` | `GET /environments/{environment}/flows` | viewer | The one of the path | Yes |
 | `createFlow` | `POST /environments/{environment}/flows` | admin | The one of the path | In test |
 | `updateFlow` | `PATCH /environments/{environment}/flows/{id}` | admin | The one of the path | In test |
-| `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too | In test |
+| `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too | Yes |
 | `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too | No |
 | `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path | In test |
 | `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path | In test |
