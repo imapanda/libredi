@@ -408,7 +408,9 @@ drill_archive() {
   drill_counts
   drill_checks
   # Back to the archive of the run, with what was written meanwhile.
-  docker exec "$drill_holder" cp -an /a/objects /archive/ || drill_bad "the small archive was not copied back"
+  # (tar merges the folders; cp -n of busybox would skip those that are there.)
+  docker exec "$drill_holder" sh -c 'cd /a && tar cf - objects | tar xf - -C /archive' ||
+    drill_bad "the small archive was not copied back"
   compose up --detach --wait --no-deps api worker translator connectors >/dev/null 2>&1
   docker rm --force "$drill_holder" >/dev/null
   docker volume rm "${project}_small-archive" >/dev/null
