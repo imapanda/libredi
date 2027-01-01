@@ -1,6 +1,7 @@
 package email
 
 import (
+	"encoding/hex"
 	"slices"
 	"strings"
 )
@@ -22,9 +23,10 @@ const (
 	ReasonOtherServer    = "other_server"    // the topmost one is of another server
 	ReasonUnreadable     = "unreadable"      // our server's header does not follow RFC 8601
 	ReasonNotChecked     = "not_checked"     // our server does not report the check asked for
-	ReasonAmbiguous      = "ambiguous"       // our server reports DMARC more than once in a header
+	ReasonAmbiguous      = "ambiguous"       // our server reports a pass and something else for the same check
 	ReasonOtherDomain    = "other_domain"    // a pass, for a domain that is not the sender's
 	ReasonNoSignature    = "no_signature"    // a DKIM pass, and no signature of the domain in the mail
+	ReasonOddSignature   = "odd_signature"   // a signature of the mail holds more than plain values
 	ReasonSeveralSenders = "several_senders" // not one From header with one address
 )
 
@@ -50,9 +52,9 @@ const maxResultsHeader = 64 << 10
 // the Authentication-Results headers that carry authServID before the first one of another server
 // and before the next Received field, which opens what this server was given. It writes one header
 // for all its checks or one per check (RFC 8601, section 4), and in either case above anything
-// that came with the mail: the topmost of them that reports the method decides, alone. What lies
-// below, whatever id it carries, was there before and is not read. A mail whose topmost
-// Authentication-Results header is another server's is refused.
+// that came with the mail: the topmost of them that reports the method decides, and any other that
+// reports it must agree. What lies below, whatever id it carries, was there before and is not read.
+// A mail whose topmost Authentication-Results header is another server's is refused.
 //
 // Two things are left to the receiving server, which RFC 8601 asks of it (sections 4.1 and 5): to
 // remove the headers with its own id that come from outside, and to report the method for every
@@ -60,19 +62,25 @@ const maxResultsHeader = 64 << 10
 // wrote may be the topmost one to report the method, as a server that writes its headers below its
 // own Received leaves nothing between them and the mail's.
 //
-// For DMARC, the one result must be a pass for the From domain. For DKIM, one signature that
-// passes is enough, whatever the others give (RFC 6376, section 6.1: a bad signature is no
-// signature), if its domain aligns with the From domain: the same or a parent of it
+// A server also copies parts of the mail into its header, and not every one quotes them as the RFC
+// asks. So a mail whose signatures hold text that could pass for more than a value is refused
+// (signatures), and so is a header whose comments and quotes do not close each in its place (words).
+//
+// For DMARC, the one result must be a pass for the From domain. For DKIM, a signature that passes
+// must be of a domain that aligns with the From domain: the same or a parent of it
 // ("partner.example" vouches for "mail.partner.example"), but not a top-level domain. That domain
 // is header.d; or, from a server that reports only header.i, the domain of header.i, which is
-// header.d or a subdomain of it (RFC 6376, section 3.5). The mail must also hold a DKIM-Signature
-// of such a domain: a server may write no header at all for a mail without a signature.
+// header.d or a subdomain of it (RFC 6376, section 3.5). No other signature of such a domain may
+// have another result, the header may not hold more results than the mail has signatures, and the
+// mail must hold a signature of such a domain: a server may write no header at all for a mail
+// without one.
 func Authenticated(fields []Field, fromDomain, authServID, method string) (bool, string) {
 	fromDomain = strings.ToLower(strings.TrimSuffix(fromDomain, "."))
 	if fromDomain == "" || authServID == "" {
 		return false, ReasonNoVerdict
 	}
-	ours := false
+	signers, plain := signatures(fields)
+	ours, passed := false, false
 	for _, f := range fields {
 		if ours && strings.EqualFold(f.Name, "Received") {
 			break
@@ -85,31 +93,44 @@ func Authenticated(fields []Field, fromDomain, authServID, method string) (bool,
 		}
 		id, infos, readable := parseResults(f.Value)
 		if !strings.EqualFold(id, authServID) {
-			if ours {
-				return false, ReasonNotChecked
+			if !ours {
+				return false, ReasonOtherServer
 			}
-			return false, ReasonOtherServer
+			break
 		}
+		first := !ours
 		ours = true
 		if !readable {
 			return false, ReasonUnreadable
 		}
 		of := ofMethod(infos, method)
 		if len(of) == 0 {
+			if first && method == AuthDMARC && severalMethods(infos) {
+				break // one header for all its checks, and DMARC is not one of them
+			}
 			continue
 		}
-		if method == AuthDMARC {
-			return dmarcVerdict(of, fromDomain)
+		if !plain {
+			return false, ReasonOddSignature
 		}
-		if ok, why := dkimVerdict(of, fromDomain); !ok {
+		ok, why := false, ""
+		if method == AuthDMARC {
+			ok, why = dmarcVerdict(of, fromDomain)
+		} else {
+			ok, why = dkimVerdict(of, fromDomain, signers)
+		}
+		switch {
+		case !ok && passed:
+			return false, ReasonAmbiguous
+		case !ok:
 			return false, why
 		}
-		if !signedBy(fields, fromDomain) {
-			return false, ReasonNoSignature
-		}
-		return true, ""
+		passed = true
 	}
-	if ours {
+	switch {
+	case passed:
+		return true, ""
+	case ours:
 		return false, ReasonNotChecked
 	}
 	return false, ReasonNoVerdict
@@ -166,19 +187,32 @@ func dmarcVerdict(of []resinfo, fromDomain string) (bool, string) {
 	return true, ""
 }
 
-func dkimVerdict(of []resinfo, fromDomain string) (bool, string) {
-	why := ""
+// dkimVerdict takes the results of a header, and the domains of the signatures of the mail.
+func dkimVerdict(of []resinfo, fromDomain string, signers []string) (bool, string) {
+	passed, another, why := false, false, ""
 	for _, r := range of {
 		switch domain := signer(r); {
 		case r.result == "pass" && aligned(domain, fromDomain):
-			return true, ""
+			passed = true
 		case r.result == "pass":
-			why = ReasonOtherDomain
-		case why == "" || aligned(domain, fromDomain):
+			if !another {
+				why = ReasonOtherDomain
+			}
+		case aligned(domain, fromDomain):
+			another, why = true, ReasonResult(r.result)
+		case why == "":
 			why = ReasonResult(r.result)
 		}
 	}
-	return false, why
+	switch {
+	case !passed:
+		return false, why
+	case another, len(of) > len(signers) && len(signers) > 0:
+		return false, ReasonAmbiguous
+	case !slices.ContainsFunc(signers, func(d string) bool { return aligned(d, fromDomain) }):
+		return false, ReasonNoSignature
+	}
+	return true, ""
 }
 
 // signer is the domain a DKIM result is about: header.d, or the domain of header.i when the server
@@ -197,21 +231,65 @@ func aligned(domain, fromDomain string) bool {
 	return strings.Contains(domain, ".") && (domain == fromDomain || strings.HasSuffix(fromDomain, "."+domain))
 }
 
-// signedBy reports whether a DKIM-Signature field is of a domain aligned with fromDomain (its d=
-// tag, RFC 6376, section 3.5). It says nothing of the signature's worth, which is the server's word.
-func signedBy(fields []Field, fromDomain string) bool {
+// signatures gives the domain of each DKIM-Signature field (its d= tag, RFC 6376, section 3.5),
+// empty when it has none, and whether all of them are plain: whether no tag, decoded as a server
+// may copy it, holds a character that has a meaning in an Authentication-Results header. The
+// signatures themselves are not looked at, which are base64, nor the lists of signed headers. It says
+// nothing of a signature's worth, which is the server's word.
+func signatures(fields []Field) (domains []string, plain bool) {
+	plain = true
 	for _, f := range fields {
 		if !strings.EqualFold(f.Name, "DKIM-Signature") {
 			continue
 		}
+		domain := ""
 		for tag := range strings.SplitSeq(f.Value, ";") {
 			name, value, _ := strings.Cut(tag, "=")
-			if strings.TrimSpace(name) == "d" && aligned(strings.ToLower(strings.TrimSpace(value)), fromDomain) {
-				return true
+			name = strings.TrimSpace(name)
+			switch name {
+			case "b", "bh", "h", "z":
+				continue
+			case "d":
+				domain = strings.ToLower(strings.TrimSpace(value))
 			}
+			plain = plain && plainTag(name) && plainTag(value)
+		}
+		domains = append(domains, domain)
+	}
+	return domains, plain
+}
+
+// plainTag reports whether the value of a tag, once its "=3B" are decoded (RFC 6376, section 2.11)
+// and its folding removed, is made of the characters of addresses, domains and names.
+func plainTag(v string) bool {
+	v = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, v)
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c == '=' {
+			if i+2 >= len(v) {
+				return false
+			}
+			decoded, err := hex.DecodeString(v[i+1 : i+3])
+			if err != nil {
+				return false
+			}
+			c, i = decoded[0], i+2
+		}
+		if c <= ' ' || c == 0x7f || strings.IndexByte(`"(),;<>\`, c) >= 0 {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// severalMethods reports whether a header holds the results of more than one method.
+func severalMethods(infos []resinfo) bool {
+	return slices.ContainsFunc(infos, func(r resinfo) bool { return r.method != infos[0].method })
 }
 
 // parseResults reads the value of an Authentication-Results header: its authserv-id, and its
@@ -243,7 +321,8 @@ func parseResults(v string) (id string, infos []resinfo, readable bool) {
 }
 
 // words splits an Authentication-Results value into its parts, separated by ";", and each part into
-// its words, in lower case; ended is false when a quoted string or a comment does not end. A quoted
+// its words, in lower case; ended is false when a quoted string or a comment does not end, or when a
+// comment ends inside a quotation: the text in it then closed it. A quoted
 // string stays inside one word, and comments, nested or not, are dropped (RFC 8601, RFC 5322): text
 // that a sender chose, such as the quoted local part of its address that a server copies into
 // smtp.mailfrom, never becomes a part or a word of its own. A word that a comment touches keeps its
@@ -255,6 +334,7 @@ func words(v string) (parts [][]string, ended bool) {
 	var words []string
 	var word strings.Builder
 	depth, quoted, escaped := 0, false, false
+	quotation, torn := false, false // in a comment
 	endWord := func() {
 		if word.Len() > 0 {
 			words = append(words, strings.ToLower(word.String()))
@@ -277,8 +357,11 @@ func words(v string) (parts [][]string, ended bool) {
 			switch r {
 			case '(':
 				depth++
+			case '"':
+				quotation = !quotation
 			case ')':
 				depth--
+				torn = torn || quotation
 			}
 		case r == '"':
 			quoted = true
@@ -289,6 +372,7 @@ func words(v string) (parts [][]string, ended bool) {
 			}
 			endWord()
 			depth++
+			quotation = false
 		case r == ';':
 			endWord()
 			parts = append(parts, joinEquals(words))
@@ -300,7 +384,7 @@ func words(v string) (parts [][]string, ended bool) {
 		}
 	}
 	endWord()
-	return append(parts, joinEquals(words)), !quoted && depth == 0
+	return append(parts, joinEquals(words)), !quoted && depth == 0 && !torn
 }
 
 // joinEquals joins "dkim", "=", "pass" (or "dkim=", "pass", or "dkim", "=pass") into

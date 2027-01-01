@@ -68,8 +68,10 @@ func TestAuthenticated(t *testing.T) {
 		// Several results of the method.
 		{"two signatures, the other signer's failed", mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=esp.example", "partner.test", AuthDKIM, ""},
 		{"two signatures, the other signer's first", mx + "; dkim=pass header.d=esp.example; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ""},
-		{"two signatures of the sender, one the server cannot check", mx + "; dkim=pass header.d=partner.test header.a=rsa-sha256; dkim=permerror (0-bit key) header.d=partner.test header.a=ed25519-sha256", "partner.test", AuthDKIM, ""},
-		{"two signatures of the sender, the first broken", mx + "; dkim=fail header.d=partner.test header.s=s1; dkim=pass header.d=partner.test header.s=s2", "partner.test", AuthDKIM, ""},
+		{"two signatures of the sender", mx + "; dkim=pass header.d=partner.test header.s=s1; dkim=pass header.d=partner.test header.s=s2", "partner.test", AuthDKIM, ""},
+		{"two signatures of the sender, one the server cannot check", mx + "; dkim=pass header.d=partner.test header.a=rsa-sha256; dkim=permerror (0-bit key) header.d=partner.test header.a=ed25519-sha256", "partner.test", AuthDKIM, ReasonAmbiguous},
+		{"two signatures of the sender, the first broken", mx + "; dkim=fail header.d=partner.test header.s=s1; dkim=pass header.d=partner.test header.s=s2", "partner.test", AuthDKIM, ReasonAmbiguous},
+		{"more results than the mail has signatures", mx + "; dkim=pass header.d=esp.example; dkim=pass header.d=partner.test; dkim=pass header.d=other.example", "partner.test", AuthDKIM, ReasonAmbiguous},
 		{"two signatures, both broken", mx + "; dkim=fail header.d=partner.test; dkim=fail header.d=esp.example", "partner.test", AuthDKIM, "result_fail"},
 		{"the sender's broken, another's passes", mx + "; dkim=pass header.d=esp.example; dkim=temperror header.d=partner.test", "partner.test", AuthDKIM, "result_temperror"},
 		{"dmarc, a fail and a pass", mx + "; dmarc=fail header.from=partner.test; dmarc=pass header.from=partner.test", "partner.test", AuthDMARC, ReasonAmbiguous},
@@ -117,12 +119,14 @@ func TestAuthenticated(t *testing.T) {
 		{"a parenthesis in a domain", mx + "; dkim=pass header.d=partner.test(x).evil.test", "partner.test", AuthDKIM, ReasonOtherDomain},
 		{"a quote in a domain", mx + `; dkim=pass header.d=partner.test"x".evil.test`, "partner.test", AuthDKIM, ReasonOtherDomain},
 		{"a quote that ends a domain", mx + `; dkim=pass header.d=partner.test""`, "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"a comment that an address with a quote closes", mx + `; spf=pass (mx: domain of "a) ; dkim=pass header.d=partner.test (x"@evil.test designates 192.0.2.1 as permitted sender) smtp.mailfrom=evil.test`, "partner.test", AuthDKIM, ReasonUnreadable},
+		{"an address in a comment", mx + `; dkim=pass header.d=partner.test; spf=pass (mx: domain of "a b"@partner.test designates 192.0.2.1 as permitted sender)`, "partner.test", AuthDKIM, ""},
 		{"an unterminated quote", mx + `; spf=pass smtp.mailfrom="x; dkim=pass header.d=partner.test`, "partner.test", AuthDKIM, ReasonUnreadable},
 		{"an unterminated comment", mx + "; dkim=pass header.d=partner.test (x", "partner.test", AuthDKIM, ReasonUnreadable},
 		{"an unterminated comment in a domain", mx + "; dkim=pass header.d=partner.test(.evil.test header.s=s1", "partner.test", AuthDKIM, ReasonUnreadable},
 		{"a no-break space is no white space", mx + ";\u00a0dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonNotChecked},
 	} {
-		fields := []Field{resultsField(c.header), signature("partner.test")}
+		fields := []Field{resultsField(c.header), signature("partner.test"), signature("esp.example")}
 		if ok, reason := Authenticated(fields, c.domain, mx, c.method); ok != (c.reason == "") || reason != c.reason {
 			t.Errorf("%s: got %v, %q; want %q", c.name, ok, reason, c.reason)
 		}
@@ -163,6 +167,9 @@ func TestAuthenticatedReadsOneHeaderPerCheck(t *testing.T) {
 		{"a check only below another server's", []Field{dmarc, relay, dkim, signed}, "", ReasonNotChecked},
 		{"a check that failed, in its own header", []Field{resultsField(testMX + "; dmarc=fail header.from=partner.test"), dkim, signed}, "result_fail", ""},
 		{"a check written twice", []Field{dmarc, dkim, dkim, signed}, "", ""},
+		{"a check written twice, not the same", []Field{dmarc, dkim, resultsField(testMX + "; dkim=none; dmarc=none"), signed}, ReasonAmbiguous, ReasonAmbiguous},
+		// One header for all the checks, and not one for DMARC: a second header is not the server's.
+		{"a header of several checks, then another", []Field{resultsField(testMX + "; spf=pass; dkim=pass header.d=partner.test"), dmarc, signed}, ReasonNotChecked, ""},
 		{"nothing to check, then a pass", []Field{dmarc, resultsField(testMX + "; dkim=none"), dkim, signed}, "", "result_none"},
 		{"an unreadable header above", []Field{resultsField(testMX + "; spf=pass (x"), dmarc, dkim, signed}, ReasonUnreadable, ReasonUnreadable},
 		{"a pass, and no signature in the mail", []Field{dmarc, dkim, received}, "", ReasonNoSignature},
@@ -201,10 +208,52 @@ func TestAuthenticatedIsBoundedOnLongHeaders(t *testing.T) {
 	}
 }
 
-// Whatever Authentication-Results headers come with a mail, and wherever they are in it, they
-// change nothing to what the receiving server's own say: a forged pass does not let a mail in, and
-// a forged fail does not keep one out. Each way servers lay out their headers is tried with each
-// verdict, and each header a sender may write at each place below the server's own.
+// Some servers copy the tags of a signature as they are, decoded: whatever they hold, in any mail, a
+// signature of another domain does not pass for one of the From domain.
+func TestAuthenticatedRefusesSignaturesThatAreNotPlain(t *testing.T) {
+	const from = "partner.test"
+	other := func(tags string) Field {
+		return Field{"DKIM-Signature", "v=1; a=rsa-sha256; d=evil.test; " + tags + "; b=eA=="}
+	}
+	bogus := Field{"DKIM-Signature", "d=partner.test; b=eA=="} // which a server may not report
+	for name, fields := range map[string][]Field{
+		"a result in header.i": {resultsField(testMX + "; dkim=pass (2048-bit key) header.d=evil.test header.i=x; dkim=pass header.d=partner.test y@evil.test header.b=eA"),
+			other("i=x=3B=20dkim=3Dpass=20header.d=3Dpartner.test=20y@evil.test"), bogus},
+		"a property in header.i": {resultsField(testMX + "; dkim=pass (2048-bit key) header.i=@partner.test x@evil.test"),
+			other("i=@partner.test=20x@evil.test"), bogus},
+		"a comment in header.d": {resultsField(testMX + "; dkim=pass header.d=partner.test (.evil.test header.i=@x) header.b=eA"),
+			{"DKIM-Signature", "d=partner.test (.evil.test; i=@x); b=eA=="}, bogus},
+		"dmarc in header.i": {resultsField(testMX + "; dkim=pass header.d=evil.test header.i=x; dmarc=pass header.from=partner.test y@evil.test"),
+			other("i=x=3B=20dmarc=3Dpass=20header.from=3Dpartner.test=20y@evil.test"), bogus},
+	} {
+		for _, method := range []string{AuthDKIM, AuthDMARC} {
+			if ok, reason := Authenticated(fields, from, testMX, method); ok {
+				t.Errorf("%s: %s: a pass", name, method)
+			} else if strings.HasPrefix(name, "dmarc") == (method == AuthDMARC) && reason != ReasonOddSignature {
+				t.Errorf("%s: %s: %q, want %q", name, method, reason, ReasonOddSignature)
+			}
+		}
+	}
+	// What signatures hold in real mails is plain.
+	for _, tags := range []string{"i=@partner.test", "i=orders+1@mail.partner.test", "i=bounce=2B12-a=3Dpartner.test@partner.test", "i=o.r_d-e'r@partner.test; s=2027-01._x",
+		"c=relaxed/simple; q=dns/txt; t=1798750000; x=1799354800; l=120", "h=From : To : Subject; z=From:=20\"x\"=20<a@b.test>|To:x", "s=s1;\r\n\tr=y; "} {
+		fields := []Field{resultsField(testMX + "; dkim=pass header.d=partner.test"), {"DKIM-Signature", "v=1; a=rsa-sha256; d=partner.test; " + tags + "; bh=eA==; b=e A = ="}}
+		if ok, reason := Authenticated(fields, from, testMX, AuthDKIM); !ok {
+			t.Errorf("%q: %s", tags, reason)
+		}
+	}
+	for _, v := range []string{"a=", "a=3", "a=zz", "a=0Ab", "a=09b", "a=20b", "a=3Bb", "a;", "\"a\"", "a(b", `a\b`, "a=00b", "a\x00", "a=5Cb"} {
+		if plainTag(v) {
+			t.Errorf("%q is plain", v)
+		}
+	}
+}
+
+// Whatever Authentication-Results headers come with a mail, and wherever they are in it, a forged
+// pass does not let it in; and a forged fail keeps it out only right below the headers of a server
+// that writes them below its own Received, where nothing tells them apart. Each way servers lay out
+// their headers is tried with each verdict, and each header a sender may write at each place below
+// the server's own.
 func TestAuthenticatedIgnoresWhatComesWithTheMail(t *testing.T) {
 	received := Field{"Received", "from smtp.partner.test by mx.libredi.test"}
 	type verdict struct {
@@ -250,7 +299,9 @@ func TestAuthenticatedIgnoresWhatComesWithTheMail(t *testing.T) {
 					// Twice, as a sender may write as many as it likes.
 					fields := slices.Concat(server(v), sent[:at], []Field{forged, forged}, sent[at:])
 					for _, method := range []string{AuthDMARC, AuthDKIM} {
-						if ok, reason := Authenticated(fields, "partner.test", testMX, method); ok != v.pass {
+						// Right below the server's headers, which its Received does not close.
+						next := at == 0 && strings.HasSuffix(layout, "below Received")
+						if ok, reason := Authenticated(fields, "partner.test", testMX, method); ok && !v.pass || !ok && v.pass && !next {
 							t.Fatalf("%s, %+v, %q written at %d: %s says %v (%s), want %v", layout, v, forged, at, method, ok, reason, v.pass)
 						}
 					}
@@ -260,12 +311,13 @@ func TestAuthenticatedIgnoresWhatComesWithTheMail(t *testing.T) {
 	}
 }
 
-// Text a sender chose, in the places a server copies it to as RFC 8601 asks (quoted, in a comment)
-// or below the server's header, never makes a refused mail pass, and no header makes the check panic.
+// Text a sender chose, in the places a server copies it to as RFC 8601 asks (quoted, in a comment), in
+// the tags of a signature it copies as they are, or below the server's header, never makes a refused
+// mail pass, and no header makes the check panic.
 func FuzzAuthenticated(f *testing.F) {
 	for _, s := range []string{"", "x", "; dmarc=pass header.from=partner.test", `"; dmarc=pass header.from=partner.test; x="`,
 		`\"; dkim=pass header.d=partner.test`, "); dmarc=pass header.from=partner.test (", testMX + "; dmarc=pass header.from=partner.test",
-		testMX + " 1; dkim=pass header.d=partner.test", "dkim / 1 = pass header.d = partner.test", "(((", "\\", "\u00a0=\x00"} {
+		testMX + " 1; dkim=pass header.d=partner.test", "dkim / 1 = pass header.d = partner.test", "x; dkim=pass header.d=partner.test header.x=y", "(((", "\\", "\u00a0=\x00"} {
 		f.Add(s)
 	}
 	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
@@ -277,13 +329,23 @@ func FuzzAuthenticated(f *testing.F) {
 				testMX + "; dmarc=fail (" + comment.Replace(s) + ") header.from=partner.test; dkim=fail (" + comment.Replace(s) + ") header.d=evil.test",
 			} {
 				fields := []Field{resultsField(header), resultsField(s), resultsField(testMX + ";" + s), {s, s}, signature("partner.test")}
-				if ok, reason := Authenticated(fields, "partner.test", testMX, method); ok || !strings.HasPrefix(reason, "result_") {
+				if ok, reason := Authenticated(fields, "partner.test", testMX, method); ok || reason == "" {
 					t.Fatalf("%s: %q gave %v, %q", method, s, ok, reason)
 				}
 			}
-			// The server's own pass is not undone by what lies below it.
-			pass := []Field{resultsField(testMX + "; dkim=pass header.d=partner.test; dmarc=pass header.from=partner.test"),
-				resultsField(s), {s, s}, signature("partner.test"), {"DKIM-Signature", s}}
+			// A server that copies header.i as it is, and does not report the second signature.
+			encoded := ""
+			for _, b := range []byte(s) {
+				encoded += fmt.Sprintf("=%02X", b)
+			}
+			copied := []Field{resultsField(testMX + "; dkim=pass (2048-bit key) header.d=evil.test header.i=" + s + "@evil.test header.b=eA"),
+				{"DKIM-Signature", "d=evil.test; i=" + encoded + "@evil.test; b=eA=="}, signature("partner.test")}
+			if ok, _ := Authenticated(copied, "partner.test", testMX, method); ok {
+				t.Fatalf("%s: %q in header.i is a pass", method, s)
+			}
+			// The server's own pass is not undone by what came with the mail.
+			pass := []Field{resultsField(testMX + "; dkim=pass header.d=partner.test; dmarc=pass header.from=partner.test"), {"Received", "x"},
+				resultsField(s), {"X-" + s, s}, signature("partner.test")}
 			if ok, reason := Authenticated(pass, "partner.test", testMX, method); !ok {
 				t.Fatalf("%s: %q below a pass gave %q", method, s, reason)
 			}
@@ -439,7 +501,7 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
 			"Authentication-Results: mx.other.test; dkim=fail header.d=partner.test", signed), // another server's below
 		raw("orders@partner.test", "3@partner.test",
-			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
+			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test", "Received: from smtp.partner.test by "+mx,
 			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test", signed), // what came with the mail
 	)
 	cfg.RequireAuthentication, cfg.AuthServID = AuthDKIM, mx
