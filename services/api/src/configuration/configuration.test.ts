@@ -18,25 +18,40 @@ import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 import { TranslatorFixtureRunner } from "./translator.ts";
 
-/** A small mapping (contracts/mapping): an order number and its lines, with one fixture. */
+/** A canonical order (contracts/canonical/v1) of one line of 2 pieces, fictitious. */
+const order = (documentNumber: string) => ({
+  documentType: "order",
+  schemaVersion: 1,
+  documentNumber,
+  issueDate: "2030-10-15",
+  parties: { buyer: { gln: "9520000000011" }, supplier: { gln: "9520000000035" } },
+  lines: [
+    { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "2", unit: "PCE" } },
+  ],
+});
+
+/**
+ * A small mapping (contracts/mapping) from a canonical order to ERP rows: its number and the
+ * quantity of its lines, with one fixture whose input is a valid canonical order (#537).
+ */
 function mappingDocument(options: { expectedNumber?: string; confidence?: "high" | "low" } = {}) {
   return {
     formatVersion: 1,
     name: "Order to ERP",
     version: 1,
     flow: {
-      direction: "inbound",
-      message: { syntax: "edifact", type: "ORDERS", version: "D.96A" },
+      direction: "outbound",
+      message: { syntax: "csv", type: "orders", version: "1" },
       canonical: { documentType: "order", schemaVersion: 1 },
     },
     fields: {
       number: { expression: "documentNumber", confidence: options.confidence ?? "high" },
-      lines: { forEach: "lines", fields: { quantity: { expression: "quantity" } } },
+      lines: { forEach: "lines", fields: { quantity: { expression: "$number(quantity.value)" } } },
     },
     fixtures: [
       {
         name: "one line",
-        input: { documentNumber: "PO-1", lines: [{ quantity: 2 }] },
+        input: order("PO-1"),
         expected: { number: options.expectedNumber ?? "PO-1", lines: [{ quantity: 2 }] },
       },
     ],
@@ -124,6 +139,18 @@ export function describeConfigurationService(
       expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(1);
       expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(2);
       expect(await service.latestVersion(mapping.id)).toBe(2);
+    });
+
+    it("finds no partner or endpoint for an id that can name no row (#480)", async () => {
+      const service = await makeService();
+      const partner = await service.createPartner("test", { name: "Sample Retail" });
+      expect(await service.partner("test", partner.id)).toBe(true);
+      // Past a bigint, or the same number written another way: no query, no 500, and never the
+      // partner under a second string (the intake locks and counts a partner by its id).
+      for (const id of ["99999999999999999999", "9223372036854775808", `0${partner.id}`, "0", ""]) {
+        expect(await service.partner("test", id), id).toBe(false);
+        expect(await service.endpoint("test", id), id).toBeUndefined();
+      }
     });
 
     it("refuses an identifier that already names another partner", async () => {
@@ -221,6 +248,36 @@ export function describeConfigurationService(
       expect(report.mappings[0]?.name).toBe("orders in");
       expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
       expect(await service.listFlows("production")).toEqual([]);
+    });
+
+    it("refuses the promotion when a fixture passes on a canonical side that is not valid (#537)", async () => {
+      const service = await makeService();
+      const document = mappingDocument();
+      // The mapping gives what the fixture expects, but no order has a number as its quantity.
+      document.fixtures[0] = {
+        name: "a quantity as a number",
+        input: {
+          ...order("PO-1"),
+          lines: [{ lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: 2 } }],
+        } as unknown as ReturnType<typeof order>,
+        expected: { number: "PO-1", lines: [{ quantity: 2 }] },
+      };
+      const { flow, mapping } = await testFlow(service, document);
+      const refusal = (await service
+        .promoteFlow("test", flow.id)
+        .catch((error: unknown) => error)) as PromotionRefused;
+      expect(refusal).toBeInstanceOf(PromotionRefused);
+      expect(refusal.report.mappings[0]?.fixtures).toEqual([
+        {
+          name: "a quantity as a number",
+          passed: false,
+          differences: [],
+          error: expect.stringMatching(
+            /^FIXTURE_INVALID: input\/lines\/0\/quantity(\/value)? must .*: the input of the fixture is not a valid canonical order/,
+          ),
+        },
+      ]);
+      expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
     });
 
     it("keeps the expected parties of a flow by environment, and refuses a list the worker cannot check", async () => {
@@ -663,8 +720,8 @@ describe("fixtures that would harm the api", () => {
     document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
     document.fixtures[0] = {
       name: "backtracking",
-      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
-      expected: { number: "y", lines: [] },
+      input: order(`${"a".repeat(40)}!`),
+      expected: { number: "y", lines: [{ quantity: 2 }] },
     };
     return document;
   }
@@ -694,6 +751,19 @@ describe("fixtures that would harm the api", () => {
     await expect(fixtures.run(mappingDocument())).rejects.toBeInstanceOf(FixturesBusy);
     expect((await slow)[0]?.error).toMatch(/^TIMEOUT/);
     expect(new FixturesBusy().statusCode).toBe(503);
+  }, 15_000);
+
+  it("keep a place for the fixtures of a promotion: runs by hand take the others only (#469)", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 300, maxPending: 2 });
+    onTestFinished(() => fixtures.close());
+    const document = runaway();
+    const input = document.fixtures[0]?.input;
+    const slow = fixtures.runInput(document, input);
+    await expect(fixtures.runInput(mappingDocument(), input)).rejects.toBeInstanceOf(FixturesBusy);
+    // The promotion still has its place.
+    const promotion = fixtures.run(mappingDocument());
+    expect((await slow).ok).toBe(false);
+    expect((await promotion)[0]?.passed).toBe(true);
   }, 15_000);
 });
 
@@ -825,8 +895,8 @@ describe("fixtures run in the translator", () => {
     document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
     document.fixtures[0] = {
       name: "backtracking",
-      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
-      expected: { number: "y", lines: [] },
+      input: order(`${"a".repeat(40)}!`),
+      expected: { number: "y", lines: [{ quantity: 2 }] },
     };
     const [result] = await runner.run(document);
     expect(result?.passed).toBe(false);

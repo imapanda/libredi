@@ -32,6 +32,10 @@ if (verdict.duplicate) {
   claims again (an intake retried, or its interchanges claimed once its file is read) is not its
   own duplicate.
 
+In the pipeline, the intake checks the content key when a file arrives, and the worker claims the
+interchange keys of an inbound file once it has validated it (migration 0031, #556): a file that
+fails its checks is not an original, so that the partner can send it again, corrected.
+
 ## Stores
 
 `DuplicateStore.claim` must be atomic, so that two copies received at the same moment cannot both
