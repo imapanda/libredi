@@ -240,8 +240,9 @@ head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-
 ```
 
 The intake token expires in a year: note the date, and rotate it before
-([operations](operations.md#api-tokens)). Production needs a token of its own, with
-`"environments":["production"]`, when the flow is promoted.
+([operations](operations.md#api-tokens)). The connectors record each file in the environment of
+its endpoint, with this one token: once endpoints serve production too, the token must be allowed
+both, `"environments":["test","production"]` (a new token, then the old one revoked).
 
 ```json
 {
@@ -259,9 +260,15 @@ The intake token expires in a year: note the date, and rotate it before
     "endpoints": { "retail": "sftp-gateway" },
     "partners": { "retail": "1" }
   },
-  "endpoints": [{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }]
+  "endpoints": [{ "name": "erp-orders", "environment": "test", "kind": "folder",
+                  "folder": { "dir": "/srv/erp/in" } }]
 }
 ```
+
+Each endpoint serves one environment, `test` or `production` (`intake.environment` when it names
+none, with a warning at start): a production endpoint is a second entry, with
+`"environment": "production"`, which may share the name of the test one
+([environments](connectors.md#environments)).
 
 `endpoints` maps the SFTPGo user (`retail`) to the api endpoint its uploads are recorded through,
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
@@ -558,7 +565,7 @@ To run it from a clone instead, for development: `scripts/init-env.sh`, then
 
 ## Command line
 
-Requirements: Git, [Node.js 26.14.0](https://nodejs.org/) and pnpm 12.15.0
+Requirements: Git, [Node.js 26.15.1](https://nodejs.org/) and pnpm 12.15.0
 (`npm install --global pnpm@12.15.0`), on Linux, macOS or Windows. The versions are pinned:
 pnpm refuses another major version of Node.js.
 
