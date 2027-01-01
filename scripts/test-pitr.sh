@@ -229,6 +229,8 @@ expect_rows "110 1 310" "recovered to a time after the first recovery, from a ba
 # The clean-up, with base backups of several histories: none that is kept may lose its log.
 must scripts/pitr-base.sh --sign-key "$work/keys/sign" --keep 2
 [ -d "$abandoned" ] || die "the base backup of the history that was left went before its time"
+must scripts/pitr-base.sh --prune --keep 2
+[ "$(find "$repository/$first_system/base" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 3 ] || die "--prune removed what --keep 2 had left, or took one more"
 write 311 320
 sleep 1
 between=$(clock)
@@ -326,6 +328,28 @@ chmod 644 "$work/bucket.env"
 refused "others can read it" scripts/pitr-copy.sh --fetch "$work" --bucket "$work/bucket.env"
 chmod 600 "$work/bucket.env"
 
+# A rule of the bucket removed what is old: the histories, which every later recovery reads, are
+# written again every day.
+bucket() { docker exec "$s3" sh -c "cd /data/pitr/installation && $1"; }
+bucket "ls $first_system/timelines/00000002.history $first_system/wal/00000002.history.zst.age >/dev/null" || die "the histories are not in the bucket"
+bucket "rm -f $first_system/timelines/* $first_system/wal/*.history.*"
+touch -d '2 days ago' "$repository/lists/.histories"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --bucket "$work/bucket.env"
+bucket "ls $first_system/timelines/00000002.history $first_system/wal/00000002.history.zst.age $first_system/wal/00000002.history.sha256 >/dev/null" ||
+  die "the histories that the bucket had removed are not written again"
+ok "the histories of the database outlive the rule of a bucket that removes what is old"
+# A large copy that is not over: the new files are listed and signed all the same.
+close_log
+lists=$(find "$repository/lists" -name '*.sums' | wc -l)
+# shellcheck disable=SC2086,SC2016 # options without spaces; expanded by the inner shell
+in_dir flock "$repository/lists/.copying" sh -c 'scripts/pitr-copy.sh "$@"' copy $sign --bucket "$work/bucket.env" >"$work/out" 2>&1 || die "a run behind a copy failed"
+[ "$(find "$repository/lists" -name '*.sums' | wc -l)" = $((lists + 1)) ] || die "nothing is signed while a copy runs"
+[ "$(find "$repository/lists" -name '*.copied' | wc -l)" = "$lists" ] || die "two copies ran at once"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --bucket "$work/bucket.env"
+ok "the log is signed every minute, however long a copy takes"
+
 # A lost machine: nothing but the bucket and the keys.
 mkdir "$shm/fetched"
 chmod 2770 "$shm/fetched"
@@ -356,18 +380,25 @@ ssh-keygen -q -Y sign -f "$work/keys/sign" -n libredi-backup "$forged/SHA256SUMS
 refused "left aside, not signed by the signer's key or not whole: 20270101T000000Z" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance
 rm -rf "$forged"
 ok "a base backup that the server did not sign as one is left aside"
+# The end of the log: nothing more is written, and the last file is taken away. Then one before it.
 for _ in 1 2; do
   sql "SELECT pg_current_xact_id()" >/dev/null
   close_log
 done
+must docker compose stop postgres
 # shellcheck disable=SC2086
 must scripts/pitr-copy.sh $sign
-taken=$(find "$repository/$first_system/wal" -name '0000000?????????????????.zst.age' | sort | tail -n 1)
-mv "$taken" "$work/taken"
-# shellcheck disable=SC2086
-refused "were signed and are not in the repository" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance
-mv "$work/taken" "$taken"
-ok "a signed file of the log that is taken away is missed: the recovery does not end early in silence"
+# Kept on the same file system: it stays a file of PostgreSQL.
+for from_the_end in 1 2; do
+  taken=$(find "$repository/$first_system/wal" -name '0000000?????????????????.zst.age' | sort | tail -n "$from_the_end" | head -n 1)
+  mv "$taken" "$shm/taken"
+  case "$from_the_end" in 1) reason="were signed and are not in the repository" ;; *) reason="the log has a hole: $(basename "$taken" .zst.age) is missing" ;; esac
+  # shellcheck disable=SC2086
+  refused "$reason" scripts/pitr-restore.sh --latest --system "$first_system" $signer $identity --no-advance
+  mv "$shm/taken" "$taken"
+done
+up
+ok "a file of the log that is taken away, its last one included, is missed: the recovery does not end early in silence"
 
 # --- Files that were changed --------------------------------------------------------------------------------
 # shellcheck disable=SC2086
@@ -396,7 +427,7 @@ rm -rf "$newest"
 must scripts/pitr-base.sh --sign-key "$work/keys/sign"
 # The folder that came back from the bucket belongs to the user of the host.
 broken() { chmod "$1" "$repository/$first_system/wal"; }
-broken 0500
+broken 0550
 write 2001 2100
 sql "SELECT pg_switch_wal()" >/dev/null
 write 2101 2200

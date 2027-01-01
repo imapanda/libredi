@@ -104,7 +104,8 @@ store() {
   # On disk before they have their names, and the names on disk before PostgreSQL removes its copy.
   sync "$temporary" "$sidecar"
   mv -f "$sidecar" "$folder/$name.sha256"
-  if [[ $name == *.history ]]; then
+  # Once: its time is when the timeline began, and it may be listed and signed already.
+  if [[ $name == *.history && ! -s $repository/$system/timelines/$name ]]; then
     { cat "$path"; echo "# began $(date +%s)"; } >"$repository/$system/timelines/.$name.tmp"
     sync "$repository/$system/timelines/.$name.tmp"
     mv -f "$repository/$system/timelines/.$name.tmp" "$repository/$system/timelines/$name"
@@ -144,7 +145,7 @@ archive() {
   check_name "$name" || return 1
   # After a gap, the log is of no use before a new base backup: no long wait for each file, which
   # would let the disk fill.
-  [[ ! -s $gap ]] || limit=5
+  [[ ! -s $gap ]] || limit=20
   # The time limit is that of `read`: the `timeout` of busybox leaves a process of its own behind,
   # which PostgreSQL, the first process of the container, reports each time.
   exec 3< <(exec setsid bash "$0" store "$path" "$name")
@@ -169,6 +170,7 @@ archive() {
 }
 
 # The number of the file of the log that holds a position (`1/2A000028`), and a position as a number.
+# Files of 16 MB, as initdb makes them: scripts/pitr-base.sh checks it.
 file_of() { local high=${1%/*} low=${1#*/}; echo $((16#$high * 256 + (16#$low >> 24))); }
 position() { local high=${1%/*} low=${1#*/}; echo $(((16#$high << 32) + 16#$low)); }
 
@@ -223,8 +225,9 @@ chain() {
   local -A there=()
   lineage "$system" "$timeline" || return 1
   for i in "${!line_from[@]}"; do begins+=("$(file_of "${line_from[i]}")"); done
-  while read -r name; do there[$name]=1; done < <(find "$repository/$system/wal" -maxdepth 1 -name '*.zst.age' |
-    sed -n 's|.*/\([0-9A-F]\{24\}\)\.zst\.age$|\1|p')
+  # Each with its hash, without which it is not taken back.
+  while read -r name; do there[$name]=1; done < <(find "$repository/$system/wal" -maxdepth 1 -type f |
+    sed -n 's|.*/\([0-9A-F]\{24\}\)\.\(zst\.age\|sha256\)$|\1|p' | sort | uniq -d)
   number=$((16#${3:8:8} * 256 + 16#${3:16:8}))
   # The last file of the timeline itself; none yet: the one it begins in.
   printf -v parent '%08X' "$timeline"
@@ -237,14 +240,15 @@ chain() {
     while ((i + 1 < ${#line_ids[@]} && begins[i + 1] <= n)); do i=$((i + 1)); done
     printf -v name '%08X%08X%08X' "${line_ids[i]}" $((n / 256)) $((n % 256))
     if [[ -z ${there[$name]:-} ]]; then
-      # The file a timeline begins in: that of the one it left holds the same, up to there.
+      # The file a timeline begins in, when it is the end: that of the one it left holds the same, up
+      # to there. With files of this timeline after it, its own is missing.
       parent=""
-      if ((i > 0 && begins[i] == n)); then
+      if ((i > 0 && begins[i] == n && n == last)); then
         printf -v parent '%08X%08X%08X' "${line_ids[i - 1]}" $((n / 256)) $((n % 256))
       fi
       if [[ -n $parent && -n ${there[$parent]:-} ]]; then
         name=$parent
-      elif [[ -n $parent ]] && ((n == last && n > number)); then
+      elif [[ -n $parent ]] && ((n > number)); then
         # Nothing of this timeline is archived yet, nor the end of the one it left: the log ends here.
         return 0
       else

@@ -6,6 +6,7 @@
 # removes the base backups past --keep, and the log older than the oldest one kept.
 #
 #   scripts/pitr-base.sh (--sign-key <file> | --unsigned) [--keep <n>] [--metrics <folder>]
+#   scripts/pitr-base.sh --prune --keep <n>
 #
 # --sign-key  the SSH private key that signs the backups of this machine (scripts/backup.sh),
 #             default $LIBREDI_BACKUP_SIGNING_KEY: a recovery can then prove where the copy it starts
@@ -13,6 +14,8 @@
 # --unsigned  sign nothing: for a test.
 # --keep      how many base backups to keep, 7 by default: with one a day, how many days back a
 #             recovery can go. Those of a history that a recovery left are kept as long, beside them.
+# --prune     take none, and only remove what is past --keep: to make room in a repository that is
+#             full, where a new one cannot be written.
 # --metrics   a folder read by the textfile collector of node_exporter, for the alerts of
 #             infra/observability.
 #
@@ -25,11 +28,13 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 sign_key="${LIBREDI_BACKUP_SIGNING_KEY:-}"
 unsigned=""
-keep=7
+keep=""
+prune=""
 metrics=""
 
 usage() {
   echo "Usage: scripts/pitr-base.sh (--sign-key <file> | --unsigned) [--keep <n>] [--metrics <folder>]" >&2
+  echo "       scripts/pitr-base.sh --prune --keep <n>" >&2
   exit 2
 }
 fail() {
@@ -40,16 +45,19 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --sign-key) [ $# -ge 2 ] || usage; sign_key=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
+    --prune) prune=1; shift ;;
     --keep) [ $# -ge 2 ] || usage; keep=$2; shift 2 ;;
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     -h | --help) usage ;;
     *) echo "pitr-base: unknown argument $1" >&2; usage ;;
   esac
 done
+[ -z "$prune" ] || [ -n "$keep" ] || usage
+keep=${keep:-7}
 case "$keep" in
   '' | *[!0-9]* | 0*) fail "--keep takes a whole number above 0" ;;
 esac
-if [ -n "$unsigned" ]; then
+if [ -n "$unsigned$prune" ]; then
   sign_key=""
 else
   [ -n "$sign_key" ] || fail "give the key that signs the backups (--sign-key or LIBREDI_BACKUP_SIGNING_KEY), or --unsigned"
@@ -80,14 +88,16 @@ umask 027
 exec 9>"$repository/.base.lock"
 flock -n 9 || fail "another base backup is running"
 
-name=$(date -u +%Y%m%dT%H%M%SZ)
-# The names are times, and their order is the age of the backups: what is old is removed by it.
-newest=$(find "$repository" -mindepth 3 -maxdepth 3 -type d -path '*/[0-9]*/base/[0-9]*Z' | sed 's|.*/||' | sort | tail -n 1)
-[ -z "$newest" ] || printf '%s %s\n' "$newest" "$name" | awk '{ exit !($1 "" < $2 "") }' ||
-  fail "the last base backup is of $newest, later than now ($name): was the clock put back? Nothing was done"
-# Everything that reads the database stays in its container: the copy leaves it encrypted only. The
-# folder has a hidden name until it is whole, checked and signed.
-compose exec -T postgres bash -s -- "$name" >/dev/null <<'BASE' || fail "the base backup failed: the repository is as it was before"
+# Takes a base backup, $name.
+take() {
+  name=$(date -u +%Y%m%dT%H%M%SZ)
+  # The names are times, and their order is the age of the backups: what is old is removed by it.
+  newest=$(find "$repository" -mindepth 3 -maxdepth 3 -type d -path '*/[0-9]*/base/[0-9]*Z' | sed 's|.*/||' | sort | tail -n 1)
+  [ -z "$newest" ] || printf '%s %s\n' "$newest" "$name" | awk '{ exit !($1 "" < $2 "") }' ||
+    fail "the last base backup is of $newest, later than now ($name): was the clock put back? Nothing was done"
+  # Everything that reads the database stays in its container: the copy leaves it encrypted only. The
+  # folder has a hidden name until it is whole, checked and signed.
+  compose exec -T postgres bash -s -- "$name" >/dev/null <<'BASE' || fail "the base backup failed: the repository is as it was before"
 set -euo pipefail
 name=$1
 repository=/var/lib/libredi/pitr
@@ -139,7 +149,7 @@ copying=$!
 # It would wait for ever for a repository that is full or gone.
 while kill -0 "$copying" 2>/dev/null; do
   sleep 1
-  stuck=$(find "$PGDATA/pg_wal/archive_status" -name '*.ready' -mmin +10 | head -n 1)
+  stuck=$(find "$PGDATA/pg_wal/archive_status" -name '*.ready' -mmin +10 | awk 'NR == 1')
   [[ -z $stuck ]] || fail "the log is not archived ($(basename "$stuck" .ready) has waited for more than 10 minutes): is the repository full, or gone?"
 done
 wait "$copying" || fail "pg_basebackup failed"
@@ -147,11 +157,12 @@ copying=""
 [[ ! -s $gap ]] || fail "the log could not be archived while the backup ran: make room in the repository, then run it again"
 
 # Where its log starts and ends, from the history file PostgreSQL wrote for it.
-history=$(grep -lF "LABEL: libredi $name" "$PGDATA"/pg_wal/*.backup | head -n 1) ||
+history=$(grep -lF "LABEL: libredi $name" "$PGDATA"/pg_wal/*.backup | awk 'NR == 1') ||
   fail "PostgreSQL wrote no history of the backup"
 field() { sed -n "s/^$1: //p" "$history"; }
 start=$(field "START WAL LOCATION" | sed -n 's/.*(file \([0-9A-F]\{24\}\)).*/\1/p')
 stop=$(field "STOP WAL LOCATION" | sed -n 's/^\([0-9A-F]*\/[0-9A-F]*\) .*/\1/p')
+[[ $(sql --command="SHOW wal_segment_size") == 16MB ]] || fail "the files of the log are not of 16 MB, as these scripts expect"
 [[ -n $start && -n $stop ]] || fail "the history of the backup does not say where its log starts and ends"
 # A time after the end of the backup, by the clock of PostgreSQL, to the second above: the earliest
 # one that a recovery from this backup can stop at.
@@ -170,21 +181,23 @@ ended=$(sql --command="SELECT ceil(extract(epoch FROM clock_timestamp()))::bigin
 sync "$part/base.tar.zst.age" "$part/base.txt" "$part"
 BASE
 
-system=$(compose exec -T postgres psql --username=libredi --dbname=postgres --tuples-only --no-align \
-  --command="SELECT system_identifier FROM pg_control_system()" </dev/null)
-base="$repository/$system/base"
-part="$base/.$name"
-[ -s "$part/base.txt" ] || fail "the container did not write in $repository: is it the folder that compose.pitr.yaml mounts?"
-# A namespace of its own: the signed checksums of a nightly backup must not pass for these.
-(cd "$part" && sha256sum base.tar.zst.age base.txt >SHA256SUMS && sync SHA256SUMS) || fail "cannot read the new base backup"
-if [ -n "$sign_key" ]; then
-  signed=$(ssh-keygen -Y sign -f "$sign_key" -n libredi-pitr-base "$part/SHA256SUMS" 2>&1) ||
-    { rm -rf "$part"; fail "signing failed: $signed"; }
-fi
-mv "$part" "$base/$name"
-sync "$base"
-# The gap is over: this backup starts after it.
-compose exec -T postgres rm -f /var/lib/postgresql/pitr-gap.before </dev/null
+  system=$(compose exec -T postgres psql --username=libredi --dbname=postgres --tuples-only --no-align \
+    --command="SELECT system_identifier FROM pg_control_system()" </dev/null)
+  base="$repository/$system/base"
+  part="$base/.$name"
+  [ -s "$part/base.txt" ] || fail "the container did not write in $repository: is it the folder that compose.pitr.yaml mounts?"
+  # A namespace of its own: the signed checksums of a nightly backup must not pass for these.
+  (cd "$part" && sha256sum base.tar.zst.age base.txt >SHA256SUMS && sync SHA256SUMS) || fail "cannot read the new base backup"
+  if [ -n "$sign_key" ]; then
+    signed=$(ssh-keygen -Y sign -f "$sign_key" -n libredi-pitr-base "$part/SHA256SUMS" 2>&1) ||
+      { rm -rf "$part"; fail "signing failed: $signed"; }
+  fi
+  mv "$part" "$base/$name"
+  sync "$base"
+  # The gap is over: this backup starts after it.
+  compose exec -T postgres rm -f /var/lib/postgresql/pitr-gap.before </dev/null
+}
+[ -n "$prune" ] || take
 
 # What is past --keep: the base backups older than the last one that counts. Those of a history that a
 # recovery left do not count, as no recovery to now can start from them, and go when they are older
@@ -193,7 +206,13 @@ compose exec -T postgres rm -f /var/lib/postgresql/pitr-gap.before </dev/null
 mkdir -p "$repository/lists"
 exec 7>"$repository/lists/.lock"
 flock -w 1800 7 || fail "scripts/pitr-copy.sh has run for 30 minutes: nothing was removed"
-timeline=$(sed -n 's/^timeline=//p' "$base/$name/base.txt")
+read -r system timeline <<ROW
+$(compose exec -T postgres psql --username=libredi --dbname=postgres --tuples-only --no-align --field-separator=' ' \
+  --command="SELECT system_identifier, timeline_id FROM pg_control_system(), pg_control_checkpoint()" </dev/null)
+ROW
+case "$system$timeline" in '' | *[!0-9]*) fail "PostgreSQL does not say which database it is: nothing was removed" ;; esac
+base="$repository/$system/base"
+[ -d "$base" ] || fail "the repository has no base backup of this database"
 find "$base" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*Z' | sed 's|.*/||' | sort -r >"$base/.all"
 count=0
 oldest=""
@@ -205,7 +224,7 @@ while read -r one; do
   fi
   [ "$count" -lt "$keep" ] || break
 done <"$base/.all"
-[ -n "$oldest" ] || { rm -f "$base/.all"; fail "the new base backup is not of the timeline $timeline: nothing was removed"; }
+[ -n "$oldest" ] || { rm -f "$base/.all"; fail "no base backup is of the timeline $timeline: nothing was removed"; }
 removed=0
 if [ "$count" -ge "$keep" ]; then
   awk -v from="$oldest" '$0 "" < from ""' "$base/.all" >"$base/.past"
@@ -243,6 +262,10 @@ for folder in lists files; do
   done)
 done
 
+if [ -n "$prune" ]; then
+  echo "$removed base backups removed: a recovery can go back to $(sed -n 's/^ended_at=//p' "$oldest/base.txt")"
+  exit 0
+fi
 size=$(stat -c %s "$base/$name/base.tar.zst.age")
 if [ -n "$metrics" ]; then
   temporary=$(mktemp "$metrics/.libredi_pitr_base.prom.XXXXXX")
