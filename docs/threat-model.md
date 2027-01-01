@@ -189,7 +189,9 @@ On `main`:
   server makes to the api, up to its limit; never secrets, file contents, e-mail addresses or the
   URLs of webhooks (it does keep names, ids, the short parameters of an MCP call and the note of a
   person who acknowledges an alert); no write route; an admin page in the console. Every write route
-  declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
+  declares its entry, and a test fails otherwise (#460); a change of the configuration, of a token or
+  of the alert settings is made with its entry or not at all, and a promotion has one in each of the
+  two environments (#696); the log is in the database, shared by the
   replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
   period (#460).
 - **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`

@@ -137,6 +137,12 @@ records it the same way. Its `endpointId` gives the direction: a file from an en
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+A change of the configuration, of a token or of the alert settings and its entry in the audit log
+are written in one transaction (`audited` in `services/api/src/audit/log.ts`): a change that cannot
+be recorded is not made, and the caller is told that it failed. A PATCH of a partner, an endpoint or
+a flow may say what was read (`expectedUpdatedAt`, its `updatedAt`), and the PUT of the alert
+settings too (`expectedSavedAt`): when someone changed it since, the answer is 409 with the code
+`CHANGED_SINCE_READ`, and nothing changes.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
 changed by an admin, each in the environments of the token. Partners belong to one environment, so
@@ -145,7 +151,9 @@ mapping version is checked against `contracts/mapping` and compiled when it is a
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
 fixtures of every mapping of the flow and copies it to `production` (its endpoints and partner found
 there by name, the partner copied there when production has none of that name), or answers 422 with
-the report when a fixture fails or a field has low confidence. Fixtures run in the translator, over
+the report when a fixture fails or a field has low confidence. The request names the report that was
+read, by the `digest` of `.../promotion/check` (`{"reviewed": "<digest>"}`): when the flow, its
+partner or production changed since, the answer is 409 and nothing changes. Fixtures run in the translator, over
 its REST interface, when `TRANSLATOR_URL` is set (such as `http://translator:8080`), and the api
 then runs no mapping itself: it puts the input of each fixture in the archive of `ARCHIVE_DIR`,
 which it must share with the translator, calls `POST /v1/mappings/run` with the mapping and the

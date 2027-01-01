@@ -168,6 +168,7 @@ export interface FlowStep {
 export class IdempotencyConflict extends Error {
   override readonly name = "IdempotencyConflict";
   readonly statusCode = 409;
+  readonly problemCode = "IDEMPOTENCY_KEY_REUSED";
   constructor(existingId: string) {
     super(
       `This Idempotency-Key was used for message ${existingId}, with other bytes or another partner. Use a new key for a new file.`,

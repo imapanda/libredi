@@ -109,7 +109,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("an intake that an administrator close
       expect(refused.body).toMatchObject({ code: "PARTNER_INACTIVE" });
     }
     expect(await count()).toBe(before);
-    // Noted once a minute for a partner, whichever way its files come.
+    // Noted once for a partner, whichever way its files come.
     const noted = await api.call("GET", "/audit?action=message.refused&limit=100");
     expect(
       noted.body.items.filter(
@@ -159,6 +159,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("an intake that an administrator close
     expect((await send(ids.partner)).body.id).toBe(first.body.id);
     const other = await send(ids.other);
     expect(other.status).toBe(409);
+    expect(other.body.code).toBe("IDEMPOTENCY_KEY_REUSED");
     expect(other.body.detail).toMatch(/another partner/);
   });
 });

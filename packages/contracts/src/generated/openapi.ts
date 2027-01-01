@@ -501,7 +501,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the endpoints of an environment",
-        "description": "The settings of an endpoint hold no secret: they name them by reference. A web address in\nthem, whose path is often its credential, is returned whole to an admin only; the other\nroles read where it goes (`https://host/…`).\n",
+        "description": "The settings of an endpoint hold no secret: they name them by reference. An address in\nthem (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an\nadmin only; the other roles read where it goes (`https://host/…`).\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -536,7 +536,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Create an endpoint",
-        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization`, `bearer`, `hmac`, `pw`, `auth` (but for\nan object, whose own settings are checked) or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, and before a word that says how\nit is written (`Pem`, `Base64`, `Hex`, `Value`, `Text`), at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels, and an address that holds a password\n(`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its\nsettings, but for the path and the query of their web addresses, which only an admin reads.\n",
+        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization`, `bearer`, `hmac`, `pw`, `auth` (an\nobject may say in clear the type, scheme, method, mechanism, user and realm only) or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, and before a word that says how\nit is written (`Pem`, `Base64`, `Hex`, `Value`, `Text`), at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels, and an address that holds a password\n(`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its\nsettings, but for the path and the query of their addresses, which only an admin reads.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.create",
         "parameters": [
@@ -1910,7 +1910,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Receive a file",
-        "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes, or for\n  another partner, is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n- The file is the partner's `partnerId`, which must be one of the environment (422\n  otherwise): it counts against what that partner may send (413, 429), and the worker\n  checks it against the partner's identifiers. In a production environment, only an\n  administrator may send a file as a partner (403); a partner's files come through its\n  endpoints. Each file is in the audit log (`message.receive`), with its partner.\n- A file of a partner that is not active is refused (409, `PARTNER_INACTIVE`).\n",
+        "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes, or with\n  another `partnerId`, is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n- The file is the partner's `partnerId`, which must be one of the environment (422\n  otherwise): it counts against what that partner may send (413, 429), and the worker\n  checks it against the partner's identifiers. In a production environment, only an\n  administrator may send a file as a partner (403); a partner's files come through its\n  endpoints. Each file is in the audit log (`message.receive`), with its partner.\n- A file of a partner that is not active is refused (409, `PARTNER_INACTIVE`).\n",
         "x-libredi-role": "operator",
         "x-libredi-production-role": "admin",
         "x-libredi-audit": "message.receive",
@@ -5949,7 +5949,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "code": {
             "type": "string",
             "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
-            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller\nread (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.\n"
+            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and\n`IDEMPOTENCY_KEY_REUSED` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429). A change does for what is no longer what the caller\nread (409): `CHANGED_SINCE_READ` and `PROMOTION_CHANGED`.\n"
           },
           "detail": {
             "type": "string"

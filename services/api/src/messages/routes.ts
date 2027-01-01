@@ -207,8 +207,10 @@ export function fromInside(request: FastifyRequest): boolean {
   return kind !== 0 && PRIVATE.check(peer, kind === 4 ? "ipv4" : "ipv6");
 }
 
-/** How often the refusals of one partner or endpoint for one reason are noted. */
+/** How often the refusals of one partner for one limit are noted. */
 const NOTE_EVERY_MS = 60_000;
+/** And those of what is turned off, which an administrator did and may last for days. */
+const NOTE_CLOSED_EVERY_MS = 3_600_000;
 
 /** A refusal as the log and the audit log note it: codes and ids only. */
 interface Refusal {
@@ -222,9 +224,10 @@ interface Refusal {
 /**
  * What the intake refuses for a reason that is not the file's: what its partner may send (#398), or
  * an endpoint or a partner that an administrator turned off. Each is a problem with its code. The
- * first refusal of a partner or an endpoint for a reason in a minute is noted, a warning in the log
- * and an entry in the audit log; the next ones of that minute are not, or a partner at its limit,
- * and the connectors that try its files again, would fill the audit log the limit protects.
+ * first refusal of a partner for a limit in a minute is noted, a warning in the log and an entry in
+ * the audit log, and that of what is turned off in an hour; the next ones are not, or a partner at
+ * its limit, and the connectors that try its files again, would fill the audit log the limit
+ * protects.
  */
 class Refusals {
   readonly #log: AuditLog | undefined;
@@ -286,18 +289,22 @@ class Refusals {
     const { code, environment, targetType, targetId, endpointId } = refusal;
     const key = JSON.stringify([environment, targetType, targetId, code]);
     const now = Date.now();
-    if (now - (this.#noted.get(key) ?? Number.NEGATIVE_INFINITY) < NOTE_EVERY_MS) {
+    const closed = code === "ENDPOINT_DISABLED" || code === "PARTNER_INACTIVE";
+    const every = closed ? NOTE_CLOSED_EVERY_MS : NOTE_EVERY_MS;
+    if (now - (this.#noted.get(key) ?? Number.NEGATIVE_INFINITY) < every) {
       request.log.debug(refusal, "file refused");
       return;
     }
     this.#noted.set(key, now);
     // Forget the old ones now and then.
     if (this.#noted.size > 10_000) {
-      for (const [old, at] of this.#noted) if (now - at >= NOTE_EVERY_MS) this.#noted.delete(old);
+      for (const [old, at] of this.#noted) {
+        if (now - at >= NOTE_CLOSED_EVERY_MS) this.#noted.delete(old);
+      }
     }
     request.log.warn(
       refusal,
-      refusal.code === "ENDPOINT_DISABLED" || refusal.code === "PARTNER_INACTIVE"
+      closed
         ? "file refused: its endpoint or its partner is turned off"
         : "file refused: a limit of its partner",
     );
