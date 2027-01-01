@@ -131,6 +131,18 @@ export const MOST_MESSAGES_PER_FILE = 10_000;
  */
 export const MOST_SENDERS_PER_FILE = 50;
 
+/**
+ * The reference of a message (UNH 0062) as its document records it: an..14. The validation takes a
+ * longer one, which the database refuses: such a document is recorded without it.
+ */
+function documentReference(reference: string | undefined): { reference?: string } {
+  const valid = reference !== undefined && reference.length >= 1 && reference.length <= 14;
+  return valid ? { reference } : {};
+}
+
+/** At most 20 characters of a value of a file, to quote it in an error among other words. */
+const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
+
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
 
@@ -789,13 +801,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     try {
       for (const unit of parseMessages(bytes)) {
         const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
-        const found = `${id[0]} ${id[1]}.${id[2]} (${id[3]})`;
-        if (found !== expected) {
+        if (`${id[0]} ${id[1]}.${id[2]} (${id[3]})` !== expected) {
+          const [type = "", version = "", release = "", agency = ""] = id.map(quoted);
+          const found = `${type} ${version}.${release} (${agency})`;
           await moved(client, message.id, "parsed", "failed", {
             component,
             error: {
               code: "UNEXPECTED_MESSAGE",
-              message: `Message ${unit.unh.text(1) ?? "?"} is ${found}; the flow reads ${expected}.`,
+              message: `Message ${quoted(unit.unh.text(1) ?? "?")} is ${found}; the flow reads ${expected}.`,
             },
           });
           return "failed";
@@ -806,7 +819,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         records.push({
           sha256,
           size: tree.length,
-          ...(unit.unh.text(1) ? { reference: unit.unh.text(1) as string } : {}),
+          ...documentReference(unit.unh.text(1)),
           ...(id[0] ? { messageType: id[0] } : {}),
           ...(id[1] && id[2] ? { messageVersion: `${id[1]}.${id[2]}` } : {}),
         });
