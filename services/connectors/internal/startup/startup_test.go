@@ -3,12 +3,15 @@ package startup
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -76,6 +79,13 @@ func TestEndsAtOnceWhenToldToStop(t *testing.T) {
 	}
 }
 
+func TestAnAddressThatIsNotOneDoesNotPass(t *testing.T) {
+	_, err := pgx.ParseConfig("postgres://u:pw@host:port/x")
+	if err == nil || DatabaseMayPass(fmt.Errorf("database: %w", err)) {
+		t.Fatalf("DatabaseMayPass(%v) = true", err)
+	}
+}
+
 func TestDatabaseMayPass(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
@@ -87,6 +97,7 @@ func TestDatabaseMayPass(t *testing.T) {
 		{&pgconn.PgError{Code: "53300"}, true},  // too many connections
 		{&pgconn.PgError{Code: "28P01"}, false}, // password authentication failed
 		{&pgconn.PgError{Code: "3D000"}, false}, // database does not exist
+		{fmt.Errorf("tls: %w", &tls.CertificateVerificationError{Err: errors.New("unknown authority")}), false},
 	} {
 		if got := DatabaseMayPass(tc.err); got != tc.want {
 			t.Errorf("DatabaseMayPass(%v) = %v", tc.err, got)

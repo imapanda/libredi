@@ -660,6 +660,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
           ...environment(),
           PORT: String(await freePort()),
           LIBREDI_WORKER_CONCURRENCY: "2",
+          // A job that is done is said at this level only.
+          LOG_LEVEL: "debug",
         });
         try {
           const before = await mapped();

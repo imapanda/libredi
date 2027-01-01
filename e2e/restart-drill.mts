@@ -90,7 +90,10 @@ async function stop(replica: Replica): Promise<number> {
   if (service === undefined) return 0;
   const began = performance.now();
   service.child.kill("SIGTERM");
+  // Docker would kill it after the 20 s of stop_grace_period.
+  const kill = setTimeout(() => service.child.kill("SIGKILL"), 20_000);
   const { code, signal } = await service.exit;
+  clearTimeout(kill);
   if (code !== 0)
     problems.push(`${replica.name} ended with ${code ?? signal}: ${service.output()}`);
   return Math.round(performance.now() - began);

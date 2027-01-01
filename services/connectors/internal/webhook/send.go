@@ -146,7 +146,12 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 		req.Header.Set(HeaderSignature, signature)
 		req.Header.Set(HeaderIdempotency, idempotencyKey)
 		// From here the receiver may have the file, whatever we learn of it.
-		defer commit.Begin(ctx)()
+		end, err := commit.Begin(ctx)
+		if err != nil {
+			_ = body.Close()
+			return err
+		}
+		defer end()
 		resp, err := s.client.Do(req)
 		if err != nil {
 			return withoutURL(err)

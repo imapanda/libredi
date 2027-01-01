@@ -211,7 +211,11 @@ func TestStopWaitsForADeliveryThatHasLeft(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		defer commit.Begin(ctx)()
+		end, err := commit.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer end()
 		started <- struct{}{}
 		select {
 		case <-ctx.Done():
@@ -237,6 +241,54 @@ func TestStopWaitsForADeliveryThatHasLeft(t *testing.T) {
 	jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second)
 	if len(jobs) != 1 || !strings.Contains(string(jobs[0].Message), `"n":2`) {
 		t.Fatalf("left in the queue: %+v", jobs)
+	}
+}
+
+// A job the stop cuts short did not fail: on its last attempt too it is given back, never given up.
+func TestStopNeverGivesAJobUp(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{"n":1}`) // about to send its file as the consumer stops
+	send(t, q, `{"n":2}`) // its destination answers with a failure as the consumer stops
+	started := make(chan struct{}, 2)
+	stopping, answered := make(chan struct{}), make(chan struct{})
+	c := consumer(t, q, func(ctx context.Context, j ClaimedJob, jc JobContext) error {
+		if !jc.LastAttempt {
+			t.Error("not the last attempt")
+		}
+		if strings.Contains(string(j.Message), `"n":1`) {
+			started <- struct{}{}
+			<-stopping
+			for { // until the stop has reached it
+				end, err := commit.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				end()
+			}
+		}
+		end, err := commit.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		started <- struct{}{}
+		<-answered
+		end()
+		<-ctx.Done() // the wait before its next try
+		return fmt.Errorf("status 503: %w", ctx.Err())
+	}, func(o *Options) { o.Lease, o.MaxAttempts = time.Minute, 1 })
+	c.Start()
+	<-started
+	<-started
+	reported := make(chan StopReport, 1)
+	go func() { reported <- c.Stop(20 * time.Millisecond) }()
+	close(stopping)
+	close(answered)
+	<-reported
+	if dead := q.Dead("deliver"); len(dead) != 0 {
+		t.Fatalf("given up: %+v", dead)
+	}
+	if jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second); len(jobs) != 2 {
+		t.Fatalf("%d jobs left for another replica, want both", len(jobs))
 	}
 }
 

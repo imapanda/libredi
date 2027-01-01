@@ -160,14 +160,20 @@ func TestRunAnswersARequestInFlightAsItStops(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	body := `{"kind":"none","settings":{}}`
-	_, _ = fmt.Fprintf(conn, "POST /v1/endpoints/test HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer test-secret\r\nContent-Length: %d\r\n\r\n%s", len(body), body[:5])
-	time.Sleep(50 * time.Millisecond) // its headers are read: the request is in flight
+	_, _ = fmt.Fprintf(conn, "POST /v1/endpoints/test HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer test-secret\r\n"+
+		"Expect: 100-continue\r\nContent-Length: %d\r\n\r\n", len(body))
+	// The server invites the body when the handler begins to read it: the request is in flight.
+	const invited = "HTTP/1.1 100 Continue\r\n\r\n"
+	got := make([]byte, len(invited))
+	if _, err := io.ReadFull(conn, got); err != nil || string(got) != invited {
+		t.Fatalf("answer to the headers = %q (%v)", got, err)
+	}
 	code := make(chan int, 1)
 	go func() { code <- terminate() }()
 	for server.Check(t.Context(), fmt.Sprintf("http://127.0.0.1:%d/healthz", port)) == nil {
 		time.Sleep(5 * time.Millisecond) // until it accepts no connection
 	}
-	_, _ = io.WriteString(conn, body[5:])
+	_, _ = io.WriteString(conn, body)
 	answer, _ := io.ReadAll(conn)
 	if !strings.HasPrefix(string(answer), "HTTP/1.1 400") {
 		t.Errorf("answer = %q, want the 400 of a kind that cannot be tested", answer)

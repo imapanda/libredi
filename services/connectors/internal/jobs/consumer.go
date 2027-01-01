@@ -362,6 +362,13 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		return
 	}
 	stopHeartbeat()
+	if !retry.IsPermanent(err) && (errors.Is(err, commit.ErrStopping) || errors.Is(context.Cause(ctx), errStopping)) {
+		// Cut short by the stop: it did not fail, whatever its attempt. Another replica has it now.
+		if ok, qerr := o.Queue.Release(bg, job.Claim, 0); qerr != nil || !ok {
+			obs.LogWarn(ctx, log, "could not give the job back", qerr)
+		}
+		return
+	}
 	c.fail(bg, job, kind, log, err)
 }
 
@@ -555,7 +562,10 @@ func (c *Consumer) giveBack(r *run, report *StopReport) {
 		return
 	}
 	r.cancel(errStopping)
-	if ok, _ := c.o.Queue.Release(context.Background(), r.job.Claim, 0); ok {
+	// Bounded: a database that does not answer must not hold the stop. The lease ends by itself.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if ok, _ := c.o.Queue.Release(ctx, r.job.Claim, 0); ok {
 		report.Released++
 	}
 }
@@ -576,8 +586,15 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		close(c.stop)
 	}
 	c.mu.Unlock()
+	deadline := time.NewTimer(grace)
+	defer deadline.Stop()
+	over := false
 	if started {
-		<-c.loop
+		select {
+		case <-c.loop:
+		case <-deadline.C: // a claim that hangs: its jobs come back with their lease
+			over = true
+		}
 	}
 	c.mu.Lock()
 	runs := make([]*run, 0, len(c.running))
@@ -586,35 +603,50 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 	}
 	c.mu.Unlock()
 
-	deadline := time.NewTimer(grace)
-	defer deadline.Stop()
 	for _, r := range runs {
+		if over {
+			break
+		}
 		select {
 		case <-r.done:
-			continue
 		case <-deadline.C:
+			over = true
 		}
-		break
 	}
-	// The others are cancelled first, before they reach a step that cannot be undone.
+	// From here no file leaves any more: what has not sent its own is cancelled, and given back.
 	var report StopReport
-	var committing []*run
-	for _, r := range runs {
-		if r.commit.Active() {
-			committing = append(committing, r)
-			continue
-		}
-		c.giveBack(r, &report)
+	type leaving struct {
+		*run
+		idle <-chan struct{}
 	}
+	var left []leaving
+	for _, r := range runs {
+		idle := r.commit.Close()
+		select {
+		case <-idle:
+			c.giveBack(r, &report)
+		default:
+			left = append(left, leaving{r, idle})
+		}
+	}
+	// What has is waited for, and ended as soon as its destination has answered: it is done, or it
+	// fails and is given back by itself, without the wait before its next try.
 	last := time.NewTimer(CommitGrace)
 	defer last.Stop()
-	for _, r := range committing {
-		select {
-		case <-r.done:
-		case <-last.C:
-			last.Reset(0) // for the next ones as well
+	late := false
+	for _, r := range left {
+		for _, step := range []<-chan struct{}{r.idle, r.done} {
+			if late {
+				break
+			}
+			select {
+			case <-step:
+				r.cancel(errStopping)
+			case <-last.C:
+				late = true
+			}
 		}
-		c.giveBack(r, &report)
+		c.giveBack(r.run, &report)
 	}
 	// The completions still pending give up: they are left to their lease.
 	c.mu.Lock()

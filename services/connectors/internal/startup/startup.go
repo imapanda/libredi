@@ -4,6 +4,7 @@ package startup
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
@@ -22,7 +23,7 @@ const (
 	giveUpAfter = 5 * time.Minute
 )
 
-// Wait says what to wait for. Zero values take the defaults.
+// Wait says what to wait for. What, MayPass and Log are required.
 type Wait struct {
 	What    string           // as the log names it: "database"
 	MayPass func(error) bool // whether an error may pass by itself; any other ends the wait
@@ -94,8 +95,14 @@ func Database(ctx context.Context, dsn string, log *slog.Logger) error {
 
 // DatabaseMayPass reports whether a failure to connect to PostgreSQL may pass by itself: no answer
 // (refused, no such host yet, too slow), or a server that starts, stops or is full. A refused
-// password or a database that does not exist is a setting to fix.
+// password, a database that does not exist, an address that is not one or a certificate that is not
+// trusted is a setting to fix.
 func DatabaseMayPass(err error) bool {
+	var address *pgconn.ParseConfigError
+	var certificate *tls.CertificateVerificationError
+	if errors.As(err, &address) || errors.As(err, &certificate) {
+		return false
+	}
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) {
 		return true

@@ -3,7 +3,7 @@
 # with SIGTERM while files come in, on a real PostgreSQL (the image of infra/postgres, in a container
 # of its own on a free port, removed with its data afterwards). Fails if a file is lost, recorded
 # twice, mapped twice or delivered twice, or if a service does not stop by itself. See
-# docs/operations.md, "Stopping and starting", and e2e/restart-drill.ts.
+# docs/operations.md, "Stopping and starting", and e2e/restart-drill.mts.
 #
 #   scripts/restart-drill.sh            (LIBREDI_DRILL_FILES=240 LIBREDI_DRILL_ROUNDS=2 by default)
 set -eu
@@ -34,4 +34,4 @@ done
 port=$(docker port "$name" 5432/tcp | head -n 1 | sed 's/.*://')
 
 LIBREDI_DRILL_DATABASE_URL="postgres://libredi:$password@127.0.0.1:$port/libredi" \
-  node e2e/restart-drill.ts
+  node e2e/restart-drill.mts

@@ -229,7 +229,11 @@ func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
 	}
 	from, _ := mail.ParseAddress(c.From)
 	// From here the server may have taken the mail, whatever we learn of it.
-	defer commit.Begin(ctx)()
+	end, err := commit.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	if err := client.SendMail(from.Address, addresses(to), bytes.NewReader(msg)); err != nil {
 		return err
 	}

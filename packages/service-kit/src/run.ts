@@ -215,10 +215,17 @@ export async function startService(
     const began = performance.now();
     phase = "stopping";
     stopping.abort(new Error(`${options.service} is stopping`));
-    const closed = new Promise<void>((resolve, reject) => {
+    let fault: unknown;
+    try {
       options.onShutdown?.(times.drain);
-      admissionOf(server)?.close();
-      server.close((error) => (error ? reject(error) : resolve()));
+    } catch (error) {
+      // Said at the end: what is in hand still ends, and what is held is still released.
+      fault = error;
+    }
+    admissionOf(server)?.close();
+    const closed = new Promise<void>((resolve) => {
+      // Its only error is that it does not listen any more: closed as well.
+      server.close(() => resolve());
       server.closeIdleConnections();
     });
     // 1. What is in hand ends. A request that waits for nothing but its client is over as well.
@@ -243,7 +250,9 @@ export async function startService(
     })();
     // What the drain did not use is left to it: the work that is not requests ends here.
     const left = began + times.drain + times.close - performance.now();
-    return { cut, unreleased: !(await within(released, Math.max(0, left), false)) };
+    const unreleased = !(await within(released, Math.max(0, left), false));
+    if (fault !== undefined) throw fault;
+    return { cut, unreleased };
   };
 
   let closing: Promise<StopReport> | undefined;
@@ -313,7 +322,8 @@ export async function runService(
   const { logger } = observability;
   const times = options.shutdownMs ?? SHUTDOWN_MS;
   const stopping = new AbortController();
-  let running: RunningService | undefined;
+  /** The service, as soon as it listens; undefined when it could not. */
+  let starting: Promise<RunningService | undefined> = Promise.resolve(undefined);
   let shuttingDown = false;
   let exitCode = 0;
 
@@ -324,6 +334,8 @@ export async function runService(
   };
   const stop = async (): Promise<void> => {
     try {
+      // Told to stop before it listens, it is closed once it does: it may have begun its work.
+      const running = await starting;
       const { cut, unreleased } = (await running?.close()) ?? { cut: 0, unreleased: false };
       if (cut > 0) logger.warn("requests were cut: they were not over in time", { cut });
       if (unreleased) {
@@ -337,14 +349,14 @@ export async function runService(
     // The spans of the last requests are sent once the last request is answered.
     await observability.stop();
   };
-  const shutdown = (signal: NodeJS.Signals): void => {
+  const shutdown = (cause: { readonly signal: NodeJS.Signals } | { readonly because: string }) => {
     // A repeated signal is ignored, and said so, instead of killing the drain.
     if (shuttingDown) {
-      logger.info("already shutting down", { signal });
+      logger.info("already shutting down", cause);
       return;
     }
     shuttingDown = true;
-    logger.info("shutting down", { signal });
+    logger.info("shutting down", cause);
     stopping.abort(new Error(`${options.service} is stopping`));
     // Every stage above has its time: this is for a fault of the shutdown itself.
     setTimeout(
@@ -360,8 +372,8 @@ export async function runService(
   // sends SIGTERM, and a process that has said it is listening but has no handler yet is killed by
   // the signal instead of draining (issue #200). And a service told to stop while it still waits for
   // its database ends at once, and well.
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", (signal) => shutdown({ signal }));
+  process.on("SIGINT", (signal) => shutdown({ signal }));
   // A promise that fails with nothing waiting for it would stop Node.js at once, and with it every
   // request the service is serving: it is logged (its name and code, ADR 14), then the service goes
   // on, or drains and exits with 1 (onUnhandledRejection).
@@ -370,29 +382,25 @@ export async function runService(
     logger.debug("unhandled rejection", errorDetails(reason));
     if (options.onUnhandledRejection === "exit") {
       exitCode = 1;
-      shutdown("SIGTERM");
+      shutdown({ because: "unhandled rejection" });
     }
   });
 
   try {
-    const service = await startService(options, stopping);
-    running = service;
-    if (shuttingDown) {
-      // Told to stop while it started: `stop` had nothing to close then.
-      await service.close();
-      return;
-    }
+    const listening = startService(options, stopping);
+    starting = listening.catch(() => undefined);
+    const service = await listening;
     logger.info("listening", { port: service.port });
     await service.started;
     if (options.start !== undefined && !shuttingDown) logger.info("working");
   } catch (error) {
-    // Told to stop: what the start threw is that.
-    if (shuttingDown) return;
+    // Told to stop: what the start threw is that, and not a failure.
+    if (stopping.signal.aborted && error === stopping.signal.reason) return;
     exitCode = 1;
     // Nothing of a document is known at start-up: what is wrong is a setting, and its text says it.
     const reason = error instanceof Error ? error.message : String(error);
     logger.error("cannot start", { reason, ...errorFields(error) });
     logger.debug("cannot start", errorDetails(error));
-    shutdown("SIGTERM");
+    if (!shuttingDown) shutdown({ because: "cannot start" });
   }
 }

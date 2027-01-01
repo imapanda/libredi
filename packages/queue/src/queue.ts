@@ -483,9 +483,9 @@ function limited(
   let onHandBack = () => {};
   const notStopped = new Promise<never>((_, reject) => {
     const halt = (reason: JobTooLongError | WorkerStoppingError, ms: number) => {
-      if (why !== undefined) return;
-      why = reason;
       clearTimeout(timer);
+      // Told to stop for its time already, and its worker stops now: it has no more than that.
+      why ??= reason;
       controller.abort(reason);
       timer = setTimeout(
         () => reject(new JobTimeoutError(`${reason.message}, and it did not stop within ${ms} ms`)),
@@ -560,8 +560,9 @@ export async function processJobs(
       age: Math.max(0, raw.age),
     };
     if (options.signal?.aborted) {
-      // Stopping: another worker takes it now rather than when the lease ends.
-      const held = await fencedDelay(client, queue, row, 0);
+      // Stopping: another worker takes it now rather than when the lease ends, and as if it had not
+      // been read.
+      const held = await fencedDefer(client, queue, row, 0);
       outcomes.push({ msgId: row.msg_id, result: held ? "released" : "lost" });
       continue;
     }

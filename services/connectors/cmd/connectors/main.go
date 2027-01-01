@@ -121,8 +121,14 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	// for its database first.
 	front := server.NewFront(name, logger)
 	context.AfterFunc(ctx, front.Stop)
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(ctx, listener, front, drainGrace) }()
+	var served error
+	down := make(chan struct{})
+	go func() {
+		defer close(down)
+		served = server.Serve(ctx, listener, front, drainGrace)
+	}()
+	// Whatever ends the service, its server ends with it.
+	defer func() { stop(); <-down }()
 	logger.Info("listening", "service", name, "port", port)
 
 	// Metrics on a port of their own, for whoever scrapes the internal network; the
@@ -167,23 +173,19 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		tester.Configure(cfg)
 		if !cfg.Database.IsZero() {
 			dsn, err := cfg.Database.Resolve(getenv)
-			if err == nil {
-				err = startup.Database(ctx, string(dsn), logger)
-			}
-			if ctx.Err() != nil {
-				return stopped(<-served, logger) // told to stop while it waited
-			}
 			if err != nil {
-				logger.Error("the database cannot be used", "error", err)
+				logger.Error("invalid configuration", "error", err)
 				return 2
+			}
+			if err := startup.Database(ctx, string(dsn), logger); err != nil {
+				return notStarted(ctx, logger, "the database cannot be used", err)
 			}
 		}
 		// The endpoints' sealed secrets: opened at start-up, and by the connection test for
 		// the endpoints the configuration names, and only for their own destination.
 		store, closeStore, err := service.NewSecretStore(ctx, cfg, getenv)
 		if err != nil {
-			logger.Error("invalid configuration", "error", err)
-			return 2
+			return notStarted(ctx, logger, "invalid configuration", err)
 		}
 		defer closeStore()
 		opts := service.Options{Metrics: registry}
@@ -197,8 +199,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		policy, _ := cfg.EgressPolicy()
 		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, opts); err != nil {
-			logger.Error("cannot start the connectors", "error", err)
-			return 2
+			return notStarted(ctx, logger, "cannot start the connectors", err)
 		}
 	}
 	// SFTPGo's upload hook, when the configuration names it.
@@ -213,7 +214,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		}
 	}()
 
-	err = <-served
+	<-down
 	stop() // the server may have failed by itself: the rest stops with it
 	select {
 	case <-ran: // jobs given back or finished, pollers stopped
@@ -221,7 +222,18 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		logger.Error("stopped without waiting for what did not end in time")
 		return 1
 	}
-	return stopped(err, logger)
+	return stopped(served, logger)
+}
+
+// notStarted is the exit code of a service that could not start: 0 when it was told to stop
+// meanwhile, which is what then failed, and otherwise 2, with the reason in the log.
+func notStarted(ctx context.Context, logger *slog.Logger, msg string, err error) int {
+	if ctx.Err() != nil {
+		logger.Info("shut down before it had started", "service", name)
+		return 0
+	}
+	logger.Error(msg, "error", err)
+	return 2
 }
 
 // stopped is the exit code of a service whose server has stopped: 0, even when requests had to be
