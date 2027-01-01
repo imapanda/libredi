@@ -98,6 +98,11 @@ while [ "$scale_n" -lt 90 ]; do
   fi
   sleep 1
 done
+# Its last orders too, which are nobody else's to count.
+scale_done() {
+  [ "$(query "SELECT count(*) FROM api.messages WHERE file_name LIKE '%scale-change-%' AND state = 'delivered'")" = "$scale_n" ] && pilot_idle
+}
+pilot_until 120 "the orders of the changed flow delivered" scale_done
 scale_last_old=$(query "SELECT coalesce(round(extract(epoch FROM max(t.at) - '$scale_changed'::timestamptz)::numeric, 1), 0)
   FROM api.transitions t JOIN api.messages m ON m.id = t.message_id JOIN api.mapping_versions v ON v.id = ANY (t.mapping_version_ids)
   WHERE m.file_name LIKE '%scale-change-%' AND t.to_state = 'mapped' AND v.version = $scale_first AND t.at > '$scale_changed'")
