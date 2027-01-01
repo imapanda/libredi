@@ -3,8 +3,9 @@
 The `mcp` service lets an AI assistant read a running Libredi instance: its messages, partners and
 flows, with an API token. It is the remote counterpart of the [local MCP server](mcp-local.md),
 which works on files on your computer. Like it, it only reads, or tries things in a test
-environment (a sample file, a mapping on an input) without keeping anything: nothing is written,
-sent, replayed or promoted, and nothing runs in production.
+environment (a sample file, a mapping on an input) without keeping anything. The one thing it
+keeps is a partner's specification or sample that you give it, in a test environment, until you
+delete it. Nothing is sent, replayed or promoted, and nothing runs in production.
 
 ## Connect
 
@@ -15,11 +16,11 @@ The service speaks MCP over Streamable HTTP at `/mcp/` behind the reverse proxy,
 Authorization: Bearer libredi_<id>_<secret>
 ```
 
-Create a token for the assistant with the least role it needs (`viewer` for the tools that read,
-`operator` of the test environment for `validate_sample` and `run_mapping`, whose dry runs say so
-too: the [permissions](permissions.md) of each tool), for test only unless it must read production,
-and with an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the
-assistant no longer needs it.
+Create a token for the assistant with the least role it needs (`viewer` for the tools that read
+messages, partners and flows; `operator` of the test environment for `validate_sample`,
+`run_mapping` and the specifications: the [permissions](permissions.md) of each tool), for test
+only unless it must read production, and with an expiry (`POST /api/tokens`, see
+[Development](development.md)). Revoke it when the assistant no longer needs it.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
   `WWW-Authenticate: Bearer`. The service checks the token before it reads the request.

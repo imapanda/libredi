@@ -198,13 +198,14 @@ itself, and promoting the flow to production, are in [partner onboarding](partne
 port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set the public address of the
 machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-gateway`. Open that
 port in the cloud's security group to your partners' addresses only, when you know them: as for
-HTTPS, the host firewall does not filter it, and the gateway has no protection of its own against
-password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
-which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
+HTTPS, the host firewall does not filter it. The gateway takes keys only and bans an address whose
+logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give
+partners the fingerprint of its host key, which they pin:
+`ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
-(here on its port `8090`: take another free one if `8090` is used, in the block below and in the
-`sftpgo=` lines that follow). Add a password to `.env`, and replace the `services: {}` of
+(here on its port `8090`: take another free one if `8090` is used, in the block below and for
+`scripts/sftp-gateway.sh` in step 4). Add a password to `.env`, and replace the `services: {}` of
 `compose.override.yaml` (the file of your changes, which upgrades keep) with the block below, then
 `docker compose up --detach --wait sftp-gateway`:
 
@@ -241,31 +242,28 @@ post environments/test/endpoints \
 ```
 
 **4. The connectors.** They record each upload through the api, with a token of their own, and
-SFTPGo calls them with a password. When a call fails (the api restarting, say), the file stays in
-the partner's `in/` folder: the connectors' **sweeper** sends it again, through SFTPGo's REST API
-with an API key ([files left in in](sftp-gateway.md#files-left-in-in)). All three are files of
-`config/secrets/`; the key comes from SFTPGo's administrator of step 2:
+SFTPGo calls them with a password. When a call fails (the api restarting, say), the file waits, and
+the connectors' **sweeper** sends it again, through SFTPGo's REST API with an account of its own
+([files left in in](sftp-gateway.md#files-left-in-in)). The token, the password and the key of that
+account are files of `config/secrets/`. `scripts/sftp-gateway.sh`, which makes the account here and
+the partner's user in step 5, reads the administrator's password of step 2 in `.env`, and calls
+SFTPGo's API on port `8090` (`SFTPGO_API=http://127.0.0.1:<port>/api/v2` before the command for
+another one):
 
 ```bash
 umask 077
 post tokens '{"name":"connectors intake","role":"operator","environments":["test"],"expiresInDays":365}' |
   jq -r .secret >config/secrets/intake-token
 head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-password
-sftpgo=http://127.0.0.1:8090/api/v2
-token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .env)" |
-  curl -sf -K - "$sftpgo/token" | jq -r .access_token)
-(umask 077 && printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth)
-call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
-key=$(echo '{"name":"libredi-sweep","scope":2}' | call apikeys | jq -er .key) &&
-  printf '%s' "$key" >config/secrets/sftpgo-api-key
+scripts/sftp-gateway.sh sweeper
 ```
 
 The intake token expires in a year: note the date, and rotate it before
 ([operations](operations.md#api-tokens)). The connectors record each file in the environment of
 its endpoint, with this one token: once endpoints serve production too, the token must be allowed
 both, `"environments":["test","production"]` (a new token, then the old one revoked). The sweeper's
-key does not expire: it acts as every user that allows it, so keep it with the connectors' secrets
-and change it with them ([security operations](security-operations.md#when-to-change-what)).
+key does not expire, and reads the files of every partner's `in/`: keep it with the connectors'
+secrets and change it with them ([security operations](security-operations.md#when-to-change-what)).
 
 Then `config/connectors/connectors.json` says which partner each SFTPGo user is, and where the
 results go ([connectors](connectors.md)):
@@ -287,7 +285,8 @@ results go ([connectors](connectors.md)):
     "partners": { "retail": "1" },
     "sweep": {
       "url": "http://sftp-gateway:8080",
-      "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" }
+      "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" },
+      "account": "libredi-sweeper"
     }
   },
   "endpoints": [{ "name": "erp-orders", "environment": "test", "kind": "folder",
@@ -302,11 +301,11 @@ none, with a warning at start): a production endpoint is a second entry, with
 
 `endpoints` maps the SFTPGo user (`retail`) to the api endpoint its uploads are recorded through,
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
-printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of
-its own (*Another partner, or the ERP*, below). The sweeper looks at the `in/` folder of each of
-those users every 5 minutes, and sends again a file left there for 10 (`interval`, `after`); until
-step 5 creates the user, the connectors log `scan failed` for `sftp-gateway`. `erp-orders` is the
-ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
+printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of its
+own (*Another partner, or the ERP*, below). The sweeper looks at the `in/` folder of each of those
+users every 5 minutes (`interval`); until step 5 makes that folder, the connectors' log says once
+that the gateway has no in folder of this user (`SFTPGO_NO_IN_FOLDER`). `erp-orders`
+is the ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
 
 ```yaml
 services:
@@ -330,42 +329,30 @@ docker compose up --detach --wait connectors && docker compose logs --tail 20 co
 ```
 
 **5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
-rules that hand every file uploaded under `in/`, or renamed into it, to the connectors and then
-move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`). With the `call` of step 4 (its admin
-token lasts 20 minutes: run step 4's `token` and `printf` lines again if it has expired):
+rules that hand every file uploaded under `in/`, or renamed into it, to the connectors, and then
+move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`):
 
 ```bash
-jq -n --arg key "$(cat ~/retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
-  public_keys: [$key], max_sessions: 2,
-  permissions: {"/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename_files", "download"]},
-  filters: {denied_login_methods: ["password-over-SSH", "keyboard-interactive"], allow_api_key_auth: true}}' |
-  call users
-docker compose exec sftp-gateway mkdir -p /srv/sftpgo/retail/in    # its in/ folder, made for it
-jq -c --rawfile pw config/secrets/sftpgo-hook-password \
-  '.event_actions[] | if .type == 1 then .options.http_config.password.payload = $pw else . end' \
-  infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
-jq -c '.event_rules[]' infra/sftpgo/upload-rule.json |
-  while IFS= read -r rule; do printf '%s' "$rule" | call eventrules; done
+scripts/sftp-gateway.sh rules
+scripts/sftp-gateway.sh user retail --key ~/retail.pub     # --address 198.51.100.10/32, when it has one
 ```
 
 `~/retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one
 outside the installation, and delete both halves after: `ssh-keygen -t ed25519 -N '' -f ~/retail`).
-The partner logs in as `retail` with its key only (`denied_login_methods`: `password-over-SSH`
-and `keyboard-interactive`, which asks for the same password; not `password`, which SFTPGo
-applies to the sweeper's API key too: both checked on v2.7.6), and uploads into `in/`, made for it
-above, with two sessions at once at most (`max_sessions`). It may do nothing outside `in/`, not
-even create a folder. In `in/` it may rename its files (a client that uploads under a temporary
-name, `.filepart` or `.tmp`, then renames) and download them. The connectors' sweeper needs both:
-it reads and moves the files a failed hook call left there as the partner's user
-(`allow_api_key_auth`), through SFTPGo's API, which refuses it (403) what the user may not do. To
-limit the user further, SFTPGo has `filters.allowed_ip` (the partner's addresses). The gateway
-takes keys only, bans an address whose logins fail, and caps connections
-([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to name its key
-(`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins. Before real
-traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a session
-limit, and the sweeper's access.
+The partner logs in as `retail` with its key only, from its addresses when `--address` gives them
+(once for each), with two sessions at once at most (`--sessions`). It uploads into `in/`, made for
+it, where it may rename its files (a client that uploads under a temporary name, `.filepart` or
+`.tmp`, then renames), and takes files from `out/`; it may do nothing else. It may not overwrite a
+file that is still in `in/`: it is there for a fraction of a second, and its client gets an error
+rather than replacing an order that nobody took yet
+([why](sftp-gateway.md#partners-kept-apart)). Run the command again with what changes, another key
+or address: the rest stays. The gateway takes keys only, bans an address whose logins fail, and caps
+connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to
+name its key (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins.
+Before real traffic, the [go-live checklist](go-live-checklist.md) checks every user, the rules and
+the sweeper.
 
-Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
+Then close the administrator's door until you need it again: remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
 the password in your password manager), both together, and
 `docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
@@ -386,7 +373,8 @@ its endpoint, so two partners cannot share one, and the ERP's must have no partn
    post environments/test/endpoints '{"name":"erp-sftp","kind":"sftp-folder"}' | jq -r .id
    ```
 
-2. In SFTPGo: a user for each, as `retail` above (`globex`, `erp`), with the admin back.
+2. In SFTPGo: a user for each, with the admin back: `scripts/sftp-gateway.sh user globex --key …`,
+   and the same for `erp`.
 3. In `config/connectors/connectors.json`, the user's endpoint, and a partner's id:
 
    ```json
@@ -405,8 +393,8 @@ its endpoint, so two partners cannot share one, and the ERP's must have no partn
    to `erp-sftp` by mistake) is a refusal for good too: the file goes to the user's
    `in/.rejected/`, logged at the `error` level.
 
-   The ERP's user can make Libredi send EDI to partners: give it a key and no password, and
-   SFTPGo's `filters.allowed_ip` with the ERP's addresses, or keep the ERP on a folder endpoint
+   The ERP's user can make Libredi send EDI to partners: give it the ERP's addresses only
+   (`--address`), or keep the ERP on a folder endpoint
    of the connectors (`erp-orders` above), off the gateway partners reach.
 
 **6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
@@ -467,10 +455,17 @@ another machine, from the addresses of the [registry generator](registry-generat
 archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
 
 **7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
-`in/`, here the fictitious order of the reference flow, sent by the GLN of
-step 3; the first connection asks to accept the host key, to compare with the
-fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
-its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
+`in/`. The first connection asks to accept the host key: compare it with the fingerprint of step 1,
+answer `yes`, then leave with `bye`:
+
+```bash
+sftp -P 2022 -i ~/retail retail@edi.example.org
+```
+
+Then the file, here the fictitious order of the reference flow, sent by the GLN of step 3, without
+a question (`-b` never asks, and refuses a server it does not know). It moves to `in/.processed/`,
+the console's **Messages** page shows its message, from `received` to `delivered`, and the ERP's
+file is in `data/erp/in/`:
 
 ```bash
 printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
@@ -480,9 +475,8 @@ curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
 
 A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
 [operations](operations.md) say what to do. Once the cause is fixed (the partner's identifier,
-say), **replay** the message from its page: uploading the same file again, under the same name,
-is taken as the same upload and gives no new message
-([#579](https://github.com/imapanda/libredi/issues/579)). When the flow works in test, promote it
+say), **replay** the message from its page: the same file uploaded again is recorded as a
+`duplicate` of the first message, and nothing runs. When the flow works in test, promote it
 ([partner onboarding](partner-onboarding.md), step 7). Last, `rm .auth`: it holds your admin token.
 
 ## Email and webhooks
