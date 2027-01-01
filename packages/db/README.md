@@ -337,9 +337,11 @@ partners that could own it with `api.worker_sender_partners(environment, value, 
 count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` (a CONTRL with
 `CONTRL_SENDER_AMBIGUOUS`), audited as a refused sender: the trigger of 0019 takes both codes.
 
-- The function is granted to `libredi_worker` only. A later migration that narrows the roles (as
-  0032 of #558 does for five named functions, not this one) keeps it, and
-  `src/schema.test.ts` fails if any `api.worker_*` function is no longer the worker's.
+- The function is granted to `libredi_worker` only. A later migration that narrows the roles must
+  keep it: `src/schema.test.ts` fails if any `api.worker_*` function is no longer the worker's, or
+  is anyone's.
+- `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
+  partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
 ## What the load test of PR #201 changed
 

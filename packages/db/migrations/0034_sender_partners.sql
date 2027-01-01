@@ -25,7 +25,9 @@ REVOKE ALL ON FUNCTION api.worker_sender_partners(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.worker_sender_partners(text, text, text) TO libredi_worker;
 
 -- The identifiers of a value in an environment, whatever their scheme and qualifier: what the
--- count above reads for each interchange (the unique index of 0002 starts with the scheme).
+-- count above reads for each interchange (the unique index of 0002 starts with the scheme). The
+-- table is configuration, a few rows per partner: built in the migration's transaction, the
+-- index holds its writes for a moment only.
 CREATE INDEX partner_identifiers_by_value ON api.partner_identifiers (environment_id, value);
 
 -- A file or a CONTRL refused for an ambiguous sender is audited as one refused for its sender

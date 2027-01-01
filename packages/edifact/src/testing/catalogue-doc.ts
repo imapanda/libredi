@@ -130,8 +130,8 @@ before anything else.
 A sender is a partner's when one of the partner's identifiers has its value and the same qualifier,
 or no qualifier (which takes any). One partner only of an environment may own a sender, or a file
 of one could pass for the other's: the api refuses to register two identifiers that one sender
-could carry. When identifiers recorded before it did name a sender for two partners, a file that
-gives that sender is refused, whichever of the two it came from, as a CONTRL is
+could carry. When identifiers recorded before it did name a sender for two partners (active or
+not), a file that gives that sender is refused, whichever of the two it came from, as a CONTRL is
 (\`CONTRL_SENDER_AMBIGUOUS\`). It sends no acknowledgement for the file, the audit log records the
 refusal (\`message.sender-refused\`), and neither partner is named.
 
