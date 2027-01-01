@@ -417,9 +417,21 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       const query = /psql_into "\$work\.messages" <<'SQL'; then\n([\s\S]*?)\nSQL\n/.exec(
         script,
       )?.[1];
-      expect(query).toBeDefined();
-      const figures = (await pool.query(query as string)).rows.map((row) => Object.values(row)[0]);
+      if (query === undefined) throw new Error("the query of the figure is not in the script");
+      const figures = (await pool.query(query)).rows.map((row) => Object.values(row)[0]);
       expect(figures).toContain('duplicate_interchanges_last_hour{environment="test"} 1');
+      // A duplicate is always of an original that claimed an interchange (#570 review).
+      const unclaimed = await message();
+      await expect(
+        as("libredi_worker", (client) =>
+          store.record(client, mixed, move("received", "duplicate", { duplicateOf: unclaimed })),
+        ),
+      ).rejects.toMatchObject({ code: "22023" });
+      await expect(
+        as("libredi_worker", (client) =>
+          store.record(client, mixed, move("received", "duplicate")),
+        ),
+      ).rejects.toThrow("names no original");
       // Only from received.
       expect(
         await as("libredi_worker", (client) =>
@@ -443,18 +455,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       };
       const left = await pool.connect();
       const right = await pool.connect();
+      let done = false;
       try {
+        const pid = (await right.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]
+          ?.pid;
         for (const client of [left, right]) {
           await client.query("BEGIN");
           await client.query("SET LOCAL ROLE libredi_worker");
         }
         expect(await store.claimInterchanges(left, a, [key])).toEqual([]);
-        // The second waits on the unique index until the first commits.
+        // The second waits on the unique index until the first commits: seen waiting for a lock
+        // before the first commits, so that the test proves the wait, not a claim made after it.
         const waiting = store.claimInterchanges(right, b, [key]);
+        let blocked = false;
+        for (let i = 0; i < 100 && !blocked; i++) {
+          const { rows } = await pool.query<{ wait: string | null }>(
+            "SELECT wait_event_type AS wait FROM pg_stat_activity WHERE pid = $1",
+            [pid],
+          );
+          blocked = rows[0]?.wait === "Lock";
+          if (!blocked) await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(blocked).toBe(true);
         await left.query("COMMIT");
         expect(await waiting).toEqual([{ position: 1, originalMessageId: a }]);
         await right.query("COMMIT");
+        done = true;
       } finally {
+        if (!done) {
+          await left.query("ROLLBACK").catch(() => undefined);
+          await right.query("ROLLBACK").catch(() => undefined);
+        }
         left.release();
         right.release();
       }

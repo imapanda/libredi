@@ -560,12 +560,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * is a duplicate of the first original; one that repeats some of them, or one of its own, fails
    * whole and claims none, so that its new interchanges can come again in a file of their own.
    * Their CONTRL rejects the interchanges received already with 26 (duplicate detected), so that
-   * the partner knows, and the others with the file. The positions of those (from 1) when the
-   * file is not processed, null when it goes on. A file
-   * that fails its checks claims nothing (an error, a message of another type than the flow
-   * reads), so that the partner can send the same interchange again, corrected. One that fails
-   * later (a mapping, the ERP format) keeps its claim, as its CONTRL accepted it: once the flow is
-   * fixed, the message is replayed, and a copy from the partner is still a duplicate.
+   * the partner knows, and the others with the file.
+   *
+   * A file that fails its checks claims nothing (an error, a message of another type than the
+   * flow reads, a party it does not expect), so that the partner can send the same interchange
+   * again, corrected. Only a valid file is claimed, and the validation has read each of its
+   * messages with the parser that reads the documents after, so that reading cannot fail there.
+   * One that fails later (a mapping, the ERP format) keeps its claim, as its CONTRL accepted it:
+   * once the flow is fixed, the message is replayed, and a copy from the partner is a duplicate.
+   *
+   * @returns the positions (from 1) of the interchanges received already when the file is not
+   *   processed, null when it goes on
    */
   async function repeatsAnInterchange(
     client: SqlClient,

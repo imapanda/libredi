@@ -180,15 +180,18 @@ export class PgMessageStore {
   async record(client: SqlClient, id: string, transition: TransitionRecord): Promise<boolean> {
     if (transition.to === "duplicate") {
       // The worker marks a duplicate for an interchange received already (#556), never for
-      // content, which the intake checks.
+      // content, which the intake checks: always of an original.
+      if (transition.duplicateOf === undefined) {
+        throw new Error(`the move of message ${id} to duplicate names no original`);
+      }
       const [row] = (
         await client.query<{ moved: boolean }>(
           "SELECT api.worker_mark_duplicate($1, $2, $3, $4::jsonb) AS moved",
           [
             id,
             transition.component,
-            transition.duplicateOf ?? null,
-            JSON.stringify({ at: transition.at.toISOString(), duplicate: "interchange" }),
+            transition.duplicateOf,
+            JSON.stringify({ at: transition.at.toISOString() }),
           ],
         )
       ).rows;

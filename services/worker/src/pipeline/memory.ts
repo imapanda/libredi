@@ -89,7 +89,12 @@ export class MemoryMessageStore implements MessageStore {
     this.transitions.set(message.id, []);
   }
 
-  /** The message of the original of each interchange claimed, by environment and UNB key. */
+  /**
+   * The message of the original of each interchange claimed, by environment and UNB key. Unlike
+   * PostgreSQL (api.worker_claim_interchanges), a claim is not undone when the step that made it
+   * throws later, an unknown or outbound message claims nothing instead of raising, and a replay
+   * records no row.
+   */
   readonly interchanges = new Map<string, string>();
 
   async claimInterchanges(

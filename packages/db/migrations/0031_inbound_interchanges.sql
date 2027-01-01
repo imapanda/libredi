@@ -89,7 +89,9 @@ REVOKE ALL ON FUNCTION api.worker_claim_interchanges(uuid, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.worker_claim_interchanges(uuid, jsonb) TO libredi_worker;
 
 -- A received message that repeats an original: never processed. api.try_transition (0009) does
--- not say which message is the original, which a move to `duplicate` must.
+-- not say which message is the original, which a move to `duplicate` must. The original is an
+-- inbound message of the same environment that holds a claim, and the move says it is a duplicate
+-- of an interchange, whatever the caller gives as detail: the audit trigger below keys on it.
 CREATE FUNCTION api.worker_mark_duplicate(
   p_message_id uuid,
   p_component text,
@@ -100,12 +102,24 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  environment smallint;
 BEGIN
-  PERFORM 1 FROM api.messages WHERE id = p_message_id AND state = 'received' FOR UPDATE;
+  SELECT m.environment_id INTO environment
+  FROM api.messages m WHERE m.id = p_message_id AND m.state = 'received' FOR UPDATE;
   IF NOT FOUND THEN
     RETURN false;
   END IF;
-  PERFORM api.record_transition(p_message_id, 'received', 'duplicate', p_component, p_detail,
+  IF p_duplicate_of IS NULL OR p_duplicate_of = p_message_id OR NOT EXISTS (
+    SELECT 1 FROM api.interchanges i
+    WHERE i.message_id = p_duplicate_of AND i.environment_id = environment
+      AND i.direction = 'inbound' AND i.duplicate_of IS NULL AND NOT i.replay
+  ) THEN
+    RAISE EXCEPTION 'message % is not an original that claimed an interchange', p_duplicate_of
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM api.record_transition(p_message_id, 'received', 'duplicate', p_component,
+    coalesce(p_detail, '{}'::jsonb) || '{"duplicate": "interchange"}'::jsonb,
     NULL, NULL, NULL, p_duplicate_of);
   RETURN true;
 END

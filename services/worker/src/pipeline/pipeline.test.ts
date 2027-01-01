@@ -783,6 +783,21 @@ describe("an interchange received again (#556)", () => {
     expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
   });
 
+  it("fails a file that holds the same interchange twice, and claims neither", async () => {
+    const original = await text();
+    const [una, ...rest] = original.split("\n");
+    const body = rest.join("\n");
+    const twice = await receiveBytes(bytes(`${una}\n${body}${body}`));
+    await work(undefined, undefined, true);
+    const [failure] = store.transitions.get(twice) ?? [];
+    expect([failure?.to, failure?.error?.code]).toEqual(["failed", "INTERCHANGE_RECEIVED_ALREADY"]);
+    expect(failure?.error?.message).toContain("interchange 2 is repeated in the file");
+    // It claimed nothing: the interchange comes again alone, and is processed.
+    const alone = await receiveBytes(bytes(original));
+    await work(undefined, undefined, true);
+    expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
+  });
+
   it("is processed again after a file refused for its parties, which claimed nothing", async () => {
     flow = {
       ...(await ordersFlow()),
