@@ -12,8 +12,8 @@ a flow is a person's decision, in the console. Secrets and API tokens are a pers
 The api keeps these rules for every call of a **token made for an assistant**, whatever program makes
 it, and for every call of this server with any other token. Give the assistant a token made for one:
 with another, an assistant that also has a shell could call the api itself, and do all the token may.
-What `create_mapping_version` asks of a draft (a confidence, a source, a doubt that stays) is asked by
-this server only: a person who reviews a promotion reads the draft whatever wrote it.
+What `create_mapping_version` asks of a draft (a confidence, a source, a doubt that stays) is asked
+by this server only: a person who reviews a promotion reads the draft whatever wrote it.
 
 Prefer a token **without production**. To read production, or to run `check_promotion`, give another
 connection another token: one that reads production and acts in test can also carry a file of
