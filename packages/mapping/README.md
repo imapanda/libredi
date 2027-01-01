@@ -61,7 +61,7 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 | `memoryMb` (pool) | 128 MiB | The heap of a worker | `OUT_OF_MEMORY` |
 
 The last three of `limits` are checked before anything is parsed: the api compiles a mapping it is
-given in its own thread.
+given in a process beside its own, one at a time.
 
 What an expression reads counts as what it builds: a text of more than `maxStringLength` in the
 input fails the field that reads it, even to copy it. `maxValueSize` is twice the largest input the

@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { build } from "esbuild";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
@@ -93,6 +95,33 @@ describe("MappingChecker", { timeout: 60_000 }, () => {
     await expect(
       Promise.all(Array.from({ length: 20 }, () => checker.check(document))),
     ).resolves.toHaveLength(20);
+  });
+
+  it("gives no mapping larger than a JSON body may be, whatever its aliases stand for", async () => {
+    const checker = checkerWith();
+    const file = (times: number) =>
+      `a: &a ${"x".repeat(700_000)}\nb: [${Array.from({ length: times }, () => "*a").join(", ")}]\n`;
+    expect(await checker.readYaml(file(6))).toMatchObject({ b: { length: 6 } });
+    await expect(checker.readYaml(file(7))).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringMatching(/more than 5 MiB once its aliases are written out/) as string,
+    });
+  });
+
+  it("closes when nothing else keeps the process of the api alive", async () => {
+    const script = `
+      const { MappingChecker } = await import(${JSON.stringify(new URL("./document-checker.ts", import.meta.url).href)});
+      const checker = new MappingChecker();
+      await checker.readYaml("a: 1");
+      await checker.close();
+      console.log("closed");`;
+    // Node.js ends with the status 13 when it would wait for a promise that nothing resolves.
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "--input-type=module",
+      "--eval",
+      script,
+    ]);
+    expect(stdout).toBe("closed\n");
   });
 
   it("refuses more documents than may wait, and those left when it closes", async () => {
