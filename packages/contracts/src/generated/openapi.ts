@@ -5128,6 +5128,10 @@ export const openapi: { readonly [key: string]: unknown } = {
               },
               "message": {
                 "type": "string"
+              },
+              "limit": {
+                "type": "string",
+                "description": "The limit that the run reached, when that is why it stopped: `timeoutMs`,\n`maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.\n"
               }
             }
           },

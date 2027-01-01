@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   MappingChecker,
   type MappingCheckerOptions,
@@ -149,6 +149,24 @@ describe("MappingChecker", { timeout: 60_000 }, () => {
     );
     return checkerWith({ ...options, processUrl: pathToFileURL(script) });
   }
+
+  it("has nothing to reach from its process: no file, no process, nothing of the environment", async () => {
+    vi.stubEnv("LIBREDI_ADMIN_TOKEN", "not-for-the-process");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const tried = async (expression: string) => (await answering(expression)).readYaml("a: 1");
+    const code = (attempt: string) =>
+      tried(
+        `(() => { try { ${attempt}; return "reached"; } catch (error) { return error.code; } })()`,
+      );
+    const node = "process.getBuiltinModule";
+    const denied = "ERR_ACCESS_DENIED";
+    expect(await code(`${node}("node:fs").readFileSync("/proc/${process.pid}/environ")`)).toBe(
+      denied,
+    );
+    expect(await code(`${node}("node:fs").readdirSync("/")`)).toBe(denied);
+    expect(await code(`${node}("node:child_process").execFileSync("true")`)).toBe(denied);
+    expect(await tried("process.env")).toEqual({});
+  });
 
   it("keeps its process for the next document, and stops it after a while without one", async () => {
     const checker = await answering("process.pid", { idleMs: 300 });
