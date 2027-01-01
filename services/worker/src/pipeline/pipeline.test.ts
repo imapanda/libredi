@@ -783,6 +783,19 @@ describe("an interchange received again (#556)", () => {
     expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
   });
 
+  it("claims nothing for a sender matched only by an identifier recorded without a qualifier", async () => {
+    // The partner's identifier takes any qualifier: its files pass the sender check, but their
+    // references are not claimed, so that they cannot take those of a qualified identifier.
+    store.identifiers.set(DISTRIBUTOR, [{ qualifier: "", value: "9520000000011" }]);
+    const original = await text();
+    const first = await receiveBytes(bytes(original));
+    const again = await receiveBytes(bytes(original.replace("301015:0830", "301015:0835")));
+    await work(undefined, undefined, true);
+    expect(states(first)).toEqual(["parsed", "validated", "mapped"]);
+    expect(states(again)).toEqual(["parsed", "validated", "mapped"]);
+    expect(store.interchanges.size).toBe(0);
+  });
+
   it("fails a file that holds the same interchange twice, and claims neither", async () => {
     const original = await text();
     const [una, ...rest] = original.split("\n");

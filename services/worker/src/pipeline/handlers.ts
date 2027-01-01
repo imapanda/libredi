@@ -604,6 +604,16 @@ export function createPipeline(dependencies: PipelineDependencies) {
         key.reference.length <= 14,
     );
     if (!read || !claimable) return null;
+    // A sender claims the references of its own identifiers only, qualifier included: one that
+    // passed the sender check through an identifier recorded without a qualifier (which takes any)
+    // would otherwise claim the references of another partner's qualified identifier, and make
+    // its orders duplicates. Such an interchange goes on unclaimed.
+    const own =
+      message.partner === undefined ? [] : await store.partnerIdentifiers(client, message.partner);
+    const exact = keys.every((key) =>
+      own.some((id) => id.value === key.sender && id.qualifier === key.senderQualifier),
+    );
+    if (!exact) return null;
     const repeated = await store.claimInterchanges(client, message.id, keys);
     const [first] = repeated;
     if (first === undefined) return null;

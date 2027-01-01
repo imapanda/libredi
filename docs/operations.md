@@ -452,8 +452,10 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   either: a later copy from the partner is a duplicate of the first original, still.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
-  only a file that reached that endpoint can claim that partner's references; keep the endpoints
-  authenticated ([threat model](threat-model.md)), and replay a real order refused this way.
+  only a file that reached that endpoint can claim that partner's references, and only when the
+  sender is one of its identifiers with the same qualifier (one recorded without a qualifier lets
+  its files through, unclaimed). Keep the endpoints authenticated
+  ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again.
 
