@@ -3,7 +3,7 @@ import { incidentId } from "@libredi/alerts";
 import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AlertIncidentService } from "../alerts/incidents.ts";
 import { AlertSettingsService } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
@@ -1301,8 +1301,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         const flood = Array.from({ length: 12 }, (_, n) =>
           receive(flooding, n).then(() => void recorded++),
         );
-        // More files than the pool has connections, and the other partner's goes through.
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        // One of them waits for the other replica, with a connection; the others for that one.
+        // They are more than the pool has connections, and the other partner's go through.
+        await vi.waitFor(async () => {
+          const { rows } = await owner.query(
+            `SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+          );
+          expect(rows[0]?.waiting).toBe(1);
+        }, 3_000);
         for (let n = 0; n < 3; n++) await receive(quiet, n);
         expect(recorded).toBe(0);
         await elsewhere.query("COMMIT");

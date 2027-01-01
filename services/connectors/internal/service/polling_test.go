@@ -86,6 +86,7 @@ func TestSilentServersHoldAFewPollsAndNotTheFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the ERP's file", func() bool { api.mu.Lock(); defer api.mu.Unlock(); return len(api.received) == 1 })
+	time.Sleep(200 * time.Millisecond) // the others would have connected too
 	if n := connected.Load(); n != 2 {
 		t.Errorf("%d servers polled at once, want 2", n)
 	}

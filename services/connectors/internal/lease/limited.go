@@ -23,13 +23,18 @@ func Limit(l Leaser, most int) *Limited {
 	return &Limited{Leaser: l, places: make(chan struct{}, most), held: map[string]bool{}}
 }
 
-// Acquire implements Leaser. It waits for a place first, then does not wait.
+// Acquire implements Leaser. It waits for a place, unless the work is not due, then does not wait.
+// A token is one caller's, as in Hold.
 func (l *Limited) Acquire(ctx context.Context, key, owner string, ttl time.Duration) (bool, error) {
 	l.mu.Lock()
 	mine := l.held[owner]
 	l.mu.Unlock()
 	if mine {
 		return l.Leaser.Acquire(ctx, key, owner, ttl)
+	}
+	// Another replica did the work: no place to wait for, behind servers that do not answer.
+	if due, err := l.DueIn(ctx, key, replicaOf(owner)); err != nil || due > 0 {
+		return false, err
 	}
 	select {
 	case l.places <- struct{}{}:

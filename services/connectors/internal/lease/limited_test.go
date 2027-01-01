@@ -103,3 +103,25 @@ func TestAPlaceIsGivenBackWhateverBecomesOfTheLease(t *testing.T) {
 		}
 	})
 }
+
+// An endpoint another replica polled is known not to be due without a place, which may be long to
+// come.
+func TestAnEndpointThatIsNotDueWaitsForNoPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &Memory{}
+		if err := Hold(t.Context(), m, "k", "other", time.Minute, func(_ context.Context, h *Held) error { h.Rest(time.Hour); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		l := Limit(m, 1)
+		if ok, err := l.Acquire(t.Context(), "slow", "a/1", time.Hour); !ok || err != nil {
+			t.Fatalf("%v, %v", ok, err)
+		}
+		start := time.Now()
+		if ok, err := l.Acquire(t.Context(), "k", "a/2", time.Minute); ok || err != nil {
+			t.Fatalf("not due: %v, %v", ok, err)
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("waited %v for a place", waited)
+		}
+	})
+}

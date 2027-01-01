@@ -25,7 +25,7 @@ import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
-import { requireConnections } from "./room.ts";
+import { admit } from "./room.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
@@ -158,39 +158,23 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     await client.connect();
     return client;
   };
+  // Before any other connection: a replica there is no room for takes none.
+  const admitted = await admit(connect, connectionsOf(config), log).catch((error: unknown) => {
+    clearInterval(cleaning);
+    throw error;
+  });
   const clients: pg.Client[] = [];
   const run = async (name: string, start: (client: SqlClient) => Promise<void>) => {
     const client = await connect();
     clients.push(client);
+    // Every consumer has its connection: the next replica may count them.
+    if (clients.length === config.concurrency + 3) void admitted();
     log({ level: "info", msg: "consuming", queue: name });
     return start(client as unknown as SqlClient);
   };
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
   };
-  // The heartbeats of every lease of the replica, one short UPDATE per job every third of its
-  // lease, and the scheduler: a connection of their own each would sit idle (#557).
-  const shared = new pg.Pool({
-    connectionString: config.databaseUrl,
-    max: SHARED_CONNECTIONS,
-    idleTimeoutMillis: 60_000,
-    // A database that does not answer fails the heartbeat, which is tried again, rather than
-    // holding it forever.
-    connectionTimeoutMillis: 10_000,
-  });
-  // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
-  // statement opens another.
-  shared.on("error", (error) =>
-    log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
-  );
-  // Before any other connection: a replica there is no room for takes none.
-  try {
-    await requireConnections(shared as unknown as SqlClient, connectionsOf(config), log);
-  } catch (error) {
-    clearInterval(cleaning);
-    await shared.end().catch(() => undefined);
-    throw error;
-  }
   const pipeline = createPipeline({ store, archive, translator, flows, references });
   const configuration = new ConfigurationListener(
     connect,
@@ -212,6 +196,22 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     const wakeup = wakeups.get(queue);
     return wakeup === undefined ? {} : { wait: wakeup.wait };
   };
+  // The heartbeats of every lease of the replica, one short UPDATE per job every third of its
+  // lease, and the scheduler: a connection of their own each would sit idle (#557). Opened once
+  // the listeners have started: a start that fails before leaves nothing open.
+  const shared = new pg.Pool({
+    connectionString: config.databaseUrl,
+    max: SHARED_CONNECTIONS,
+    idleTimeoutMillis: 60_000,
+    // A database that does not answer fails the heartbeat, which is tried again, rather than
+    // holding it forever.
+    connectionTimeoutMillis: 10_000,
+  });
+  // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
+  // statement opens another.
+  shared.on("error", (error) =>
+    log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
+  );
   const heartbeat = shared as unknown as SqlClient;
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
@@ -304,6 +304,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     },
     closed: async () => {
       await running.catch(() => undefined);
+      await admitted();
       await scheduler;
       await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));

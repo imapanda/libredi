@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { jobGroup } from "./intake.ts";
 import { PartnerBusy } from "./partner-limits.ts";
+import type { StoredMessage } from "./repository.ts";
 import { PartnerTurns } from "./turns.ts";
 
 describe("PartnerTurns", () => {
@@ -63,5 +65,15 @@ describe("PartnerTurns", () => {
     first.end();
     await Promise.all([running, late]);
     expect(ran).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("jobGroup", () => {
+  it("names the partner of a message, or the endpoint of a file of the ERP with none (#811)", () => {
+    const message = (partnerId: string | null, endpointId: string | null) =>
+      jobGroup({ environment: "production", partnerId, endpointId } as StoredMessage);
+    expect(message("7", "12")).toBe("production/7");
+    expect(message(null, "12")).toBe("production/endpoint/12");
+    expect(message(null, null)).toBe("production/endpoint/none");
   });
 });

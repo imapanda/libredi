@@ -183,11 +183,13 @@ interface RecordedFile {
 }
 
 /**
- * Whose job a message's is, for the queue to serve them in turn (#776): its partner, or the
+ * Whose job a message's is, for the queue to serve them in turn (#811): its partner, or the
  * endpoint of a file of the ERP that names none.
  */
 export const jobGroup = (message: StoredMessage): string =>
-  `${message.environment}/${message.partnerId ?? `endpoint-${message.endpointId ?? "none"}`}`;
+  message.partnerId === null
+    ? `${message.environment}/endpoint/${message.endpointId ?? "none"}`
+    : `${message.environment}/${message.partnerId}`;
 
 /**
  * Receives a file: archive first, then the record, then the answer (reliability rule 1). Every

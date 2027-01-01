@@ -22,26 +22,30 @@ describe.skipIf(TEST_DATABASE_URL === "")("the connections PostgreSQL has left",
 
   it("are counted by a service for every login, not for its own only", async () => {
     const owner = await connect(database.url);
+    // Roles belong to the server: another run may have left it, or create it now.
     await owner.query(`DO $$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'libredi_test_room') THEN
-        CREATE ROLE libredi_test_room LOGIN PASSWORD 'test-only-password';
-      END IF;
+      CREATE ROLE libredi_test_room LOGIN PASSWORD 'test-only-password';
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
     END $$`);
     const url = new URL(database.url);
     url.username = "libredi_test_room";
     url.password = "test-only-password";
     const service = await connect(url.toString());
     const before = await connectionRoom(service);
+    const setting = async (name: string) =>
+      Number((await owner.query("SELECT current_setting($1) AS value", [name])).rows[0].value);
     expect(before.usable).toBe(
-      Number((await owner.query("SHOW max_connections")).rows[0].max_connections) - 3,
+      (await setting("max_connections")) -
+        (await setting("superuser_reserved_connections")) -
+        (await setting("reserved_connections")),
     );
     // Its own session, and at least the owner's. Other tests may use the server meanwhile, each
-    // with a few sessions: twenty more are seen all the same.
+    // with a few sessions: ten more are seen all the same.
     expect(before.used - before.others).toBe(1);
     expect(before.others).toBeGreaterThanOrEqual(1);
-    await Promise.all(Array.from({ length: 20 }, () => connect(database.url)));
+    await Promise.all(Array.from({ length: 10 }, () => connect(database.url)));
     const after = await connectionRoom(service);
-    expect(after.others).toBeGreaterThanOrEqual(21);
+    expect(after.others).toBeGreaterThanOrEqual(11);
     expect(after.used - after.others).toBe(1);
   });
 });

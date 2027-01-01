@@ -90,8 +90,8 @@ transaction mode would give the lock of one replica to another.
 
 | Where partners meet | What one of them may take |
 | --- | --- |
-| The api's intake | What the partner may send a minute and a day ([limits](operations.md#what-a-partner-may-send)); and one file of a partner is recorded at a time by each replica. The others wait their turn without a connection to the database, 5 seconds at most and 100 of them, then are answered 503: their sender tries again |
-| The queues | Each job says whose it is (`x-pgmq-group`): a file, its partner; a delivery, its endpoint. The consumers serve them in turn from [#776](https://github.com/imapanda/libredi/issues/776) on; until then, in the order they came |
+| The api's intake | What the partner may send a minute and a day ([limits](operations.md#what-a-partner-may-send)); and one file of a partner is recorded at a time by each replica. The others wait their turn without a connection to the database, 5 seconds at most and 100 of them, then are answered 503: their sender tries again. Files sent with `POST /messages` also share the 4 uploads of a replica, 2 per token: give a program that sends many files one token |
+| The queues | Each job says whose it is (`x-pgmq-group`): a file, its partner; a delivery, its endpoint. The consumers take them in the order they came until they serve the groups in turn ([#811](https://github.com/imapanda/libredi/issues/811)) |
 | The polls of the connectors | 32 servers and mailboxes at once for a replica (`polling.concurrency`). A server that does not answer holds one place until its timeout; the next ones due wait for a place. The ERP's folders never wait |
 | The deliveries of the connectors | 2 of the 4 of a replica to one endpoint (`deliver.perEndpoint`, `deliver.concurrency`). **Two servers that are slow at the same time take all four**: with many partners, raise `deliver.concurrency`, 16 at most |
 | The translator | A mapping is stopped at its time and memory limits; the worker asks for 4 at a time for each of its replicas |
@@ -122,8 +122,9 @@ The services check it when they start:
 
 - **A worker** stops with `PostgreSQL has no room for this replica` when its connections would not
   leave 30 to the other services (an api, a replica of the connectors, the gateway and the 4 above),
-  whether those run yet or not. It looks for 20 seconds first, as the replica it replaces may still
-  be closing its own. Compose starts it again until there is room.
+  whether those run yet or not. It looks for about 20 seconds first, as the replica it replaces may
+  still be closing its own. Replicas that start together count one after the other, each once the one
+  before has opened its own. Compose starts a replica again until there is room.
 - **The api** opens its connections as requests need them: it warns when fewer are free, and
   refuses to start with a pool larger than all PostgreSQL gives.
 - **The connectors** do not count: their formula is above.

@@ -1,27 +1,39 @@
-import type { SqlClient } from "@libredi/queue";
-import { describe, expect, it } from "vitest";
+import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConfigError } from "./config.ts";
-import { LEFT_TO_OTHERS, requireConnections } from "./room.ts";
+import { type AdmissionClient, admit, LEFT_TO_OTHERS } from "./room.ts";
 
 /** A PostgreSQL whose counts change at each look; the last one stays. */
 const postgres = (...rooms: { usable: number; used: number; others: number }[]) => {
   let looks = 0;
+  const end = vi.fn(async () => {});
   const client = {
-    query: async () => ({ rows: [rooms[Math.min(looks++, rooms.length - 1)]] }),
-  } as unknown as SqlClient;
-  return { client, looks: () => looks };
+    query: async (text: string) => ({
+      rows: text.includes("pg_stat_activity")
+        ? [rooms[Math.min(looks++, rooms.length - 1)]]
+        : ([] as unknown[]),
+    }),
+    end,
+  } as unknown as AdmissionClient;
+  return { connect: async () => client, end, looks: () => looks };
 };
 const NOW = { times: 5, everyMs: 0 };
 
 describe("the connections a worker replica needs", () => {
   const check = async (database: ReturnType<typeof postgres>, needed = 12) => {
     const logs: Record<string, unknown>[] = [];
-    await requireConnections(database.client, needed, (entry) => logs.push(entry), NOW);
+    const done = await admit(database.connect, needed, (entry) => logs.push(entry), NOW);
+    // Its own connection lasts until the replica has opened the others.
+    expect(database.end).not.toHaveBeenCalled();
+    await done();
+    await done();
+    expect(database.end).toHaveBeenCalledTimes(1);
     return logs;
   };
 
   it("are there: it says how many it takes", async () => {
-    // Fifteen replicas by default: 197 connections, less the 30 of the others, hold 13.
+    // Thirteen replicas by default: 197 connections, less the 30 of the others, hold 13.
     const logs = await check(postgres({ usable: 197, used: 12 * 12 + 1, others: 0 }));
     expect(logs).toEqual([
       { level: "info", msg: "PostgreSQL connections", replica: 12, usable: 197, used: 145 },
@@ -34,8 +46,8 @@ describe("the connections a worker replica needs", () => {
     await expect(check(full)).rejects.toThrow(
       /takes 12 connections and 11 are free, 30 being left to the other services.*LIBREDI_WORKER_CONCURRENCY.*LIBREDI_POSTGRES_MAX_CONNECTIONS/,
     );
-    await expect(check(full)).rejects.toBeInstanceOf(ConfigError);
-    expect(full.looks()).toBe(2 * NOW.times);
+    expect(full.looks()).toBe(NOW.times);
+    expect(full.end).toHaveBeenCalledTimes(1);
     // What the others hold already is theirs: it is not kept a second time.
     await expect(check(postgres({ usable: 197, used: 157, others: 26 }))).resolves.toHaveLength(1);
   });
@@ -53,14 +65,55 @@ describe("the connections a worker replica needs", () => {
     expect(small.looks()).toBe(1);
   });
 
-  it("are not counted when PostgreSQL does not answer: it starts, and its connections say why", async () => {
+  it("are not counted when PostgreSQL does not say: it starts, and its connections say why", async () => {
+    const end = vi.fn(async () => {});
     const broken = {
-      query: async () => Promise.reject(new Error("the connection is closed")),
-    } as unknown as SqlClient;
+      query: async () => Promise.reject(new Error("canceling statement due to lock timeout")),
+      end,
+    };
     const logs: Record<string, unknown>[] = [];
-    await requireConnections(broken, 12, (entry) => logs.push(entry), NOW);
+    await (
+      await admit(
+        async () => broken,
+        12,
+        (entry) => logs.push(entry),
+        NOW,
+      )
+    )();
     expect(logs).toEqual([
       expect.objectContaining({ level: "warn", msg: "cannot count PostgreSQL's connections" }),
     ]);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.skipIf(TEST_DATABASE_URL === "")("replicas that start together", () => {
+  let database: TestDatabase;
+  beforeAll(async () => {
+    database = await freshDatabase();
+  });
+  afterAll(async () => database?.drop());
+
+  it("count one after the other, each once the one before has opened its connections", async () => {
+    const connect = async () => {
+      const client = new pg.Client(database.url);
+      await client.connect();
+      return client;
+    };
+    const events: string[] = [];
+    const replica = async (name: string) => {
+      const done = await admit(connect, 1, () => {});
+      events.push(`${name} admitted`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      events.push(`${name} open`);
+      await done();
+    };
+    await Promise.all(["a", "b", "c"].map(replica));
+    expect(events).toHaveLength(6);
+    for (let n = 0; n < 6; n += 2) {
+      const [admitted, open] = [events[n], events[n + 1]];
+      expect(admitted).toMatch(/ admitted$/);
+      expect(open).toBe(admitted?.replace("admitted", "open"));
+    }
   });
 });

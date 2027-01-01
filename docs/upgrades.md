@@ -306,6 +306,19 @@ earlier version gives the versions in jsonb's order, so the command, which compa
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
 
+### Room for the workers in PostgreSQL (#776)
+
+A worker replica now stops at its start, with `PostgreSQL has no room for this replica`, when its
+connections (12 by default) would leave fewer than 30 to the other services; it only warned before.
+An installation that runs more workers than that, and worked because the api had not needed all its
+connections yet, sees the last replicas start again in a loop. Before the upgrade, count them with
+the table of [Scaling](scaling.md#the-connections-of-postgresql): with the default
+`LIBREDI_POSTGRES_MAX_CONNECTIONS` (200) up to 13 workers fit, and with 100, 5. Raise it in `.env`,
+or run fewer.
+
+The connectors poll 32 partners' servers and mailboxes at once at most, per replica; before, all
+those due were polled together. `polling.concurrency` in `connectors.json` changes it.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous

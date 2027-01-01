@@ -185,7 +185,15 @@ export async function createApiServer(
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
   }
-  if (storage !== undefined) await checkConnections(storage.room, databaseConnections, app.log);
+  if (storage !== undefined) {
+    try {
+      await checkConnections(storage.room, databaseConnections, app.log);
+    } catch (error) {
+      await app.close();
+      await storage.close();
+      throw error;
+    }
+  }
   // The gauges of the messages (#453), counted in the database only when the metrics are served.
   const figures: MessageMetrics | undefined =
     storage === undefined || readMetricsPort(env) === undefined
