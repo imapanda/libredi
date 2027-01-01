@@ -352,18 +352,24 @@ ssh-keygen -q -Y sign -f "$work/keys/sign" -n libredi-backup "$forged/SHA256SUMS
 refused "left aside, not signed by the signer's key or not whole: 20270101T000000Z" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance
 rm -rf "$forged"
 ok "a base backup that the server did not sign as one is left aside"
+# The end of the log: nothing more is written, and the last file is taken away. Then one before it.
 for _ in 1 2; do
   sql "SELECT pg_current_xact_id()" >/dev/null
   close_log
 done
+must docker compose stop postgres
 # shellcheck disable=SC2086
 must scripts/pitr-copy.sh $sign
-taken=$(find "$repository/$first_system/wal" -name '0000000?????????????????.zst.age' | sort | tail -n 1)
-mv "$taken" "$work/taken"
-# shellcheck disable=SC2086
-refused "were signed and are not in the repository" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance
-mv "$work/taken" "$taken"
-ok "a signed file of the log that is taken away is missed: the recovery does not end early in silence"
+for from_the_end in 1 2; do
+  taken=$(find "$repository/$first_system/wal" -name '0000000?????????????????.zst.age' | sort | tail -n "$from_the_end" | head -n 1)
+  mv "$taken" "$work/taken"
+  case "$from_the_end" in 1) reason="were signed and are not in the repository" ;; *) reason="the log has a hole: $(basename "$taken" .zst.age) is missing" ;; esac
+  # shellcheck disable=SC2086
+  refused "$reason" scripts/pitr-restore.sh --latest --system "$first_system" $signer $identity --no-advance
+  mv "$work/taken" "$taken"
+done
+up
+ok "a file of the log that is taken away, its last one included, is missed: the recovery does not end early in silence"
 
 # --- Files that were changed --------------------------------------------------------------------------------
 # shellcheck disable=SC2086
