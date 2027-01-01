@@ -92,12 +92,22 @@ compose() { timeout "$limit" docker compose "$@"; }
 # one row per line, its columns separated by |. Rows come separated by NUL, so that a value with a
 # line break cannot pass for a row of its own.
 query() {
-  compose exec -T -e PGOPTIONS="-c default_transaction_read_only=on" postgres \
+  compose exec -T -e PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=${limit}s" postgres \
     psql --username=libredi --dbname="${1:-libredi}" --set=ON_ERROR_STOP=1 --quiet --tuples-only \
     --no-align --field-separator='|' --record-separator-zero >"$work/rows" 2>/dev/null || return 1
   tr '\n\000' ' \n' <"$work/rows" | clean
 }
 services=$(compose config --services 2>/dev/null || true)
+# A gateway started with a profile that .env does not name: checked all the same (section 7).
+stray=""
+if ! printf '%s\n' "$services" | grep -qx sftp-gateway &&
+  compose ps --all --format '{{.Service}}' 2>/dev/null | grep -qx sftp-gateway; then
+  stray=1
+  profiles=${COMPOSE_PROFILES:-$(setting COMPOSE_PROFILES)}
+  export COMPOSE_PROFILES="${profiles:+$profiles,}sftp"
+  services="$services
+sftp-gateway"
+fi
 database=""
 compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 && database=1
 
@@ -218,23 +228,27 @@ for file in "$config"/secrets/* first-admin-token .auth .sftpgo-auth; do
 done
 confirm "a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart from this machine and from its backups (docs/operations.md#the-sealing-keys-of-the-secrets)"
 # An age private key on the machine opens every backup: it belongs in a password manager. Small
-# files only; their names are printed, never what they hold.
+# files only; their names are printed, never what they hold. What cannot be read is said: it is where
+# one would be, in a file of root or of another user.
+holds_age_key() { LC_ALL=C find "$@" -type f -size -64k -exec grep -lE "$age_key" {} + 2>>"$work/unread" || true; }
+: >"$work/unread"
 {
-  find "$repo" -xdev \( -name node_modules -o -name .git -o -path "$repo/data" -o -path "$repo/backups" \) \
-    -prune -o -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true
-  [ ! -d /etc/libredi ] || find /etc/libredi -xdev -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true
+  holds_age_key "$repo" -xdev \( -name node_modules -o -name .git -o -path "$repo/data" -o -path "$repo/backups" \) -prune -o
+  [ ! -d /etc/libredi ] || holds_age_key /etc/libredi -xdev
   case "${HOME:-/}" in
     / | "$repo") ;;
-    *) find "$HOME" -xdev -maxdepth 3 \( -name node_modules -o -name .git -o -name .cache \) -prune -o \
-      -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true ;;
+    *) holds_age_key "$HOME" -xdev -maxdepth 3 \( -name node_modules -o -name .git -o -name .cache \) -prune -o ;;
   esac
-  [ -z "$backups" ] || find "$backups" -maxdepth 2 -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true
+  [ -z "$backups" ] || holds_age_key "$backups" -maxdepth 2
 } | clean | sort -u >"$work/age-keys"
+unread=$(grep -c . "$work/unread" || true)
+[ "$unread" -eq 0 ] ||
+  note "$unread files or folders could not be read, so whether one holds an age private key is not known: run this as root, or as their owner ($(sed -n -e "s/^[a-z]*: *//" -e "s/: [A-Z][a-z ]*\$//p" "$work/unread" | head -n 3 | clean | tr '\n' ' '))"
 if [ -s "$work/age-keys" ]; then
   while IFS= read -r file; do
     problem "$file holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)"
   done <"$work/age-keys"
-else
+elif [ "$unread" -eq 0 ]; then
   ok "no age private key in $repo, /etc/libredi, ${HOME:-/}${backups:+ or $backups}"
 fi
 if [ -n "$backups" ]; then
@@ -316,7 +330,8 @@ elif sends=$(echo "SELECT count(*) FILTER (WHERE status = 'sent'), coalesce(to_c
   last=$(printf '%s' "$sends" | cut -d'|' -f2)
   failed=$(printf '%s' "$sends" | cut -d'|' -f3)
   [ "${failed:-0}" -eq 0 ] || problem "$failed alerts of the last 7 days were not delivered: the endpoints of their channels (docs/operations.md#alerts)"
-  [ "${sent:-0}" -eq 0 ] || ok "$sent alerts were delivered, the last on $last"
+  # What is known here ends at the connectors: that each channel delivers is confirmed below.
+  [ "${sent:-0}" -eq 0 ] || ok "$sent alerts were handed to the connectors, the last on $last"
 else
   problem "cannot read the alerts sent (worker.alert_sends)"
 fi
@@ -469,6 +484,8 @@ section "7. SFTP gateway"
 if ! printf '%s\n' "$services" | grep -qx sftp-gateway; then
   note "no SFTP gateway in this stack"
 else
+  [ -z "$stray" ] ||
+    problem "the SFTP gateway was started with a profile that .env does not name: an upgrade and \`docker compose up\` leave it as it is, with its old image and password. Set COMPOSE_PROFILES=sftp in .env, or remove it if it is no longer used (docs/sftp-gateway.md#running-it-with-compose)"
   # Its admin API, whatever the database answers.
   admin=$(compose port sftp-gateway 8080 2>/dev/null || true)
   case "$admin" in

@@ -151,6 +151,43 @@ describe("scripts/check-stack.sh", () => {
     expect(run.status).toBe(1);
   });
 
+  it("says when the watchdog, which always fires, is missing, and not that no alert fires", () => {
+    const env = {
+      STUB_SERVICES: "postgres migrate api worker alertmanager",
+      STUB_PS: `${HEALTHY["STUB_PS"]}\nalertmanager|running|healthy|0`,
+      LIBREDI_CONFIG_PATH: join(folder, "config"),
+    };
+    const silent = check([], env);
+    expect(silent.status).toBe(1);
+    expect(silent.out).toMatch(/PROBLEM {2}the watchdog, which always fires, is not there/);
+    expect(silent.out).not.toContain("no alert fires");
+    const alive = check([], {
+      ...env,
+      STUB_FIRING: "LibrediWatchdog 2026-12-12 01:00:00 UTC Prometheus works",
+    });
+    expect(alive.out).toContain("ok       no alert fires");
+    expect(alive.status).toBe(0);
+  });
+
+  it("checks a service started with a profile that .env does not name", () => {
+    const gateway = (state: string) => ({ STUB_PS: `${HEALTHY["STUB_PS"]}\n${state}` });
+    const well = check([], gateway("sftp-gateway|running|healthy|0"));
+    expect(well.out).toContain(
+      "note     sftp-gateway was started with the profile sftp, which .env does not name",
+    );
+    expect(well.out).toContain("ok       sftp-gateway: 1 running, healthy");
+    expect(well.status).toBe(0);
+    const stopped = check(["--quiet"], gateway("sftp-gateway|exited||0"));
+    expect(stopped.status).toBe(1);
+    expect(stopped.out).toContain(
+      "PROBLEM  sftp-gateway: 1 of 1 replicas not healthy (exited): docker compose logs sftp-gateway",
+    );
+    // A container of a service that the stack no longer has is said, and not waited for.
+    const old = check([], gateway("old-service|exited||0"));
+    expect(old.out).toContain("note     old-service has a container and is not in the stack");
+    expect(old.status).toBe(0);
+  });
+
   it("says when the receivers of Alertmanager are still those of the example", () => {
     mkdirSync(join(folder, "config", "alertmanager"), { recursive: true });
     writeFileSync(

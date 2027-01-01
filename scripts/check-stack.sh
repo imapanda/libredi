@@ -94,10 +94,23 @@ services=$(compose config --services 2>/dev/null) || {
   problem "docker compose cannot read the stack of $repo (its .env, COMPOSE_FILE)"
   services=""
 }
-checked=$services
-[ -z "$only" ] || checked=$only
 # One line per container: service|state|health|exit code (health is empty without a health check).
 states=$(compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null || true)
+# A service started with a profile that .env does not name is checked like the others: Compose lists
+# its container, and not its service.
+for service in $(printf '%s\n' "$states" | cut -d'|' -f1 | sort -u); do
+  ! printf '%s\n' "$services" | grep -qxF -e "$service" || continue
+  case "$service" in sftp-gateway) profile=sftp ;; proxy-tls) profile=tls ;; *) profile="" ;; esac
+  if [ -n "$profile" ]; then
+    note "$service was started with the profile $profile, which .env does not name: \`docker compose up\` and an upgrade leave it as it is. Set COMPOSE_PROFILES in .env"
+    services="$services
+$service"
+  else
+    note "$service has a container and is not in the stack of .env any more: docker compose up --detach --remove-orphans removes it"
+  fi
+done
+checked=$services
+[ -z "$only" ] || checked=$only
 for service in $checked; do
   line=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | head -n 1)
   replicas=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | grep -c . || true)
@@ -128,7 +141,9 @@ done
 section "Database"
 # A query, on its argument or, without one, on its input (for \gexec).
 psql() {
-  if [ $# -gt 0 ]; then set -- --command="$1"; fi
+  # PostgreSQL ends it too: the client that gives up leaves it running.
+  bound="SET statement_timeout = '${limit}s';"
+  if [ $# -gt 0 ]; then set -- --command="$bound" --command="$1"; else set -- --command="$bound" --file=-; fi
   compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
     --quiet --tuples-only --no-align --field-separator=' ' "$@" 2>/dev/null
 }
@@ -241,13 +256,19 @@ if printf '%s\n' "$services" | grep -qx alertmanager; then
   fi
   if firing=$(compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 \
     --output=simple 2>/dev/null); then
-    firing=$(printf '%s\n' "$firing" | sed 1d | grep -v -e '^[[:space:]]*$' -e LibrediWatchdog || true)
+    # It always fires, so that its absence shows: no rule is loaded, or none reaches Alertmanager.
+    watchdog=1
+    printf '%s\n' "$firing" | grep -q '^LibrediWatchdog[[:space:]]' || {
+      watchdog=""
+      problem "the watchdog, which always fires, is not there (a minute after a start, it is): Prometheus loads no rule, or cannot reach Alertmanager, so no alert can fire: docker compose logs prometheus"
+    }
+    firing=$(printf '%s\n' "$firing" | sed 1d | grep -v -e '^[[:space:]]*$' -e '^LibrediWatchdog[[:space:]]' || true)
     if [ -n "$firing" ]; then
       printf '%s\n' "$firing" | while read -r alert rest; do
         printf '  PROBLEM  %s\n' "alert $alert fires since ${rest%% *}"
       done
       problems=$((problems + $(printf '%s\n' "$firing" | grep -c .)))
-    else
+    elif [ -n "$watchdog" ]; then
       ok "no alert fires"
     fi
   else

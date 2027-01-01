@@ -32,9 +32,11 @@ stub(
   `rows() { printf '%s' "$1" | tr '\\n' '\\000'; }
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
+  "compose ps --all --format {{.Service}}") printf '%s\\n' $STUB_SERVICES $STUB_STRAY ;;
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
-  "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
+  # Compose knows a service of a profile only when the profile is named.
+  "compose port sftp-gateway 8080") case "$STUB_SERVICES,\${COMPOSE_PROFILES:-}" in *sftp-gateway*,* | *,sftp | *,*,sftp) ;; *) exit 1 ;; esac; [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
   *"--dbname=sftpgo"*) cat >/dev/null; [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1; rows "\${STUB_SFTP_USERS:-}" ;;
   *psql*)
     query=$(cat)
@@ -230,7 +232,9 @@ describe("scripts/check-go-live.sh", () => {
     );
     expect(run.out).toContain("ok       a backup was restored and checked within 8 days");
     expect(run.out).toContain("ok       the alerts of production go to 1 channels");
-    expect(run.out).toContain("ok       2 alerts were delivered, the last on 2030-10-14");
+    expect(run.out).toContain(
+      "ok       2 alerts were handed to the connectors, the last on 2030-10-14",
+    );
     expect(run.out).toContain("ok       every partner has its identifiers");
     expect(run.out).toContain("ok       3 flows are enabled in production");
     expect(run.out).toContain(
@@ -451,6 +455,38 @@ describe("scripts/check-go-live.sh", () => {
       "note     no endpoint polls and the gateway has no user: the connectors take nothing in",
     );
   });
+
+  it("checks a gateway started with a profile that .env does not name, and says so", () => {
+    const run = check({
+      STUB_SERVICES: "postgres migrate api worker connectors",
+      STUB_STRAY: "sftp-gateway",
+      STUB_ADMIN_PORT: "0.0.0.0:8080",
+    });
+    expect(problems(run.out)).toEqual([
+      expect.stringMatching(
+        /^the SFTP gateway was started with a profile that \.env does not name/,
+      ),
+      expect.stringMatching(/^the gateway's admin API is published on 0\.0\.0\.0:8080/),
+    ]);
+    expect(run.out).toContain("ok       2 active users log in with keys only");
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "says which files it could not read, and not that none holds an age private key",
+    () => {
+      const secret = join(install, "of-another-user.key");
+      writeFileSync(secret, `${AGE_KEY}\n`);
+      chmodSync(secret, 0o000);
+      const run = check();
+      expect(run.err).toBe("");
+      expect(run.out).not.toContain("ok       no age private key");
+      expect(run.out).toMatch(
+        /note {5}\d+ files or folders could not be read, so whether one holds an age private key is not known: .*of-another-user\.key/,
+      );
+      rmSync(secret);
+      expect(check().out).toContain("ok       no age private key");
+    },
+  );
 
   it("finds a user of the gateway that the connectors refuse, as others are named", () => {
     const out = sources({
