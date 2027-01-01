@@ -16,7 +16,7 @@
 #    same volumes and archive; its migrate service applies the missing migrations.
 # 4. Checks: every migration of this checkout is applied; the messages, transitions, audit log,
 #    archive objects and numbering of before are unchanged row for row; every archive file of
-#    before is still there, byte for byte; the SFTP gateway kept its host key; the order that
+#    before is still there, byte for byte; the SFTP gateway kept its host keys; the order that
 #    waited is delivered by the new worker, and the queues end empty.
 #
 # Needs what scripts/e2e-compose.sh needs (docker compose, node, pnpm, curl, sftp, ssh-keygen),
@@ -55,13 +55,28 @@ query() {
   docker exec "$(container postgres)" psql --quiet --tuples-only --no-align --username=libredi \
     --dbname=libredi -c "$1"
 }
+# The SFTP gateway's host keys, as a partner's known_hosts pins them: the three types SFTPGo
+# serves, asked again for up to 10 s until it answers for all three (a connection it drops, or one
+# it does not answer in time, leaves a line out, which is not a changed key). Its messages go to
+# $old/keyscan.log.
+host_keys() {
+  tries=0
+  while :; do
+    ssh-keyscan -T 5 -t rsa,ecdsa,ed25519 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>"$old/keyscan.log" |
+      sort >"$1"
+    [ "$(wc -l <"$1" | tr -d ' ')" -lt 3 ] || return 0
+    tries=$((tries + 1))
+    [ "$tries" -lt 10 ] || return 1
+    sleep 1
+  done
+}
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the drill failed)" >&2
     docker ps --all --filter "label=com.docker.compose.project=$project" \
       --format '{{.Names}} {{.Status}}' >&2 || true
-    for service in migrate api worker connectors; do
+    for service in migrate api worker connectors sftp-gateway; do
       id=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$project" \
         --filter "label=com.docker.compose.service=$service" | head -n 1)
       [ -z "$id" ] || docker logs --tail 30 "$id" >&2 2>&1 || true
@@ -156,7 +171,11 @@ E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: 
 docker stop "$(container worker)" >/dev/null
 sed -e 's/IC000101/IC000301/g' -e 's/PO-0100/PO-0301/' \
   examples/flows/orders-to-csv/fixtures/po-0100.edi >"$old/po-0301.edi"
-ssh-keyscan -T 5 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>/dev/null | sort >"$old/known_hosts"
+host_keys "$old/known_hosts" || {
+  cat "$old/keyscan.log" >&2
+  echo "The SFTP gateway of $from did not give its three host keys" >&2
+  exit 1
+}
 printf '%s\n' "put $old/po-0301.edi in/po-0301.edi" |
   sftp -q -b - -i "$oldwork/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$old/known_hosts" -o LogLevel=ERROR retail@127.0.0.1
@@ -287,9 +306,14 @@ as_root sh -c 'cd /w/archive && find objects -type f | sort | xargs sha256sum' >
 missing=$(comm -23 "$old/files-before" "$old/files-after")
 [ -z "$missing" ] || { echo "Archive files lost or changed in the upgrade: $missing" >&2; exit 1; }
 echo "Archive: the $(wc -l <"$old/files-before" | tr -d ' ') files of before, byte for byte."
-ssh-keyscan -T 5 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>/dev/null | sort | cmp -s - "$old/known_hosts" ||
-  { echo "The SFTP gateway's host key changed in the upgrade" >&2; exit 1; }
-echo "The SFTP gateway kept its host key."
+host_keys "$old/known_hosts-after" || true
+cmp -s "$old/known_hosts-after" "$old/known_hosts" || {
+  echo "The SFTP gateway's host keys changed in the upgrade (< before, > after):" >&2
+  diff "$old/known_hosts" "$old/known_hosts-after" >&2 || true
+  cat "$old/keyscan.log" >&2
+  exit 1
+}
+echo "The SFTP gateway kept its host keys."
 tries=0
 until [ "$(query "SELECT state FROM api.messages WHERE id = '$waiting'")" = delivered ]; do
   tries=$((tries + 1))
