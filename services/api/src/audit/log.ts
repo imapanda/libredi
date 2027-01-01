@@ -30,6 +30,12 @@ export const AUDIT_ACTIONS = [
   "alert.acknowledge",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+/** The actions whose details name the environments of a token, which say who may read them. */
+export const TOKEN_ACTIONS: readonly AuditAction[] = [
+  "token.create",
+  "token.revoke",
+  "token.rotate",
+];
 export type AuditVia = "api" | "console" | "mcp";
 export type AuditOutcome = "success" | "refused" | "error";
 
@@ -180,12 +186,13 @@ export class MemoryAuditLog implements AuditLog {
  * Whether a reader whose token has `environments` may see an entry (#274, #149): one of an
  * environment, if it has that environment; one of a token, if it has every environment of that
  * token, as the list of tokens does; an MCP call that named no environment (a message read by its
- * id), only if it has every environment; the others, such as mappings, which belong to none.
+ * id, the token read by the tool), only if it has every environment; the others, such as
+ * mappings, which belong to none. storage/audit.ts applies the same rules in SQL.
  */
 function visibleTo(entry: AuditEntry, environments: readonly string[]): boolean {
   if (entry.environment !== null) return environments.includes(entry.environment);
   const named = entry.details["environments"];
-  if (Array.isArray(named)) {
+  if (TOKEN_ACTIONS.includes(entry.action) && Array.isArray(named)) {
     return named.every((environment) => environments.includes(String(environment)));
   }
   if (entry.action === "mcp.call") {

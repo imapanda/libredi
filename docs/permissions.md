@@ -24,13 +24,14 @@ LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions
   token's environments only. Partners, endpoints and flows belong to one environment; mappings are
   shared, drafts and fixtures included, and reach production by promotion only.
 - **The audit log** shows an admin the entries of its environments, those of the tokens it could
-  list, and those of no environment (mappings); an MCP read by id, which names no environment,
-  only to an admin of every environment.
+  list, and those of no environment (mappings); an MCP call that names no environment (a message
+  read by its id, the token read by `run_mapping`), only to an admin of every environment.
 - **Alert settings**: anyone signed in reads them, without the secrets of the webhooks; only an
   admin reads the whole address of a webhook, others where it goes (`https://host/…`).
-- **The archive** is shared by the environments (a file is stored once): recording a file by its
-  hash answers the same whether another environment holds it or not, and its content is served
-  only through a message of the token's environments.
+- **The archive** is shared by the environments (a file is stored once, by its hash). Its content
+  is read through a message of the token's environments; recording a file by its hash does not
+  say the size of one it does not find. Its references are not scoped to an environment yet: see
+  the [threat model](threat-model.md).
 - **Denied by default.** A route of the api cannot be declared without a role (the api does not
   start); every route is an operation of the contract with the same role
   (`services/api/src/contract.test.ts`); for each operation, every role with every set of

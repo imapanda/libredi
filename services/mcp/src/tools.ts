@@ -62,7 +62,8 @@ const guardedFor =
   (apiFor: (tool: string) => LibrediApi) =>
   (tool: string) =>
   <Input>(handler: (input: Input, api: LibrediApi) => Promise<ToolResult>) => {
-    // Only the operations the tool declares (permissions.ts), checked when it is registered.
+    // Only the operations the tool declares (permissions.ts): a tool that declares none is
+    // refused when it is registered, an operation it does not declare when the tool asks for it.
     const api = restrictedTo(apiFor(tool), tool);
     return async (input: Input): Promise<ToolResult> => {
       try {

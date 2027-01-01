@@ -38,27 +38,33 @@ const byId = new Map<string, Operation & { method: string }>(
 /** The code of tools.ts without its comments, which may name the api freely. */
 const CODE = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 
+/** Each `api.<operation>(` of some code. */
+const apiCalls = (code: string) =>
+  [...code.matchAll(/\bapi\.([a-zA-Z]+)\(/g)].map((m) => m[1] ?? "");
+
 /**
  * The tools registered in tools.ts, and the API operations each one's handler calls: the code from
  * its `guarded("<tool>")(` to the next one, or to the end of createReadTools.
  */
-function registered(): Map<string, Set<string>> {
+function handlers(): Map<string, string[]> {
   const registeredNames = [...CODE.matchAll(/server\.registerTool\(\s*"([a-z_]+)"/g)].map(
     (m) => m[1],
   );
   const end = CODE.indexOf("\n  return server;");
+  expect(end, "the end of createReadTools").toBeGreaterThan(0);
   const starts = [...CODE.matchAll(/guarded\("([a-z_]+)"\)\(/g)];
-  const tools = new Map<string, Set<string>>();
+  const tools = new Map<string, string[]>();
   starts.forEach((match, i) => {
-    const handler = CODE.slice(match.index, starts[i + 1]?.index ?? end);
-    const calls = [...handler.matchAll(/\bapi\.([a-zA-Z]+)\(/g)].map((m) => m[1] ?? "");
-    tools.set(match[1] ?? "", new Set(calls));
+    tools.set(match[1] ?? "", apiCalls(CODE.slice(match.index, starts[i + 1]?.index ?? end)));
   });
   expect(starts.map((m) => m[1]).sort(), "each tool runs through guarded()").toEqual(
     registeredNames.sort(),
   );
   return tools;
 }
+
+const registered = () =>
+  new Map([...handlers()].map(([tool, calls]) => [tool, new Set(calls)] as const));
 
 /**
  * Where tools.ts may name `api` without calling an operation: the plumbing of guarded() and the
@@ -68,10 +74,11 @@ function registered(): Map<string, Set<string>> {
 const PLUMBING = [
   /^api: LibrediApi\)/,
   /^api = restrictedTo\(apiFor\(tool\), tool\)/,
-  /^api\);/,
   /^api\) =>/,
   /^api\.[a-zA-Z]+\(/,
 ];
+/** guarded() gives the client to the handler, and only there may it be passed on. */
+const HANDED = "return await handler(input, api);";
 
 function roleOf(operations: readonly string[]): string {
   const rank = (role: string | undefined) => ROLES.indexOf(role as (typeof ROLES)[number]);
@@ -114,19 +121,24 @@ describe("the permissions of the remote MCP tools (#149)", () => {
   });
 
   it("sees every call of the API: tools.ts uses the client only as api.<operation>(...)", () => {
-    const uses = [...CODE.matchAll(/(?<![-@/])\bapi\b(?!-)/g)].map((m) =>
-      CODE.slice(m.index, m.index + 40),
+    const uses = [...CODE.matchAll(/(?<![-@/])\bapi\b(?!-)/g)].map((m) => ({
+      use: CODE.slice(m.index, m.index + 40),
+      handed: CODE.startsWith(HANDED, m.index - HANDED.indexOf("api")),
+    }));
+    const odd = uses.filter(
+      ({ use, handed }) => !handed && !PLUMBING.some((form) => form.test(use)),
     );
-    const odd = uses.filter((use) => !PLUMBING.some((form) => form.test(use)));
     expect(
-      odd,
+      odd.map(({ use }) => use),
       "call the API as api.<operation>(...) inside the tool's guarded handler, and declare it in permissions.ts",
     ).toEqual([]);
-    const calls = CODE.match(/\bapi\.[a-zA-Z]+\(/g)?.length ?? 0;
-    const inHandlers = [...registered().values()].reduce((n, set) => n + set.size, 0);
-    expect(calls, "an API call outside a tool's handler").toBeGreaterThanOrEqual(inHandlers);
-    const outside = CODE.slice(0, CODE.indexOf('guarded("')).match(/\bapi\.[a-zA-Z]+\(/g) ?? [];
-    expect(outside, "an API call outside a tool's handler").toEqual([]);
+    expect(
+      uses.filter(({ handed }) => handed),
+      "guarded() hands the client over once",
+    ).toHaveLength(1);
+    // Every call is in a tool's handler: none before the first, none after the last.
+    const inHandlers = [...handlers().values()].reduce((n, calls) => n + calls.length, 0);
+    expect(apiCalls(CODE), "an API call outside a tool's handler").toHaveLength(inHandlers);
   });
 
   it.each(Object.entries(TOOL_OPERATIONS))(
@@ -157,6 +169,22 @@ describe("the permissions of the remote MCP tools (#149)", () => {
       return getMessage;
     }).toThrow(/does not declare/);
     expect(() => restrictedTo(api, "write_everything")).toThrow(/declares no API operation/);
+    // Nor a name every object has.
+    expect(() => restrictedTo(api, "constructor")).toThrow(/declares no API operation/);
+    // Over a client shaped as the real one (its operations are its own properties), the keys and
+    // descriptors of the tool's client hold the declared operations only.
+    const operation = async () => ({ items: [] });
+    const client = {
+      listFlows: operation,
+      listMessages: operation,
+      revokeToken: operation,
+    } as unknown as LibrediApi;
+    const restricted = restrictedTo(client, "list_flows");
+    expect(Object.keys(restricted)).toEqual(["listFlows"]);
+    expect(Object.getOwnPropertyDescriptor(restricted, "revokeToken")).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptors(restricted)).not.toHaveProperty("revokeToken");
+    expect("revokeToken" in restricted).toBe(false);
+    expect(() => restricted.revokeToken).toThrow(UndeclaredOperation);
     // The server's tools are built with it: every tool name it registers is declared.
     const asked: string[] = [];
     createReadTools((tool) => {

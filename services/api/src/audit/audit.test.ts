@@ -359,4 +359,24 @@ describe("the audit log", () => {
       "token.create production",
     ]);
   });
+
+  it("reads the environments of a token's entry only, as the database does (#149)", async () => {
+    const log = new MemoryAuditLog();
+    const entry = {
+      tokenId: "t",
+      tokenName: "t",
+      role: "admin" as const,
+      via: "api" as const,
+      environment: null,
+      targetType: "mapping",
+      targetId: "1",
+      outcome: "success" as const,
+      details: { environments: ["production"] },
+    };
+    await log.record({ ...entry, action: "mapping.create" });
+    await log.record({ ...entry, action: "token.create", targetType: "token" });
+    const seen = await log.list({ visibleEnvironments: ["test"], limit: 10 });
+    // Only a token's entry names who may read it; another, of no environment, is everyone's.
+    expect(seen.items.map((item) => item.action)).toEqual(["mapping.create"]);
+  });
 });

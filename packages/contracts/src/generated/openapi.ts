@@ -2116,7 +2116,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is\nkept. Before anything is saved, the defaults are returned (alerts on failed messages, no\nchannel).\n\n**The worker does not read these settings** (#548): it alerts from `alerts/alerts.json` of\nthe configuration folder (docs/operations.md, Alerts). The api keeps them in memory, lost\nwhen it restarts, and uses them only as the thresholds of the list of incidents.\n",
+        "description": "What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is\nkept. The whole address of a webhook, whose path is often its credential, is returned to an\nadmin only; the other roles read where it goes (`https://host/…`). Before anything is\nsaved, the defaults are returned (alerts on failed messages, no channel).\n\n**The worker does not read these settings** (#548): it alerts from `alerts/alerts.json` of\nthe configuration folder (docs/operations.md, Alerts). The api keeps them in memory, lost\nwhen it restarts, and uses them only as the thresholds of the list of incidents.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {

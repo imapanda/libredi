@@ -89,7 +89,7 @@ describe("the rules of the permission matrix the 403 sweep cannot reach (#149)",
           .replace("{incident}", "a".repeat(64))
           .replace(/\{\w+\}/g, "x");
       const needed = operation["x-libredi-role-in-production"] as "admin";
-      const below = (await token("operator", ["production"])) as string;
+      const below = await token("operator", ["production"]);
       const refused = await call(below, method, url("production"), body?.("production"));
       expect(refused.statusCode, `an operator in production on ${path}`).toBe(403);
       const allowed = await call(
@@ -98,7 +98,10 @@ describe("the rules of the permission matrix the 403 sweep cannot reach (#149)",
         url("production"),
         body?.("production"),
       );
+      // Past the role's check: refused for what the request names (none here exists), never
+      // for the role, nor failing.
       expect(allowed.statusCode, `an ${needed} in production on ${path}`).not.toBe(403);
+      expect(allowed.statusCode, `an ${needed} in production on ${path}`).toBeLessThan(500);
       // In test, the operator may.
       const inTest = await call(
         await token("operator", ["test"]),
@@ -107,6 +110,7 @@ describe("the rules of the permission matrix the 403 sweep cannot reach (#149)",
         body?.("test"),
       );
       expect(inTest.statusCode, `an operator in test on ${path}`).not.toBe(403);
+      expect(inTest.statusCode, `an operator in test on ${path}`).toBeLessThan(500);
     },
   );
 

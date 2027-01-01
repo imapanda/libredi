@@ -28,24 +28,31 @@ export class UndeclaredOperation extends Error {
 
 /**
  * The API client of one tool, which gives it the operations the tool declares and nothing else,
- * however its code reaches them (a call, an alias, a helper): what this list says a tool needs is
- * all it can do (#149). A tool that declares nothing cannot be registered.
+ * however its code reaches them (a call, an alias, a helper, the keys or descriptors of the
+ * client): what this list says a tool needs is all it can do (#149). The client holds the declared
+ * operations only, and asking it for another throws. A tool that declares nothing cannot be
+ * registered.
  */
 export function restrictedTo(api: LibrediApi, tool: string): LibrediApi {
-  const allowed: readonly string[] | undefined = (
-    TOOL_OPERATIONS as Record<string, readonly string[]>
-  )[tool];
+  const allowed: readonly string[] | undefined = Object.hasOwn(TOOL_OPERATIONS, tool)
+    ? (TOOL_OPERATIONS as Record<string, readonly string[]>)[tool]
+    : undefined;
   if (allowed === undefined) {
     throw new UndeclaredOperation(`The tool ${tool} declares no API operation in permissions.ts.`);
   }
-  return new Proxy(api, {
-    get(target, property, receiver) {
-      if (typeof property === "string" && !allowed.includes(property)) {
+  const declared: Readonly<Record<string, unknown>> = Object.freeze(
+    Object.fromEntries(
+      allowed.map((operation) => [operation, api[operation as keyof LibrediApi]] as const),
+    ),
+  );
+  return new Proxy(declared, {
+    get(target, property) {
+      if (typeof property === "string" && !Object.hasOwn(target, property)) {
         throw new UndeclaredOperation(
           `The tool ${tool} uses ${property}, which permissions.ts does not declare for it.`,
         );
       }
-      return Reflect.get(target, property, receiver);
+      return Reflect.get(target, property);
     },
-  });
+  }) as unknown as LibrediApi;
 }

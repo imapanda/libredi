@@ -1498,8 +1498,9 @@ paths:
       summary: Read the alert settings of an environment
       description: |
         What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is
-        kept. Before anything is saved, the defaults are returned (alerts on failed messages, no
-        channel).
+        kept. The whole address of a webhook, whose path is often its credential, is returned to an
+        admin only; the other roles read where it goes (`https://host/…`). Before anything is
+        saved, the defaults are returned (alerts on failed messages, no channel).
 
         **The worker does not read these settings** (#548): it alerts from `alerts/alerts.json` of
         the configuration folder (docs/operations.md, Alerts). The api keeps them in memory, lost
