@@ -594,7 +594,6 @@ export class ConfigurationService {
   /** What a flow refers to exists, in its environment, and no other flow handles its message. */
   async #checkFlow(flow: Flow) {
     this.#checkParties(flow.settings["parties"]);
-    this.#checkEInvoiceFormat(flow.settings["format"]);
     if ((await this.#repository.getPartner(flow.environment, flow.partnerId)) === undefined) {
       throw new ConfigurationError(
         400,
@@ -612,14 +611,18 @@ export class ConfigurationService {
         );
       }
     }
+    const versions: MappingVersion[] = [];
     for (const step of flow.mappings) {
-      if ((await this.#repository.getVersion(step.mappingId, step.version)) === undefined) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      if (version === undefined) {
         throw new ConfigurationError(
           400,
           `Mapping ${step.mappingId} has no version ${step.version}.`,
         );
       }
+      versions.push(version);
     }
+    this.#checkEInvoiceFormat(flow, versions);
     const same = (await this.#repository.listFlows(flow.environment)).find(
       (other) => other.id !== flow.id && flowKey(other) === flowKey(flow),
     );
@@ -655,10 +658,12 @@ export class ConfigurationService {
   /**
    * An e-invoice format (`settings.format`) is one the worker can write with: its data is typed by
    * hand, and a mistake said here is not found by the first invoice. The worker checks the formats
-   * of ERP files when it reads the flow.
+   * of ERP files when it reads the flow. Such a format writes the canonical invoice itself: the flow
+   * is inbound, and has no mapping but the partner's.
    */
-  #checkEInvoiceFormat(format: unknown) {
-    if ((format as { format?: unknown } | undefined)?.format !== "einvoice") return;
+  #checkEInvoiceFormat(flow: Flow, mappings: readonly MappingVersion[]) {
+    const format = flow.settings["format"] as { format?: unknown } | undefined;
+    if (format?.format !== "einvoice") return;
     try {
       loadEInvoiceFormat(format);
     } catch (error) {
@@ -666,6 +671,17 @@ export class ConfigurationService {
       throw new ConfigurationError(
         400,
         `settings.format is not a valid e-invoice format: ${error.message}.`,
+      );
+    }
+    const about = mappings.map(
+      ({ document }) =>
+        (document["flow"] as { canonical?: { documentType?: unknown } } | undefined)?.canonical
+          ?.documentType,
+    );
+    if (flow.direction !== "inbound" || about.length > 1 || about.some((t) => t !== "invoice")) {
+      throw new ConfigurationError(
+        400,
+        "An e-invoice format writes the canonical invoice itself: the flow is inbound and has one mapping, from the partner's message to a canonical invoice.",
       );
     }
   }

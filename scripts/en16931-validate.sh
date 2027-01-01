@@ -74,8 +74,8 @@ java() {
 
 echo "XML Schemas:"
 # A credit note is another document in UBL, with its own schema.
-invoices=$(grep -L '<CreditNote ' "$work/out/ubl"/*.xml | sort)
-credit_notes=$(grep -l '<CreditNote ' "$work/out/ubl"/*.xml | sort)
+invoices=$(grep -L '<CreditNote ' "$work/out/ubl"/*.xml | sort) || true
+credit_notes=$(grep -l '<CreditNote ' "$work/out/ubl"/*.xml | sort) || true
 # shellcheck disable=SC2086 # one argument per file
 java /scripts/XsdCheck.java "$work/ubl-xsd/xsd/maindoc/UBL-Invoice-2.1.xsd" $invoices
 # shellcheck disable=SC2086

@@ -270,7 +270,7 @@ data:                       # what the messages lack
         - { scheme: vat, value: FR00000000001 }
 ```
 
-Writes a **canonical invoice** itself as an electronic invoice that follows EN 16931, one XML file
+Writes a **canonical invoice** itself as an electronic invoice in a syntax of EN 16931, one XML file
 per invoice: the flow has one mapping, from the INVOIC to the canonical invoice, and no ERP
 mapping. Unlike the other formats it holds data: what the company knows and its messages do not
 say. That data fills what an invoice lacks and never replaces what it says; a format can be shared
@@ -279,14 +279,14 @@ by several flows, or copied.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `syntax` | | `ubl` (UBL 2.1) or `cii` (UN/CEFACT Cross Industry Invoice D16B). |
-| `requirements` | `en16931` | What an invoice must hold to be written. `france` adds the data the French tax code lists for an invoice between companies. |
+| `requirements` | `en16931` | What is checked before an invoice is written: a part of the rules of EN 16931. `france` adds data that the French tax code lists, meant for the invoice of a company established in France to another company (which is not verified). |
 | `data` | | The parties with their names, addresses and company numbers, what is invoiced, where it is delivered, the notes to add. |
 
-An invoice that lacks a mandatory datum is not written, and the error lists every one by code and
-place. [`packages/einvoice`](../../packages/einvoice/README.md) explains each key of `data`, each
-check with its source, and **what is not checked**: a file that is written passes these checks, which
-does not make the invoice compliant. Libredi hands the file to the endpoint of the flow; it is not a
-French *plateforme agréée* and sends nothing to the tax administration.
+An invoice that lacks a datum these checks ask for is not written, and the error lists every one by
+code and place. [`packages/einvoice`](../../packages/einvoice/README.md) explains each key of
+`data`, each check with its source, and **what is not checked**: a file that is written passes these
+checks, and no more; it does not make the invoice compliant. Libredi hands the file to the endpoint
+of the flow; it is not a French *plateforme agréée* and sends nothing to the tax administration.
 
 The files are named `invoice.xml`, or `invoice-1.xml`, `invoice-2.xml`... when a message holds
 several, and the worker adds the message's id.

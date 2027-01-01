@@ -2,9 +2,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import type { Invoice, Party } from "@libredi/contracts/canonical/v1";
 import { describe, expect, it } from "vitest";
 import {
+  checkEn16931,
   completeInvoice,
   type EInvoiceData,
-  type EInvoiceError,
+  EInvoiceError,
   EInvoiceFormatError,
   loadEInvoiceFormat,
   renderEInvoices,
@@ -68,7 +69,8 @@ const refusal = (run: () => unknown): EInvoiceError => {
   try {
     run();
   } catch (error) {
-    return error as EInvoiceError;
+    if (error instanceof EInvoiceError) return error;
+    throw error;
   }
   throw new Error("nothing was refused");
 };
@@ -137,6 +139,60 @@ describe("completing an invoice", () => {
     expect(completeInvoice(given, DATA).invoice.parties.buyer.name).toBeUndefined();
   });
 
+  it("does not take one establishment of a company for another", () => {
+    // A company described without a GLN: its SIREN and VAT number are those of all its places.
+    const office: Party = {
+      name: "SAMPLE RETAIL SA",
+      address: address("2 RUE FICTIVE"),
+      identifiers: [
+        { scheme: "siren", value: "000000002" },
+        { scheme: "siret", value: "00000000200001" },
+      ],
+    };
+    const data = { ...DATA, parties: [SUPPLIER, office] };
+    const given = bare();
+    const siren = { scheme: "siren", value: "000000002" };
+    given.parties.shipTo = {
+      gln: "9520000000059",
+      address: { city: "EXEMPLEVILLE", country: "FR" },
+      identifiers: [siren],
+    };
+    given.parties.buyer = { identifiers: [siren, { scheme: "siret", value: "00000000200019" }] };
+    const { invoice, problems } = completeInvoice(given, data);
+    expect(problems).toEqual([]);
+    expect(invoice.parties.shipTo).toEqual(given.parties.shipTo);
+    expect(invoice.parties.buyer).toEqual(given.parties.buyer);
+    // The SIRET is that of the place: the same one is the same place, whatever GLN it is given.
+    given.parties.shipTo = {
+      gln: "9520000000059",
+      identifiers: [{ scheme: "siret", value: "00000000200001" }],
+    };
+    expect(completeInvoice(given, data).invoice.parties.shipTo?.address).toEqual(office.address);
+  });
+
+  it("says when the format has another address for a party that lacks one", () => {
+    const given = bare();
+    given.parties.buyer.address = { city: "AUTREVILLE", country: "FR" };
+    const error = refusal(() => writeEInvoice(format(), given));
+    expect(error.problems).toMatchObject([{ code: "MISSING_ADDRESS" }]);
+    expect(error.message).toMatch(/the data of the format has another address for this party/);
+  });
+
+  it("gives its caller nothing that is also the format's or the invoice's", () => {
+    const data = { ...DATA, deliveredToBuyer: true };
+    const given = bare();
+    delete given.parties.shipTo;
+    const { parties } = completeInvoice(given, data).invoice;
+    expect(parties.shipTo?.address).toEqual(BUYER.address);
+    (parties.shipTo?.address as { city: string }).city = "AUTREVILLE";
+    (parties.buyer.identifiers?.[0] as { value: string }).value = "changed";
+    expect(parties.buyer.address).toEqual(BUYER.address);
+    expect(BUYER).toMatchObject({
+      address: { city: "EXEMPLEVILLE" },
+      identifiers: [{ value: "000000002" }],
+    });
+  });
+
   it("reads the SIREN in a SIRET, and refuses two that are not of one company", () => {
     const given = bare();
     given.parties.buyer.identifiers = [{ scheme: "siret", value: "000000003 00002" }];
@@ -193,13 +249,36 @@ describe("completing an invoice", () => {
     const given = bare();
     given.parties.buyer = { gln: "9520000000042" };
     given.parties.invoicee = { gln: "9520000000011" };
-    expect(found(given)[0]).toEqual(["CUSTOMER_AMBIGUOUS", "parties.invoicee"]);
+    expect(found(given)).toContainEqual(["CUSTOMER_AMBIGUOUS", "parties.invoicee"]);
+    // The writers alone do not drop it either.
+    expect(checkEn16931(given).problems.map(({ code }) => code)).toContain("CUSTOMER_AMBIGUOUS");
     const { invoice } = completeInvoice(given, { ...DATA, customer: "invoicee" });
     expect(invoice.parties.buyer).toEqual(BUYER);
     expect(invoice.parties).not.toHaveProperty("invoicee");
     expect(completeInvoice(given, { ...DATA, customer: "buyer" }).invoice.parties.buyer).toEqual({
       gln: "9520000000042",
     });
+  });
+
+  it("delivers to the buyer the message names, also when the invoice is for the invoicee", () => {
+    const given = bare();
+    const shop: Party = { gln: "9520000000042", address: address("9 RUE FICTIVE") };
+    given.parties = {
+      supplier: given.parties.supplier,
+      buyer: { gln: "9520000000042" },
+      invoicee: { gln: "9520000000011" },
+    };
+    const data: EInvoiceData = {
+      ...DATA,
+      customer: "invoicee",
+      deliveredToBuyer: true,
+      parties: [SUPPLIER, BUYER, shop],
+    };
+    const { invoice } = completeInvoice(given, data);
+    expect(invoice.parties.buyer).toEqual(BUYER);
+    expect(invoice.parties.shipTo).toEqual(shop);
+    given.parties.shipTo = { gln: "9520000000042" };
+    expect(completeInvoice(given, data).invoice.parties.shipTo).toEqual(shop);
   });
 
   it("joins what the message says of a buyer and of an invoicee that are one company", () => {
@@ -261,6 +340,15 @@ describe("the requirements `france`", () => {
       },
       (i: Invoice) => i,
       ["INVALID_SIREN", "parties.buyer.identifiers"],
+    ],
+    [
+      "a SIRET of fourteen digits",
+      DATA,
+      (i: Invoice) => {
+        i.parties.buyer.identifiers = [{ scheme: "siret", value: "12" }];
+        return i;
+      },
+      ["INVALID_SIRET", "parties.buyer.identifiers"],
     ],
     [
       "what is invoiced",
@@ -353,7 +441,23 @@ describe("the requirements `france`", () => {
     );
   });
 
-  it("writes the mentions of the article, and the business process the format gives", () => {
+  it("says nothing of the option on an invoice for goods", () => {
+    const { invoice } = writeEInvoice(format({ ...DATA, vatOnDebits: true }), bare());
+    expect(invoice).not.toHaveProperty("vatOnDebits");
+    expect(invoice.notes).toEqual(["Livraisons de biens"]);
+    const given = { ...bare(), vatOnDebits: true };
+    expect(writeEInvoice(format(), given).invoice.notes).toEqual(["Livraisons de biens"]);
+  });
+
+  it("refuses an invoice the format has no business process for, when it has one for others", () => {
+    const data: EInvoiceData = { ...DATA, businessProcess: { services: "SAMPLE-PROCESS-1" } };
+    expect(found(bare(), data)).toEqual([["MISSING_BUSINESS_PROCESS", "operationCategory"]]);
+    const { operationCategory: _category, ...rest } = data;
+    const error = refusal(() => writeEInvoice(format(rest, { requirements: "en16931" }), bare()));
+    expect(error.problems.map(({ code }) => code)).toEqual(["MISSING_BUSINESS_PROCESS"]);
+  });
+
+  it("writes what is invoiced, the option, and the business process the format gives", () => {
     const data: EInvoiceData = {
       ...DATA,
       operationCategory: "mixed",
@@ -421,13 +525,12 @@ describe("an e-invoice format", () => {
       /^\/data\/parties\/1 has the GLN of an earlier party/,
     ],
   ])("is refused with %s", (_label, config, message) => {
-    const error = refusal(() => loadEInvoiceFormat(config));
-    expect(error).toBeInstanceOf(EInvoiceFormatError);
-    expect(error.message).toMatch(message);
+    expect(() => loadEInvoiceFormat(config)).toThrow(EInvoiceFormatError);
+    expect(() => loadEInvoiceFormat(config)).toThrow(message);
   });
 });
 
-describe("the cases checked against the official artefacts", () => {
+describe("the cases scripts/en16931-validate.sh checks against the official artefacts", () => {
   const cases = new URL("../cases/", import.meta.url);
   it.each(readdirSync(cases))("%s is written in both syntaxes", (name) => {
     const { format: config, document } = JSON.parse(readFileSync(new URL(name, cases), "utf8"));
@@ -462,6 +565,12 @@ describe("the files of a message", () => {
     expect(error.problems.map(({ code, path }) => [code, path])).toEqual([
       ["TOTALS_MISMATCH", "documents[1].totals.taxTotal"],
       ["TOTALS_MISMATCH", "documents[1].totals.grossTotal"],
+    ]);
+  });
+
+  it("are at least one: a message without an invoice is refused", () => {
+    expect(refusal(() => renderEInvoices(format(), [])).problems).toMatchObject([
+      { code: "NOT_AN_INVOICE", path: "documents" },
     ]);
   });
 

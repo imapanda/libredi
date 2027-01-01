@@ -233,9 +233,11 @@ export function flowOfRecord(
       message: { type: record.messageType, ...unh, agency },
       format,
       outputName:
-        typeof settings["outputName"] === "string"
-          ? settings["outputName"]
-          : `output.${format.format}`,
+        format.format === "einvoice"
+          ? "invoice.xml"
+          : typeof settings["outputName"] === "string"
+            ? settings["outputName"]
+            : `output.${format.format}`,
       ...(fileNames === "per-message" || fileNames === "as-configured" ? { fileNames } : {}),
       ...(acknowledgements === undefined ? {} : { acknowledgements }),
     };

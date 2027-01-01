@@ -2,7 +2,8 @@ import type { OperationCategory } from "./format.ts";
 
 /*
  * French words that the invoices of the requirements `france` carry, and the references of the
- * texts that ask for them. The mentions in quotes in the text of the law are copied as they are.
+ * texts that ask for them. The two mentions the article gives in quotes (11° bis, 13°) are copied as
+ * they are; the words for what is invoiced are ours.
  *
  * Source: code général des impôts, annexe II, article 242 nonies A, version in force since
  * 1 January 2025 (LEGIARTI000050811276), read in the open data of the DILA (LEGI, Licence Ouverte).
@@ -23,7 +24,7 @@ export const LAW = {
   correctedInvoiceDate: "CGI, annexe IV, art. 41 septies D, II",
 } as const;
 
-/** What is invoiced (8° bis), in the words of the article. */
+/** What is invoiced (8° bis): the article asks for the information and gives no wording. */
 export const OPERATIONS: Readonly<Record<OperationCategory, string>> = {
   goods: "Livraisons de biens",
   services: "Prestations de services",

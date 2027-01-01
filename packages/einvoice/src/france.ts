@@ -46,6 +46,15 @@ export function checkFrance(invoice: Invoice): EInvoiceProblem[] {
         LAW.parties,
       );
     }
+    const siret = idOf(party, "siret");
+    if (siret !== undefined && !/^\d{14}$/.test(siret)) {
+      add(
+        "INVALID_SIRET",
+        `parties.${role}.identifiers`,
+        `the ${who}'s SIRET is fourteen digits`,
+        LAW.parties,
+      );
+    }
     const missing = (["street", "postalCode", "city"] as const).filter(
       (part) => party.address?.[part] === undefined,
     );
@@ -80,7 +89,7 @@ export function checkFrance(invoice: Invoice): EInvoiceProblem[] {
         "MISSING_DELIVERY_ADDRESS",
         "parties.shipTo.address",
         address === undefined
-          ? "the address the goods are delivered to is required; if it is the buyer's, the format says so (deliveredToBuyer)"
+          ? "the address the goods are delivered to is needed when it is not the buyer's, and the invoice gives none: if it is the buyer's, the format says so (deliveredToBuyer)"
           : `the address the goods are delivered to has no ${missing.join(", no ")}`,
         LAW.deliveryAddress,
       );
@@ -155,18 +164,20 @@ export function checkFrance(invoice: Invoice): EInvoiceProblem[] {
     add(
       "MISSING_EXEMPTION_REASON",
       `taxSubtotals[${i}].exemptionReason`,
-      "an operation without VAT names the provision that exempts it",
+      "an operation without VAT gives the reason why it has none",
       LAW.exemption,
     );
   }
   return problems;
 }
 
-/** The invoice with the mentions the article words: what is invoiced, the option, the reverse charge. */
+/** The invoice with what the article asks to mention: what is invoiced, the option, the reverse charge. */
 export function addFrenchMentions(invoice: Invoice): Invoice {
   const mentions = [
     ...(invoice.operationCategory === undefined ? [] : [OPERATIONS[invoice.operationCategory]]),
-    ...(invoice.vatOnDebits === true ? [VAT_ON_DEBITS] : []),
+    ...(invoice.vatOnDebits === true && invoice.operationCategory !== "goods"
+      ? [VAT_ON_DEBITS]
+      : []),
   ].filter((mention) => !(invoice.notes ?? []).includes(mention));
   return {
     ...invoice,

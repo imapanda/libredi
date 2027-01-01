@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/erp-formats/v1/einvoice.schema.json",
   "title": "E-invoice format",
-  "description": "How a canonical invoice is written as an electronic invoice that follows EN 16931, in one of its two syntaxes (version 1): one XML file per invoice. The format also holds the data the messages lack (`data`): who the parties are, what is invoiced. Writing an invoice does not send it anywhere but to the endpoint of the flow, and does not make it compliant with a national law.",
+  "description": "How a canonical invoice is written as an electronic invoice in one of the two syntaxes of EN 16931 (version 1): one XML file per invoice. The format also holds the data the messages lack (`data`): who the parties are, what is invoiced. Writing an invoice does not send it anywhere but to the endpoint of the flow, and does not make it compliant with a national law.",
   "type": "object",
   "properties": {
     "formatVersion": { "description": "Version of this format.", "const": 1 },
@@ -14,7 +14,7 @@
       "enum": ["ubl", "cii"]
     },
     "requirements": {
-      "description": "What an invoice must hold before it is written. en16931: what EN 16931 requires. france: also the data that the French tax code lists for an invoice and that the message or `data` must give, for an invoice of a company established in France to another company (packages/einvoice/README.md gives the list, its source and what it leaves out).",
+      "description": "What is checked before an invoice is written. en16931: a part of the rules of EN 16931. france: also data that the French tax code lists, meant for the invoice of a company established in France to another company, which is not verified (packages/einvoice/README.md gives the list, its source and what it leaves out).",
       "enum": ["en16931", "france"],
       "default": "en16931"
     },
