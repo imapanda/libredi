@@ -35,6 +35,34 @@ describe("what a caller who may not change a setting reads of it (#469)", () => 
     });
   });
 
+  it("is nothing of what was saved under the name of a secret, before it was refused", () => {
+    expect(
+      maskedSettings({
+        bearer: "s3cret",
+        tls: { privateKeyPem: "s3cret", verify: true },
+        keys: [{ hmac: "s3cret" }],
+        pw: { value: "s3cret" },
+        auth: { type: "basic", user: "edi", value: "s3cret", other: { env: "NAME" } },
+        login: { auth: ["s3cret"] },
+        password: { stored: "password" },
+        requirePassword: true,
+        token: null,
+        publicKey: "ssh-ed25519 AAAA",
+      }),
+    ).toEqual({
+      bearer: "…",
+      tls: { privateKeyPem: "…", verify: true },
+      keys: [{ hmac: "…" }],
+      pw: "…",
+      auth: { type: "basic", user: "edi", value: "…", other: { env: "NAME" } },
+      login: { auth: { 0: "…" } },
+      password: { stored: "password" },
+      requirePassword: true,
+      token: null,
+      publicKey: "ssh-ed25519 AAAA",
+    });
+  });
+
   it("is so in the list of the endpoints, which an administrator reads whole", async () => {
     const tokens = new TokenService(new InMemoryTokenRepository());
     const configuration = new ConfigurationService();

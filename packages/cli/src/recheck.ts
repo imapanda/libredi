@@ -4,6 +4,7 @@ import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@l
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { mappingVersions } from "./mapping-versions.ts";
+import { patient } from "./patience.ts";
 import { plain, reason } from "./plain.ts";
 import { runFixtures } from "./test-mapping.ts";
 
@@ -87,12 +88,18 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     stderr("libredi: set LIBREDI_API_TOKEN to an API token of the instance\n");
     return EXIT.unreadable;
   }
-  const api = createApiClient({
+  const client = createApiClient({
     baseUrl: options.api,
     token,
     ...(context.fetch === undefined ? {} : { fetch: context.fetch }),
     timeoutMs: 30_000,
   });
+  // One call for each version: more than the api takes in a minute, on a large instance.
+  const api = {
+    listMappings: patient(client.listMappings, context.wait),
+    listMappingVersions: patient(client.listMappingVersions, context.wait),
+    getMappingVersion: patient(client.getMappingVersion, context.wait),
+  };
 
   // Every promoted and retired version of every mapping (a retired one is kept for replays,
   // which run it), each read with its document.
@@ -104,11 +111,16 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
   }[] = [];
   try {
     for (const mapping of (await api.listMappings()).items) {
-      for await (const { version, status } of mappingVersions(api, mapping.id)) {
+      for await (const listed of mappingVersions(api, mapping.id)) {
+        const { version, status } = listed;
         if (status === "draft") continue;
-        const { document } = await api.getMappingVersion({
-          params: { id: mapping.id, version: String(version) },
-        });
+        // The instance to upgrade may be one that lists the versions with their documents.
+        const { document } =
+          "document" in listed
+            ? (listed as { document: Record<string, unknown> })
+            : await api.getMappingVersion({
+                params: { id: mapping.id, version: String(version) },
+              });
         promoted.push({ mappingId: mapping.id, version, status, document });
       }
     }

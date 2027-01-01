@@ -108,6 +108,10 @@ const visible = (environments: string, every: string, tokenActions: string) =>
       ELSE true
     END)`;
 
+/** Whether PostgreSQL refused a row for what it holds: a value, a constraint, a size. */
+const refusesTheData = (error: unknown): boolean =>
+  /^(22|23|54)/.test(String((error as { code?: unknown } | null)?.code));
+
 export class PgAuditLog implements AuditLog {
   readonly #pool: pg.Pool;
 
@@ -169,10 +173,12 @@ export class PgAuditLog implements AuditLog {
     let kept = saved;
     try {
       ({ rows } = await alone(() => insert(saved)));
-    } catch {
+    } catch (error) {
       // Whatever the database refused in what was recorded, who did what stays: the entry again,
       // with its details replaced by a mark. Only a database that refuses this too fails the entry.
-      kept = { ...saved, details: { dropped: true } };
+      if (refusesTheData(error)) kept = { ...saved, details: { dropped: true } };
+      // For another reason (a lock, a timeout), the change is made again whole, or not at all.
+      else if (inOpenTransaction(this.#pool)) throw error;
       ({ rows } = await insert(kept));
     }
     const row = rows[0];

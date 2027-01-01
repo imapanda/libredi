@@ -295,6 +295,7 @@ export const fr: Messages = {
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
+  "promotion.checkWarnings": "Une fois promu, le flux ne recevra pas ses fichiers\u00A0:",
   "promotion.checkFailed": "La promotion serait refusée\u00A0:",
   "promotion.checkAgain": "Vérifier à nouveau",
   "tokens.title": "Jetons d’API",

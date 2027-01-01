@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { TEST_DATABASE_URL } from "@libredi/db/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
@@ -57,6 +58,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
     consoleUrl: "https://libredi.example.com",
     channels: [{ type: "email", to: [to], endpoint: "alerts-mail" }],
   });
+  /** The incident of a message that failed a moment ago. */
+  const failedMessage = async (): Promise<string> => {
+    const file = randomBytes(32);
+    await api.owner.query("INSERT INTO api.archive_objects VALUES ($1, 1) ON CONFLICT DO NOTHING", [
+      file,
+    ]);
+    const { rows } = await api.owner.query(
+      `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
+          SELECT id, 'inbound', $1, $2 FROM api.environments WHERE key = 'test' RETURNING id`,
+      [ids.partner, file],
+    );
+    await api.owner.query(
+      "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, $2)",
+      [rows[0].id, { code: "X", message: "fictitious" }],
+    );
+    const { items } = (await api.call("GET", `${t}/alerts`)).body;
+    return items.find(({ messageId }: { messageId: string }) => messageId === rows[0].id).incident;
+  };
   const reviewed = async () =>
     (await api.call("POST", `${t}/flows/${ids.flow}/promotion/check`)).body.digest as string;
 
@@ -105,6 +124,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
             "tokens",
             "alert_settings",
             "alert_tests",
+            "alert_acknowledgements",
             "specifications",
           ].map(
             async (table) =>
@@ -113,6 +133,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
           ),
         ),
       );
+    const incident = await failedMessage();
     const digest = await reviewed();
     const before = await state();
     await api.owner.query("REVOKE INSERT ON api.audit_log FROM libredi_api");
@@ -142,6 +163,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
         ["POST", `${t}/flows/${ids.flow}/promotion`, { reviewed: digest }],
         ["PUT", `${t}/alert-settings`, alerts("other@example.com")],
         ["POST", `${t}/alert-settings/test`],
+        ["POST", `${t}/alerts/${incident}/acknowledge`, { note: "on it" }],
         ["POST", "/tokens", { name: "unrecorded", role: "viewer" }],
         ["POST", `/tokens/${ids.token}/rotation`, {}],
         ["DELETE", `/tokens/${ids.token}`],
@@ -221,12 +243,74 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
     }
   });
 
+  it("is recorded once, when it changes something", async () => {
+    const last = async () => (await api.call("GET", "/audit?limit=1")).body.items[0];
+    const token = await made("/tokens", { name: "twice", role: "viewer" });
+    const revoke = () => api.call("DELETE", `/tokens/${token}`);
+    expect((await revoke()).status).toBe(204);
+    const revoked = await last();
+    expect(revoked).toMatchObject({ action: "token.revoke", targetId: token });
+    expect((await revoke()).status).toBe(204);
+    expect((await last()).id).toBe(revoked.id);
+
+    const path = `${t}/alerts/${await failedMessage()}/acknowledge`;
+    expect((await api.call("POST", path, { note: "on it" })).status).toBe(201);
+    const acknowledged = await last();
+    expect(acknowledged).toMatchObject({
+      action: "alert.acknowledge",
+      details: { note: "on it" },
+    });
+    expect((await api.call("POST", path, { note: "me too" })).status).toBe(200);
+    expect((await last()).id).toBe(acknowledged.id);
+  });
+
+  it("is done again, whole, when its entry meets another change", async () => {
+    // The first entry meets a deadlock; the api makes the change again rather than cut the entry.
+    await api.owner.query(`
+      CREATE SEQUENCE public.entries;
+      CREATE FUNCTION public.deadlock_once() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+        BEGIN
+          IF nextval('public.entries') = 1 THEN
+            RAISE EXCEPTION 'deadlock detected' USING ERRCODE = 'deadlock_detected';
+          END IF;
+          RETURN NEW;
+        END $$;
+      CREATE TRIGGER deadlock_once BEFORE INSERT ON api.audit_log
+        FOR EACH ROW EXECUTE FUNCTION public.deadlock_once()`);
+    try {
+      const partner = await made(`${t}/partners`, { name: "Made twice" });
+      const { items } = (await api.call("GET", "/audit?limit=1")).body;
+      expect(items[0]).toMatchObject({ targetId: partner, details: { name: "Made twice" } });
+      const { rows } = await api.owner.query("SELECT last_value::int AS n FROM public.entries");
+      expect(rows[0].n).toBe(2);
+    } finally {
+      await api.owner.query(
+        "DROP TRIGGER deadlock_once ON api.audit_log; DROP FUNCTION public.deadlock_once; DROP SEQUENCE public.entries",
+      );
+    }
+  });
+
+  it("of alert settings that cannot be read can be saved over, by who read that they are there", async () => {
+    await api.owner.query('UPDATE api.alert_settings SET settings = \'{"by": "hand"}\'');
+    const { channels, savedAt } = (await api.call("GET", `${t}/alert-settings`)).body;
+    expect(channels).toEqual([]);
+    expect(savedAt).toEqual(expect.any(String));
+    const save = (expectedSavedAt: string | null) =>
+      api.call("PUT", `${t}/alert-settings`, { ...alerts("first@example.com"), expectedSavedAt });
+    expect((await save(null)).status).toBe(409);
+    expect((await save(savedAt)).status).toBe(200);
+  });
+
   it("is refused when it was made from what is no longer there, and says so by a code", async () => {
     const changed = (answer: Answer) => {
       expect(answer.status, JSON.stringify(answer.body)).toBe(409);
       expect(answer.body.code).toBe("CHANGED_SINCE_READ");
     };
-    const read = (await api.call("GET", `${t}/partners`)).body.items[0];
+    const partner = async () =>
+      (await api.call("GET", `${t}/partners`)).body.items.find(
+        ({ id }: { id: string }) => id === ids.partner,
+      );
+    const read = await partner();
     const path = `${t}/partners/${read.id}`;
     const mine = { identifiers: [], expectedUpdatedAt: read.updatedAt };
     // A colleague adds an identifier while the form is open: the form does not take it away.
@@ -234,7 +318,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
     const theirs = await api.call("PATCH", path, { ...mine, identifiers });
     expect(theirs.status).toBe(200);
     changed(await api.call("PATCH", path, mine));
-    expect((await api.call("GET", `${t}/partners`)).body.items[0].identifiers).toEqual(identifiers);
+    expect((await partner()).identifiers).toEqual(identifiers);
     // Without what was read, the change is made to whatever is there, as before.
     expect((await api.call("PATCH", path, { name: "Sample Retail" })).status).toBe(200);
 

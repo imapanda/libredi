@@ -828,8 +828,9 @@ export interface PromotionReport {
   passed: boolean;
   /**
    * Names all that the promotion would put in production (the flow with its settings, the
-   * versions of its mappings, the endpoints found there, the partner) and the flow it would
-   * replace there. The promotion is asked for with it.
+   * versions of its mappings, a partner production does not have) and what it meets there, as
+   * it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+   * with it.
    *
    */
   digest: string;
@@ -838,6 +839,12 @@ export interface PromotionReport {
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and keeps the files of the flow out of production until
+   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   *
+   */
+  warnings: string[];
 }
 /**
  * The promotion of what a report said, and of nothing else.
@@ -1852,8 +1859,9 @@ export interface PromotionReport1 {
   passed: boolean;
   /**
    * Names all that the promotion would put in production (the flow with its settings, the
-   * versions of its mappings, the endpoints found there, the partner) and the flow it would
-   * replace there. The promotion is asked for with it.
+   * versions of its mappings, a partner production does not have) and what it meets there, as
+   * it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+   * with it.
    *
    */
   digest: string;
@@ -1862,4 +1870,10 @@ export interface PromotionReport1 {
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and keeps the files of the flow out of production until
+   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   *
+   */
+  warnings: string[];
 }

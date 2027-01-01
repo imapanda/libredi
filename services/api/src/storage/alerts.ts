@@ -50,7 +50,7 @@ export class PgAlertMessageSource implements AlertMessageSource {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async candidates(environment: Environment, query: AlertCandidates): Promise<AlertMessage[]> {
@@ -111,7 +111,7 @@ export class PgAcknowledgementStore implements AcknowledgementStore {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async find(environment: Environment, incidents: readonly string[]) {
@@ -169,10 +169,11 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
     const row = rows[0];
     if (row === undefined) return undefined;
     // A row edited by hand may hold anything. One the worker would not use (it logs it and alerts
-    // from its file) is answered as no saved settings, so that the console shows the defaults and
-    // an administrator can save over it, instead of a 500.
+    // from its file) is answered without settings, so that the console shows the defaults and an
+    // administrator can save over it, instead of a 500.
+    const unusable = { settings: undefined, savedAt: row.saved_at };
     const parsed = StoredSettingsSchema.safeParse(row.settings);
-    if (!parsed.success) return undefined;
+    if (!parsed.success) return unusable;
     const { channels, ...rest } = parsed.data;
     const settings: AlertSettings = {
       ...rest,
@@ -189,7 +190,7 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
         channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
       ),
     });
-    return problems.length > 0 ? undefined : { settings, savedAt: row.saved_at };
+    return problems.length > 0 ? unusable : { settings, savedAt: row.saved_at };
   }
 
   async save(settings: AlertSettings, expectedSavedAt?: Date | null): Promise<Date | undefined> {

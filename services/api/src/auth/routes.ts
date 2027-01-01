@@ -158,25 +158,26 @@ export function registerAuthRoutes(
         request,
         () => tokens.revoke(request.params.id, request.token ?? undefined),
         (revoked) =>
-          revoked === undefined
-            ? undefined
-            : {
+          // Revoked before: nothing is changed.
+          revoked?.changed
+            ? {
                 action: "token.revoke",
                 environment: null,
                 targetType: "token",
-                targetId: revoked.id,
+                targetId: revoked.token.id,
                 details: {
-                  name: revoked.name,
-                  role: revoked.role,
+                  name: revoked.token.name,
+                  role: revoked.token.role,
                   // Who may read this entry: an admin whose token has these environments (#149).
-                  environments: [...revoked.environments],
+                  environments: [...revoked.token.environments],
                 },
-              },
+              }
+            : undefined,
       );
       if (revoked === undefined) {
         return sendProblem(request, reply, 404, { detail: "There is no token with this id." });
       }
-      request.log.info({ revokedTokenId: revoked.id }, "token revoked");
+      request.log.info({ revokedTokenId: revoked.token.id }, "token revoked");
       return reply.code(204).send(null);
     },
   );

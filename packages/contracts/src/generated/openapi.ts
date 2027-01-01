@@ -3798,7 +3798,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "passed",
           "digest",
           "mappings",
-          "problems"
+          "problems",
+          "warnings"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3808,7 +3809,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "digest": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "Names all that the promotion would put in production (the flow with its settings, the\nversions of its mappings, the endpoints found there, the partner) and the flow it would\nreplace there. The promotion is asked for with it.\n"
+            "description": "Names all that the promotion would put in production (the flow with its settings, the\nversions of its mappings, a partner production does not have) and what it meets there, as\nit is (the endpoints, the partner, the flow it replaces). The promotion is asked for\nwith it.\n"
           },
           "mappings": {
             "type": "array",
@@ -3819,6 +3820,13 @@ export const openapi: { readonly [key: string]: unknown } = {
           "problems": {
             "type": "array",
             "description": "What else stops the promotion, such as an endpoint missing in production.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "description": "What does not stop the promotion, and keeps the files of the flow out of production until\nit changes: its partner, or the endpoint its files come through, is turned off there.\n",
             "items": {
               "type": "string"
             }

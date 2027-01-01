@@ -217,6 +217,7 @@ describe("libredi recheck", () => {
     const waited = await cli(["recheck", "--api", "https://x.test/api"], {
       env: { LIBREDI_API_TOKEN: TOKEN },
       fetch: busy,
+      wait: async () => {},
     });
     expect(waited.status).toBe(4);
     // An instance without a promoted version checked nothing: no pass, in case it is the wrong
@@ -227,6 +228,51 @@ describe("libredi recheck", () => {
     });
     expect(empty.status).toBe(3);
     expect(empty.err).toContain("no promoted mapping version, so nothing was checked");
+  });
+
+  it("goes at the pace of an instance that asks to wait, and reads no document twice", async () => {
+    const good = parse(await readFile(example, "utf8")) as Record<string, unknown>;
+    const versions = [
+      { status: "promoted", document: good },
+      { status: "promoted", document: good },
+    ];
+    const { fetch, calls } = await instance({ "1": versions });
+    let asked = 0;
+    const waits: number[] = [];
+    const ran = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      // One call in two is one too many.
+      fetch: (async (...args: Parameters<typeof globalThis.fetch>) =>
+        ++asked % 2 === 1
+          ? new Response("{}", { status: 429 })
+          : fetch(...args)) as typeof globalThis.fetch,
+      wait: async (ms) => void waits.push(ms),
+    });
+    expect(ran.status).toBe(0);
+    expect(ran.out).toContain("2 promoted and 0 retired mapping versions.");
+    expect(waits).toHaveLength(calls.length);
+
+    // An instance from before the pages lists the versions with their documents.
+    const old = (async (input: string | URL | Request, init?: RequestInit) => {
+      const { pathname } = new URL(String(input));
+      if (!pathname.endsWith("/versions")) return fetch(input, init);
+      const items = versions.map((version, index) => ({
+        ...version,
+        mappingId: "1",
+        version: index + 1,
+      }));
+      return new Response(JSON.stringify({ items }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof globalThis.fetch;
+    calls.length = 0;
+    const before = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      fetch: old,
+    });
+    expect(before.status).toBe(0);
+    expect(calls).toEqual(["/api/mappings"]);
   });
 
   it("fails a version whose fixture is not a valid canonical document, as libredi test does (#537)", async () => {

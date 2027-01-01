@@ -5,7 +5,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { AlertIncidentService } from "../alerts/incidents.ts";
-import { AlertSettingsService } from "../alerts/service.ts";
+import { AlertSettingsService, defaultSettings } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
 import type { TokenRepository } from "../auth/repository.ts";
 import { TokenNotRotatable, TokenService } from "../auth/service.ts";
@@ -998,7 +998,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       }
     });
 
-    it("answers a stored row it cannot read as no saved settings, which can be saved over", async () => {
+    it("answers the defaults for a stored row it cannot read, which can be saved over", async () => {
       const settings = new AlertSettingsService(
         new PgAlertSettingsRepository(api),
         new PgAlertOutbox(api),
@@ -1021,8 +1021,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
             ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings`,
           [environment, JSON.stringify(broken)],
         );
-        // Edited by hand: the worker logs it and alerts from its file; the api says the same.
-        expect(await settings.view("test")).toMatchObject({ savedAt: null });
+        // Edited by hand: the worker logs it and alerts from its file; the api shows the defaults,
+        // and when it was saved, which who saves over it may name.
+        expect(await settings.view("test")).toEqual({
+          settings: defaultSettings("test"),
+          savedAt: expect.any(Date),
+        });
       }
       await settings.save("test", {
         failed: true,
@@ -1411,7 +1415,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       const admin = await service.create({ name: "admin", role: "admin" });
       const young = await service.create({ name: "erp", role: "operator" }, admin.token);
       const revoked = await service.revoke(young.token.id, admin.token);
-      expect(revoked?.revokedAt).toEqual(young.token.createdAt);
+      expect(revoked?.token.revokedAt).toEqual(young.token.createdAt);
       expect(await service.verify(young.secret)).toMatchObject({ ok: false, reason: "revoked" });
     });
 

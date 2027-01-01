@@ -2601,7 +2601,7 @@ components:
             type: string
     PromotionReport:
       type: object
-      required: [passed, digest, mappings, problems]
+      required: [passed, digest, mappings, problems, warnings]
       additionalProperties: false
       properties:
         passed:
@@ -2611,8 +2611,9 @@ components:
           pattern: "^[0-9a-f]{64}$"
           description: |
             Names all that the promotion would put in production (the flow with its settings, the
-            versions of its mappings, the endpoints found there, the partner) and the flow it would
-            replace there. The promotion is asked for with it.
+            versions of its mappings, a partner production does not have) and what it meets there, as
+            it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+            with it.
         mappings:
           type: array
           items:
@@ -2620,6 +2621,13 @@ components:
         problems:
           type: array
           description: What else stops the promotion, such as an endpoint missing in production.
+          items:
+            type: string
+        warnings:
+          type: array
+          description: |
+            What does not stop the promotion, and keeps the files of the flow out of production until
+            it changes: its partner, or the endpoint its files come through, is turned off there.
           items:
             type: string
     PromotionRequest:

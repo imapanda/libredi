@@ -124,6 +124,12 @@ async function testFlow(service: ConfigurationService, document = mappingDocumen
   return { partner, productionPartner, mapping, version, flow, productionEndpoint: endpoints[1] };
 }
 
+/** Promotes what the check says now, as someone does who reads its report. */
+async function promote(service: ConfigurationService, flowId: string) {
+  const { digest } = await service.checkPromotion("test", flowId);
+  return service.promoteFlow("test", flowId, { reviewed: digest });
+}
+
 /**
  * The behaviour of the configuration, whatever keeps it: in memory here, on PostgreSQL in
  * storage/configuration.test.ts.
@@ -340,7 +346,7 @@ export function describeConfigurationService(
     it("promotes a flow whose fixtures pass: versions frozen, flow copied with production endpoints", async () => {
       const service = await makeService();
       const { flow, mapping, productionEndpoint } = await testFlow(service);
-      const { flow: promoted, report } = await service.promoteFlow("test", flow.id);
+      const { flow: promoted, report } = await promote(service, flow.id);
       expect(report.passed).toBe(true);
       expect(promoted).toMatchObject({
         environment: "production",
@@ -353,14 +359,16 @@ export function describeConfigurationService(
 
       // Promoting again replaces the production flow instead of adding one.
       await service.updateFlow("test", flow.id, { validation: "lenient" });
-      const again = await service.promoteFlow("test", flow.id);
+      const again = await promote(service, flow.id);
       expect(again.flow.id).toBe(promoted.id);
       expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
     });
 
     it("promotes what was reviewed, and nothing else (#687)", async () => {
       const service = await makeService();
-      const { flow, partner, productionPartner } = await testFlow(service);
+      const { flow, mapping, partner, productionPartner, productionEndpoint } =
+        await testFlow(service);
+      const there = productionEndpoint?.id ?? "";
       const check = async () => (await service.checkPromotion("test", flow.id)).digest;
       const reviewed = await check();
       expect(reviewed).toMatch(/^[0-9a-f]{64}$/);
@@ -369,6 +377,24 @@ export function describeConfigurationService(
       // Everything that the promotion would copy, or meet in production, is another promotion.
       const taken = [{ scheme: "other" as const, qualifier: "", value: "ANOTHER" }];
       const changes: [string, () => Promise<unknown>][] = [
+        [
+          "production's endpoint",
+          () => service.updateEndpoint("production", there, { enabled: false }),
+        ],
+        [
+          "production's partner",
+          () => service.updatePartner("production", productionPartner.id, { active: false }),
+        ],
+        [
+          "its mapping",
+          async () => {
+            const next = mappingDocument();
+            const { version } = await service.createVersion(mapping.id, { ...next, name: "Next" });
+            await service.updateFlow("test", flow.id, {
+              mappings: [{ mappingId: mapping.id, version }],
+            });
+          },
+        ],
         ["a setting", () => service.updateFlow("test", flow.id, { settings: { outputName: "x" } })],
         ["its validation", () => service.updateFlow("test", flow.id, { validation: "lenient" })],
         [
@@ -403,6 +429,40 @@ export function describeConfigurationService(
       });
       const again = await service.promoteFlow("test", flow.id, { reviewed: await check() });
       expect(again).toMatchObject({ replaced: true, partner: undefined });
+      // Nor one that would replace another flow than the one that was there: someone else promoted.
+      const mine = await check();
+      await service.updateFlow("test", flow.id, { settings: {} });
+      await service.promoteFlow("test", flow.id, { reviewed: await check() });
+      await service.updateFlow("test", flow.id, { settings: { outputName: "x" } });
+      await expect(service.promoteFlow("test", flow.id, { reviewed: mine })).rejects.toMatchObject({
+        problemCode: "PROMOTION_CHANGED",
+      });
+    });
+
+    it("says what is turned off in production, and brings no partner that is", async () => {
+      const service = await makeService();
+      const { flow, partner, productionPartner, productionEndpoint } = await testFlow(service);
+      const check = () => service.checkPromotion("test", flow.id);
+      expect(await check()).toMatchObject({ passed: true, problems: [], warnings: [] });
+      await service.updatePartner("production", productionPartner.id, { active: false });
+      await service.updateEndpoint("production", productionEndpoint?.id ?? "", { enabled: false });
+      expect(await check()).toMatchObject({
+        passed: true,
+        problems: [],
+        warnings: [
+          expect.stringMatching(/^The endpoint "retailer sftp" is turned off in production/),
+          expect.stringMatching(/^The partner "Retailer" is turned off in production/),
+        ],
+      });
+      // One that production does not have would arrive there turned off.
+      const identifiers = [{ scheme: "other" as const, qualifier: "", value: "NEW" }];
+      await service.updatePartner("test", partner.id, { name: "New", identifiers, active: false });
+      expect(await check()).toMatchObject({
+        passed: false,
+        problems: [expect.stringMatching(/"New", which is turned off in test: turn it on/)],
+      });
+      await service.updatePartner("test", partner.id, { active: true });
+      expect((await promote(service, flow.id)).partner).toMatchObject({ active: true });
     });
 
     it("refuses a change made from what is no longer there (#687)", async () => {
@@ -430,7 +490,8 @@ export function describeConfigurationService(
     });
 
     it("holds up nobody while the fixtures of a promotion run (#655)", async () => {
-      // A translator that does not answer, until it is let go.
+      // A translator that stops answering, until it is let go.
+      let stopped = false;
       let letGo = () => {};
       const answered = new Promise<void>((resolve) => {
         letGo = resolve;
@@ -442,14 +503,18 @@ export function describeConfigurationService(
       const service = await makeService({
         fixtures: {
           run: async () => {
-            started();
-            await answered;
+            if (stopped) {
+              started();
+              await answered;
+            }
             return [{ name: "one line", passed: true, differences: [], error: null }];
           },
         },
       });
       const { flow } = await testFlow(service);
-      const promotion = service.promoteFlow("test", flow.id);
+      const { digest } = await service.checkPromotion("test", flow.id);
+      stopped = true;
+      const promotion = service.promoteFlow("test", flow.id, { reviewed: digest });
       await running;
       // Neither production's partners nor its endpoints wait for it.
       const late = await service.createPartner("production", { name: "Registered meanwhile" });
@@ -479,22 +544,30 @@ export function describeConfigurationService(
       const taken = [{ scheme: "other" as const, qualifier: "", value: "TAKEN" }];
       // A partner that production does not have: the promotion carries it there.
       await service.updatePartner("test", partner.id, { name: "New", identifiers: taken });
+      const check = async () => (await service.checkPromotion("test", flow.id)).digest;
+      let reviewed = await check();
       // Production registers, meanwhile, another partner under the identifier of the flow's.
       once(() => service.createPartner("production", { name: "First come", identifiers: taken }));
-      const refusal = await service.promoteFlow("test", flow.id).catch((error: unknown) => error);
-      expect(refusal).toBeInstanceOf(PromotionRefused);
-      expect((refusal as PromotionRefused).report.problems).toEqual([
+      await expect(service.promoteFlow("test", flow.id, { reviewed })).rejects.toMatchObject({
+        statusCode: 409,
+        problemCode: "PROMOTION_CHANGED",
+        message: expect.stringContaining("is not what you reviewed"),
+      });
+      const { problems } = await service.checkPromotion("test", flow.id);
+      expect(problems).toEqual([
         expect.stringContaining('already names partner "First come" in production'),
       ]);
       // The chain of the flow changes, meanwhile, to a version whose fixtures did not run.
       await service.createVersion(mapping.id, mappingDocument());
+      reviewed = await check();
       once(() =>
         service.updateFlow("test", flow.id, {
           mappings: [{ mappingId: mapping.id, version: 2 }],
         }),
       );
-      await expect(service.promoteFlow("test", flow.id)).rejects.toMatchObject({
+      await expect(service.promoteFlow("test", flow.id, { reviewed })).rejects.toMatchObject({
         statusCode: 409,
+        problemCode: "PROMOTION_CHANGED",
         message: expect.stringMatching(/changed while its fixtures ran/),
       });
       expect(await service.listFlows("production")).toEqual([]);
@@ -507,7 +580,7 @@ export function describeConfigurationService(
     ])("refuses the promotion when %s, and changes nothing", async (_label, options) => {
       const service = await makeService();
       const { flow, mapping } = await testFlow(service, mappingDocument(options));
-      const refusal = await service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+      const refusal = await promote(service, flow.id).catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(PromotionRefused);
       const report = (refusal as PromotionRefused).report;
       expect(report.passed).toBe(false);
@@ -529,9 +602,9 @@ export function describeConfigurationService(
         expected: { number: "PO-1", lines: [{ quantity: 2 }] },
       };
       const { flow, mapping } = await testFlow(service, document);
-      const refusal = (await service
-        .promoteFlow("test", flow.id)
-        .catch((error: unknown) => error)) as PromotionRefused;
+      const refusal = (await promote(service, flow.id).catch(
+        (error: unknown) => error,
+      )) as PromotionRefused;
       expect(refusal).toBeInstanceOf(PromotionRefused);
       expect(refusal.report.mappings[0]?.fixtures).toEqual([
         {
@@ -563,7 +636,7 @@ export function describeConfigurationService(
         ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
       }
       // Promotion carries them: production reads its own list.
-      const { flow: promoted } = await service.promoteFlow("test", flow.id);
+      const { flow: promoted } = await promote(service, flow.id);
       expect(promoted.settings).toEqual({ parties });
     });
 
@@ -572,9 +645,9 @@ export function describeConfigurationService(
       const { flow, productionEndpoint } = await testFlow(service);
       if (productionEndpoint === undefined) throw new Error("no endpoint");
       await service.updateEndpoint("production", productionEndpoint.id, { name: "renamed" });
-      const refusal = (await service
-        .promoteFlow("test", flow.id)
-        .catch((error: unknown) => error)) as PromotionRefused;
+      const refusal = (await promote(service, flow.id).catch(
+        (error: unknown) => error,
+      )) as PromotionRefused;
       expect(refusal.report.problems).toEqual([
         'Production has no endpoint named "retailer sftp": create it there first.',
       ]);
@@ -584,11 +657,8 @@ export function describeConfigurationService(
       const service = await makeService();
       const { flow, partner, productionPartner } = await testFlow(service);
       const problems = async () =>
-        (
-          (await service
-            .promoteFlow("test", flow.id)
-            .catch((error: unknown) => error)) as PromotionRefused
-        ).report?.problems;
+        ((await promote(service, flow.id).catch((error: unknown) => error)) as PromotionRefused)
+          .report?.problems;
       await service.updateFlow("test", flow.id, { acknowledgement: "contrl", settings: {} });
       expect(await problems()).toEqual([
         "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
@@ -609,7 +679,7 @@ export function describeConfigurationService(
         name: "retailer-contrl",
         kind: "sftp-remote",
       });
-      const { flow: promoted } = await service.promoteFlow("test", flow.id);
+      const { flow: promoted } = await promote(service, flow.id);
       expect(promoted).toMatchObject({
         acknowledgement: "contrl",
         settings: { acknowledgements: { endpoint: "retailer-contrl" } },
@@ -670,9 +740,9 @@ export function describeConfigurationService(
         name: "Other",
         identifiers: [gln],
       });
-      const refusal = (await service
-        .promoteFlow("test", flow.id)
-        .catch((error: unknown) => error)) as PromotionRefused;
+      const refusal = (await promote(service, flow.id).catch(
+        (error: unknown) => error,
+      )) as PromotionRefused;
       expect(refusal).toBeInstanceOf(PromotionRefused);
       expect(refusal.report.problems).toEqual([
         'The identifier gln 14 3012345678901 of partner "Retailer" already names partner "Other" in production.',
@@ -680,13 +750,13 @@ export function describeConfigurationService(
       expect((await service.listPartners("production")).map((p) => p.name)).toEqual(["Other"]);
 
       await service.updatePartner("production", other.id, { identifiers: [] });
-      const { flow: promoted } = await service.promoteFlow("test", flow.id);
+      const { flow: promoted } = await promote(service, flow.id);
       const copies = await service.listPartners("production");
       const copy = copies.find((p) => p.name === "Retailer");
       expect(copy).toMatchObject({ environment: "production", identifiers: [gln] });
       expect(promoted.partnerId).toBe(copy?.id);
       // Promoting again uses the copy, and replaces the production flow.
-      const again = await service.promoteFlow("test", flow.id);
+      const again = await promote(service, flow.id);
       expect(again.flow.id).toBe(promoted.id);
       expect(await service.listPartners("production")).toHaveLength(2);
     });
@@ -705,9 +775,9 @@ describe("the promotion of a flow whose chain holds a retired version (#452)", (
       status: "retired",
       promotedAt: new Date("2030-10-15T08:00:00Z"),
     });
-    const refusal = (await service
-      .promoteFlow("test", flow.id)
-      .catch((error: unknown) => error)) as PromotionRefused;
+    const refusal = (await promote(service, flow.id).catch(
+      (error: unknown) => error,
+    )) as PromotionRefused;
     expect(refusal.report.problems).toEqual([
       `Mapping "${mapping.name}" version 1 is retired: chain a version that is not.`,
     ]);
@@ -1023,7 +1093,7 @@ describe("fixtures that would harm the api", () => {
     onTestFinished(() => app.close());
     const { flow } = await testFlow(service, runaway());
 
-    const promotion = service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+    const promotion = promote(service, flow.id).catch((error: unknown) => error);
     const started = Date.now();
     const health = await app.inject("/healthz");
     expect(health.statusCode).toBe(200);
@@ -1197,7 +1267,7 @@ describe("fixtures run in the translator", () => {
     const { archive, runner } = await translator();
     const service = new ConfigurationService({ fixtures: runner });
     const { flow } = await testFlow(service);
-    const promoted = await service.promoteFlow("test", flow.id);
+    const promoted = await promote(service, flow.id);
     expect(promoted.flow.environment).toBe("production");
     // The output of the mapping is a file of the archive, written by the translator.
     const outputs = [...archive.files.values()].map((bytes) =>
