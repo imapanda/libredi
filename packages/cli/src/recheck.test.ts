@@ -157,6 +157,26 @@ describe("libredi recheck", () => {
     expect(empty.err).toContain("no promoted mapping version, so nothing was checked");
   });
 
+  it("fails a version whose fixture is not a valid canonical document, as libredi test does (#537)", async () => {
+    const good = parse(await readFile(example, "utf8")) as Record<string, unknown>;
+    const fixtures = good["fixtures"] as { input: Record<string, unknown> }[];
+    // The mapping ignores the extra property, so the run passes: only the check of the fixture fails.
+    const invalid = {
+      ...good,
+      fixtures: [{ ...fixtures[0], input: { ...fixtures[0]?.input, colour: "red" } }],
+    };
+    const { fetch } = await instance({ "1": [{ status: "promoted", document: invalid }] });
+    const ran = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      fetch,
+    });
+    expect(ran.status).toBe(1);
+    expect(ran.out).toContain("FAIL mapping 1 version 1");
+    expect(ran.out).toMatch(
+      /FIXTURE_INVALID: input must NOT have additional properties \(colour\)/,
+    );
+  });
+
   it("drops the trailing slashes of the URL in one pass, however many (CodeQL)", () => {
     expect(withoutTrailingSlashes("https://edi.example.test/api///")).toBe(
       "https://edi.example.test/api",

@@ -25,6 +25,11 @@ export function fakeApi() {
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
     flows: [] as Schemas["Flow"][],
+    /** The alert settings saved through the api, by environment (#548); the defaults otherwise. */
+    alertSettings: new Map<string, Schemas["AlertSettingsView"]>(),
+    /** The bodies of the PUTs of alert settings, and the environments of the test alerts asked. */
+    alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
+    alertTests: [] as string[],
     /** The incidents the alerts list answers, by environment, and the acknowledgements asked. */
     incidents: [] as { environment: string; item: Schemas["AlertIncident"] }[],
     acknowledgements: [] as { environment: string; incident: string; body: unknown }[],
@@ -298,6 +303,20 @@ export function fakeApi() {
       if (path.endsWith("/flows")) {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
+      if (path.endsWith("/alert-settings")) {
+        return json(
+          200,
+          config.alertSettings.get(environment ?? "") ?? {
+            environment: environment as "test" | "production",
+            failed: true,
+            stuckAfterMinutes: 60,
+            acknowledgementWithinMinutes: null,
+            consoleUrl: "http://localhost:8080",
+            channels: [],
+            savedAt: null,
+          },
+        );
+      }
       if (path.endsWith("/alerts")) {
         const limit = Number(url.searchParams.get("limit") ?? "100");
         const all = config.incidents
@@ -405,6 +424,23 @@ export function fakeApi() {
       const page = matching.slice(0, limit);
       const next = matching.length > limit ? (page.at(-1)?.id ?? null) : null;
       return json(200, { items: page, nextCursor: next });
+    }
+    if (path.endsWith("/alert-settings") && method === "PUT") {
+      const update = body() as unknown as Schemas["AlertSettingsUpdate"];
+      config.alertUpdates.push(update);
+      const saved: Schemas["AlertSettingsView"] = {
+        ...update,
+        environment: environment as "test" | "production",
+        savedAt: "2030-10-15T09:00:00.000Z",
+      };
+      config.alertSettings.set(environment ?? "", saved);
+      return json(200, saved);
+    }
+    if (path.endsWith("/alert-settings/test") && method === "POST") {
+      const channels = config.alertSettings.get(environment ?? "")?.channels.length ?? 0;
+      if (channels === 0) return problem(409, "Conflict");
+      config.alertTests.push(environment ?? "");
+      return json(202, { id: "ab".repeat(32), channels });
     }
     if (path === "/usage" && method === "GET") {
       const totals = config.usage.reduce(

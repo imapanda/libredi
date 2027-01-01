@@ -203,14 +203,17 @@ Result: 2 of 2 fixtures fail.
 
 Each difference gives the path of the value, then what was expected and what came out (`changed`),
 or only one of them (`missing`, `not expected`); the first 20 are shown for each fixture. A fixture
-that fails gives the error code of the runner and the field. A last line, `Low confidence, to
-review before promotion: ...`, lists the fields of `low` confidence, which block promotion to
-production; they do not change the exit status.
+that fails gives the error code of the runner and the field. A fixture that no real message
+gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
+valid canonical document (`contracts/canonical/v1`), or the input of an inbound EDIFACT mapping
+holds a number, a boolean or `null` where the reader gives text (#537). A last line, `Low
+confidence, to review before promotion: ...`, lists the fields of `low` confidence, which block
+promotion to production; they do not change the exit status.
 
 | Status | Meaning |
 | --- | --- |
 | 0 | Every fixture gives what it expects |
-| 1 | A fixture gives something else, fails, or goes over a limit |
+| 1 | A fixture gives something else, fails, goes over a limit, or is not one a real message can give |
 | 2 | The command line is wrong |
 | 3 | The file cannot be read, is not YAML, does not follow the schema, has an expression that does not parse or calls an unavailable function such as `$eval`: nothing is run |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
@@ -230,8 +233,9 @@ in the first line). A promoted version is frozen, the
 engine is not: run it from the new release, against the instance about to be upgraded, before the
 upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the
 API (`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
-nothing. Drafts are left out: they run in test only. An instance with no promoted version is not
-a pass: nothing was checked (3).
+nothing. Drafts are left out: they run in test only. A fixture fails as with `libredi test`, also
+when the fixture itself is invalid (`FIXTURE_INVALID`). An instance with no promoted version is
+not a pass: nothing was checked (3).
 
 ```text
 Engine: jsonata 2.3.1. 2 promoted and 0 retired mapping versions.

@@ -5,8 +5,6 @@ import { TokenService } from "../auth/service.ts";
 import { MemoryAuditLog } from "./log.ts";
 import { MCP_CALLS_PER_MINUTE } from "./mcp.ts";
 
-const SECRET = "w".repeat(32);
-
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
   const admin = (
@@ -31,7 +29,7 @@ async function setup() {
       ...(payload === undefined ? {} : { payload }),
     });
   const entries = async (query = "") => (await call("GET", `/audit${query}`)).json();
-  return { app, call, viewer, audit, entries };
+  return { app, call, viewer, audit, entries, tokens };
 }
 
 describe("the audit log", () => {
@@ -95,7 +93,7 @@ describe("the audit log", () => {
     });
   });
 
-  it("records alert settings and test alerts without addresses or secrets", async () => {
+  it("records alert settings and test alerts without addresses", async () => {
     const { call, entries } = await setup();
     await call(
       "PUT",
@@ -106,8 +104,8 @@ describe("the audit log", () => {
         acknowledgementWithinMinutes: null,
         consoleUrl: "https://libredi.example.com",
         channels: [
-          { type: "email", to: ["ops@example.com"] },
-          { type: "webhook", url: "https://hooks.example.com/x", secret: SECRET },
+          { type: "email", to: ["ops@example.com"], endpoint: "alerts-mail" },
+          { type: "webhook", url: "https://hooks.example.com/x", endpoint: "alerts-hook" },
         ],
       },
       undefined,
@@ -116,13 +114,20 @@ describe("the audit log", () => {
     await call("POST", "/environments/production/alert-settings/test");
     const page = await entries();
     const text = JSON.stringify(page);
-    expect(text).not.toContain(SECRET);
-    expect(text).not.toContain("example.com");
+    // No address and no webhook URL: the endpoints that send the alerts and the console's host.
+    expect(text).not.toContain("ops@example.com");
+    expect(text).not.toContain("hooks.example.com");
     expect(page.items[1]).toMatchObject({
       action: "alert-settings.save",
       via: "console",
       environment: "production",
-      details: { emailChannels: 1, webhookChannels: 1, stuckAfterMinutes: 30 },
+      details: {
+        emailChannels: 1,
+        webhookChannels: 1,
+        stuckAfterMinutes: 30,
+        endpoints: ["alerts-mail", "alerts-hook"],
+        consoleHost: "libredi.example.com",
+      },
     });
     expect(page.items[0]).toMatchObject({
       action: "alert-settings.test",
@@ -200,6 +205,55 @@ describe("the audit log", () => {
         params: {},
       },
     });
+  });
+
+  it("records a call refused for its environment under the token's, not the one it named", async () => {
+    const { call, audit, tokens } = await setup();
+    const testOnly = (await tokens.create({ name: "test assistant", role: "viewer" })).secret;
+    const productionAdmin = (
+      await tokens.create({ name: "production admin", role: "admin", environments: ["production"] })
+    ).secret;
+    const mcp = { "libredi-client": "mcp" };
+    const refused = await call(
+      "GET",
+      "/environments/production/partners",
+      undefined,
+      testOnly,
+      mcp,
+    );
+    expect(refused.statusCode).toBe(403);
+    const query = await call("GET", "/messages?environment=production", undefined, testOnly, mcp);
+    expect(query.statusCode).toBe(403);
+    const recorded = (await audit.list({ limit: 10 })).items.filter(
+      (entry) => entry.action === "mcp.call",
+    );
+    expect(recorded.map((entry) => [entry.environment, entry.outcome])).toEqual([
+      ["test", "refused"],
+      ["test", "refused"],
+    ]);
+    // An admin of production reads nothing the test token did.
+    const seen = (await call("GET", "/audit?via=mcp", undefined, productionAdmin)).json();
+    expect(seen.items).toEqual([]);
+    // A token of several environments that names another one, or none, is recorded under none;
+    // one it has, under that one.
+    const both = (
+      await tokens.create({ name: "both", role: "viewer", environments: ["test", "production"] })
+    ).secret;
+    expect(
+      (await call("GET", "/environments/staging/partners", undefined, both, mcp)).statusCode,
+    ).toBe(403);
+    expect((await call("GET", "/audit", undefined, both, mcp)).statusCode).toBe(403);
+    expect(
+      (await call("GET", "/environments/production/partners", undefined, both, mcp)).statusCode,
+    ).toBe(200);
+    const ofBoth = (await audit.list({ limit: 10 })).items.filter(
+      (entry) => entry.tokenName === "both",
+    );
+    expect(ofBoth.map((entry) => [entry.environment, entry.targetId])).toEqual([
+      ["production", "GET /environments/:environment/partners"],
+      [null, "GET /audit"],
+      [null, "GET /environments/:environment/partners"],
+    ]);
   });
 
   it("allows a token a limited number of calls through MCP, apart from its other calls", async () => {

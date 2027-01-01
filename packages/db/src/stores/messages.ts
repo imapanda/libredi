@@ -23,6 +23,8 @@ export interface TransitionRecord {
   readonly to: MessageState;
   readonly at: Date;
   readonly component: string;
+  /** For a move to `duplicate`: the message of the original. */
+  readonly duplicateOf?: string;
   readonly configuration?: {
     readonly flowId: string;
     readonly mappingVersionIds: readonly string[];
@@ -61,6 +63,21 @@ export interface OutputFileRecord {
   /** Needed when the archive has no row for the file yet. */
   readonly size?: number;
   readonly delivered?: boolean;
+}
+
+/** An inbound interchange as its UNB names it: the second duplicate key of ADR 5. */
+export interface InterchangeKey {
+  readonly sender: string;
+  readonly senderQualifier: string;
+  readonly recipient: string;
+  readonly recipientQualifier: string;
+  readonly reference: string;
+}
+
+/** An interchange of a message that an original claimed already: its position (from 1), and the original. */
+export interface RepeatedInterchange {
+  readonly position: number;
+  readonly originalMessageId: string;
 }
 
 export interface SentInterchangeRecord {
@@ -167,6 +184,25 @@ export class PgMessageStore {
 
   /** The move, if the message is still in `transition.from`: false (and nothing) otherwise. */
   async record(client: SqlClient, id: string, transition: TransitionRecord): Promise<boolean> {
+    if (transition.to === "duplicate") {
+      // The worker marks a duplicate for an interchange received already (#556), never for
+      // content, which the intake checks: always of an original.
+      if (transition.duplicateOf === undefined) {
+        throw new Error(`the move of message ${id} to duplicate names no original`);
+      }
+      const [row] = (
+        await client.query<{ moved: boolean }>(
+          "SELECT api.worker_mark_duplicate($1, $2, $3, $4::jsonb) AS moved",
+          [
+            id,
+            transition.component,
+            transition.duplicateOf,
+            JSON.stringify({ at: transition.at.toISOString() }),
+          ],
+        )
+      ).rows;
+      return row?.moved === true;
+    }
     const { flowId, mappingVersionIds, detail } = configuration(transition);
     const [row] = (
       await client.query<{ moved: boolean }>(
@@ -242,6 +278,38 @@ export class PgMessageStore {
       )
     ).rows;
     return row?.marked ?? "unknown";
+  }
+
+  /**
+   * Claims the interchanges of an inbound message, all or none (api.worker_claim_interchanges,
+   * 0031): empty when it claimed them, else those an original claimed already, and it claimed none.
+   */
+  async claimInterchanges(
+    client: SqlClient,
+    id: string,
+    interchanges: readonly InterchangeKey[],
+  ): Promise<RepeatedInterchange[]> {
+    const rows = (
+      await client.query<{ repeated_position: number; original_message_id: string }>(
+        "SELECT * FROM api.worker_claim_interchanges($1, $2::jsonb) ORDER BY repeated_position",
+        [
+          id,
+          JSON.stringify(
+            interchanges.map((key) => ({
+              senderId: key.sender,
+              senderQualifier: key.senderQualifier,
+              recipientId: key.recipient,
+              recipientQualifier: key.recipientQualifier,
+              reference: key.reference,
+            })),
+          ),
+        ],
+      )
+    ).rows;
+    return rows.map((row) => ({
+      position: Number(row.repeated_position),
+      originalMessageId: row.original_message_id,
+    }));
   }
 
   async setSent(client: SqlClient, id: string, sent: SentInterchangeRecord): Promise<void> {
