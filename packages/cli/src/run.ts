@@ -4,6 +4,7 @@ import { type CliContext, EXIT } from "./context.ts";
 import { convert } from "./convert.ts";
 import { flowCommand } from "./flow-import.ts";
 import { inspect } from "./inspect.ts";
+import { pilotCommand } from "./pilot.ts";
 import { recheck } from "./recheck.ts";
 import { testMapping } from "./test-mapping.ts";
 
@@ -24,6 +25,9 @@ Commands:
   test <mapping>
     Run the fixtures of a mapping in the sandbox, and show how the output differs from what
     each fixture expects.
+  pilot day <pilot.yaml> [--date <day>]
+    Compare the ERP files that Libredi and the EDI provider wrote on one day, for each flow of
+    the shadow pilot, and write the reports of the day.
   recheck --api <url>
     Run the fixtures of every promoted mapping version of an instance on this release's engine,
     before upgrading it.
@@ -85,6 +89,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return compare(rest, context);
     case "test":
       return testMapping(rest, context);
+    case "pilot":
+      return pilotCommand(rest, context);
     case "recheck":
       return recheck(rest, context);
     case "flow":

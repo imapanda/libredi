@@ -385,6 +385,25 @@ export class PgMessageStore {
     ).rows.map((row) => ({ value: row.value, qualifier: row.qualifier }));
   }
 
+  /**
+   * How many partners of an environment could own a sender (api.worker_sender_partners, 0034): an
+   * identifier of the same value whose qualifier is the same or empty. A count, never who they are.
+   */
+  async senderPartners(
+    client: SqlClient,
+    environment: string,
+    value: string,
+    qualifier: string,
+  ): Promise<number> {
+    const [row] = (
+      await client.query<{ count: number }>(
+        "SELECT api.worker_sender_partners($1, $2, $3) AS count",
+        [environment, value, qualifier],
+      )
+    ).rows;
+    return Number(row?.count ?? 0);
+  }
+
   /** The delivered outbound messages of an environment, with the interchange they sent. */
   async awaitingAcknowledgement(
     client: SqlClient,

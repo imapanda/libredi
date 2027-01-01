@@ -389,6 +389,22 @@ validated it, in the transaction of the step.
   `duplicate` of its original, which `api.try_transition` cannot say. The move adds an entry to the
   audit log (`message.duplicate-interchange`, with the original, the partner and the endpoint).
 
+### A sender one partner only may own ([`0034`](migrations/0034_sender_partners.sql))
+
+An identifier recorded without a qualifier takes any, so two partners of an environment with the
+same value, one qualifier or none, could each pass for the other. The api refuses to register such
+a pair (#485), and takes the partners of an environment one registration at a time (an advisory
+lock of the transaction). For identifiers recorded before, the worker counts, for each sender, the
+partners that could own it with `api.worker_sender_partners(environment, value, qualifier)`: a
+count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` (a CONTRL with
+`CONTRL_SENDER_AMBIGUOUS`), audited as a refused sender: the trigger of 0019 takes both codes.
+
+- The function is granted to `libredi_worker` only. A later migration that narrows the roles must
+  keep it: `src/schema.test.ts` fails if any `api.worker_*` function is no longer the worker's, or
+  is anyone's.
+- `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
+  partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
