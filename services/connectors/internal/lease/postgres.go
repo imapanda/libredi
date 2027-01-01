@@ -1,6 +1,7 @@
 package lease
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -38,6 +39,9 @@ import (
 // database connection: size max_connections for the number of endpoints polled at once.
 type Postgres struct {
 	Config *pgx.ConnConfig // where to connect; parse it once with pgx.ParseConfig
+	// AcquireTimeout bounds the connection and the try of an Acquire, 20 s when zero: a database
+	// that accepts the connection and then stays silent must not hold an endpoint's polls.
+	AcquireTimeout time.Duration
 
 	mu     sync.Mutex
 	leases map[string]*pgLease // by token
@@ -69,6 +73,8 @@ func (p *Postgres) Acquire(ctx context.Context, key, owner string, _ time.Durati
 		}
 		return p.Renew(ctx, key, owner, 0)
 	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(p.AcquireTimeout, 20*time.Second))
+	defer cancel()
 	cfg := p.Config.Copy()
 	cfg.DialFunc = (&net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: clientKeepAlive}).DialContext
 	conn, err := pgx.ConnectConfig(ctx, cfg)

@@ -976,7 +976,10 @@ func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		if st, err := s.queue.Stats(ctx, s.queueNm); err == nil {
+		statsCtx, cancel := context.WithTimeout(ctx, every) // a database that stops answering
+		st, err := s.queue.Stats(statsCtx, s.queueNm)
+		cancel()
+		if err == nil {
 			s.metrics.depth.Set(float64(st.Depth), s.queueNm)
 			s.metrics.oldest.Set(float64(st.OldestAgeSeconds), s.queueNm)
 		} else if ctx.Err() == nil {

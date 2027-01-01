@@ -89,6 +89,7 @@ type Consumer struct {
 
 type run struct {
 	job       ClaimedJob
+	claimed   time.Time // just before the claim was asked for: its lease ends no sooner than Lease later
 	cancel    context.CancelCauseFunc
 	done      chan struct{}
 	abandoned bool // given back or lost: nothing more is done to the job
@@ -190,6 +191,13 @@ func (c *Consumer) wake() {
 	}
 }
 
+// statement bounds one statement of the queue. A database that stops answering with its
+// connections open (a network partition) fails nothing by itself: without a limit, it would hold
+// the job's slot, the loop or Stop for as long as TCP waits, a quarter of an hour.
+func (c *Consumer) statement(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, max(c.o.Lease/3, time.Second))
+}
+
 func (c *Consumer) takeJobs() {
 	defer close(c.loop)
 	ctx := context.Background()
@@ -200,7 +208,10 @@ func (c *Consumer) takeJobs() {
 			if free <= 0 || c.stopping() {
 				break
 			}
-			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
+			asked := time.Now()
+			claimCtx, cancel := c.statement(ctx)
+			jobs, err := c.o.Queue.Claim(claimCtx, q, free, c.o.Lease)
+			cancel()
 			if err != nil {
 				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
 				continue
@@ -209,10 +220,12 @@ func (c *Consumer) takeJobs() {
 				claimed++
 				if c.stopping() {
 					// Handed over while stopping: straight back, unrun.
-					_, _ = c.o.Queue.Release(ctx, job.Claim, 0)
+					releaseCtx, cancel := c.statement(ctx)
+					_, _ = c.o.Queue.Release(releaseCtx, job.Claim, 0)
+					cancel()
 					continue
 				}
-				c.launch(job)
+				c.launch(job, asked)
 			}
 		}
 		if claimed > 0 && c.Running() < c.o.Concurrency {
@@ -228,9 +241,9 @@ func (c *Consumer) takeJobs() {
 	}
 }
 
-func (c *Consumer) launch(job ClaimedJob) {
+func (c *Consumer) launch(job ClaimedJob, claimed time.Time) {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	r := &run{job: job, cancel: cancel, done: make(chan struct{})}
+	r := &run{job: job, claimed: claimed, cancel: cancel, done: make(chan struct{})}
 	c.mu.Lock()
 	c.running[r] = struct{}{}
 	c.mu.Unlock()
@@ -293,7 +306,14 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	}
 	if job.Attempt > o.MaxAttempts {
 		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
-		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason, c.result(job, ErrPoison)...); ok {
+		endCtx, cancel := c.statement(bg)
+		defer cancel()
+		ok, qerr := o.Queue.DeadLetter(endCtx, job.Claim, reason, c.result(job, ErrPoison)...)
+		switch {
+		case qerr != nil:
+			// Not run, and not lost: its lease ends, and the next claim gives it up again.
+			obs.LogError(bg, log, "could not give up on a job that keeps stopping its worker", qerr, "attempt", job.Attempt)
+		case ok:
 			c.count(job, kind, "dead_lettered")
 			log.Error("job given up on: it keeps stopping its worker", "attempt", job.Attempt)
 		}
@@ -375,7 +395,7 @@ func (c *Consumer) complete(ctx, runCtx context.Context, r *run, kind string, lo
 	job, o := r.job, c.o
 	wait := o.CompleteRetry
 	for try := 1; ; try++ {
-		tryCtx, cancel := context.WithTimeout(ctx, max(o.Lease/3, time.Second))
+		tryCtx, cancel := c.statement(ctx)
 		ok, qerr := o.Queue.Complete(tryCtx, job.Claim, c.result(job, nil)...)
 		cancel()
 		switch {
@@ -423,20 +443,43 @@ func (c *Consumer) giveUpCompleting(runCtx context.Context, job ClaimedJob) stri
 	return ""
 }
 
+// heartbeat renews the lease of a running job. It stops the handler when another replica has
+// the job, and when no renewal succeeded for the whole lease: another replica may then have it
+// too, and the file would be sent by both. A job done keeps being renewed while its completion
+// is tried again (complete): stopping it there would only send its file a second time.
 func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}, log *slog.Logger) {
 	ticker := time.NewTicker(c.o.Heartbeat)
 	defer ticker.Stop()
+	ends := r.claimed.Add(c.o.Lease)
+	expired := time.NewTimer(time.Until(ends))
+	defer expired.Stop()
 	for {
 		select {
 		case <-done:
 			return
+		case <-expired.C:
+			c.mu.Lock()
+			lost := !r.succeeded && !r.abandoned
+			if lost {
+				r.abandoned = true
+			}
+			c.mu.Unlock()
+			if lost {
+				log.Warn("lease given up: it could not be renewed for its whole length", "attempt", r.job.Attempt)
+				r.cancel(errLost)
+				return
+			}
 		case <-ticker.C:
 			select {
 			case <-done: // stopped as the tick came: no renewal after the stop
 				return
 			default:
 			}
-			kept, err := c.o.Queue.Extend(ctx, r.job.Claim, c.o.Lease)
+			sent := time.Now()
+			// A database that stops answering must not hold a renewal past the end of the lease.
+			tryCtx, cancel := context.WithTimeout(ctx, max(ends.Sub(sent), c.o.Heartbeat))
+			kept, err := c.o.Queue.Extend(tryCtx, r.job.Claim, c.o.Lease)
+			cancel()
 			if err != nil {
 				obs.LogWarn(ctx, log, "could not renew the lease", err)
 				continue
@@ -452,6 +495,8 @@ func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}, 
 				}
 				return
 			}
+			ends = sent.Add(c.o.Lease)
+			expired.Reset(time.Until(ends))
 		}
 	}
 }
@@ -477,17 +522,18 @@ const DefaultBusyDelay = 5 * time.Second
 // times without ever finishing: it keeps stopping its worker.
 var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
 
-// fail gives a failed job back with a backoff, or dead-letters it.
 // fail gives a failed job back with a backoff, or dead-letters it. The reason stored with
 // a dead letter keeps the error's text; logs only say its kind (docs/observability.md).
 func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *slog.Logger, err error) {
 	o := c.o
+	endCtx, cancel := c.statement(ctx)
+	defer cancel()
 	if errors.Is(err, ErrBusy) {
 		delay, ok := retry.AfterOf(err)
 		if !ok || delay <= 0 {
 			delay = DefaultBusyDelay
 		}
-		switch ok, qerr := o.Queue.Defer(ctx, job.Claim, delay); {
+		switch ok, qerr := o.Queue.Defer(endCtx, job.Claim, delay); {
 		case qerr != nil:
 			obs.LogError(ctx, log, "could not give the job back", qerr)
 		case ok:
@@ -503,7 +549,7 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		if !retry.IsPermanent(err) {
 			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
 		}
-		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason, c.result(job, err)...)
+		ok, qerr := o.Queue.DeadLetter(endCtx, job.Claim, reason, c.result(job, err)...)
 		switch {
 		case qerr != nil:
 			obs.LogError(ctx, log, "could not give the failed job back", qerr)
@@ -514,7 +560,7 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		return
 	}
 	delay := o.Backoff(job.Attempt)
-	ok, qerr := o.Queue.Release(ctx, job.Claim, delay)
+	ok, qerr := o.Queue.Release(endCtx, job.Claim, delay)
 	switch {
 	case qerr != nil:
 		obs.LogError(ctx, log, "could not give the failed job back", qerr)
@@ -539,6 +585,8 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		close(c.stop)
 	}
 	c.mu.Unlock()
+	deadline := time.NewTimer(grace) // from now: a claim under way takes its time from it
+	defer deadline.Stop()
 	if started {
 		<-c.loop
 	}
@@ -549,8 +597,6 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 	}
 	c.mu.Unlock()
 
-	deadline := time.NewTimer(grace)
-	defer deadline.Stop()
 	for _, r := range runs {
 		select {
 		case <-r.done:
@@ -560,6 +606,9 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		break
 	}
 	var report StopReport
+	// One limit for them all: past it, the jobs are left to their leases.
+	releaseCtx, cancel := c.statement(context.Background())
+	defer cancel()
 	for _, r := range runs {
 		select {
 		case <-r.done:
@@ -582,7 +631,7 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 			continue
 		}
 		r.cancel(errStopping)
-		if ok, _ := c.o.Queue.Release(context.Background(), r.job.Claim, 0); ok {
+		if ok, _ := c.o.Queue.Release(releaseCtx, r.job.Claim, 0); ok {
 			report.Released++
 		}
 	}

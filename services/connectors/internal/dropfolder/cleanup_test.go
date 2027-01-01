@@ -1,0 +1,119 @@
+package dropfolder
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+)
+
+// What a scan does between the intake, which has recorded the file, and the folder, where it
+// still is (#610).
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, a archive.Archive, ref archive.Ref) string {
+	t.Helper()
+	r, err := a.Get(t.Context(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// The ERP exports again, under the same name, while the intake records the first export: the
+// second one stays for the next scan. Moved to the done folder, nobody would ever take it.
+func TestAFileWrittenAgainWhileTheIntakeRecordedItIsNotLost(t *testing.T) {
+	for _, pickup := range []string{PickupStable, PickupMarker} {
+		t.Run(pickup, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "despatch.csv")
+			a := &archive.Memory{}
+			var delivered []string
+			w := &Watcher{Config: Config{Dir: dir, Pickup: pickup}, Archive: a, Leases: &lease.Memory{}, Owner: "r1",
+				Deliver: func(_ context.Context, r Received) error {
+					if delivered = append(delivered, read(t, a, r.Ref)); len(delivered) == 1 {
+						write(t, p, "second export")
+					}
+					return nil
+				}}
+			write(t, p, "first export")
+			if pickup == PickupMarker {
+				write(t, p+".ok", "")
+			} else if _, err := w.Scan(t.Context()); err != nil { // first sighting
+				t.Fatal(err)
+			}
+			if got, err := w.Scan(t.Context()); err == nil || !strings.Contains(err.Error(), "changed after it was taken") || len(got) != 1 {
+				t.Fatalf("took %v, %v; want the first export, and the second one left", got, err)
+			}
+			if !slices.Contains(files(t, dir), "despatch.csv") {
+				t.Fatalf("the folder holds %v: the second export left it unread", files(t, dir))
+			}
+			for range 2 { // seen, then stable
+				if _, err := w.Scan(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(delivered, []string{"first export", "second export"}) {
+				t.Fatalf("delivered %q, want each export once", delivered)
+			}
+			if got := files(t, dir); !slices.Equal(got, []string{"done/despatch.csv"}) {
+				t.Fatalf("the folder holds %v at the end", got)
+			}
+		})
+	}
+}
+
+// A replica that lost its lease while the intake recorded the file leaves it to the other one,
+// which gives the intake the same content: the same message.
+func TestAFileWhoseLeaseIsLostBeforeItsMoveStays(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "invoice.csv"), "a;b")
+	write(t, filepath.Join(dir, "invoice.csv.ok"), "")
+	now := time.Unix(1_700_000_000, 0)
+	leases := &lease.Memory{Now: func() time.Time { return now }}
+	var delivered []Received
+	late := 2 * time.Minute // the first intake takes longer than the lease of a minute
+	scan := func(owner string) ([]Received, error) {
+		w := &Watcher{Config: Config{Dir: dir, Pickup: PickupMarker}, Archive: &archive.Memory{}, Leases: leases, Owner: owner,
+			Deliver: func(_ context.Context, r Received) error {
+				now, late = now.Add(late), 0
+				delivered = append(delivered, r)
+				return nil
+			}}
+		return w.Scan(t.Context())
+	}
+	if got, err := scan("r1"); !errors.Is(err, lease.ErrLost) || len(got) != 1 {
+		t.Fatalf("took %v, %v; want the lease lost", got, err)
+	}
+	if got := files(t, dir); !slices.Equal(got, []string{"invoice.csv", "invoice.csv.ok"}) {
+		t.Fatalf("a replica without the lease touched the folder: %v", got)
+	}
+	if _, err := scan("r2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, dir); !slices.Equal(got, []string{"done/invoice.csv"}) {
+		t.Fatalf("the folder holds %v at the end", got)
+	}
+	if len(delivered) != 2 || delivered[1] != delivered[0] {
+		t.Fatalf("delivered %+v, want the same file twice", delivered)
+	}
+}

@@ -467,6 +467,11 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 			return r, fmt.Errorf("%s left in place: %w", name, err)
 		}
 	}
+	// Written again since it was read, under the same name: that is another file, which nothing
+	// took yet. It stays for the next scan, instead of going to the done folder unread.
+	if !unchanged(root, name, listed) {
+		return r, fmt.Errorf("%s changed after it was taken: left for the next scan", name)
+	}
 	if err := moveAside(root, name, c.DoneDir); err != nil {
 		return r, err
 	}
