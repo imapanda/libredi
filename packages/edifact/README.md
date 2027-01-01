@@ -428,11 +428,11 @@ What is checked without a registry:
   names and release characters that nothing needs (warnings, see [Character sets](#character-sets)),
   a message too large for the memory budget.
 - **The envelopes** (ISO 9735): the mandatory data of UNB, UNZ, UNG, UNE, UNH and UNT; the syntax
-  version (1 to 4, versions 1 and 2 being read as version 3); the number of segments in UNT (UNH and UNT included), of messages in UNE and
-  of messages (or of groups, when there are some) in UNZ; the control references that UNT, UNE and
-  UNZ repeat from UNH, UNG and UNB; a missing UNT, UNE, UNZ or UNB; a segment outside any message.
-  A count is compared as a number (`03` is 3) and one that is not a whole number is
-  `INVALID_DATA_TYPE`.
+  version (1 to 4, versions 1 and 2 being read as version 3); the number of segments in UNT (UNH
+  and UNT included), of messages in UNE and of messages (or of groups, when there are some) in UNZ;
+  the control references that UNT, UNE and UNZ repeat from UNH, UNG and UNB; a missing UNT, UNE,
+  UNZ or UNB; a segment outside any message. A count is compared as a number (`03` is 3) and one
+  that is not a whole number is `INVALID_DATA_TYPE`.
 - **One cause, one issue**: when the file stops being readable, what is missing after the cut is not
   reported as well, and a composite that is missing is one issue, not one per component. Text taken
   from the file (a reference, a count) is cut after 32 characters and its control characters are
