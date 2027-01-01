@@ -18,7 +18,7 @@ as the backups, since they hold passwords and keys.
 | The backup of the night ([backup](backup.md)), several generations | The database, the archive, the SFTP gateway's database, host keys and folders, and the configuration folder but its `secrets/` | Every night, off the machine |
 | `.env` | The passwords, the connectors' service secret, and the keys that seal the endpoints' secrets (`LIBREDI_SEAL_PRIVATE_KEYS`, and the api's `LIBREDI_SEAL_PUBLIC_KEY`): without the private ones, the secrets stored sealed cannot be opened, and every endpoint with one must be given it again | After every change: install, upgrade, new sealing keys |
 | `config/secrets/` and `config/alertmanager/` | The files of the secrets that the endpoints name, and those of Alertmanager's receivers, which the backup leaves out unless `backup.sh --config-secrets` puts them in it | After every change |
-| `compose.override.yaml`, `tls-extra.caddy` | The changes of this installation, if you made some | After every change |
+| `compose.override.yaml`, `tls-extra.caddy` | The changes of this installation, if you made some. The override is code that Docker runs, with the rights of Docker: keep it as safely as `.env` | After every change |
 | The age private key of the backups | It opens them; it is never on the server | Kept where it is, with a second copy |
 | The public key of the backups' signing key (`backup-signing.key.pub`) | It proves where a backup comes from | Once |
 | The version installed (`cat .libredi-install`) | The backup is restored into the same version, then upgraded | After every upgrade |
@@ -29,16 +29,20 @@ firewall rules, and how to reach the partners who allow your address only.
 
 The settings can travel with the backups, encrypted to the same keys with the `age` of the
 stack's PostgreSQL image (the one `backup.sh` uses), and signed with the backups' signing key,
-since anyone can encrypt to a public key. After the backup, from a script that cron runs (in a
-crontab line itself, `%` must be written `\%`):
+since anyone can encrypt to a public key. What is signed is a pair: the checksums of the backup
+they go with, and of the settings, so that older settings cannot be passed off with a newer
+backup. After the backup, from a script that cron runs (in a crontab line itself, `%` must be
+written `\%`); each step runs only if the one before succeeded:
 
 ```bash
-cd ~/libredi && umask 077 && settings=/backups/settings-$(date +%F).tar.age
-tar -czf - .env $(ls -d config/secrets config/alertmanager compose.override.yaml tls-extra.caddy 2>/dev/null) |
-  docker run --rm -i --network none \
-  --volume /etc/libredi/backup-recipients.txt:/recipients.txt:ro --entrypoint age \
-  "$(docker compose config --images postgres)" -R /recipients.txt >"$settings"
-ssh-keygen -Y sign -f /etc/libredi/backup-signing.key -n libredi-settings "$settings"
+cd ~/libredi && umask 077 && backup=$(ls -d /backups/libredi-[0-9]*/ | tail -n 1) && backup=${backup%/} &&
+  settings=$backup.settings.tar.age &&
+  tar -czf "$settings.tmp" .env $(ls -d config/secrets config/alertmanager compose.override.yaml tls-extra.caddy 2>/dev/null) &&
+  docker run --rm -i --network none --volume /etc/libredi/backup-recipients.txt:/recipients.txt:ro \
+    --entrypoint age "$(docker compose config --images postgres)" -R /recipients.txt <"$settings.tmp" >"$settings" &&
+  rm "$settings.tmp" &&
+  (cd /backups && sha256sum "${backup##*/}/SHA256SUMS" "${settings##*/}") >"$settings.pair" &&
+  ssh-keygen -Y sign -f /etc/libredi/backup-signing.key -n libredi-settings "$settings.pair"
 ```
 
 ## On the new machine
@@ -48,17 +52,22 @@ anything starts that takes files or sends them. Docker Engine 28 or later, as fo
 installation. Point the DNS at the new machine last: until then, partners keep sending to the old
 address, and nothing reaches a database that is not restored yet.
 
-1. **Bring** the latest backup and the signing public key to the machine. The age private key
-   goes there for the time of the restore only, in memory (`/dev/shm`), never on its disk.
-2. **Put the settings** in an empty folder, before anything else. Check their signature where the
-   private key is; only if it holds, decrypt them and send them over SSH, readable by you only:
+1. **Bring** the latest backup and the signing public key to the machine. The age private key is
+   kept on a workstation of yours, in a file only you can read (or protected by a passphrase). It
+   goes to the new machine for the time of the restore only, in memory (`/dev/shm`), never on its
+   disk.
+2. **Put the settings** in an empty folder, before anything else. On the workstation, in the
+   folder of the backups (or a copy of the backup's `SHA256SUMS` in a folder of its name): check
+   the signature of the pair, then that both checksums hold; only then decrypt the settings and
+   send them over SSH, readable by you only, with the modes of the new machine:
 
    ```bash
    echo "libredi-backup namespaces=\"libredi-settings\" $(cut -d' ' -f1,2 backup-signing.key.pub)" >allowed_signers
    ssh-keygen -Y verify -f allowed_signers -I libredi-backup -n libredi-settings \
-     -s settings-2030-10-15.tar.age.sig <settings-2030-10-15.tar.age &&
-     age -d -i ~/libredi-backup.key settings-2030-10-15.tar.age |
-     ssh new-machine 'umask 077 && mkdir -p ~/libredi && tar -xzf - --no-same-owner -C ~/libredi'
+     -s libredi-2030-10-15.settings.tar.age.pair.sig <libredi-2030-10-15.settings.tar.age.pair &&
+     sha256sum -c libredi-2030-10-15.settings.tar.age.pair &&
+     age -d -i ~/libredi-backup.key libredi-2030-10-15.settings.tar.age |
+     ssh new-machine 'umask 077 && mkdir -p ~/libredi && tar -xzf - --no-same-owner --no-same-permissions -C ~/libredi'
    ```
 
    If any part of it fails, empty `~/libredi` on the new machine and start this step again: a
@@ -80,6 +89,8 @@ address, and nothing reaches a database that is not restored yet.
    what any partner was sent since the backup (a day of interchanges to your busiest partner, and
    a margin); a counter that would go past its width refuses to number, which shows rather than
    repeats. The configuration folder comes back from the backup, but its `secrets/`, kept apart.
+   `restore.sh` refuses to restore such an installation without `--advance-numbering`, or
+   `--no-advance` when you know that nothing was sent since the backup.
 
    ```bash
    cd ~/libredi
@@ -89,13 +100,15 @@ address, and nothing reaches a database that is not restored yet.
    ```
 
 5. **Review the numbering before starting.** `restore.sh` names any counter that the advance put
-   past its width: widen it, or it refuses to number. A partner with no counter in the backup
-   (the first list below, with no `kind`) starts again at 1: if interchanges were sent to it
-   since, give it a counter now, with the prefix and width agreed with it. Where a partner or the
-   ERP tells you the last reference it received, set its counter past it:
+   past its width (widen it, or it refuses to number), and the partners that send interchanges
+   but had no counter at the backup. A partner without a counter of a kind (the list below, with
+   no `next_value`) starts it again at 1: if interchanges or messages were sent to it since, give
+   it a counter now, with the prefix and width agreed with it, the environment and partner taken
+   from the list. Where a partner or the ERP tells you the last reference it received, set its
+   counter past it:
 
    ```bash
-   docker compose exec postgres psql -U libredi -d libredi -c "SELECT p.environment_id, p.id AS partner_id, p.name, c.kind, c.prefix, c.width, c.next_value FROM api.partners p LEFT JOIN api.reference_counters c ON c.partner_id = p.id ORDER BY 1, 2, 4;"
+   docker compose exec postgres psql -U libredi -d libredi -c "SELECT e.key AS environment, p.environment_id, p.id AS partner_id, p.name, k.kind, c.prefix, c.width, c.next_value FROM api.partners p JOIN api.environments e ON e.id = p.environment_id CROSS JOIN (VALUES ('interchange'), ('message')) AS k(kind) LEFT JOIN api.reference_counters c ON c.partner_id = p.id AND c.environment_id = p.environment_id AND c.kind = k.kind ORDER BY 1, 3, 5;"
    docker compose exec postgres psql -U libredi -d libredi -c "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) VALUES (2, 7, 'interchange', 1000, 'IC', 6);"
    docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.reference_counters SET next_value = 1915 WHERE environment_id = 2 AND partner_id = 1 AND kind = 'interchange';"
    ```
@@ -116,7 +129,9 @@ endpoint its secrets again ([operations](operations.md#the-sealing-keys-of-the-s
 recreate the API tokens, change the passwords of `.env` (`scripts/init-env.sh` fills the ones you
 empty), and ask the partners for new credentials. Make a new host key for the SFTP gateway too,
 and tell the partners first: they will see it change, which is the point. Make new backup keys if
-the private key was ever on that machine.
+the private key was ever on that machine. The signing key was on it: a backup, or settings, that
+it signed after the compromise may have begun is not to be trusted, since a restore runs the SQL of
+a backup as the superuser. Restore one from before, checked with its signature.
 
 ## What is lost
 
@@ -134,6 +149,9 @@ Everything that happened after the last backup that reached another machine:
   EDIFACT allows.
 
 - The logs of the containers, and the history of the metrics unless Prometheus ran elsewhere.
+- **Internal numbers** (of transitions, interchanges, entries of the audit log) come back as the
+  backup left them, so the rows written after it are numbered again, differently. The messages
+  keep their ids, which are not numbers counted by the database.
 
 A backup every night loses up to a day. Backing up more often, or point-in-time recovery of
 PostgreSQL, loses less ([backup](backup.md#not-yet)).

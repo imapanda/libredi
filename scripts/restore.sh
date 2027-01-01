@@ -7,7 +7,7 @@
 #
 #   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
 #                      [--archive <archive folder>] [--config <folder> | --no-config]
-#                      [--advance-numbering <n>] --yes
+#                      [--advance-numbering <n> | --no-advance] --yes
 #
 # --signer    the SSH public key of the machine that made the backup (backup.sh --sign-key), default
 #             $LIBREDI_BACKUP_SIGNER: a backup it did not sign is refused. A restore runs the SQL of
@@ -22,6 +22,7 @@
 # --advance-numbering  moves every counter of interchange and message references (UNB 0020, UNH
 #             0062) <n> past where the backup left it, before any service numbers again: what was
 #             sent to partners after the backup is never numbered twice (docs/disaster-recovery.md).
+#             An installation waiting for the restore of a lost machine needs it, or --no-advance.
 #
 # Everything is checked, decrypted and unpacked before anything changes. The stack must be running
 # (docker compose up); stop the services that write first (api, worker, connectors, sftp-gateway).
@@ -38,9 +39,10 @@ signer="${LIBREDI_BACKUP_SIGNER:-}"
 unsigned=""
 yes=""
 advance=""
+no_advance=""
 
 usage() {
-  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--config <folder> | --no-config] [--advance-numbering <n>] --yes" >&2
+  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--config <folder> | --no-config] [--advance-numbering <n> | --no-advance] --yes" >&2
   exit 2
 }
 fail() {
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
     --config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
     --no-config) no_config=1; shift ;;
     --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
+    --no-advance) no_advance=1; shift ;;
     --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
     --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
@@ -69,8 +72,17 @@ case "$advance" in
   "") ;;
   *[!0-9]* | 0*) fail "--advance-numbering takes a whole number above 0" ;;
 esac
+[ -z "$advance" ] || [ -z "$no_advance" ] || fail "give --advance-numbering or --no-advance, not both"
 [ -n "$signer" ] || [ -n "$unsigned" ] ||
   fail "give the public key of the server that signed the backup (--signer), or --unsigned to restore it without checking where it comes from"
+# An installation that install.sh made from the kept settings of a lost machine: what was sent
+# after the backup must not be numbered again (docs/disaster-recovery.md, step 4).
+recovering=""
+if [ -f "$repo/.libredi-install" ] && grep -q '^state=awaiting-restore$' "$repo/.libredi-install"; then
+  recovering=1
+  [ -n "$advance" ] || [ -n "$no_advance" ] ||
+    fail "this installation waits for the restore of a lost machine: give --advance-numbering <n>, past what partners were sent since the backup (docs/disaster-recovery.md), or --no-advance if nothing was sent since"
+fi
 
 # Compose as the operator runs it, from the folder of the stack: .env gives it its files (the
 # published images of an installation, compose.override.yaml...) and its project.
@@ -281,13 +293,20 @@ if [ -n "$advance" ]; then
   compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --set ON_ERROR_STOP=1 \
     --command="UPDATE api.reference_counters SET next_value = next_value + $advance, updated_at = now()" \
     >/dev/null || echo "advancing the numbering" >>"$work/failed"
-  check_failed "the database is restored, its numbering is not advanced: advance it before starting the services (docs/disaster-recovery.md)"
+  check_failed "the database is restored but its numbering is not advanced, and the rest is not restored yet: run this command again, which replaces the database and goes on"
   # A counter now past its width refuses to number, rather than repeat: say which, to widen them.
   full=$(compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --tuples-only \
-    --no-align --command="SELECT partner_id || ' ' || kind FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14" |
-    tr '\n' ',' | sed 's/,$//') || full=""
+    --no-align --command="SELECT environment_id || ' ' || partner_id || ' ' || kind FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14" |
+    tr '\n' ',' | sed 's/,$//') || full="(they could not be listed)"
   [ -z "$full" ] ||
-    echo "restore: these counters (partner kind) are past their width and will refuse to number until widened: $full" >&2
+    echo "restore: these counters (environment partner kind) are past their width and will refuse to number until widened: $full" >&2
+  # A partner with outbound flows and no counter of interchanges at the backup starts again at 1:
+  # what it was sent since, the advance cannot move past.
+  bare=$(compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --tuples-only \
+    --no-align --command="SELECT p.environment_id || ' ' || p.id FROM api.partners p WHERE EXISTS (SELECT 1 FROM api.flows f WHERE f.partner_id = p.id AND f.direction = 'outbound') AND NOT EXISTS (SELECT 1 FROM api.reference_counters c WHERE c.partner_id = p.id AND c.kind = 'interchange') ORDER BY 1" |
+    tr '\n' ',' | sed 's/,$//') || bare="(they could not be listed)"
+  [ -z "$bare" ] ||
+    echo "restore: these partners (environment partner) send interchanges but had no counter at the backup: their numbering starts again at 1; give each a counter past what it was sent (docs/disaster-recovery.md, step 5): $bare" >&2
 fi
 
 # 5. The SFTP gateway: its database, created when missing (its role comes from roles.sql), then
@@ -448,9 +467,11 @@ fi
 [ -z "${before:-}" ] || echo "The configuration as it was before is in $before"
 # An installation that install.sh made from the kept settings of a lost machine waited for this
 # restore, with PostgreSQL only: it may start now (docs/disaster-recovery.md).
-if [ -f "$repo/.libredi-install" ] && grep -q '^state=awaiting-restore$' "$repo/.libredi-install"; then
-  if ! { sed 's/^state=awaiting-restore$/state=complete/' "$repo/.libredi-install" \
-    >"$repo/.libredi-install.new" && mv -f "$repo/.libredi-install.new" "$repo/.libredi-install"; }; then
+if [ -n "$recovering" ]; then
+  # A new file of a name of its own, then renamed: never one a link already names.
+  if ! { marker=$(mktemp "$repo/.libredi-install.XXXXXX") &&
+    sed 's/^state=awaiting-restore$/state=complete/' "$repo/.libredi-install" >"$marker" &&
+    mv -f "$marker" "$repo/.libredi-install"; }; then
     fail "the backup is restored, but $repo/.libredi-install still says awaiting-restore: set state=complete in it before running install.sh again"
   fi
 fi

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -506,8 +507,12 @@ describe("scripts/install.sh", () => {
     mkdirSync(join(kept, "config", "connectors"), { recursive: true });
     writeFileSync(join(kept, ".env"), "POSTGRES_PASSWORD=x\nLIBREDI_ADMIN_TOKEN=libredi_kept\n");
     writeFileSync(join(kept, "compose.override.yaml"), "services: {}\n");
+    chmodSync(join(kept, ".env"), 0o644);
     const result = install(["--dir", kept, "--version", "v1.0.0", "--dry-run"]);
     expect(result.status).toBe(0);
+    // A dry run changes nothing, not even the mode of .env.
+    expect(statSync(join(kept, ".env")).mode & 0o777).toBe(0o644);
+    expect(result.out).toContain(`would run: chmod 600 ${kept}/.env`);
     expect(result.out).toContain("the .env and configuration of an earlier installation");
     expect(result.out).toContain("keeps .env and adds the settings it lacks");
     // Only PostgreSQL starts, for the restore: nothing takes partners' files into a database the
@@ -558,14 +563,29 @@ describe("scripts/install.sh", () => {
     mkdirSync(linked);
     symlinkSync(join(kept, ".env"), join(linked, ".env"));
     expect(install(["--dir", linked, "--version", "v1.0.0", "--dry-run"]).err).toContain(
-      "must be your own files, not links",
+      "hold links or special files",
+    );
+    // Nor a link as the override, which is code that Docker runs, or a special file anywhere.
+    const linkedOverride = join(folder, "linked-override");
+    mkdirSync(linkedOverride);
+    writeFileSync(join(linkedOverride, ".env"), "POSTGRES_PASSWORD=x\n");
+    symlinkSync(join(kept, "compose.override.yaml"), join(linkedOverride, "compose.override.yaml"));
+    expect(install(["--dir", linkedOverride, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "hold links or special files",
+    );
+    const fifo = join(folder, "fifo-in-config");
+    mkdirSync(join(fifo, "config"), { recursive: true });
+    writeFileSync(join(fifo, ".env"), "POSTGRES_PASSWORD=x\n");
+    expect(spawnSync("mkfifo", [join(fifo, "config", "pipe")]).status).toBe(0);
+    expect(install(["--dir", fifo, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "hold links or special files",
     );
     const linkInConfig = join(folder, "link-in-config");
     mkdirSync(join(linkInConfig, "config"), { recursive: true });
     writeFileSync(join(linkInConfig, ".env"), "POSTGRES_PASSWORD=x\n");
     symlinkSync("/etc/hostname", join(linkInConfig, "config", "connectors.json"));
     expect(install(["--dir", linkInConfig, "--version", "v1.0.0", "--dry-run"]).err).toContain(
-      "holds links",
+      "hold links or special files",
     );
   });
 

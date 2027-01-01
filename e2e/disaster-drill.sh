@@ -317,6 +317,15 @@ running=$(in_dir "$new" docker compose ps --status running --services | sort | t
 [ "$running" = "postgres " ] ||
   { echo "Before the restore, only PostgreSQL may run, not: $running" >&2; exit 1; }
 
+# Without a choice about the numbering, the restore of a lost machine is refused, before it
+# changes anything: what was sent after the backup must not be numbered again.
+if in_dir "$new" sh scripts/restore.sh "$kept/backup" --signer "$kept/keys/sign.pub" \
+  --identity "$kept/keys/identity.txt" --archive ./data/archive --yes >"$work/refused.log" 2>&1 ||
+  ! grep -q "give --advance-numbering" "$work/refused.log"; then
+  cat "$work/refused.log" >&2
+  echo "restore.sh restored a lost machine without --advance-numbering or --no-advance" >&2
+  exit 1
+fi
 start=$(now)
 in_dir "$new" sh scripts/restore.sh "$kept/backup" --signer "$kept/keys/sign.pub" \
   --identity "$kept/keys/identity.txt" --archive ./data/archive --advance-numbering "$advance" \

@@ -287,15 +287,16 @@ elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
   if [ ! -f "$dir/.env" ] || ! grep -q '^POSTGRES_PASSWORD=.' "$dir/.env"; then
     fail "$dir exists and is not a Libredi installation: choose another --dir"
   fi
-  # Your own files, not links to elsewhere: install.sh writes .env and reads the configuration.
-  if [ -L "$dir/.env" ] || [ -L "$dir/config" ] ||
-    [ -z "$(find "$dir/.env" -prune -user "$(id -u)")" ]; then
-    fail "the kept .env and config/ of $dir must be your own files, not links"
-  fi
-  if [ -d "$dir/config" ] && [ -n "$(find "$dir/config" -type l | head -n 1)" ]; then
-    fail "the kept config/ of $dir holds links: copy the files themselves"
-  fi
-  chmod 600 "$dir/.env"
+  # Your own files and folders, nothing else: install.sh writes .env, the stack reads the rest,
+  # and compose.override.yaml is code that Docker runs.
+  odd=$(find "$dir" \( ! -type f ! -type d \) -o \( -type f -links +1 \) | head -n 3) ||
+    fail "cannot read $dir"
+  [ -z "$odd" ] ||
+    fail "the kept settings in $dir hold links or special files: copy the files themselves ($odd)"
+  foreign=$(find "$dir" ! -user "$(id -u)" | head -n 3) || fail "cannot read $dir"
+  [ -z "$foreign" ] ||
+    fail "the kept settings in $dir must be your own files: give them to $(id -un) first ($foreign)"
+  run chmod 600 "$dir/.env"
   token_done=kept
   echo "    $dir holds the .env and configuration of an earlier installation: installing with them"
 fi

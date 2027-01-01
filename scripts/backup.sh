@@ -212,7 +212,8 @@ migration=$(psql_stack --command="SELECT coalesce(max(version)::text, 'none') FR
 objects=0
 if [ -n "$archive" ]; then
   # A link or a special file would make a backup that restore.sh refuses.
-  odd=$(find "$archive/objects" ! -type f ! -type d | head -n 5)
+  odd=$(find "$archive/objects" ! -type f ! -type d) || fail "cannot list the objects of the archive"
+  odd=$(printf '%s\n' "$odd" | head -n 5)
   [ -z "$odd" ] || fail "the archive holds links or special files, which a restore refuses: $odd"
   # One sha256sum for them all, not a few processes per object, which take hours for the archive
   # of a year. A name that sha256sum has to escape starts its line with a backslash; an object it
