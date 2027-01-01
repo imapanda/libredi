@@ -186,8 +186,8 @@ database, read-only):
   each user, and a user that does not let it in is a problem: without `filters.allow_api_key_auth`,
   denying the login method `password` (which SFTPGo applies to API keys too), or without `list`,
   `download`, `rename_files` (or `rename`) and `create_dirs` on `/in`. The command also asks the
-  connectors how their last sweep went: a user it could not look at is a problem. The sweeper looks at
-  the users of `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`.
+  connectors how their last sweep went: a user it could not look at is a problem. The sweeper looks
+  at the users of `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`.
 - **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem, checked even when
   PostgreSQL does not answer. Close it when you are done, as the install guide says:
   `SFTPGO_ADMIN_PASSWORD` still in `.env` is a note.

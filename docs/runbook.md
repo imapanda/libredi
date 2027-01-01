@@ -116,8 +116,8 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediSftpGatewayUsersNotSwept
 
 - **Means**: for an hour, the connectors' sweeper has not been able to look at the files of one or
-  more users of `sftpGateway`. Uploads still go through the hook; one whose hook call fails waits in the
-  user's `in/`.
+  more users of `sftpGateway`. Uploads still go through the hook; one whose hook call fails waits in
+  the user's `in/`.
 - **Confirm**: `docker compose logs connectors | grep SFTPGO_`, which also names the user:
   - `SFTPGO_NO_IN_FOLDER`: the gateway has no `in/` of this user: it is not created yet, or its home
     folder is elsewhere;

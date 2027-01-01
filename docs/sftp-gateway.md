@@ -167,8 +167,8 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`), the calls of its REST API included: a gateway that is full
   refuses the sweeper too, which then tries again at its next sweep. An address opens at most 10
-  SFTP connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
-  within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
+  SFTP connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that
+  runs every 3 minutes, so within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
   handshake timeout, not configurable in v2.7.6) and counts toward the total cap meanwhile. The
   total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
   unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
@@ -235,9 +235,9 @@ comes first ([architecture](architecture.md), "Archive first"):
    `compose.yaml`: under a hidden temporary name, renamed once complete, removed if the upload
    fails) and fires an `upload` event.
 2. The event rule `libredi-upload-to-intake` (`infra/sftpgo/upload-rule.json`), restricted
-   to `/in/*` without the temporary names of clients, runs an **HTTP action**: a multipart `POST` to the connectors service,
-   `http://connectors:8080/hooks/sftpgo/upload`, on the private network, with the user
-   name, the virtual path, the time of the event and the file. It authenticates with HTTP basic
+   to `/in/*` without the temporary names of clients, runs an **HTTP action**: a multipart `POST` to
+   the connectors service, `http://connectors:8080/hooks/sftpgo/upload`, on the private network, with
+   the user name, the virtual path, the time of the event and the file. It authenticates with HTTP basic
    credentials that SFTPGo stores encrypted.
 3. The hook (`services/connectors/internal/sftpgateway`) checks the credentials in
    constant time, reads the file (50 MiB at most), writes it to the shared archive, and
