@@ -7,6 +7,7 @@
   "type": "module",
   "scripts": {
     "capture": "node src/capture.ts",
+    "capture-data": "node src/capture-data.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

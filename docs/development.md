@@ -222,7 +222,7 @@ against the partner's identifiers. So (#480):
 | `pnpm --filter @libredi/contracts generate` | Regenerate the TypeScript types after changing a contract in `contracts/`. The tests fail when they are out of date. |
 | `scripts/generate-go.sh` | Regenerate the Go code of `services/connectors/internal/generated` from the contracts. The Go job of the CI fails when it is out of date. |
 | `pnpm --filter @libredi/compatibility test` | Say what this checkout breaks for the users of the last release, and of `main`. It reads that release from Git: on a shallow or tagless clone, it says what to fetch. |
-| `pnpm --filter @libredi/compatibility capture <release> <checkout>` | Make a published release the one compared with: see the [README](../packages/compatibility/README.md#moving-the-baseline). |
+| `pnpm --filter @libredi/compatibility capture <release> <checkout>`, `capture-data <checkout>` | Make a published release the one compared with (`capture-data` runs its services on a PostgreSQL in Docker and keeps what they stored): see the [README](../packages/compatibility/README.md#moving-the-baseline). |
 | `pnpm --filter @libredi/api dev` | Run a service from source with `node --watch`. |
 | `LIBREDI_DATABASE_URL=... pnpm --filter @libredi/db migrate` | Apply the migrations to a database: see the [README](../packages/db/README.md#migrations). |
 | `LIBREDI_DATABASE_URL=... pnpm --filter @libredi/db seed` | Fill a scratch database with a year of invented traffic, 2 million messages by default, to measure queries on large tables: see the [README](../packages/db/README.md#a-database-of-a-year). |

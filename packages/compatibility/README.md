@@ -18,6 +18,7 @@ in [the compatibility policy](../../docs/compatibility.md).
 | The MCP tools, local and remote | Tools that go; their inputs, as those of a request |
 | The `libredi` program | Commands, options and exit statuses that go; what `inspect --json` and `compare --json` write |
 | The configuration of the connectors | The files of the release load, every key it knew is still one, and no mailbox is left off (in Go: [`release_test.go`](../../services/connectors/internal/service/release_test.go)) |
+| What a release stored | The rows of its database and the files of its archive, read by the api of today after the migrations ([below](#what-a-release-stored)) |
 | Metrics, alerts, settings of `.env` and Compose, scripts, error codes | Names that go: a metric or one of its labels, an alert, a setting or its default, a service, a volume, a profile or an image of Compose, an option of a script, a code |
 
 Two comparisons run:
@@ -30,6 +31,22 @@ Two comparisons run:
 
 A new operation, field, tool, option, setting or metric never fails: only what someone relies on and
 no longer finds does.
+
+## What a release stored
+
+`src/generated/data.sql` and `src/generated/archive.json` are what the last release writes: the rows
+of its database and the files of its archive, after an order, a despatch and its CONTRL, a flow
+promoted to production, a duplicate, a file refused, a replay, a stored secret and a revoked token.
+Everything in them is fictitious.
+[`stored-data.test.ts`](../../services/api/src/storage/stored-data.test.ts) loads them on the schema
+of that release, applies the migrations it did not have, and reads everything through the api of
+today: each message with its history, its documents and its files, the configuration, the tokens,
+the audit log. Every answer must follow the contract. It runs with the other tests on PostgreSQL
+(`scripts/test-database.sh`).
+
+The [upgrade drill](../../docs/upgrades.md#the-upgrade-drill) upgrades a whole installation, and
+takes twenty minutes: this is its quick part, for every pull request that touches the api or the
+database.
 
 ## When a test fails
 
@@ -53,20 +70,26 @@ For the connectors' configuration, the accepted breaks are in the Go test itself
 ## Moving the baseline
 
 Each release, a candidate included, becomes the baseline once it is published, in a pull request of
-its own
-([release checklist](../../docs/release-checklist.md)):
+its own ([release checklist](../../docs/release-checklist.md)):
 
 ```bash
 git fetch origin tag vX.Y.Z
 git worktree add --detach ../libredi-release vX.Y.Z
 pnpm --dir ../libredi-release install --frozen-lockfile
 pnpm --filter @libredi/compatibility capture vX.Y.Z ../libredi-release
-git worktree remove ../libredi-release
 ```
 
-It writes `baseline.json`, what only running the release shows (`src/generated/programs.json`: the
-inputs of the MCP tools, the help of the program, its JSON) and the copies of the connectors' files.
-The keys of the connectors' configuration come from their own test, in the same checkout:
+Then, for what the release stores: its services run from their sources, on its PostgreSQL in a
+container (Docker; about a minute):
+
+```bash
+pnpm --filter @libredi/compatibility capture-data ../libredi-release
+```
+
+The first command writes `baseline.json`, what only running the release shows
+(`src/generated/programs.json`: the inputs of the MCP tools, the help of the program, its JSON) and
+the copies of the connectors' files. The keys of the connectors' configuration come from their own
+test, in the same checkout:
 
 ```bash
 (cd ../libredi-release/services/connectors && LIBREDI_CAPTURE_KEYS=/tmp/keys.txt \
@@ -74,8 +97,8 @@ The keys of the connectors' configuration come from their own test, in the same 
 mv /tmp/keys.txt services/connectors/internal/service/testdata/release/keys.txt
 ```
 
-Then empty `accepted-breaks.yaml` and set its `since`, empty the accepted list of `release_test.go`,
-and run the tests: nothing should break.
+Last, `git worktree remove ../libredi-release`, empty `accepted-breaks.yaml` and set its `since`,
+empty the accepted list of `release_test.go`, and run the tests: nothing should break.
 
 ## Limits
 
