@@ -21,9 +21,9 @@ that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/
 1. **Take the stored secrets out of the way**: the passwords, private keys and webhook secrets entered in
    the console or the api, which `connectors.json` names `{"stored": "<field>"}`. rc.1 sealed them under
    `LIBREDI_MASTER_KEYS`, which nothing opens any more (#509), and the new connectors do not start
-   while an endpoint names one. For each, put its value in a file of `config/secrets/` (mode 600), write
-   `{"file": "/etc/libredi/secrets/<name>"}` in its place, and restart the connectors. After the
-   upgrade, you may store them again, under the new keys.
+   while an endpoint names one. For each, put its value in a file of `config/secrets/`, owned by the user
+   who installed Libredi (`LIBREDI_UID`), mode 600; write `{"file": "/etc/libredi/secrets/<name>"}` in its
+   place, and restart the connectors. After the upgrade, you may store them again, under the new keys.
 2. **Say how the sender of a mail is checked.** From this release, a mailbox endpoint
    (`"kind": "imap"`) takes a mail only with the DMARC pass of your receiving mail server (#489).
    Add `"authServId": "<the authserv-id it writes at the start of its Authentication-Results
@@ -34,17 +34,21 @@ that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/
 3. **Get a public key from each partner that uses the SFTP gateway with a password.** The gateway
    takes keys only (#487). For a partner that cannot use one, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in
    `.env`, with a long password ([gateway](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/sftp-gateway.md#against-password-guessing-and-floods)).
-4. **Look at the names of the files you deliver**: the `outputName` of each flow and the `name` of its
-   ERP format. A name with one of `: * ? " < > |`, a reserved name of Windows such as `CON`, a space or
-   a dot at an end, or more than 200 bytes is now refused, and every message of that flow would fail
-   at delivery (#486). Change it in a new version, and promote that before you upgrade.
-5. **Check the mappings against the new engine** (jsonata 2.3.3; rc.1 had 2.2.2). From a clone at
-   `v1.0.0-rc.2`: `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api <url>`
-   ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#running-an-upgrade)). Two things changed for mappings (#565): a
+4. **Look at the names of the files you deliver**: the `name` of each entry of `files` in a CSV or
+   fixed-width format, and the `outputName` of a flow that delivers JSON or XML. A name is now refused
+   when it has one of `/ \ : * ? " < > |`, a control or invisible character, a space or a dot at the start
+   or the end, a name that Windows reserves (`CON`, `NUL`, `COM1`...), or more than 200 bytes, counted with
+   the `-<id of the message>` (37 characters) that one file per message adds (#486). Every message of such a
+   flow would fail at delivery: change the name in a new version, and promote it before you upgrade.
+5. **Check the mappings against the new engine** (jsonata 2.3.3; rc.1 had 2.2.2). rc.1 has no command for
+   it: from a clone at `v1.0.0-rc.2`, after `pnpm install --frozen-lockfile`, run
+   `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api http://127.0.0.1:8080/api`
+   ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#running-an-upgrade)). Two things changed for mappings (#565). A
    number of an EDIFACT element comes without its padding (`0001` reads `1`), so a comparison with the
-   zeros no longer matches; and the fixtures are checked more strictly, so a version can be listed for
-   `FIXTURE_INVALID` alone, with the same output as before (the `csv-to-desadv` example of rc.1 is): that
-   one does not stop you.
+   zeros no longer matches. And the fixtures are checked more strictly: a version can fail for
+   `FIXTURE_INVALID` alone, as the `csv-to-desadv` example of rc.1 does. The command then says not to
+   upgrade (#652), but the mapping gives what it gave: complete its fixtures in a new version, or go on
+   knowingly.
 6. **If production keeps its messages for less than 6 years**, set that floor in the database after
    the upgrade, as its owner ([retention](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#retention)): until then, nothing is
    removed (#564).
@@ -61,6 +65,8 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt
 ```
 
+- `--backup-recipients` names the file of the age public keys that your backups are encrypted to
+  ([backup](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/backup.md)).
 - It checks the signature of the files and of every image, and runs the images by their digests: the
   machine must reach `*.sigstore.dev` as well as `ghcr.io` ([signatures](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/install.md#signatures)).
 - It first runs the checks of the new version on your data, and stops, with rc.1 still running, when
@@ -68,11 +74,14 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
   partners of an environment share (#641)
   ([checks](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#checks-before-an-upgrade)).
 - It adds the sealing keys to `.env`. **Keep a copy of `LIBREDI_SEAL_PRIVATE_KEYS` apart from the
-  machine and its backups**: without it, the secrets you store cannot be opened.
+  machine and its backups**: without it, the secrets you store cannot be opened. On a machine without
+  `openssl`, `LIBREDI_SEAL_PUBLIC_KEY` stays empty: set it to what
+  `docker compose run --rm --no-deps connectors seal-public-key` prints.
 - If it ends with "the stack did not start" and the log of the connectors names a stored secret, do
   step 1 above for that endpoint, then run the same command again: it goes on from there, without a
   second backup.
-- An alert mail that still waited in the queue is refused by the new connectors (`INVALID_JOB`). The
+- A delivery that still waited in the queue under a name now refused (4 above) is refused by the new
+  connectors (`INVALID_JOB`). That is the case of every alert mail of rc.1, whose name has a colon: the
   messages it was about are in the console.
 
 **After**, before the partners send again:
@@ -82,15 +91,20 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
    key and a copy of the database, they can still be read. Then remove `LIBREDI_MASTER_KEYS` from `.env`,
    and destroy its copies.
 2. **On the SFTP gateway**, whose users and rules live in its own database, which no upgrade touches
-   (#512): load the actions and the two rules of the new `infra/sftpgo/upload-rule.json` in place of the
-   rule of rc.1, give each user `rename_files` and `download` on `/in`, and set up the sweeper
-   ([gateway](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/sftp-gateway.md#from-an-upload-to-a-libredi-message)). Without the second rule, a file that a client
-   uploads under a temporary name, as WinSCP does, is never recorded.
+   (#512): create the three new actions of `infra/sftpgo/upload-rule.json` (`libredi-intake-renamed`,
+   `libredi-mkdir-processed-renamed`, `libredi-move-processed-renamed`), with the password of the hook in
+   the first, then the rule `libredi-rename-to-intake`; the actions and the rule of rc.1 stay as they are.
+   Give each user `rename_files` and `download` on `/in`, and set up the sweeper
+   ([gateway](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/sftp-gateway.md#from-an-upload-to-a-libredi-message)). Without them, a file
+   that a client uploads under a temporary name, as WinSCP does, waits for the sweeper, or for ever
+   when there is none.
+   The gateway now bans an address for 30 minutes after repeated refusals, and takes 20 connections from
+   one address and 200 in all: tell a partner that opens more, or raise `LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`.
 3. **Import the flow folders again**, if the order of the fields of an output matters to you: rc.1 lost
    the order written in a mapping, and its versions keep running as they did (#577)
    ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#mapping-documents-as-written-migration-0033)).
-4. **Look at the alert settings** in the console: they are in the database now, and replace
-   `config/alerts/alerts.json` once you save them (#576).
+4. **The alert settings** can now be saved in the console (#576). Until you save those of an environment,
+   its entry in `config/alerts/alerts.json` still applies; once saved, they replace it.
 5. Run `scripts/check-go-live.sh`, and send a test file through a test flow.
 
 ### Known limitations
