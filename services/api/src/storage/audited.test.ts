@@ -219,6 +219,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
     });
   });
 
+  it("that is not the promotion reviewed is recorded as refused", async () => {
+    const answer = await api.call("POST", `${t}/flows/${ids.flow}/promotion`, {
+      reviewed: "0".repeat(64),
+    });
+    expect(answer).toMatchObject({ status: 409, body: { code: "PROMOTION_CHANGED" } });
+    expect((await api.call("GET", "/audit?limit=1")).body.items[0]).toMatchObject({
+      action: "flow.promote",
+      targetId: ids.flow,
+      outcome: "refused",
+      details: { refusal: "PROMOTION_CHANGED" },
+    });
+  });
+
   it("made at the same moment as another of the same thing keeps both", async () => {
     for (let round = 0; round < 10; round++) {
       await api.call("PATCH", `${t}/endpoints/${ids.endpoint}`, { enabled: true, settings: {} });

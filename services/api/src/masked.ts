@@ -15,8 +15,8 @@ export function maskedUrl(url: string): string {
   }
 }
 
-/** An address of any scheme, `https:` also without its slashes, as a URL is read. */
-const ADDRESS = /^\s*(?:https?:|[a-z][a-z0-9+.-]*:\/\/)/i;
+/** An address of any scheme or of none (`//host/…`), `https:` also without its slashes, as a URL is read. */
+const ADDRESS = /^\s*(?:https?:|(?:[a-z][a-z0-9+.-]*:)?\/\/)/i;
 
 /**
  * The settings of an endpoint as a caller who may not change them reads them, whatever the depth:

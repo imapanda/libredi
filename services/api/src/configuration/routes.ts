@@ -31,7 +31,12 @@ import {
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
-import { type ConfigurationService, PromotionRefused } from "./service.ts";
+import {
+  ConfigurationError,
+  type ConfigurationService,
+  PROMOTION_CHANGED,
+  PromotionRefused,
+} from "./service.ts";
 import { yamlBody } from "./yaml-body.ts";
 
 const iso = (date: Date) => date.toISOString();
@@ -449,6 +454,16 @@ export function registerConfigurationRoutes(
         request.log.info({ flowId: id, productionFlowId: flow.id }, "flow promoted");
         return { flow: flowView(flow), report: structuredClone(report) as ReportView };
       } catch (error) {
+        if (error instanceof ConfigurationError && error.problemCode === PROMOTION_CHANGED) {
+          await audit(log, request, {
+            action: "flow.promote",
+            environment,
+            targetType: "flow",
+            targetId: id,
+            outcome: "refused",
+            details: { refusal: PROMOTION_CHANGED },
+          });
+        }
         if (!(error instanceof PromotionRefused)) throw error;
         request.log.info(
           { flowId: request.params.id, problems: error.report.problems },

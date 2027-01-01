@@ -19,6 +19,7 @@ describe("what a caller who may not change a setting reads of it (#469)", () => 
       url: "https://hooks.example.com/in/k3y",
       fallbacks: [{ to: " HTTPS://backup.example.com/k3y" }, "http://[::1]:9000/k3y"],
       remote: "sftp://edi@sftp.example.com:2222/in/k3y",
+      relative: "//hooks.example.com/in/k3y",
       host: "sftp.example.com",
       path: "/in/https",
       note: "ask: the partner",
@@ -31,6 +32,7 @@ describe("what a caller who may not change a setting reads of it (#469)", () => 
       ...settings,
       url: "https://hooks.example.com/…",
       remote: "sftp://sftp.example.com:2222/…",
+      relative: "…",
       fallbacks: [{ to: "https://backup.example.com/…" }, "http://[::1]:9000/…"],
     });
   });

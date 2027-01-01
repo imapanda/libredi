@@ -121,7 +121,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the configuration on PostgreSQL", () 
     });
     await holding;
     await expect(service.createPartner("production", { name: "Waits" })).rejects.toMatchObject({
-      name: "PartnersBusy",
+      name: "ConfigurationBusy",
       statusCode: 503,
       expose: true,
       retryAfterSeconds: 5,
@@ -131,6 +131,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("the configuration on PostgreSQL", () 
     release();
     await holder;
     await service.createPartner("production", { name: "Waits" });
+    // So does an endpoint, a mapping or a flow, each by its row.
+    const endpoint = await service.createEndpoint("test", { name: "held", kind: "local-folder" });
+    let done = () => {};
+    const row = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    let locked = () => {};
+    const isLocked = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const first = repository.transaction(async () => {
+      await repository.lockEndpoint(endpoint.id);
+      locked();
+      await row;
+    });
+    await isLocked;
+    await expect(
+      service.updateEndpoint("test", endpoint.id, { enabled: false }),
+    ).rejects.toMatchObject({
+      name: "ConfigurationBusy",
+      message: "The endpoint is being changed by others: try again in a moment.",
+    });
+    done();
+    await first;
+    await service.updateEndpoint("test", endpoint.id, { enabled: false });
   });
 });
 

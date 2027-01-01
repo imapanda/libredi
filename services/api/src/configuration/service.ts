@@ -82,6 +82,9 @@ export interface PromotionReport {
   readonly warnings: readonly string[];
 }
 
+/** The code of a promotion refused because it is not the one reviewed (409). */
+export const PROMOTION_CHANGED = "PROMOTION_CHANGED";
+
 /** What a promotion did in production. */
 export interface Promotion {
   /** The flow as production has it. */
@@ -1001,7 +1004,7 @@ export class ConfigurationService {
       throw new ConfigurationError(
         409,
         "What the promotion would change in production is not what you reviewed: the flow, its partner or production changed since. Check the promotion again, then promote it.",
-        "PROMOTION_CHANGED",
+        PROMOTION_CHANGED,
       );
     };
     const asked = await this.#repository.getFlow(source, id);
@@ -1024,7 +1027,7 @@ export class ConfigurationService {
         throw new ConfigurationError(
           409,
           "The mappings of the flow changed while its fixtures ran: check it, then promote it again.",
-          "PROMOTION_CHANGED",
+          PROMOTION_CHANGED,
         );
       }
       const gate = await this.#gate(source, target, flow, checks);

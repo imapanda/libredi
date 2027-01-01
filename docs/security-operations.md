@@ -94,9 +94,14 @@ ssh-keygen -t ed25519 -N '' -C libredi-backup -f /etc/libredi/backup-signing.key
 In every case: **cut first, look second, tell third**. Write down what you saw and did, with the
 times, somewhere off the server. The audit log is the api's, on the console's *Audit log* page or
 `GET /api/audit` (admin): it is kept in the database, shared by the replicas, and nothing but the
-api writes to it (#484). Data-protection law may oblige you to notify a breach of personal data
-within a short time: involve whoever is responsible for that in your organisation as soon as
-personal data may be involved.
+api writes to it (#484). A change that cannot be recorded there is not made, the revocation of a
+token and the turning off of a partner included. When the database refuses to write (a full disk),
+the api answers with an error: cut by stopping what lets them in instead
+(`docker compose stop proxy` for the api and the console, `sftp-gateway` and `connectors` for the
+partners), or disable the partner's gateway user.
+
+Data-protection law may oblige you to notify a breach of personal data within a short time: involve
+whoever is responsible for that in your organisation as soon as personal data may be involved.
 
 ```bash
 # The audit log, newest first, a page at a time (nextCursor), as JSON lines:
