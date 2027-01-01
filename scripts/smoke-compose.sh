@@ -82,6 +82,25 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# Nobody can claim its administrator's account (#611): no administrator exists in this run, the
+# state in which SFTPGo's web admin would offer its setup page, and every page of it answers 404.
+# Its health answers, so that the 404s are its own.
+gateway_status() {
+  docker compose exec -T sftp-gateway wget -S -O /dev/null "$@" 2>&1 |
+    sed -n 's|^ *HTTP/[0-9.]* \([0-9]*\).*|\1|p' | head -n 1
+}
+[ "$(docker compose exec -T postgres psql --username=libredi --dbname=sftpgo --tuples-only \
+  --no-align --command="select count(*) from admins")" = 0 ] ||
+  fail "the SFTP gateway has an administrator that this run did not create"
+[ "$(gateway_status http://127.0.0.1:8080/healthz)" = 200 ] || fail "the SFTP gateway's API does not answer"
+for page in /web/admin/setup /web/admin/login /web/admin /web/client/login /openapi/; do
+  [ "$(gateway_status "http://127.0.0.1:8080$page")" = 404 ] ||
+    fail "the SFTP gateway serves $page: it must not"
+done
+[ "$(gateway_status --post-data='username=smoke&password=smoke&confirm_password=smoke' \
+  http://127.0.0.1:8080/web/admin/setup)" = 404 ] ||
+  fail "the SFTP gateway takes a post of its setup page: it must not"
+
 # It takes keys only, and bans an address whose logins fail (#464): four unknown user names, and
 # its next connection is refused before any login. Nothing below connects to it over SFTP, which
 # the ban would stop.

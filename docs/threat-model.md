@@ -265,6 +265,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292), keys only by default, an address banned after 10 refused keys, 4 unknown user names or 10 refused connections in 10 minutes (#464); mail only with a DMARC (by default) or aligned DKIM pass of the receiving server, unless an endpoint turns the check off explicitly (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
+| S, E | Someone else becomes the administrator of the SFTP gateway before the operator does | SFTPGo's web admin, whose setup page makes one of whoever posts it first, is off; the administrator is created from a random password of `.env` (#611); the go-live checks list the administrators | |
 | S | A partner's certificate expires or its SFTP host key changes unnoticed | Alerts before expiry and on a changed host key (#329) | |
 | T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, after v1.0); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |

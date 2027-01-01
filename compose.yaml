@@ -367,6 +367,12 @@ services:
       SFTPGO_DATA_PROVIDER__POOL_SIZE: "5"
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+      # No web admin either (#611): while no administrator exists, its setup page makes one of
+      # whoever posts it first. The REST API has no such page: docs/install.md creates the
+      # administrator with a password of .env, and manages everything through it.
+      SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN: "false"
+      # Nor the pages that document the REST API.
+      SFTPGO_HTTPD__BINDINGS__0__RENDER_OPENAPI: "false"
       # Partners reach it from the Internet (#464). Its defender bans an address whose logins fail:
       # a refused key of a known user scores 1, an unknown user name 3, a connection refused for
       # the rate or the connections of an address 1, and an address that reaches 10 within 10

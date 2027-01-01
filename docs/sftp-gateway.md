@@ -45,7 +45,8 @@ Libredi honours these terms as follows:
 - **Version and link stay in step**: the source link names the exact tag of the pinned
   image. Updating the image means updating the tag in this page, the README and
   `services/web/src/licences.ts` in the same pull request.
-- SFTPGo's own web admin and web client, if enabled, keep their built-in branding.
+- SFTPGo's own web admin and web client, off in `compose.yaml`, keep their built-in branding if you
+  turn them on.
 
 ## Image
 
@@ -78,12 +79,35 @@ revoke all on database sftpgo from public;
 SQL
 ```
 
-No default admin is created: SFTPGo's own default would use well-known credentials. Users
-are added through SFTPGo's REST API from the private network, and later from the console; the
-[install guide](install.md#first-partner-over-sftp) creates an admin with a random password of
-`.env`, its API on `127.0.0.1` only, in `compose.override.yaml`.
 `scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
-handshake on 127.0.0.1 and its tables in the `sftpgo` database.
+handshake on 127.0.0.1, its tables in the `sftpgo` database, and that nobody can claim its
+administrator's account.
+
+### The administrator
+
+- **None exists until you create it**: SFTPGo's own default would use well-known credentials. The
+  [install guide](install.md#first-partner-over-sftp) creates one with a random password of `.env`,
+  through settings of `compose.override.yaml` that also publish the REST API on `127.0.0.1`, and
+  takes both away when you are done. Users, folders and rules are managed through that API.
+- **The web admin is off** (`SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN: "false"`), and so are the
+  web client and the pages that document the API. While SFTPGo has no administrator, the web admin
+  serves a setup page that makes an administrator, with every permission, of whoever posts it
+  first; without the web admin there is no such page (404), before or after the administrator
+  exists (#611). If you turn it on in `compose.override.yaml`, create the administrator first, as
+  the install guide does, and set `SFTPGO_HTTPD__SETUP__INSTALLATION_CODE` to a random value, which
+  the setup page then asks for.
+- **A gateway that ran with an earlier version**, where the web admin was on, and was left without
+  an administrator for a while: check that every administrator is yours.
+  `scripts/check-go-live.sh` lists them, and so does:
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d sftpgo -c 'select username, status, email from admins'
+  ```
+
+  An administrator you do not know had every right on the gateway: its users, their files and its
+  event rules. Stop the gateway and treat it as [a leak](security-operations.md#when-something-leaks):
+  its users, rules and host keys are to be checked one by one, or restored from a backup taken
+  before.
 
 SFTPGo logs at `info` (`SFTPGO_LOG_LEVEL` in `compose.yaml`): at its default, `debug`, it logs every
 connection opened and closed, which fills the logs of a busy gateway (#454). To diagnose a
@@ -398,6 +422,6 @@ checked on v2.7.6.
 
 ## Not decided yet
 
-- Whether the SFTPGo web admin is exposed at all, or every user and folder is managed from
-  the Libredi console through SFTPGo's REST API (preferred: one console, one set of roles).
+- How the Libredi console manages users and folders through SFTPGo's REST API (one console, one set
+  of roles); SFTPGo's web admin stays [off](#the-administrator).
 - FTPS: off by default; enabled per deployment for partners who cannot use SFTP.

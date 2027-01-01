@@ -88,6 +88,20 @@ describe("the tls profile of compose.yaml", () => {
     expect(env["SFTPGO_SFTPD__KEYBOARD_INTERACTIVE_AUTHENTICATION"]).toBe("false");
   });
 
+  it("serves no page of the SFTP gateway that gives its administrator's account away (#611)", () => {
+    const env = (compose.services["sftp-gateway"] as Service).environment ?? {};
+    // While no administrator exists, the setup page of the web admin makes one of whoever posts it.
+    expect(env["SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN"]).toBe("false");
+    expect(env["SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT"]).toBe("false");
+    expect(env["SFTPGO_HTTPD__BINDINGS__0__RENDER_OPENAPI"]).toBe("false");
+    // The image's own default administrator has a known password.
+    expect(env["SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN"]).toBe("false");
+    // One listener: a second binding would have SFTPGo's defaults, its web admin on.
+    expect(Object.keys(env).filter((name) => /^SFTPGO_HTTPD__BINDINGS__[1-9]/.test(name))).toEqual(
+      [],
+    );
+  });
+
   it("answers to the domain it has a certificate for, and to no other name", () => {
     expect(tls.environment?.["LIBREDI_DOMAIN"]).toBe("${LIBREDI_DOMAIN:-localhost}");
     expect(tls.environment?.["LIBREDI_HOSTS"]).toBe(tls.environment?.["LIBREDI_DOMAIN"]);

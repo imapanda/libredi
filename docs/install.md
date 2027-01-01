@@ -202,7 +202,9 @@ HTTPS, the host firewall does not filter it, and the gateway has no protection o
 password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
 which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
-**2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
+**2. Its administrator.** The gateway has none until this step, and nobody else can create it: its
+web admin, whose setup page would, is off ([the administrator](sftp-gateway.md#the-administrator)).
+SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and in the
 `sftpgo=` lines that follow). Add a password to `.env`, and replace the `services: {}` of
 `compose.override.yaml` (the file of your changes, which upgrades keep) with the block below, then
