@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 
-/** An address of any scheme in a text, `https:` also without its slashes, as a URL is read. */
-const ADDRESS = /(?:\bhttps?:|\b[a-z][a-z0-9+.-]*:\/\/)[^\s"'<>]+/gi;
+/**
+ * An address of any scheme in a text, `https:` also without its slashes, as a URL is read. A scheme is
+ * short: a long text is read once, whatever it holds.
+ */
+const ADDRESS = /(?:\bhttps?:|\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^\s"'<>]+/gi;
 
 /** Where an address goes, without its user, its path and its query, often its credential. */
 function destination(url: string): string {
@@ -25,7 +28,12 @@ export const maskedUrl = (url: string): string =>
 const maskedText = (text: string): string => text.replace(ADDRESS, destination);
 
 /** Whether a text has a masked address: no address is written with this character. */
-export const isMasked = (text: string): boolean => /(?:https?:|:\/\/)\S*…/i.test(text);
+export const isMasked = (text: string): boolean =>
+  text.includes("…") &&
+  text.split(/\s+/).some((word) => {
+    const start = word.search(/https?:|:\/\//i);
+    return start !== -1 && word.lastIndexOf("…") > start;
+  });
 
 /** Settings are nested 16 levels at most: the api refuses deeper ones. */
 const DEPTH = 32;

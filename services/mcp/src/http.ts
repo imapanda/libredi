@@ -444,10 +444,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       if (authInfo === undefined || !(caller instanceof Caller)) {
         throw new Error("a request without its caller");
       }
-      // What fails because the client left is no failure of the server.
-      return createTools(toolClient(authInfo.token, caller), (error) => {
-        if (!caller.left.aborted) options.onError?.(error);
-      });
+      return createTools(toolClient(authInfo.token, caller), options.onError);
     },
     {
       ...(options.onError === undefined ? {} : { onerror: options.onError }),

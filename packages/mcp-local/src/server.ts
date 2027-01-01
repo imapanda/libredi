@@ -12,10 +12,16 @@ import {
   type ValidationIssue,
 } from "@libredi/edifact";
 import {
+  advertised,
+  answerUnknownTools,
+  argumentProblems,
   asData,
   join as joined,
+  jsonText,
   listed,
   NOTHING,
+  needsOf,
+  partOf,
   type Said,
   say,
   untrusted,
@@ -73,7 +79,14 @@ interface ToolResult {
 }
 
 /** Why a tool did not do what was asked: codes that do not change (docs/mcp-local.md). */
-type ErrorCode = "NOT_POSSIBLE" | "NOT_VALID" | "UNREADABLE" | "FAILED" | "UNKNOWN_CODE";
+type ErrorCode =
+  | "INVALID_ARGUMENTS"
+  | "UNKNOWN_TOOL"
+  | "NOT_POSSIBLE"
+  | "NOT_VALID"
+  | "UNREADABLE"
+  | "FAILED"
+  | "UNKNOWN_CODE";
 
 /** An answer: a sentence of this server, then what comes from files, as data. */
 const result = (said: Said, data?: string | { readonly value: unknown }): ToolResult => {
@@ -203,6 +216,69 @@ const pathOrContent = {
 
 const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
+type Register = ReturnType<typeof registering>;
+
+/**
+ * Registers the tools of a server. Their arguments are checked here, as the remote server checks its
+ * own, and a tool there is not is answered as any refusal: the SDK says the rules of its library, and
+ * not what to do next.
+ */
+function registering(server: McpServer) {
+  const known = new Set<string>();
+  answerUnknownTools(
+    server,
+    (name) => known.has(name),
+    (name) => refusal("UNKNOWN_TOOL", say`There is no such tool: call one the server lists.`, name),
+  );
+  return <S extends z.ZodObject>(
+    name: string,
+    config: {
+      readonly title: string;
+      readonly description: string;
+      readonly inputSchema: S;
+      readonly annotations: Record<string, boolean>;
+    },
+    run: (input: z.output<S>) => Promise<ToolResult>,
+  ): void => {
+    known.add(name);
+    const { inputSchema } = config;
+    server.registerTool(
+      name,
+      { ...config, inputSchema: advertised(inputSchema) },
+      async (given: unknown): Promise<ToolResult> => {
+        const wrong = argumentProblems(inputSchema, given ?? {});
+        return wrong.problems === undefined
+          ? run(wrong.input as z.output<S>)
+          : refusal(
+              "INVALID_ARGUMENTS",
+              say`${name} was not called: its arguments are not right. Correct them as the data says, then call again.`,
+              [...wrong.problems, needsOf(inputSchema)].join("\n"),
+            );
+      },
+    );
+  };
+}
+
+/** Characters of a report or of a page given at once. */
+const PART = 60_000;
+const start = z
+  .number()
+  .int()
+  .min(0)
+  .optional()
+  .describe(
+    "The first character to give, 0 by default: an answer says where the next part starts.",
+  );
+
+/** The part of a text from `start`, or why there is none. */
+function partFrom(text: string, from: number) {
+  const part = partOf(text, from, PART);
+  if (part === undefined) {
+    throw new ToolProblem(say`There are ${text.length} characters: start must be below that.`);
+  }
+  return part;
+}
+
 /**
  * The local MCP server: four read-only tools over the `libredi` program and the error catalogue.
  * `folders` are the only places its tools may read files from.
@@ -236,7 +312,9 @@ export function createServer(
       }
     };
 
-  server.registerTool(
+  const register = registering(server);
+
+  register(
     "inspect_edifact",
     {
       title: "Inspect an EDIFACT file",
@@ -248,6 +326,7 @@ export function createServer(
           .boolean()
           .optional()
           .describe("Also list every segment with its values. Off by default: it can be long."),
+        start,
         maxIssues: z
           .number()
           .int()
@@ -271,11 +350,12 @@ export function createServer(
       const outcome = await libredi(argv, cwd, source.bytes);
       if (outcome.status > 1) return failure("inspect", outcome.status, outcome.stderr);
       const inspected = report(outcome.stdout);
-      return result(verdict(inspected), { value: inspected });
+      const part = partFrom(jsonText(inspected), input.start ?? 0);
+      return result(say`${verdict(inspected)}${part.rest}`, part.text);
     }),
   );
 
-  server.registerTool(
+  register(
     "validate_edifact",
     {
       title: "Validate an EDIFACT file",
@@ -337,7 +417,7 @@ export function createServer(
     }),
   );
 
-  server.registerTool(
+  register(
     "test_mapping",
     {
       title: "Run a mapping on its fixtures",
@@ -384,7 +464,7 @@ export function createServer(
     }),
   );
 
-  server.registerTool(
+  register(
     "explain_error",
     {
       title: "Explain a validation error",
@@ -399,7 +479,7 @@ export function createServer(
   );
 
   if (options.drafts !== undefined)
-    registerDraftTools(server, folders, options.drafts, cwd, guarded);
+    registerDraftTools(register, folders, options.drafts, cwd, guarded);
   return server;
 }
 
@@ -411,7 +491,7 @@ async function testMapping(file: string, cwd: string) {
 }
 
 function registerDraftTools(
-  server: McpServer,
+  register: Register,
   folders: Folders,
   drafts: Drafts,
   cwd: string,
@@ -426,7 +506,7 @@ function registerDraftTools(
     openWorldHint: false,
   } as const;
 
-  server.registerTool(
+  register(
     "ingest_specification",
     {
       title: "Take in a partner's specification",
@@ -457,7 +537,7 @@ function registerDraftTools(
     }),
   );
 
-  server.registerTool(
+  register(
     "ingest_samples",
     {
       title: "Take in a partner's sample files",
@@ -490,7 +570,7 @@ function registerDraftTools(
     }),
   );
 
-  server.registerTool(
+  register(
     "read_specification",
     {
       title: "Read a partner's specification",
@@ -505,6 +585,9 @@ function registerDraftTools(
           .min(1)
           .optional()
           .describe("Last page to read. Default: as many as fit in 60,000 characters."),
+        start: start.describe(
+          "The first character to give of fromPage, 0 by default, for a page longer than an answer.",
+        ),
       }),
       annotations: readOnly,
     },
@@ -516,20 +599,24 @@ function registerDraftTools(
         throw new ToolProblem(say`The specification has ${count(total, say`page`)}.`);
       if (input.toPage !== undefined && input.toPage < from)
         throw new ToolProblem(say`toPage ${input.toPage} is before the first page, ${from}.`);
-      const parts: string[] = [];
-      let size = 0;
-      let last = from - 1;
-      for (let page = from; page <= Math.min(total, input.toPage ?? total); page++) {
-        const text = `--- page ${page} of ${total} ---\n${specification.pages[page - 1] as string}`;
+      // A page longer than an answer comes in parts, on its own.
+      const first = partFrom(specification.pages[from - 1] || " ", input.start ?? 0);
+      const head = (page: number) => `--- page ${page} of ${total} ---`;
+      const parts = [`${head(from)}\n${first.text}`];
+      let size = visible(first.text).length;
+      let last = from;
+      const goesOn = first.end < (specification.pages[from - 1] ?? "").length;
+      for (let page = from + 1; page <= Math.min(total, input.toPage ?? total); page++) {
+        const text = `${head(page)}\n${specification.pages[page - 1] as string}`;
         // As it is shown: what nobody sees is written longer than it is.
-        const length = visible(text).length;
-        if (size + length > 60_000 && parts.length > 0) break;
+        size += visible(text).length;
+        if (goesOn || size > PART) break;
         parts.push(text);
-        size += length;
         last = page;
       }
-      const more =
-        last < total
+      const more = goesOn
+        ? say` Page ${from} goes on: read the rest with fromPage ${from} and start ${first.end}.`
+        : last < total
           ? say` Pages ${last + 1} to ${total} are not shown: read them with fromPage ${last + 1}.`
           : NOTHING;
       return result(
@@ -539,7 +626,7 @@ function registerDraftTools(
     }),
   );
 
-  server.registerTool(
+  register(
     "draft_mapping",
     {
       title: "Save a draft mapping",
@@ -643,7 +730,7 @@ function registerDraftTools(
     }),
   );
 
-  server.registerTool(
+  register(
     "run_draft_fixtures",
     {
       title: "Run the fixtures of a draft",
@@ -675,7 +762,7 @@ function registerDraftTools(
     }),
   );
 
-  server.registerTool(
+  register(
     "draft_flow",
     {
       title: "Save a draft flow",

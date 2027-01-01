@@ -1,22 +1,35 @@
 import { ApiError, type LibrediApi } from "@libredi/api-client";
 import {
+  advertised,
+  answerUnknownTools,
+  argumentProblems,
   asData,
-  fits,
   join,
   jsonText,
   listed,
   NOTHING,
+  needsOf,
+  partOf,
   type Said,
   say,
+  TEXT_PART,
   untrusted,
 } from "@libredi/mcp-text";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { argumentProblems, needsOf } from "./arguments.ts";
 import { operationsOf, restrictedTo, type ToolName } from "./permissions.ts";
 import { referenceText, type Topic } from "./reference.ts";
 
-export { join, jsonText as json, listed, NOTHING, type Said, say } from "@libredi/mcp-text";
+export {
+  join,
+  jsonText as json,
+  listed,
+  NOTHING,
+  partOf,
+  type Said,
+  say,
+  TEXT_PART,
+} from "@libredi/mcp-text";
 
 /*
  * What every tool of the remote MCP server is made of: its answers, a page of a long list or of a
@@ -78,7 +91,7 @@ export const ERRORS = {
     "The role or the environments of the token do not allow it, or an assistant may not do it (production).",
   PERSON_ONLY: "ADR 8 leaves it to a person, whatever the token.",
   TOKEN_REFUSED: "The token was revoked or has expired.",
-  CONFLICT: "What is already there stops it.",
+  CONFLICT: "What is already there, or a production environment, stops it.",
   REJECTED: "The api refuses what was asked: a value it does not take, or a state that forbids it.",
   DRAFT_REFUSED:
     "A draft does not say how sure its fields are, or where they come from, or a field of low confidence would no longer be low.",
@@ -146,8 +159,8 @@ function failureOf(error: ApiError, acted: boolean): readonly [ErrorCode, Said, 
     case 409:
       return [
         "CONFLICT",
-        say`What is already there stops it.`,
-        say`Read what is there, then change the call.`,
+        say`What is already there, or the environment, stops it.`,
+        say`The data says which: read what is there and change the call, or name a test environment.`,
       ];
     case 429:
       return [
@@ -297,11 +310,6 @@ export const dryRun = z
   .default(false)
   .describe("Say what would be done, and what would be refused, without doing it.");
 
-type Handler = (
-  request: { readonly params: { readonly name: string } },
-  context: unknown,
-) => unknown;
-
 /** What a person does, by the words its name would have. */
 const PERSONS = /promote|promotion|deploy|token|secret|password|credential/i;
 
@@ -345,7 +353,8 @@ export class Toolbox {
    * operation it does not declare when it asks for it. It is made when the tool is called.
    */
   serve(server: McpServer, apiFor: ApiFor, onFault?: OnFault): void {
-    this.#answerUnknown(server);
+    const known = new Set<string>(this.#tools.map((tool) => tool.name));
+    answerUnknownTools(server, (name) => known.has(name), unknownTool);
     // The tools are those of the service for as long as it runs: no client waits for news of them.
     server.server.registerCapabilities({ tools: { listChanged: false } });
     for (const { name, config, run } of this.#tools) {
@@ -354,27 +363,6 @@ export class Toolbox {
         run(input, restrictedTo(apiFor(name), name), onFault),
       );
     }
-  }
-
-  /**
-   * Answers a call of a tool there is not as any refusal: the SDK would answer an error of its own,
-   * with the name as it came and nothing to do next. What is left to a person (ADR 8) is said so.
-   */
-  #answerUnknown(server: McpServer): void {
-    const inner = server.server;
-    const set = inner.setRequestHandler.bind(inner) as (method: string, handler: Handler) => void;
-    const known = new Set<string>(this.#tools.map((tool) => tool.name));
-    const wrapped = (method: string, handler: Handler) =>
-      set(
-        method,
-        method !== "tools/call"
-          ? handler
-          : async (request, context) =>
-              known.has(request.params.name)
-                ? handler(request, context)
-                : unknownTool(request.params.name),
-      );
-    Object.assign(inner, { setRequestHandler: wrapped });
   }
 
   /** What the API refuses comes back in words. */
@@ -455,23 +443,6 @@ export class Toolbox {
       tool.tries !== true,
     );
   }
-}
-
-/**
- * The schema of a tool as the MCP server lists it. Its check is left to the tool: what the SDK says
- * of an argument that is not right is the error of a library, without what to do next. The JSON of
- * the schema is the same for every request.
- */
-function advertised(schema: z.ZodObject): z.ZodObject {
-  const json = z.toJSONSchema(schema, { io: "input", target: "draft-2020-12" });
-  return {
-    "~standard": {
-      version: 1,
-      vendor: "libredi",
-      validate: (value: unknown) => ({ value }),
-      jsonSchema: { input: () => json, output: () => json },
-    },
-  } as unknown as z.ZodObject;
 }
 
 // Arguments that several tools have.
@@ -611,36 +582,11 @@ export function mentions(text: string | undefined, ...values: (string | null)[])
 
 // A long text, a part at a time.
 
-/** Characters of a text given at once. */
-export const TEXT_PART = 50_000;
-
 export const startInput = z
   .int()
   .min(0)
   .default(0)
   .describe("The first character to give, 0 by default.");
-
-/** A part of a text, which never starts or ends between the two halves of a character. */
-export function partOf(
-  text: string,
-  from: number,
-  size = TEXT_PART,
-): { text: string; start: number; end: number; rest: Said } | undefined {
-  if (from >= text.length) return undefined;
-  const first = text.charCodeAt(from);
-  const start = from > 0 && first >= 0xdc00 && first <= 0xdfff ? from - 1 : from;
-  let end = Math.min(text.length, start + size);
-  const last = text.charCodeAt(end - 1);
-  if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
-  // What nobody sees is shown longer than it is: the part ends where the answer does, so that the
-  // next one starts at what was not given.
-  end = start + fits(text.slice(start, end));
-  const rest =
-    end < text.length
-      ? say` More follows: call again with start ${end} (${text.length - end} characters left).`
-      : NOTHING;
-  return { text: text.slice(start, end), start, end, rest };
-}
 
 /** An answer that gives a long text in parts, from `start`. */
 export function inParts(what: Said, text: string, start: number, size = TEXT_PART): ToolResult {

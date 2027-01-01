@@ -9,13 +9,27 @@ export interface Chained {
 }
 export type Reader = Pick<LibrediApi, "getMappingVersion">;
 
-/** The versions of a chain with their documents; undefined for one that does not exist. */
-export const chainOf = (mappings: readonly Chained[], api: Reader): Promise<(Step | undefined)[]> =>
-  Promise.all(
-    mappings.map(({ mappingId, version }) =>
-      ifThere(api.getMappingVersion({ params: { id: mappingId, version: String(version) } })),
-    ),
-  );
+/**
+ * The versions of a chain with what is compared of their documents; undefined for one that does not
+ * exist. One after the other: a document can take 5 MiB, most of it fixtures, which are not kept.
+ */
+export async function chainOf(
+  mappings: readonly Chained[],
+  api: Reader,
+): Promise<(Step | undefined)[]> {
+  const steps: (Step | undefined)[] = [];
+  for (const { mappingId, version } of mappings) {
+    const params = { id: mappingId, version: String(version) };
+    const found = await ifThere(api.getMappingVersion({ params }));
+    const { fields, lookups } = found?.document ?? {};
+    steps.push(
+      found === undefined
+        ? undefined
+        : { mappingId, version, status: found.status, document: { fields, lookups } },
+    );
+  }
+  return steps;
+}
 
 export const present = (steps: readonly (Step | undefined)[]): Step[] =>
   steps.filter((step) => step !== undefined);

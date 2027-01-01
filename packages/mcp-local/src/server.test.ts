@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dataIn, MOST_DATA } from "@libredi/mcp-text";
+import { dataIn } from "@libredi/mcp-text";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
@@ -209,15 +209,43 @@ describe("the local MCP server", () => {
     expect((await call("validate_edifact", { content: forged })).text).not.toContain(id);
   });
 
-  it("cuts the segments of a large file, and says so", async () => {
-    const line = "LIN+1++09506000134352:SRV'";
-    const count = 20_000;
-    const content = `UNB+UNOA:3+A+B+301015:0800+1'UNH+1+ORDERS:D:96A:UN'${line.repeat(count)}UNT+${count + 2}+1'UNZ+1+1'`;
-    const { text, isError } = await call("inspect_edifact", { content, segments: true });
-    expect(isError).toBe(false);
-    expect(text).toMatch(/^Result: /);
-    expect(text.length).toBeLessThan(MOST_DATA + 1_000);
-    expect(text).toMatch(/cut|left out|more/i);
+  it("says what is wrong with a call, and what it takes", async () => {
+    const wrong = await call("inspect_edifact", { paths: ["a.edi"], maxIssues: "all" });
+    expect(wrong.isError).toBe(true);
+    expect(wrong.text).toMatch(/^Error INVALID_ARGUMENTS: inspect_edifact was not called: /);
+    expect(dataIn(wrong.text)).toMatch(/no argument is named paths: did you mean path\?/);
+    expect(dataIn(wrong.text)).toMatch(/it also takes path, content, segments, start, maxIssues\./);
+    const unknown = await call("promote_flow", {});
+    expect(unknown.text).toMatch(/^Error UNKNOWN_TOOL: There is no such tool/);
+    expect(dataIn(unknown.text)).toBe("promote_flow");
+  });
+
+  it("gives the segments of a large file in parts, none left out", async () => {
+    const line = (n: number) => `LIN+${n}++09506000134352:SRV'`;
+    const lines = Array.from({ length: 1_200 }, (_, n) => line(n + 1)).join("");
+    const content = `UNB+UNOA:3+A+B+301015:0800+1'UNH+1+ORDERS:D:96A:UN'${lines}UNT+1202+1'UNZ+1+1'`;
+    let whole = "";
+    let start: number | undefined;
+    let parts = 0;
+    do {
+      const part = await call("inspect_edifact", {
+        content,
+        segments: true,
+        ...(start === undefined ? {} : { start }),
+      });
+      expect(part.isError, part.text.slice(0, 300)).toBe(false);
+      expect(part.text).toMatch(/^Result: /);
+      expect(part.text.length).toBeLessThan(62_000);
+      whole += dataIn(part.text);
+      const next = /call again with start (\d+)/.exec(part.text)?.[1];
+      start = next === undefined ? undefined : Number(next);
+      parts += 1;
+    } while (start !== undefined);
+    expect(parts).toBeGreaterThan(1);
+    expect(JSON.parse(whole)).toMatchObject({ counts: { messages: 1 } });
+    expect(whole.split("09506000134352")).toHaveLength(1_201);
+    const past = await call("inspect_edifact", { content, start: 90_000_000 });
+    expect(past.text).toMatch(/^Error NOT_POSSIBLE: There are \d+ characters: start must be below/);
   });
 
   it("gives the name of a file, which a partner chose, as data only", async () => {

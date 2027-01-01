@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 
 /*
  * The arguments of a call, checked against the schema the assistant was given, and what is wrong
@@ -104,4 +104,55 @@ export function needsOf(schema: z.ZodObject): string {
     all.length === 0 ? "It needs no argument" : `It needs ${all.join(", ")}`,
     optional.length === 0 ? "." : `; it also takes ${optional.join(", ")}.`,
   ].join("");
+}
+
+/**
+ * The schema of a tool as the MCP server lists it. Its check is left to the tool: what the SDK says
+ * of an argument that is not right is the error of a library, without what to do next. The JSON of
+ * the schema is the same for every request.
+ */
+export function advertised(schema: z.ZodObject): z.ZodObject {
+  const json = z.toJSONSchema(schema, { io: "input", target: "draft-2020-12" });
+  return {
+    "~standard": {
+      version: 1,
+      vendor: "libredi",
+      validate: (value: unknown) => ({ value }),
+      jsonSchema: { input: () => json, output: () => json },
+    },
+  } as unknown as z.ZodObject;
+}
+
+type Handler = (
+  request: { readonly params: { readonly name: string } },
+  context: unknown,
+) => unknown;
+
+/** What is used of a server of the MCP SDK, before its first tool is registered. */
+interface Server {
+  readonly server: { setRequestHandler: (...args: never[]) => void };
+}
+
+/**
+ * Answers a call of a tool there is not as any refusal: the SDK would answer an error of its own, with
+ * the name as it came and nothing to do next. To be called before the first tool is registered.
+ */
+export function answerUnknownTools(
+  { server }: Server,
+  known: (name: string) => boolean,
+  answer: (name: string) => unknown,
+): void {
+  const set = server.setRequestHandler.bind(server) as unknown as (
+    method: string,
+    handler: Handler,
+  ) => void;
+  const wrapped = (method: string, handler: Handler) =>
+    set(
+      method,
+      method !== "tools/call"
+        ? handler
+        : async (request, context) =>
+            known(request.params.name) ? handler(request, context) : answer(request.params.name),
+    );
+  Object.assign(server, { setRequestHandler: wrapped });
 }

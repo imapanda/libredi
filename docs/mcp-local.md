@@ -30,12 +30,17 @@ each of which must also be inside the folders of the server, links followed), as
 [Partner overrides](partner-overrides.md). Without a registry, only the file and its envelopes
 are checked: there is no default, so that the answer does not depend on the machine.
 
+A long answer comes in parts of 60,000 characters: the segments of a file, and a page of a
+specification, say the `start` of the next part. A guide without form feeds is one page.
+
 When something cannot be done, the tool answers `Error <CODE>` and why, in plain language, so that
 the assistant can correct its call. The codes do not change:
 
 | Code | Meaning |
 | --- | --- |
 | `NOT_POSSIBLE` | What was asked cannot be done as it is: a path that is not in the folders or not there (the answer is the same), a draft that does not exist, a field without a confidence. The sentence says what to change |
+| `INVALID_ARGUMENTS` | An argument is missing, unknown or not of the right form: nothing was done. The data says which, and what the tool takes |
+| `UNKNOWN_TOOL` | The server has no tool of this name |
 | `NOT_VALID` | The command refuses the request |
 | `UNREADABLE` | A file could not be read, or is not valid (a registry, overrides, a mapping) |
 | `UNKNOWN_CODE` | `explain_error` does not know this code; the answer lists those that look like it |

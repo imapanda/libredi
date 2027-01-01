@@ -434,7 +434,8 @@ describe("requests at once", () => {
 
   it("stop what they asked of the api when their client leaves, and free their place", async () => {
     const { api, held, until, see } = waiting();
-    const { base, close } = await serve(api);
+    const errors: unknown[] = [];
+    const { base, close } = await serve(api, undefined, { onError: (error) => errors.push(error) });
     try {
       for (let round = 0; round < 3; round++) {
         const leaving = new AbortController();
@@ -450,6 +451,8 @@ describe("requests at once", () => {
       await until(3 * AT_ONCE_PER_TOKEN + 1);
       held.at(-1)?.release();
       expect((await next).status).toBe(200);
+      // A client that leaves is no failure of the server.
+      expect(errors).toEqual([]);
     } finally {
       await close();
     }
