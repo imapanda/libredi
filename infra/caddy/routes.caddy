@@ -45,6 +45,10 @@
 }
 
 (libredi) {
+	# The access log: every request, refused ones included, but the health checks below. What it
+	# keeps of each is in the global options of both Caddyfiles.
+	log
+
 	# Requests per client address (#396), on every path and host name, before the routes:
 	# LIBREDI_PROXY_RATE_EVENTS within LIBREDI_PROXY_RATE_WINDOW, then 429 with Retry-After. IPv6
 	# addresses count by /56, the block one customer site usually has, so that a /48 is 256
@@ -91,6 +95,7 @@
 	handle @allowed {
 		# Liveness of the proxy itself.
 		handle /healthz {
+			log_skip
 			respond "ok" 200
 		}
 

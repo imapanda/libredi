@@ -6,6 +6,18 @@
 	auto_https off
 	# The limit of requests per client address (routes.caddy) runs before everything else.
 	order rate_limit before basic_auth
+	# What the proxy writes about a request, in its access log (routes.caddy) and in its errors: who
+	# (the client's address), when, the method, the path, the status, the size and the time. Never
+	# the headers (a token, a cookie) nor the query of an address (what someone searched for).
+	log {
+		format filter {
+			request>headers delete
+			request>uri regexp `\?.*$` ""
+			request>tls delete
+			resp_headers delete
+			wrap json
+		}
+	}
 	servers {
 		# Protocols, timeouts, header size: shared with Caddyfile.tls.
 		import server.caddy

@@ -6,6 +6,18 @@
 	admin off
 	# The limit of requests per client address (routes.caddy) runs before everything else.
 	order rate_limit before basic_auth
+	# What the proxy writes about a request, in its access log (routes.caddy) and in its errors: who
+	# (the client's address), when, the method, the path, the status, the size and the time. Never
+	# the headers (a token, a cookie) nor the query of an address (what someone searched for).
+	log {
+		format filter {
+			request>headers delete
+			request>uri regexp `\?.*$` ""
+			request>tls delete
+			resp_headers delete
+			wrap json
+		}
+	}
 	servers {
 		# HTTP/1.1 and HTTP/2 only, timeouts, header size: shared with the plain proxy's Caddyfile.
 		# Clients reach this proxy directly: their address is the one of the connection, and no
@@ -27,6 +39,19 @@ import routes.caddy
 	@hsts not host localhost
 	header @hsts Strict-Transport-Security "max-age={$LIBREDI_HSTS_MAX_AGE:31536000}"
 	import libredi
+}
+
+# Plain HTTP sends the domain to HTTPS; Let's Encrypt's challenge is answered by Caddy before any of
+# this. No other name gets an answer, over HTTP or over HTTPS (a connection for the domain whose
+# request names another host): 421, as the plain proxy says. Caddy's own redirect would send any
+# name to itself.
+http://{$LIBREDI_DOMAIN:localhost} {
+	import security-headers
+	redir https://{$LIBREDI_DOMAIN:localhost}{uri} 308
+}
+http://, https:// {
+	import security-headers
+	respond "Unknown host" 421
 }
 
 # The health check of the container: on the loopback of the container, not published.
