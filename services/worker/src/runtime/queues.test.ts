@@ -3,7 +3,12 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import { Registry } from "@libredi/service-kit";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EVENTS_QUEUE, MESSAGES_QUEUE } from "../pipeline/jobs.ts";
+import {
+  EVENTS_QUEUE,
+  MESSAGES_QUEUE,
+  RETENTION_QUEUE,
+  SCHEDULES_QUEUE,
+} from "../pipeline/jobs.ts";
 import { watchQueues } from "./metrics.ts";
 
 /*
@@ -42,34 +47,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("watchQueues on PostgreSQL", () => {
     const registry = new Registry();
     const stop = new AbortController();
     const logs: Record<string, unknown>[] = [];
-    await watchQueues({
-      registry,
-      queues: [MESSAGES_QUEUE, EVENTS_QUEUE],
-      intervalMs: 1,
-      signal: stop.signal,
-      log: (entry) => logs.push(entry),
-      connect: async () => {
-        const client = new pg.Client({
-          connectionString: database.url,
-          options: "-c role=libredi_worker",
-        });
-        await client.connect();
-        return {
-          on: (event: "error", listener: (error: Error) => void) => client.on(event, listener),
-          end: () => client.end(),
+    // The worker's shared pool, as its login role: a missing grant on any queue fails the read.
+    const shared = new pg.Pool({
+      connectionString: database.url,
+      options: "-c role=libredi_worker",
+      max: 2,
+    });
+    const queues = [MESSAGES_QUEUE, EVENTS_QUEUE, SCHEDULES_QUEUE, RETENTION_QUEUE];
+    try {
+      await watchQueues({
+        registry,
+        queues,
+        intervalMs: 1,
+        signal: stop.signal,
+        log: (entry) => logs.push(entry),
+        database: {
           query: async <R>(text: string) => {
-            const result = await client.query(text);
-            // One round of both queues is enough.
-            if (text.includes(`pgmq.q_${EVENTS_QUEUE}`)) stop.abort();
+            const result = await shared.query(text);
+            // One round of every queue is enough.
+            if (text.includes(`pgmq.q_${RETENTION_QUEUE}`)) stop.abort();
             return { rows: result.rows as R[] };
           },
-        };
-      },
-    });
+        },
+      });
+    } finally {
+      await shared.end();
+    }
     expect(logs).toEqual([]);
     const text = registry.render();
     expect(text).toContain(`libredi_queue_depth{queue="${MESSAGES_QUEUE}"} 2\n`);
-    expect(text).toContain(`libredi_queue_depth{queue="${EVENTS_QUEUE}"} 0\n`);
+    for (const queue of [EVENTS_QUEUE, SCHEDULES_QUEUE, RETENTION_QUEUE]) {
+      expect(text).toContain(`libredi_queue_depth{queue="${queue}"} 0\n`);
+    }
     const age = Number(
       /libredi_queue_oldest_message_age_seconds\{queue="messages"\} ([0-9.]+)/.exec(text)?.[1],
     );
