@@ -131,7 +131,8 @@ request.
   ways between two partners, the SFTP gateway and the ERP, something broken in the middle of it,
   then every file counted. Each service killed three times, PostgreSQL restarted then killed, a
   partner's server cut off the network for 45 s, the archive's volume full for 100 s, the whole
-  stack down and up, and last night's backup restored on a stack that lost everything since. After
+  stack down and up, last night's backup restored on a stack that lost everything since, and the
+  same with a backup taken in the middle of the traffic. After
   each, every file sent is one message in its final state, every order and despatch arrived once,
   the CONTRL and the control references are complete, and nothing is left in a queue. After a
   restore, what was sent since the backup arrives a second time, as

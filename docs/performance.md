@@ -387,9 +387,9 @@ Seen every few seconds: a shorter peak is not in them. The worker's is the 50 Mi
 were not tried.
 
 **What a message leaves** (CONTRL counted as messages): 5.0 KiB of database, 5.1 files of the archive
-and, less what an idle stack writes, 16 KiB of journal and 15 transactions. The archive grew by 131 KiB
-a message, most of it the two files of 50 MiB and the trees made of them: not a figure to extrapolate.
-At most 157 jobs waited for the worker, and PostgreSQL held 22 connections of 200.
+and, less what an idle stack writes, 16 KiB of journal and 15 transactions. The archive grew by
+131 KiB a message, most of it the two files of 50 MiB and the trees made of them: not a figure to
+extrapolate. At most 157 jobs waited for the worker, and PostgreSQL held 22 connections of 200.
 
 **Files of many messages are another matter.** A file of 50 MiB made of 6,309 orders of 90 lines,
 within every limit, took more than the 5 minutes of a job on the same machine: the worker stopped it

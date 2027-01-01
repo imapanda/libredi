@@ -20,6 +20,8 @@
 #   down       `docker compose down`, then up again
 #   restore    last night's backup restored on a stack that lost everything since; what came after
 #              it is sent again
+#   backup     the same, with the backup taken in the middle of the traffic: what it caught goes on
+#              from where it was, and everything is sent again
 #
 # After each, exactly: every file sent is one message, in its final state; every order is in the
 # ERP's folder once and every despatch at its partner's once; every order that asked for one has one
@@ -262,6 +264,8 @@ drill_answers() {
     for f in "$drill/answers-$drill_s"/*.edi; do
       [ -e "$f" ] || continue
       chmod a+rw "$f"
+      mkdir -p "$drill/answered-$drill_s"
+      cp "$f" "$drill/answered-$drill_s/"
       mv "$f" "$work/pilot/$drill_s/out/${f##*/}"
     done
   done
@@ -450,11 +454,9 @@ drill_archive() {
   drill_end
 }
 
-# Last night's backup, then a day's traffic, then the loss of every volume. The backup is restored
-# with the numbering moved past what may have been sent (docs/disaster-recovery.md), and what the
-# partners and the ERP sent after the backup, they send again. What came before is not sent
-# again; what came after is, once more, under a new message and a new control reference.
-drill_restore() {
+# drill_backup_now: a backup of the running stack, encrypted and signed with keys of the run.
+drill_backup_now() {
+  rm -rf "$work/drills/keys" "$work/drills/backup"
   mkdir -p "$work/drills/keys"
   drill_postgres_image=$(compose config --images postgres)
   drill_keygen() {
@@ -466,16 +468,11 @@ drill_restore() {
   ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$work/drills/keys/sign"
   COMPOSE_PROJECT_NAME="$project" scripts/backup.sh --recipients "$work/drills/keys/recipients.txt" \
     --sign-key "$work/drills/keys/sign" --out "$work/drills/backup" --archive "$work/archive" >/dev/null
-  echo "  Last night's backup is taken"
-
-  drill_start restore
-  drill_send
-  drill_settle 240
-  drill_counts
-  drill_checks
-  echo "  The day's traffic arrived; the machine is lost"
-  drill_first=$drill
-  # Every volume of Libredi's: those of the partners' servers are not on the machine.
+}
+# drill_lose_and_restore: every volume of Libredi's lost (those of the partners' servers are not on
+# the machine) and the archive; then the backup restored, with the numbering moved past what may
+# have been sent (docs/disaster-recovery.md). Nothing is started but the database.
+drill_lose_and_restore() {
   compose down >/dev/null 2>&1
   for drill_v in postgres-data sftpgo-data sftpgo-keys; do docker volume rm "${project}_$drill_v" >/dev/null; done
   as_root rm -rf /w/archive/objects
@@ -483,23 +480,41 @@ drill_restore() {
   compose stop sftp-gateway >/dev/null 2>&1
   COMPOSE_PROJECT_NAME="$project" scripts/restore.sh "$work/drills/backup" --signer "$work/drills/keys/sign.pub" \
     --identity "$work/drills/keys/identity.txt" --archive "$work/archive" --no-config --advance-numbering 1000 --yes >/dev/null
-  drill_up || drill_bad "the restored stack did not start"
-  [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")" = 0 ] ||
-    drill_bad "the backup holds messages that came after it"
-  echo "  The backup is restored; the partners and the ERP send the day's files again"
-
-  # The same files, whose numbers are those of the drill: only where they arrive is new.
+}
+# drill_second_day: the files of the drill once more, under the same numbers; only where they arrive
+# is new. Sets drill_first to the folder of the first time.
+drill_second_day() {
+  drill_first=$drill
   drill_tag=$((drill_tag + 1))
   drill="$work/drills/$drill_tag"
-  cp -r "$drill_first/make" "$work/drills/make"
   mkdir -p "$drill/pilot-sftp-in" "$drill/pilot-ftp-in" "$drill/erp-pilot-orders" "$drill/erp-ftp-orders" "$drill/erp-in"
-  mv "$work/drills/make" "$drill/make"
+  cp -r "$drill_first/make" "$drill/make"
   cp "$drill_first/sent" "$drill/sent"
   chmod -R a+rwX "$drill"
   for drill_who in "sftp $pilot_partner" "ftp $pilot_ftp_partner"; do
     query "SELECT next_value FROM api.reference_counters WHERE environment_id = 1 AND partner_id = ${drill_who#* } AND kind = 'interchange'" >"$drill/first-${drill_who%% *}"
   done
   drill_dead_before=$(drill_dead)
+}
+
+# Last night's backup, then a day's traffic, then the loss of every volume; the partners and the
+# ERP send again what they sent after the backup. What came before is not sent again; what came
+# after is, once more, under a new message and a new control reference.
+drill_restore() {
+  drill_backup_now
+  echo "  Last night's backup is taken"
+  drill_start restore
+  drill_send
+  drill_settle 240
+  drill_counts
+  drill_checks
+  echo "  The day's traffic arrived; the machine is lost"
+  drill_lose_and_restore
+  [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")" = 0 ] ||
+    drill_bad "the backup holds messages that came after it"
+  drill_second_day
+  drill_up || drill_bad "the restored stack did not start"
+  echo "  The backup is restored; the partners and the ERP send the day's files again"
   drill_takers
   drill_send
   drill_settle 240
@@ -514,6 +529,85 @@ drill_restore() {
   drill_end
 }
 
+# The backup in the middle of the traffic, as a nightly one is. Each file is in it or not: recorded
+# and delivered, recorded and still on its way, or not there yet. After the loss and the restore the
+# partners and the ERP send everything again, their CONTRL too: every file must be one message in
+# its final state; what the backup holds as delivered must not go out again; what was on its way
+# may arrive a second time, once, and under the number it had only with the same bytes.
+drill_backup() {
+  drill_start backup
+  drill_send
+  drill_middle
+  drill_live "the backup was taken"
+  drill_backup_now
+  echo "  The backup was taken with $(drill_arrived) of the $((drill_rounds * 7)) files arrived"
+  drill_settle 240
+  drill_counts
+  drill_checks
+  COMPOSE_PROJECT_NAME="$project" scripts/verify-backup.sh "$work/drills/backup" --signer "$work/drills/keys/sign.pub" \
+    --identity "$work/drills/keys/identity.txt" >"$drill/verify" 2>&1 || { drill_bad "the backup does not verify"; tail -n 5 "$drill/verify"; }
+  echo "  The traffic arrived; the machine is lost"
+  drill_lose_and_restore
+  query "SELECT DISTINCT regexp_replace(m.file_name, '^.*/(order|despatch)-d([0-9]+)-([SFG][0-9]+)[.].*\$', '\\1 D\\2-\\3') FROM api.messages m
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.state IN ('delivered', 'acknowledged')" |
+    sed 's/^order /PO-/; s/^despatch /DES-/' | sort >"$work/drills/held-delivered"
+  drill_held=$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")
+  echo "  The backup held $drill_held of the $((drill_rounds * 5)) messages, $(wc -l <"$work/drills/held-delivered") of them delivered"
+  [ "$drill_held" -gt 0 ] && [ "$drill_held" -lt $((drill_rounds * 5)) ] || drill_bad "the backup was not taken in the middle of the traffic"
+  drill_second_day
+  drill_takers
+  drill_up || drill_bad "the restored stack did not start"
+  # The partners' CONTRL of the first time too: some answer interchanges the backup knows.
+  for drill_s in sftp ftp; do
+    for f in "$drill_first/answered-$drill_s"/*.edi; do
+      cp "$f" "$work/pilot/$drill_s/out/.${f##*/}.part" && chmod a+rw "$work/pilot/$drill_s/out/.${f##*/}.part" &&
+        mv "$work/pilot/$drill_s/out/.${f##*/}.part" "$work/pilot/$drill_s/out/again-${f##*/}"
+    done
+  done
+  drill_send
+  wait "$drill_sender" || drill_bad "the partners stopped sending before the end"
+  drill_mended=$(date +%s)
+  drill_wait 240 "every message in a final state" drill_settled
+  drill_took=$(($(date +%s) - drill_mended))
+  sleep 2
+  drill_answers
+  drill_wait 120 "every despatch acknowledged" drill_acknowledged
+  drill_wait 60 "the queues empty" pilot_idle
+  drill_takers_stop
+  drill_gather
+  query "SELECT regexp_replace(m.file_name, '^.*/', '') FROM api.messages m
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL" | sort >"$drill/recorded"
+  drill_same "messages recorded for the files sent" "$drill/sent" "$drill/recorded"
+  cat "$drill"/got-PO-? "$drill"/got-DES-? | sort >"$drill/got-all"
+  [ -z "$(uniq -d "$drill/got-all")" ] || drill_bad "arrived twice after the restore: $(uniq -d "$drill/got-all" | head -n 5 | tr '\n' ' ')"
+  drill_again=$(comm -12 "$drill/got-all" "$work/drills/held-delivered" | wc -l)
+  [ "$drill_again" = 0 ] || drill_bad "$drill_again files the backup held as delivered were sent again"
+  # What the backup did not hold as delivered arrives after the restore.
+  cat "$drill"/expect-PO-? "$drill"/expect-DES-? | sort | comm -23 - "$work/drills/held-delivered" >"$drill/due"
+  drill_same "files due after the restore" "$drill/due" "$drill/got-all"
+  # A number used both times names the same interchange, byte for byte.
+  drill_reused=0
+  for drill_s in sftp ftp; do
+    for f in "$drill/pilot-$drill_s-in"/*.edi; do
+      [ -e "$f" ] || continue
+      drill_name_=${f##*/}
+      drill_name_=${drill_name_#*-}
+      for g in "$drill_first/pilot-$drill_s-in"/*-"$drill_name_"; do
+        [ -e "$g" ] || continue
+        drill_reused=$((drill_reused + 1))
+        cmp -s "$f" "$g" || drill_bad "$drill_name_ names two interchanges"
+      done
+    done
+  done
+  drill_left=$(query "SELECT m.state || coalesce(' ' || (m.error ->> 'code'), '') || ': ' || count(*) FROM api.messages m
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL
+      AND m.state <> CASE WHEN m.file_name ~ 'despatch-d' THEN 'acknowledged' ELSE 'delivered' END GROUP BY m.state, m.error ->> 'code'")
+  [ -z "$drill_left" ] || drill_bad "messages not in their final state: $drill_left"
+  drill_dead_same
+  echo "  After the restore: $(wc -l <"$drill/got-all") files arrived, each once; $drill_reused were on their way at the backup and came again with the same bytes"
+  drill_end
+}
+
 # --- The run ------------------------------------------------------------------------------------
 
 echo
@@ -524,7 +618,7 @@ for drill_where in pilot/sftp/in pilot/ftp/in erp/pilot/orders erp/ftp/orders er
   find "$work/$drill_where" -maxdepth 1 -type f -exec mv {} "$work/drills/before/" \;
 done
 case "$E2E_DRILLS" in
-  all) drill_list="api worker translator connectors mcp postgres network archive down restore" ;;
+  all) drill_list="api worker translator connectors mcp postgres network archive down restore backup" ;;
   *) drill_list=$E2E_DRILLS ;;
 esac
 for drill_one in $drill_list; do
@@ -532,6 +626,7 @@ for drill_one in $drill_list; do
     api | worker | translator | connectors | mcp | postgres | network | down) drill_service "$drill_one" ;;
     archive) drill_archive ;;
     restore) drill_restore ;;
+    backup) drill_backup ;;
     *) echo "No drill named $drill_one" >&2; exit 2 ;;
   esac
 done
