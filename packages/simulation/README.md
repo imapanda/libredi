@@ -121,8 +121,8 @@ know this statement". It is a few lines to write, in the pull request that adds 
    statement of the api's intake to `src/postgres/intake.ts`, known by a few words of it, so that a
    change of layout changes nothing; one of the queue to `src/postgres/pgmq.ts`. A new table or
    column goes to `src/postgres/schema.ts`.
-2. **What.** The same rows locked in the same order (`tx.lock`, with the strength PostgreSQL takes: an
-   `UPDATE` is `no key update`, a foreign key is `key share`), the same unique indexes (`tx.unique`),
+2. **What.** The same rows locked in the same order (`tx.lock`, with the strength PostgreSQL takes:
+   an `UPDATE` is `no key update`, a foreign key is `key share`), the same unique indexes (`tx.unique`),
    the same errors with their codes, and `tx.between()` between two statements of a function, where
    another transaction can commit. What nothing in a run reads can be left out, with a word on it.
 3. **Compared with PostgreSQL.** Add a step for it to `src/postgres/conformance.test.ts`, then run
