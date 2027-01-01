@@ -29,3 +29,4 @@ export {
   type SqlClient,
   sendJob,
 } from "./queue.ts";
+export { type QueueState, type QueueStateOptions, queueState } from "./state.ts";

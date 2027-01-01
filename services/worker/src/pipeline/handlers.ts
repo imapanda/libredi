@@ -290,6 +290,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   const next = async (
     client: SqlClient,
     from: Job,
+    message: StoredMessage,
     type: string,
     payload: Record<string, unknown>,
   ): Promise<void> => {
@@ -315,7 +316,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
       }
     }
-    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group: partnerGroup(message) });
   };
 
   async function messageOf(client: SqlClient, job: Job): Promise<StoredMessage> {
@@ -423,7 +424,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     await store.setDocuments(client, message.id, "canonical", records);
     await moved(client, message.id, "parsed", "validated", { component });
-    await next(client, job, "message.map", { documents: archived });
+    await next(client, job, message, "message.map", { documents: archived });
   }
 
   const mostMessages = dependencies.mostMessagesPerFile ?? MOST_MESSAGES_PER_FILE;
@@ -800,7 +801,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "failed";
     }
     await moved(client, message.id, "parsed", "validated", { component });
-    await next(client, job, "message.map", { documents });
+    await next(client, job, message, "message.map", { documents });
     return "validated";
   }
 
@@ -857,7 +858,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         engine: MAPPING_ENGINE,
       },
     });
-    await next(client, job, "message.render", {
+    await next(client, job, message, "message.render", {
       outputs,
       ...(versions.every((id) => VERSION_ID.test(id)) ? { mappingVersionIds: versions } : {}),
     });
@@ -879,7 +880,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // rolls back, so none of the files of a set is sent.
     const problem = deliveryNameProblem(output.name);
     if (problem !== undefined) throw new PermanentError(problem);
-    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
+    const delivery: Job = {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -893,7 +894,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
         archiveSha256: output.sha256,
         ...(contentType === undefined ? {} : { contentType }),
       },
-    });
+    };
+    const group = endpointGroup(job.environment, endpoint);
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, delivery, { group });
   };
 
   /**

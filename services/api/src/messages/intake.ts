@@ -11,6 +11,7 @@ import {
   MemoryIntakeArchive,
   MemoryIntakeUnitOfWork,
   MemoryProcessingQueue,
+  processingGroup,
   NO_ENDPOINTS,
   type ProcessingQueue,
   sha256Of,
@@ -492,7 +493,7 @@ export class IntakeService {
         enqueuedAt: this.#now().toISOString(),
         ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
         payload: { fileSha256: message.fileSha256 },
-      });
+      }, processingGroup(message));
     }
     return { message, replayed: false };
   }
@@ -580,7 +581,7 @@ export class IntakeService {
           enqueuedAt: now.toISOString(),
           ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
           payload: { fileSha256: message.fileSha256 },
-        });
+        }, processingGroup(message));
       }
       return result;
     });
