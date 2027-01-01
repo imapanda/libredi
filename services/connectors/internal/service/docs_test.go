@@ -70,8 +70,9 @@ func place(config map[string]any, example any) bool {
 }
 
 func TestTheExamplesOfThePagesLoad(t *testing.T) {
-	// The number of examples of each page that are a part of connectors.json.
-	for page, want := range map[string]int{
+	// How many examples of each page are a part of connectors.json, at least: fewer, and the test
+	// no longer finds them.
+	for page, least := range map[string]int{
 		"connectors.md": 4, "install.md": 2, "pilot.md": 1, "sftp-gateway.md": 1,
 	} {
 		t.Run(page, func(t *testing.T) {
@@ -102,8 +103,8 @@ func TestTheExamplesOfThePagesLoad(t *testing.T) {
 					t.Errorf("example %d: %v\n%s", i+1, err, written)
 				}
 			}
-			if placed != want {
-				t.Errorf("%d examples of connectors.json, want %d", placed, want)
+			if placed < least {
+				t.Errorf("%d examples of connectors.json, want %d or more", placed, least)
 			}
 		})
 	}

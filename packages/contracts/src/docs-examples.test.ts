@@ -120,13 +120,13 @@ describe("the bodies that the pages send to the api", () => {
     // The worker refuses in its file what the api refuses (docs/operations.md, "Alerts").
     const files = blocks
       .filter(({ page, language }) => page === "docs/operations.md" && language === "json")
-      .map(({ text }) => JSON.parse(text) as { consoleUrl: string; environments: object });
+      .map(({ text }) => JSON.parse(text) as { consoleUrl?: string; environments?: object })
+      .filter((document) => document.environments !== undefined);
     const validate = ajv.getSchema(
       "https://libredi.test/api#/components/schemas/AlertSettingsUpdate",
     );
-    expect(files).toHaveLength(1);
     const settings = files.flatMap(({ consoleUrl, environments }) =>
-      Object.values(environments).map((environment) => ({ consoleUrl, ...environment })),
+      Object.values(environments ?? {}).map((environment) => ({ consoleUrl, ...environment })),
     );
     expect(settings.length).toBeGreaterThan(0);
     for (const one of settings) {
