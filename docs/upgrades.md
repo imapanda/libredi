@@ -346,8 +346,10 @@ Change what reads them: a search, a filter or an alert of your log collector.
 
 On Compose, *Validate a sample* and the MCP tool `validate_sample` checked the envelopes of a file
 only. The api now reads `config/registries`, as the worker does, when it starts: a sample that was
-"valid" can show the errors that its file would meet in a flow. A registry that the api cannot use is
-in its log (`no sample can be checked`), and stops nothing else.
+"valid" can show the errors that its file would meet in a flow. The api takes what
+`libredi registry build` writes, whole, where the worker makes do with a part. A file that it cannot
+use is named in its log (`no sample can be checked`) and in the answer of both (503) until you build
+it again, and stops nothing else.
 
 ### PostgreSQL itself
 
