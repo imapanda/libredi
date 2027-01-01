@@ -24,8 +24,12 @@ info:
     `x-libredi-environment-filter` marks an operation whose `environment` only filters what it
     reads (the audit log, which shows a token the entries of its environments only).
     `x-libredi-production-role` names the least role an operation needs in a production
-    environment, when it is higher (sending a file as a partner). Tokens are seen and revoked
-    only by an admin token that has all their environments.
+    environment, when it is higher, to send a file as a partner: the 403 sweep of the api's
+    contract test checks it where the environment is in the path or the query.
+    `x-libredi-role-in-production` names it for an operation that writes its refusal in
+    production to the audit log, so checks it once the request is valid (a replay, acknowledging
+    an alert): the api's permission rules test runs each one with a valid request. Tokens are
+    seen and revoked only by an admin token that has all their environments.
   license:
     name: AGPL-3.0-only
     identifier: AGPL-3.0-only
@@ -116,6 +120,7 @@ paths:
       summary: The token of the caller
       description: Who is calling, with which role, until when.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: the token reads itself, environments included."
       responses:
         "200":
           description: The token used for this request.
@@ -132,6 +137,7 @@ paths:
       summary: List the API tokens
       description: Every token, revoked and expired ones included. Secrets are never returned.
       x-libredi-role: admin
+      x-libredi-environment-scope: "The tokens whose every environment the caller's token has."
       responses:
         "200":
           description: The tokens, newest first.
@@ -150,6 +156,7 @@ paths:
         be shown again. Store it at once. Creating an admin token with the bootstrap token of
         `.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.
       x-libredi-role: admin
+      x-libredi-environment-scope: "Only environments the caller's token has (403 otherwise); test only by default."
       x-libredi-audit: token.create
       requestBody:
         required: true
@@ -175,6 +182,7 @@ paths:
         The token stops working at once. Revoking a revoked token changes nothing. The last
         active admin token cannot be revoked (409): create another admin token first.
       x-libredi-role: admin
+      x-libredi-environment-scope: "A token whose every environment the caller's token has (404 otherwise)."
       x-libredi-audit: token.revoke
       parameters:
         - name: id
@@ -234,6 +242,7 @@ paths:
       tags: [configuration]
       summary: List the environments
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: the names of the environments."
       responses:
         "200":
           description: The environments, test first.
@@ -867,6 +876,7 @@ paths:
       tags: [configuration]
       summary: List the mappings
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       responses:
         "200":
           description: Every mapping, by name.
@@ -881,6 +891,7 @@ paths:
       tags: [configuration]
       summary: Create a mapping
       x-libredi-role: admin
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       x-libredi-audit: mapping.create
       requestBody:
         required: true
@@ -903,6 +914,7 @@ paths:
       tags: [configuration]
       summary: List the versions of a mapping
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       parameters:
         - name: id
           in: path
@@ -930,6 +942,7 @@ paths:
         JSON holds), which is read into the same document and checked the same way; a YAML body
         that cannot be read is refused (400) with its line and column only.
       x-libredi-role: admin
+      x-libredi-environment-scope: "None: a new version is a draft; it reaches production by promotion."
       x-libredi-audit: mapping-version.create
       parameters:
         - name: id
@@ -962,6 +975,7 @@ paths:
       tags: [configuration]
       summary: Read a version of a mapping
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       parameters:
         - name: id
           in: path
@@ -1160,6 +1174,7 @@ paths:
         replay (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
+      x-libredi-role-in-production: admin
       x-libredi-audit: message.replay
       parameters:
         - name: environment
@@ -1220,6 +1235,7 @@ paths:
         actions a minute at most (429 past them, with `Retry-After`).
       x-libredi-audit: message.bulk-replay
       x-libredi-role: operator
+      x-libredi-role-in-production: admin
       parameters:
         - name: environment
           in: path
@@ -1410,6 +1426,7 @@ paths:
         more than 5 seconds for each other get 503 with `Retry-After`.
       x-libredi-role: operator
       x-libredi-production-role: admin
+      x-libredi-environment-scope: "The one of the body (403 when the token does not have it)."
       x-libredi-audit: message.receive
       requestBody:
         required: true
@@ -1438,6 +1455,7 @@ paths:
       tags: [messages]
       summary: Read a message
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path
@@ -1460,6 +1478,7 @@ paths:
       summary: Read the file of a message
       description: The bytes as received, from the archive. They are checked against their SHA-256 on the way out.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path
@@ -1521,6 +1540,7 @@ paths:
         replay it (newest first). A message of an environment the token does not have is not
         found.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path
@@ -1547,6 +1567,7 @@ paths:
         Only the files the history of the message names are served: any other SHA-256 is not
         found.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path
@@ -1583,6 +1604,7 @@ paths:
         entry of none is read by an admin of every environment. Entries never hold a secret or
         the content of a file. Nothing writes to the log but the api itself.
       x-libredi-role: admin
+      x-libredi-environment-scope: "A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment."
       x-libredi-environment-filter: true
       parameters:
         - name: action
@@ -1633,10 +1655,13 @@ paths:
       tags: [alerts]
       summary: Read the alert settings of an environment
       description: |
-        What alerts, and where, as saved in the database (`api.alert_settings`). Before anything is
-        saved, the defaults are returned (alerts on failed messages, no channel) with `savedAt`
-        null: the worker then alerts from its file, `alerts/alerts.json` of the configuration
-        folder (docs/operations.md, Alerts). The list of incidents uses these thresholds.
+        What alerts, and where, as saved in the database (`api.alert_settings`). No secret is
+        returned: each channel names the endpoint of the connectors that holds it. The whole
+        address of a webhook, whose path is often its credential, is returned to an admin only;
+        the other roles read where it goes (`https://host/…`). Before anything is saved, the
+        defaults are returned (alerts on failed messages, no channel) with `savedAt` null: the
+        worker then alerts from its file, `alerts/alerts.json` of the configuration folder
+        (docs/operations.md, Alerts). The list of incidents uses these thresholds.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -1772,6 +1797,7 @@ paths:
         current in the environment: 404. Operators acknowledge in test; in production, admins of
         production (403 otherwise). It is in the audit log as `alert.acknowledge`.
       x-libredi-role: operator
+      x-libredi-role-in-production: admin
       parameters:
         - name: environment
           in: path
@@ -1819,7 +1845,9 @@ paths:
         the last 30 days by default, 366 at most. In memory until the M3 schema has a table.
         Delivered, failed and translation time are counted once the api records the results of
         processing; until then they stay at 0.
+        The rows and the totals are those of the environments of the token only.
       x-libredi-role: admin
+      x-libredi-environment-scope: "The rows of the token's environments only."
       parameters:
         - name: from
           in: query

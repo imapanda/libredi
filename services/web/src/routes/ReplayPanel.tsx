@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
+import { randomId } from "../random-id.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Message = Components["schemas"]["Message"];
@@ -46,7 +47,7 @@ export function ReplayPanel({ message }: { message: Message }) {
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   // One key per replay asked: a second click returns the same replay instead of a second one.
-  const [key] = useState(() => `replay-${crypto.randomUUID()}`);
+  const [key] = useState(() => `replay-${randomId()}`);
   const replay = useMutation({
     mutationFn: () =>
       api.replayMessage({

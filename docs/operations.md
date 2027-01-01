@@ -307,15 +307,20 @@ is yours to add. Without the overlay:
    machine with its textfile collector, and the scripts from cron with `--metrics`
    ([backup alerts](backup.md#alerts), [PostgreSQL](#postgresql)).
 
+Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` links.
+
 | Alert | What it means | What to do |
 | --- | --- | --- |
 | `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
 | `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
 | `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
+| `LibrediMessagesStuck` | A message has been in a step of processing (received to mapped) for an hour | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
-| `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
+| `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
+| `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
+| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
@@ -466,8 +471,8 @@ step is idempotent.
 Each queue has one, where a job goes after its last attempt or when it cannot be read. A letter is
 `{id, message, reason, attempts}`: the id of the job in its queue, the job itself, why it failed
 and how many times it was tried. Its `id` is a string, in the connectors (Go) as in the worker
-(TypeScript), as #312 decides. On `main`, the connectors write `connectors_deliver_dlq`; the
-worker's queues come with #319, named `<queue>_dlq` as in `@libredi/queue` since #312.
+(TypeScript), as #312 decides. The connectors write `connectors_deliver_dlq`, and the worker
+`messages_dlq`, `worker_events_dlq` and `worker_schedules_dlq` (migrations `0011` and `0016`).
 
 **Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
 
@@ -504,7 +509,7 @@ goes to `failed` with the code `INVALID_JOB`.
 > ERP would receive the file twice. Replay only to run the message again with other mapping
 > versions ([below](#a-failed-message-and-replay)).
 
-The state of the message of a letter (the database schema comes with #318):
+The state of the message of a letter:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
@@ -858,7 +863,7 @@ each new session (`53300`, #557).
 
 | Who | Connections | Set with |
 | --- | --- | --- |
-| A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats and the scheduler, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
+| A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats, the scheduler and, with `METRICS_PORT`, the depth of the queues, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
 | The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
@@ -877,21 +882,23 @@ about 300, give the postgres service more memory in an override file.
 
 ## Upgrades
 
-On `main`: [upgrades and migrations](upgrades.md) (#272) has the policy and the steps.
+[Upgrades and migrations](upgrades.md) has the policy and the steps. Read the release notes of
+every version in between first. An installation made by `install.sh` upgrades with it, from the
+folder where `install.sh` is: it puts the files of the new version in place, runs its checks on
+the data (and stops there, the old version running, when one lists something to fix), pulls the
+signed images, stops the services that take files, backs up, checks the backup and starts the
+stack ([the steps](install.md#upgrades)).
 
 ```bash
-scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
-  --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-before-upgrade \
-  --archive ./data/archive
-git fetch --tags && git checkout v<version>
-scripts/init-env.sh                                  # adds the settings the new version needs
-docker compose up --build --wait
+sh install.sh --upgrade --version v<version> --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 docker compose ps
 ```
 
-Read the release notes of every version in between first. The migrations run before the services
-take work, each in one transaction; if a step fails, stop the services, restore the backup and
-start the earlier version again.
+A git checkout that builds its images upgrades by hand, with `scripts/check-upgrade.sh` before the
+backup ([a git checkout](upgrades.md#a-git-checkout)). The migrations run before the services take
+work, each in one transaction; if a step fails, stop the services, restore the backup and start the
+earlier version again ([rolling back](upgrades.md#rolling-back)).
 
 ## A certificate or a host key
 
@@ -995,8 +1002,8 @@ the command below prints it).
      still open.
   2. Restart the services that use them: `docker compose up --detach api connectors`.
   3. Seal every stored value again to the new key, with the connectors' own configuration
-     (the `CONNECTORS_CONFIG` and its file that your Compose override gives the service, for its
-     `database`): `docker compose run --rm connectors rewrap-secrets`. It says how many it
+     (`compose.yaml` gives the service its `CONNECTORS_CONFIG`, with its `database`):
+     `docker compose run --rm connectors rewrap-secrets`. It says how many it
      rewrapped, and names any that does not open (exit code 1); a value an admin changed
      meanwhile is kept, already sealed to the new key. Run it again until it rewraps nothing.
   4. Check that no value names the old key: the *Secrets* panel (or
@@ -1032,7 +1039,7 @@ The whole set-up of the pilot, and the comparison of each morning, are in the
 [shadow pilot](pilot.md) kit.
 
 On `main` (#302): `libredi compare`; the criteria and what is done with a difference are in the
-[pilot exit criteria](pilot-exit-criteria.md) (draft).
+[pilot exit criteria](pilot-exit-criteria.md), decided on 2026-12-04 (#415).
 
 ```bash
 pnpm --filter @libredi/cli libredi compare libredi/2030-10-15/ provider/2030-10-15/ \
