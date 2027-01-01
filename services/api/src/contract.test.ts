@@ -26,8 +26,8 @@ const SCHEMA_REF = "#/components/schemas/";
 /**
  * Reduces a schema to its constraints, so that the contract and the JSON Schema Zod produces can
  * be compared: annotations and trivial defaults are dropped, references are inlined, Zod's
- * `anyOf: [X, null]` becomes `type: [X, "null"]`, the pattern Zod adds to `date-time` goes, and so
- * do the safe-integer bounds of z.int().
+ * `anyOf: [X, null]` becomes `type: [X, "null"]`, the pattern Zod adds to `date-time` and `date`
+ * goes, and so do the safe-integer bounds of z.int().
  */
 function constraints(schema: Json): Json {
   if (Array.isArray(schema)) return schema.map(constraints);
@@ -48,7 +48,7 @@ function constraints(schema: Json): Json {
   const result: Record<string, Json> = {};
   for (const [key, value] of Object.entries(schema)) {
     if (["$schema", "title", "description", "examples", "default"].includes(key)) continue;
-    if (key === "pattern" && schema["format"] === "date-time") continue;
+    if (key === "pattern" && ["date-time", "date"].includes(String(schema["format"]))) continue;
     if (key === "maximum" && value === Number.MAX_SAFE_INTEGER) continue;
     if (key === "minimum" && value === Number.MIN_SAFE_INTEGER) continue;
     if (key === "propertyNames" && JSON.stringify(value) === '{"type":"string"}') continue;

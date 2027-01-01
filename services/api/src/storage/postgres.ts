@@ -48,6 +48,7 @@ import type {
   StateCount as StateFigure,
 } from "../metrics.ts";
 import type { SpecificationRepository } from "../specifications/service.ts";
+import type { UsageReader } from "../usage/meter.ts";
 import {
   PgAcknowledgementStore,
   PgAlertMessageSource,
@@ -58,6 +59,7 @@ import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 import { PgSpecificationRepository } from "./specifications.ts";
+import { PgUsageReader } from "./usage.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -79,9 +81,8 @@ const REPLAY_REFUSALS: Readonly<Record<string, 404 | 409 | 422>> = {
   "22023": 422, // invalid_parameter_value: no flow or file, or versions that do not fit
 };
 
-const ROW_ID = /^[1-9][0-9]{0,18}$/;
 const rowId = (value: string | null): string | null =>
-  value !== null && ROW_ID.test(value) ? value : null;
+  value !== null && isRowId(value) ? value : null;
 
 interface MessageRow {
   id: string;
@@ -1120,6 +1121,7 @@ export interface PostgresStorage {
   readonly figures: MessageFiguresSource;
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
+  readonly usage: UsageReader;
   close(): Promise<void>;
 }
 
@@ -1131,8 +1133,7 @@ export interface PostgresStorageOptions {
   readonly statementTimeoutMs?: number;
   /**
    * Longest a transaction may stay open and idle before PostgreSQL ends its session: one left
-   * open by a fault would hold its locks. Above the longest route, since a promotion keeps its
-   * transaction open while the fixtures run. None by default.
+   * open by a fault would hold its locks. Above the longest route. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
   /**
@@ -1181,6 +1182,7 @@ export async function postgresStorage(
     figures: new PgMessageFigures(pool),
     alertSettings: new PgAlertSettingsRepository(pool),
     alertTests: new PgAlertOutbox(pool),
+    usage: new PgUsageReader(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

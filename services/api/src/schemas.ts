@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { freeText } from "./input.ts";
 
 /**
  * Zod schemas of the components of contracts/openapi/api.yaml. contract.test.ts converts them to
@@ -21,6 +22,12 @@ export const Readiness = z.strictObject({
 export const Role = z.enum(["viewer", "operator", "admin"]);
 
 const DateTime = z.iso.datetime();
+
+/**
+ * A time a client sends: RFC 3339, in UTC (`Z`) or with the offset of its place (#582). The api
+ * answers in UTC ({@link DateTime}).
+ */
+export const DateTimeInput = z.iso.datetime({ offset: true });
 
 const TokenEnvironments = z
   .array(z.enum(["test", "production"]))
@@ -127,7 +134,7 @@ export const ArchivedFile = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   archiveSha256: z.string().regex(/^[0-9a-f]{64}$/),
   size: z.int().min(1),
-  receivedAt: DateTime,
+  receivedAt: DateTimeInput,
   idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,255}$/),
   endpointId: z.string().min(1).max(64).optional(),
   partnerId: z.string().min(1).max(64).optional(),
@@ -348,7 +355,12 @@ export const MappingVersion = z.strictObject({
   createdAt: DateTime,
   promotedAt: DateTime.nullable(),
 });
-export const MappingVersionList = list(MappingVersion);
+/** A version as the list gives it: without its document, which can take 5 MiB (#581). */
+export const MappingVersionSummary = MappingVersion.omit({ document: true });
+export const MappingVersionList = z.strictObject({
+  items: z.array(MappingVersionSummary),
+  nextCursor: z.string().nullable(),
+});
 export const NewMappingVersion = z.strictObject({ document: JsonObject });
 
 export const FlowMapping = z.strictObject({ mappingId: z.string(), version: z.int().min(1) });
@@ -540,7 +552,8 @@ export const SpecificationToIngest = z.strictObject({
   name: SpecificationName,
   kind: SpecificationKind,
   partnerId: z.string().min(1).max(64).optional(),
-  content: z.string().min(1).max(5_600_000),
+  // Kept as bytes, whatever its characters; the route refuses what UTF-8 would change.
+  content: freeText(z.string().min(1).max(5_600_000)),
   encoding: z.enum(["text", "base64"]).default("text"),
 });
 export const Specification = z.strictObject({
@@ -602,7 +615,8 @@ export const SampleLibraryView = z.strictObject({
     }),
   ),
 });
-export const MappingRunInput = z.strictObject({ input: z.unknown() });
+// Read by the mapping and kept nowhere.
+export const MappingRunInput = z.strictObject({ input: freeText(z.unknown()) });
 export const MappingRunResult = z.strictObject({
   ok: z.boolean(),
   output: JsonObject.nullable(),
@@ -727,6 +741,7 @@ export const COMPONENTS = {
   MappingList,
   NewMapping,
   MappingVersion,
+  MappingVersionSummary,
   MappingVersionList,
   NewMappingVersion,
   FlowMapping,

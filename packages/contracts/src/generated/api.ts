@@ -307,6 +307,7 @@ export interface Components {
     MappingList: MappingList;
     NewMapping: NewMapping;
     MappingVersion: MappingVersion;
+    MappingVersionSummary: MappingVersionSummary;
     MappingVersionList: MappingVersionList;
     NewMappingVersion: NewMappingVersion;
     FlowMapping: FlowMapping;
@@ -603,8 +604,29 @@ export interface MappingVersion {
   createdAt: string;
   promotedAt: string | null;
 }
+/**
+ * A version of a mapping, without its document.
+ */
+export interface MappingVersionSummary {
+  mappingId: string;
+  version: number;
+  /**
+   * As in MappingVersion.
+   */
+  status: "draft" | "promoted" | "retired";
+  /**
+   * SHA-256 of the canonical JSON text of the document.
+   */
+  sha256: string;
+  createdAt: string;
+  promotedAt: string | null;
+}
 export interface MappingVersionList {
-  items: MappingVersion[];
+  items: MappingVersionSummary[];
+  /**
+   * Where the next page starts, or null on the last page.
+   */
+  nextCursor: string | null;
 }
 export interface NewMappingVersion {
   document: {
@@ -1232,7 +1254,7 @@ export interface ArchivedFile {
   archiveSha256: string;
   size: number;
   /**
-   * When the connector received the file.
+   * When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
    */
   receivedAt: string;
   /**
@@ -1650,11 +1672,11 @@ export interface UsageRow {
    */
   duplicates: number;
   /**
-   * Messages delivered.
+   * Messages received that day that are delivered or acknowledged now.
    */
   delivered: number;
   /**
-   * Messages that failed.
+   * Messages received that day that are failed now.
    */
   failed: number;
   /**

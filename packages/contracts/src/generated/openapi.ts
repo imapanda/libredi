@@ -12,7 +12,7 @@ export const openapi: { readonly [key: string]: unknown } = {
     "title": "Libredi API",
     "version": "0.0.0",
     "summary": "REST API of the Libredi EDI gateway.",
-    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only).\n`x-libredi-production-role` names the least role an operation needs in a production\nenvironment, when it is higher, to send a file as a partner: the 403 sweep of the api's\ncontract test checks it where the environment is in the path or the query.\n`x-libredi-role-in-production` names it for an operation that writes its refusal in\nproduction to the audit log, so checks it once the request is valid (a replay, acknowledging\nan alert): the api's permission rules test runs each one with a valid request. Tokens are\nseen and revoked only by an admin token that has all their environments.\n",
+    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nWhatever the operation, 400 refuses a text of the path, the query or a JSON body that holds the\ncharacter U+0000 or half of a surrogate pair, neither of which can be kept as it is (the input\nof a mapping run and the content of a specification are taken as they are), and JSON that\nnests objects and arrays deeper than 100 levels. A time is RFC 3339: the service answers in UTC\n(`Z`) and takes `Z` or an offset.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only).\n`x-libredi-production-role` names the least role an operation needs in a production\nenvironment, when it is higher, to send a file as a partner: the 403 sweep of the api's\ncontract test checks it where the environment is in the path or the query.\n`x-libredi-role-in-production` names it for an operation that writes its refusal in\nproduction to the audit log, so checks it once the request is valid (a replay, acknowledging\nan alert): the api's permission rules test runs each one with a valid request. Tokens are\nseen and revoked only by an admin token that has all their environments.\n",
     "license": {
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
@@ -1269,6 +1269,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the versions of a mapping",
+        "description": "The versions of a mapping, newest first, without their documents: a document, fixtures\nincluded, can take 5 MiB, and is read on its own (`getMappingVersion`). A page holds `limit`\nversions; pass `nextCursor` as `cursor` for the next one.\n",
         "x-libredi-role": "viewer",
         "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "parameters": [
@@ -1279,11 +1280,29 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Versions per page, 1 to 100, 50 by default.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page, the number of a version.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,8}$"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The versions, newest first.",
+            "description": "A page of versions.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1815,7 +1834,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "receivedFrom",
             "in": "query",
-            "description": "Received at or after this time.",
+            "description": "Received at or after this time, in UTC (`Z`) or with an offset (`+01:00`).",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -1824,7 +1843,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "receivedTo",
             "in": "query",
-            "description": "Received before this time.",
+            "description": "Received before this time, in UTC (`Z`) or with an offset (`+01:00`).",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -2555,24 +2574,26 @@ export const openapi: { readonly [key: string]: unknown } = {
           "usage"
         ],
         "summary": "Usage counters per day, environment and direction",
-        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\nThe rows and the totals are those of the environments of the token only.\n",
+        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most.\n\nOn a database, the counters are read from the messages it keeps: they survive a restart,\nare the same on every replica, and no longer have a message that retention removed. Each\nmessage counts on the day it was received: `delivered` and `failed` say where the messages\nof that day, replays included, have got to now. Without a database they are in memory, and\nboth stay at 0. Translation time is not recorded yet: it stays at 0.\nThe rows and the totals are those of the environments of the token only.\n",
         "x-libredi-role": "admin",
         "x-libredi-environment-scope": "The rows of the token's environments only.",
         "parameters": [
           {
             "name": "from",
             "in": "query",
+            "description": "The first day, one of the calendar (`2026-02-31` is refused).",
             "schema": {
               "type": "string",
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              "format": "date"
             }
           },
           {
             "name": "to",
             "in": "query",
+            "description": "The last day, included.",
             "schema": {
               "type": "string",
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              "format": "date"
             }
           }
         ],
@@ -3316,18 +3337,73 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "MappingVersionSummary": {
+        "type": "object",
+        "description": "A version of a mapping, without its document.",
+        "required": [
+          "mappingId",
+          "version",
+          "status",
+          "sha256",
+          "createdAt",
+          "promotedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mappingId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "description": "As in MappingVersion.",
+            "enum": [
+              "draft",
+              "promoted",
+              "retired"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the canonical JSON text of the document."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "promotedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "MappingVersionList": {
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "nextCursor"
         ],
         "additionalProperties": false,
         "properties": {
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MappingVersion"
+              "$ref": "#/components/schemas/MappingVersionSummary"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the next page starts, or null on the last page."
           }
         }
       },
@@ -4577,7 +4653,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "receivedAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the connector received the file."
+            "description": "When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`)."
           },
           "idempotencyKey": {
             "type": "string",
@@ -5696,12 +5772,12 @@ export const openapi: { readonly [key: string]: unknown } = {
           "delivered": {
             "type": "integer",
             "minimum": 0,
-            "description": "Messages delivered."
+            "description": "Messages received that day that are delivered or acknowledged now."
           },
           "failed": {
             "type": "integer",
             "minimum": 0,
-            "description": "Messages that failed."
+            "description": "Messages received that day that are failed now."
           },
           "archivedBytes": {
             "type": "integer",

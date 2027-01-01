@@ -42,6 +42,20 @@ function validationIssues(error: ZodError, location: Location): ValidationIssue[
   }));
 }
 
+/**
+ * A path that Fastify refuses before it finds a route: percent-encoding that is no text, or a part
+ * longer than any id. A problem document, as every error; without the path, which it would quote.
+ */
+export function refusePath(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+  const status = error.statusCode ?? 500;
+  return sendProblem(request, reply, status, {
+    detail:
+      status === 414
+        ? "A part of the path is longer than any id of the api."
+        : "The path is not a URL the api reads.",
+  });
+}
+
 /** Every error leaves the service as a problem document; server errors hide their details. */
 export function registerProblemHandlers(app: FastifyInstance): void {
   app.setNotFoundHandler((request, reply) => sendProblem(request, reply, 404));
@@ -63,6 +77,16 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       return sendProblem(request, reply, 503, {
         detail:
           "An archived file of this request is being removed by retention: send the request again.",
+      });
+    }
+    // A statement that ran past the api's statement_timeout (server.ts): too much was asked for, or
+    // the database is too busy. The caller can ask for less, or later.
+    if ((error as { code?: unknown }).code === "57014") {
+      request.log.warn(errorFields(error), "request refused: the database took too long");
+      reply.header("retry-after", "30");
+      return sendProblem(request, reply, 503, {
+        detail:
+          "The database took too long to answer, and the request was stopped. Ask for less at once (a shorter period, a filter), or try again later.",
       });
     }
     const status = error.statusCode ?? 500;

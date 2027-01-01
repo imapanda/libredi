@@ -49,11 +49,14 @@ const endpointView = (endpoint: model.Endpoint, admin: boolean) =>
   });
 const flowView = (flow: model.Flow) =>
   timestamps({ ...flow, settings: { ...flow.settings }, mappings: [...flow.mappings] });
-const versionView = (version: model.MappingVersion) => ({
+const versionSummary = (version: model.MappingVersionInfo) => ({
   ...version,
-  document: { ...version.document },
   createdAt: iso(version.createdAt),
   promotedAt: version.promotedAt === null ? null : iso(version.promotedAt),
+});
+const versionView = (version: model.MappingVersion) => ({
+  ...versionSummary(version),
+  document: { ...version.document },
 });
 
 type ReportView = z.input<typeof PromotionResult>["report"];
@@ -69,6 +72,18 @@ const EnvironmentIdParams = z.strictObject({
 const VersionParams = z.strictObject({
   id: z.string(),
   version: z.string().regex(/^[1-9][0-9]{0,8}$/),
+});
+
+/** A page of the versions of a mapping: `cursor` is the number of the last one of the page before. */
+const VersionsQuery = z.strictObject({
+  limit: z
+    .string()
+    .regex(/^(?:[1-9][0-9]?|100)$/)
+    .optional(),
+  cursor: z
+    .string()
+    .regex(/^[1-9][0-9]{0,8}$/)
+    .optional(),
 });
 
 /** A mapping version, with its fixtures, can be larger than an ordinary request. */
@@ -195,13 +210,12 @@ export function registerConfigurationRoutes(
     },
   );
 
-  const mappingView = async (mapping: model.Mapping) => ({
+  const mappingView = (mapping: model.ListedMapping) => ({
     ...mapping,
-    latestVersion: await config.latestVersion(mapping.id),
     createdAt: iso(mapping.createdAt),
   });
   api.get("/mappings", { config: read, schema: { response: { 200: MappingList } } }, async () => ({
-    items: await Promise.all((await config.listMappings()).map(mappingView)),
+    items: (await config.listMappings()).map(mappingView),
   }));
   api.post(
     "/mappings",
@@ -221,8 +235,25 @@ export function registerConfigurationRoutes(
   );
   api.get(
     "/mappings/:id/versions",
-    { config: read, schema: { params: IdParams, response: { 200: MappingVersionList } } },
-    async (request) => ({ items: (await config.listVersions(request.params.id)).map(versionView) }),
+    {
+      config: read,
+      schema: {
+        params: IdParams,
+        querystring: VersionsQuery,
+        response: { 200: MappingVersionList },
+      },
+    },
+    async (request) => {
+      const { limit, cursor } = request.query;
+      const page = await config.listVersions(request.params.id, {
+        limit: limit === undefined ? 50 : Number(limit),
+        before: cursor === undefined ? undefined : Number(cursor),
+      });
+      return {
+        items: page.items.map(versionSummary),
+        nextCursor: page.next === null ? null : String(page.next),
+      };
+    },
   );
   // Its own scope, for a parser of its own: a version is sent as JSON ({"document": ...}), or as
   // the mapping file itself in YAML (application/yaml), from a machine without Node.js. Both are

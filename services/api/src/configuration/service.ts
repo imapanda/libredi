@@ -1,9 +1,9 @@
 import { partiesProblem } from "@libredi/edifact";
+import { documentSha256 } from "@libredi/mapping/digest";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
 import {
   checkMappingDocument,
-  documentSha256,
   type FixtureResult,
   type FixtureRunner,
   lowConfidenceFields,
@@ -18,8 +18,9 @@ import {
   type Flow,
   type FlowMapping,
   flowKey,
-  type Mapping,
+  type ListedMapping,
   type MappingVersion,
+  type MappingVersionInfo,
   type Partner,
   type PartnerIdentifier,
 } from "./model.ts";
@@ -29,6 +30,8 @@ import { type ConfigurationRepository, InMemoryConfigurationRepository } from ".
 export class ConfigurationError extends Error {
   override readonly name = "ConfigurationError";
   readonly statusCode: number;
+  /** The message is written for the caller, a 503 included: the problem shows it (problem.ts). */
+  readonly expose = true;
   constructor(statusCode: 400 | 404 | 409 | 503, message: string) {
     super(message);
     this.statusCode = statusCode;
@@ -468,32 +471,46 @@ export class ConfigurationService {
 
   // Mappings
 
-  listMappings(): Promise<Mapping[]> {
+  /** Every mapping, by name, with the number of its newest version. */
+  listMappings(): Promise<ListedMapping[]> {
     return this.#repository.listMappings();
   }
 
-  async latestVersion(mappingId: string): Promise<number | null> {
-    return (await this.#repository.listVersions(mappingId))[0]?.version ?? null;
-  }
-
-  async createMapping(input: { name: string }) {
+  async createMapping(input: { name: string }): Promise<ListedMapping> {
     return this.#repository.transaction(async () => {
       if ((await this.#repository.listMappings()).some((mapping) => mapping.name === input.name)) {
         throw new ConfigurationError(409, `A mapping is already named "${input.name}".`);
       }
-      const mapping: Mapping = {
+      const mapping = {
         id: await this.#repository.nextId(),
         name: input.name,
         createdAt: this.#now(),
       };
       await this.#repository.saveMapping(mapping);
-      return mapping;
+      return { ...mapping, latestVersion: null };
     });
   }
 
-  async listVersions(mappingId: string): Promise<MappingVersion[]> {
+  /**
+   * A page of the versions of a mapping, newest first, without their documents, and the number the
+   * next page starts below, or null. A document is read on its own ({@link getVersion}).
+   */
+  async listVersions(
+    mappingId: string,
+    page: { readonly limit: number; readonly before?: number | undefined },
+  ): Promise<{ items: MappingVersionInfo[]; next: number | null }> {
     if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
-    return this.#repository.listVersions(mappingId);
+    const found = await this.#repository.listVersions(mappingId, {
+      ...page,
+      limit: page.limit + 1,
+    });
+    const items = found.slice(0, page.limit);
+    return { items, next: found.length > page.limit ? (items.at(-1)?.version ?? null) : null };
+  }
+
+  /** What is known of a version without its document; undefined when there is none. */
+  versionInfo(mappingId: string, version: number): Promise<MappingVersionInfo | undefined> {
+    return this.#repository.getVersionInfo(mappingId, version);
   }
 
   async getVersion(mappingId: string, version: number): Promise<MappingVersion> {
@@ -528,17 +545,18 @@ export class ConfigurationService {
   async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
     checkMappingDocument(document);
     return this.#repository.transaction(async () => {
-      if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
+      const mapping = await this.#repository.getMapping(mappingId);
+      if (mapping === undefined) throw notFound("mapping");
       const version: MappingVersion = {
         mappingId,
-        version: ((await this.latestVersion(mappingId)) ?? 0) + 1,
+        version: (mapping.latestVersion ?? 0) + 1,
         status: "draft",
         sha256: documentSha256(document),
         document,
         createdAt: this.#now(),
         promotedAt: null,
       };
-      await this.#repository.saveVersion(version);
+      await this.#repository.addVersion(version);
       return version;
     });
   }
@@ -624,7 +642,7 @@ export class ConfigurationService {
       }
     }
     for (const step of flow.mappings) {
-      if ((await this.#repository.getVersion(step.mappingId, step.version)) === undefined) {
+      if ((await this.#repository.getVersionInfo(step.mappingId, step.version)) === undefined) {
         throw new ConfigurationError(
           400,
           `Mapping ${step.mappingId} has no version ${step.version}.`,
@@ -673,30 +691,17 @@ export class ConfigurationService {
   }
 
   /**
-   * The gate of a promotion: runs the fixtures of every mapping version of the flow's chain, and
-   * finds production's endpoints and partner by name. Changes nothing. A partner that production
-   * does not have yet is carried over by the promotion, with its identifiers, unless one of them
-   * already names another partner of production.
+   * The part of the gate that can take long: runs the fixtures of every mapping version of a
+   * flow's chain. Outside any transaction and any lock (#655): a translator that does not answer
+   * must hold up nobody else. What it says of a version holds for good, since the document of a
+   * version never changes. A version that is not there has no check: {@link #gate} says so.
    */
-  async #gate(source: string, target: string, flow: Flow) {
-    const problems: string[] = [];
+  async #runFixtures(flow: Flow): Promise<MappingCheck[]> {
     const checks: MappingCheck[] = [];
-    const versions: MappingVersion[] = [];
     for (const step of flow.mappings) {
       const version = await this.#repository.getVersion(step.mappingId, step.version);
       const mapping = await this.#repository.getMapping(step.mappingId);
-      if (version === undefined || mapping === undefined) {
-        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
-        continue;
-      }
-      versions.push(version);
-      // A promotion freezes drafts; a retired version stays retired, and production runs none
-      // (#452): it would fail every message of the flow there.
-      if (version.status === "retired") {
-        problems.push(
-          `Mapping "${mapping.name}" version ${version.version} is retired: chain a version that is not.`,
-        );
-      }
+      if (version === undefined || mapping === undefined) continue;
       const fields = (version.document["fields"] ?? {}) as Parameters<
         typeof lowConfidenceFields
       >[0];
@@ -707,6 +712,36 @@ export class ConfigurationService {
         fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
         lowConfidence: lowConfidenceFields(fields),
       });
+    }
+    return checks;
+  }
+
+  /**
+   * The gate of a promotion, from the fixtures already run: finds the versions of the flow's chain,
+   * and production's endpoints and partner by name. Changes nothing. A partner that production
+   * does not have yet is carried over by the promotion, with its identifiers, unless one of them
+   * already names another partner of production.
+   */
+  async #gate(source: string, target: string, flow: Flow, checks: readonly MappingCheck[]) {
+    const problems: string[] = [];
+    const versions: MappingVersionInfo[] = [];
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersionInfo(step.mappingId, step.version);
+      const check = checks.find(
+        (done) => done.mappingId === step.mappingId && done.version === step.version,
+      );
+      if (version === undefined || check === undefined) {
+        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
+        continue;
+      }
+      versions.push(version);
+      // A promotion freezes drafts; a retired version stays retired, and production runs none
+      // (#452): it would fail every message of the flow there.
+      if (version.status === "retired") {
+        problems.push(
+          `Mapping "${check.name}" version ${version.version} is retired: chain a version that is not.`,
+        );
+      }
     }
     if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
 
@@ -779,14 +814,15 @@ export class ConfigurationService {
     const target = this.#production().key;
     const flow = await this.#repository.getFlow(source, id);
     if (flow === undefined) throw notFound("flow");
-    return (await this.#gate(source, target, flow)).report;
+    return (await this.#gate(source, target, flow, await this.#runFixtures(flow))).report;
   }
 
   /**
    * Promotes a test flow to production: runs the gate, and refuses (PromotionRefused, nothing
    * changed) when a fixture fails, a field has low confidence or production lacks an endpoint the
    * flow uses. Otherwise freezes the versions and writes the production flow, replacing the one
-   * that handles the same message.
+   * that handles the same message. The fixtures run first, before the transaction and its lock on
+   * production's partners (#655); the rest of the gate runs under them, on what is there then.
    */
   async promoteFlow(
     environment: string,
@@ -794,18 +830,27 @@ export class ConfigurationService {
   ): Promise<{ flow: Flow; report: PromotionReport }> {
     const source = this.#editable(environment);
     const target = this.#production().key;
+    const asked = await this.#repository.getFlow(source, id);
+    if (asked === undefined) throw notFound("flow");
+    const checks = await this.#runFixtures(asked);
     return this.#repository.transaction(async () => {
       // The promotion may carry the partner into production, checked against its partners there.
       await this.#repository.lockPartners(target);
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");
-      const gate = await this.#gate(source, target, flow);
+      if (JSON.stringify(flow.mappings) !== JSON.stringify(asked.mappings)) {
+        throw new ConfigurationError(
+          409,
+          "The mappings of the flow changed while its fixtures ran: check it, then promote it again.",
+        );
+      }
+      const gate = await this.#gate(source, target, flow, checks);
       if (!gate.report.passed) throw new PromotionRefused(gate.report);
 
       const now = this.#now();
       for (const version of gate.versions) {
         if (version.status === "draft") {
-          await this.#repository.saveVersion({ ...version, status: "promoted", promotedAt: now });
+          await this.#repository.promoteVersion(version.mappingId, version.version, now);
         }
       }
       let partnerId: string;
