@@ -325,9 +325,9 @@ services:
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
       # Partners reach it from the Internet (#464). Its defender bans an address whose logins fail:
-      # a refused key of a known user scores 1, an unknown user name 3, going over the connection
-      # rate or the connections of an address 3, and an address that reaches 10 within 10 minutes
-      # is banned for 30 minutes, longer each time. Docs: sftp-gateway.md, "Against password
+      # a refused key of a known user scores 1, an unknown user name 3, a connection refused for
+      # the rate or the connections of an address 1, and an address that reaches 10 within 10
+      # minutes is banned for 30 minutes, longer each time. Docs: sftp-gateway.md, "Against password
       # guessing and floods".
       SFTPGO_COMMON__DEFENDER__ENABLED: "true"
       # In memory: one replica. Several share their bans with `provider` (PostgreSQL).
@@ -335,14 +335,15 @@ services:
       SFTPGO_COMMON__DEFENDER__THRESHOLD: ${LIBREDI_SFTP_BAN_SCORE:-10}
       SFTPGO_COMMON__DEFENDER__SCORE_VALID: "1"
       SFTPGO_COMMON__DEFENDER__SCORE_INVALID: "3"
-      SFTPGO_COMMON__DEFENDER__SCORE_LIMIT_EXCEEDED: "3"
+      SFTPGO_COMMON__DEFENDER__SCORE_LIMIT_EXCEEDED: "1"
       SFTPGO_COMMON__DEFENDER__OBSERVATION_TIME: "10"
       SFTPGO_COMMON__DEFENDER__BAN_TIME: ${LIBREDI_SFTP_BAN_MINUTES:-30}
       # Room for the addresses of a wide attack: an entry costs little.
       SFTPGO_COMMON__DEFENDER__ENTRIES_SOFT_LIMIT: "1000"
       SFTPGO_COMMON__DEFENDER__ENTRIES_HARD_LIMIT: "1500"
-      # Connections at once, per address and in all; a session idle for 5 minutes is closed. New
-      # SFTP connections of an address: 10 a second, bursts of 20. The REST API, on the machine
+      # Connections at once, per address and in all (0 would mean no limit); a session idle for 5
+      # minutes is closed by a check every 3 minutes. A connection that does not log in stays up to
+      # 2 minutes (fixed in SFTPGo). New SFTP connections of an address: 10 a second, bursts of 20. The REST API, on the machine
       # only, is not counted.
       SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS:-20}
       SFTPGO_COMMON__MAX_TOTAL_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS:-200}

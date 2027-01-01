@@ -16,6 +16,10 @@ export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(head -c 16 /dev/urandom | od -A
 # The SFTP gateway (SFTPGo) is behind the "sftp" profile: the smoke test starts it too.
 export COMPOSE_PROFILES=sftp
 export LIBREDI_SFTP_PORT="${LIBREDI_SFTP_PORT:-12022}"
+# The defaults of the gateway's guards, whatever a developer's .env says: the ban check below
+# counts on them.
+export LIBREDI_SFTP_BAN_SCORE=10 LIBREDI_SFTP_BAN_MINUTES=30 LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS=20
+export LIBREDI_SFTP_CONNECTIONS=200 LIBREDI_SFTP_PASSWORD_LOGIN=false
 export SFTPGO_DB_PASSWORD="${SFTPGO_DB_PASSWORD:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
 workers="${WORKERS:-3}"
 base="http://127.0.0.1:$LIBREDI_PORT"
@@ -94,6 +98,9 @@ case "$(sftp_login nobody-5)" in
   *'Connection closed'* | *'Connection reset'* | *kex_exchange_identification*) ;;
   *) fail "the SFTP gateway did not ban an address after four unknown user names" ;;
 esac
+# A gateway that crashed would close connections too: SFTPGo must say that it banned the address.
+docker compose logs --no-color sftp-gateway 2>&1 | grep -q '"event":"banned"' ||
+  fail "the SFTP gateway did not log the ban of an address after four unknown user names"
 
 # The Caddyfile of the profile `tls` is valid, for the default domain and for a real one, with the
 # proxy image that the stack builds and with the files that the service mounts. Nothing is started:

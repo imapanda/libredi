@@ -88,8 +88,9 @@ handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 ## Users, folders and storage
 
 - **One SFTPGo user per partner, and one for the ERP**, each with an `in/` folder (files to
-  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or a
-  password when they cannot; passwords and keys never live in the repository.
+  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or with a
+  password only when `LIBREDI_SFTP_PASSWORD_LOGIN=true`; passwords and keys never live in the
+  repository.
 - **One api endpoint per SFTPGo user** (#546): the connectors' `sftpGateway.endpoints` maps
   each user to the endpoint its uploads are recorded through. The api takes the direction and
   the partner of a file from its endpoint: a partner's endpoint makes inbound files of that
@@ -136,16 +137,23 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   For a partner that cannot use a key, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in `.env` turns password
   logins back on, for users that have a password; give it a long one, and its addresses.
 - **The defender bans an address whose logins fail.** A refused key of a known user scores 1, an
-  unknown user name 3, going over the connection rate or the connections of an address 3; an
-  address that reaches 10 within 10 minutes (10 refused keys, 4 unknown names) is refused for 30
-  minutes, longer each time it comes back. `LIBREDI_SFTP_BAN_SCORE` and `LIBREDI_SFTP_BAN_MINUTES`
+  unknown user name 3, a connection refused for the rate or the connections of an address 1; an
+  address that reaches 10 within 10 minutes (10 refused keys, 4 unknown names, 10 refused
+  connections) is refused for 30 minutes, longer each time it comes back. Refused connections
+  count toward a ban too: an address that keeps going over its caps is banned, one burst over them
+  is not. Partners with fixed addresses can go on SFTPGo's safe list, which the defender never
+  scores or bans: an entry of the IP list type `defender` in mode `allow`, added with the REST API
+  (`POST /api/v2/iplists/2`, `ipornet` and `mode: 1`). `LIBREDI_SFTP_BAN_SCORE` and `LIBREDI_SFTP_BAN_MINUTES`
   change them. A client offers every key of its SSH agent: tell partners to name theirs
   (`IdentitiesOnly=yes` and `-i`), or a partner with many keys bans itself.
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`); an address opens at most 10 SFTP connections a second
-  (bursts of 20); a session idle for 5 minutes is closed. The total cap keeps the gateway within
-  its memory, at a price: addresses that hold many idle sessions can fill it for 5 minutes at a
-  time. A front with its own limits (below) is the answer to a wide attack.
+  (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
+  within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
+  handshake timeout, not configurable in v2.7.6) and counts toward the total cap meanwhile. The
+  total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
+  unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
+  front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no limit.
 - **Each user to its addresses**, when the partner has fixed ones, and keys only, with these
   filters of the user ([install](install.md#first-partner-over-sftp) creates it so):
 
@@ -164,8 +172,9 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   public IPv4 address: set `LIBREDI_SFTP_BIND` to that address rather than `0.0.0.0`. Published on
   `127.0.0.1`, or reached over IPv6 without Docker's own IPv6 routing, every client shares the
   address of the Compose network's gateway, and one ban stops them all: put a TCP proxy that keeps
-  the address (PROXY protocol, below) in front instead. `scripts/smoke-compose.sh` checks that an
-  address is banned after four unknown names.
+  the address (PROXY protocol, below) in front instead. A ban is per address: if the
+  gateway is ever published on IPv6, a client that rotates addresses in its prefix is not stopped
+  by it. `scripts/smoke-compose.sh` checks that an address is banned after four unknown names.
 
 ## Several replicas
 
