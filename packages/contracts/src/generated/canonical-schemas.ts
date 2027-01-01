@@ -966,9 +966,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "receivingAdvice"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "documentFunction": {
@@ -984,6 +986,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/moment"
         },
         "parties": {
+          "description": "The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.",
           "type": "object",
           "properties": {
             "buyer": {
@@ -1016,6 +1019,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "What was received, line by line, a line that is missing included.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1120,6 +1124,7 @@ export const canonicalSchemas: {
           "type": "object",
           "properties": {
             "reason": {
+              "description": "What differs, seen from the receiver.",
               "enum": [
                 "missing",
                 "excess",
@@ -1135,6 +1140,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "note": {
+              "description": "The reason in words.",
               "$ref": "common.schema.json#/$defs/text"
             }
           },
@@ -1153,9 +1159,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "orderChange"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "changeKind": {
@@ -1179,6 +1187,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/currency"
         },
         "parties": {
+          "description": "The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.",
           "type": "object",
           "properties": {
             "buyer": {
@@ -1307,6 +1316,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/lineNumber"
             },
             "action": {
+              "description": "What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.",
               "enum": [
                 "added",
                 "changed",

@@ -70,6 +70,10 @@ export type Sscc = string;
  */
 export type TaxCategory =
   "standard" | "zero" | "exempt" | "reverseCharge" | "intraCommunity" | "export" | "notSubject";
+/**
+ * The reason in words.
+ */
+export type Text1 = string;
 
 /**
  * A purchase order from a buyer to a supplier (canonical document, version 1).
@@ -346,12 +350,21 @@ export interface TaxSubtotal {
  * What the receiver of a delivery tells its supplier: what was received, what was accepted, and what differs from the despatch advice or the order (canonical document, version 1).
  */
 export interface ReceivingAdvice {
+  /**
+   * What the document is.
+   */
   documentType: "receivingAdvice";
+  /**
+   * The version of this schema.
+   */
   schemaVersion: 1;
   documentFunction?: DocumentFunction;
   documentNumber: Identifier;
   issueDate: Moment;
   receivedDate?: Moment;
+  /**
+   * The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.
+   */
   parties: {
     buyer: Party;
     supplier: Party;
@@ -364,6 +377,8 @@ export interface ReceivingAdvice {
   references?: Reference[];
   notes?: Notes;
   /**
+   * What was received, line by line, a line that is missing included.
+   *
    * @minItems 1
    */
   lines: [ReceivingLine, ...ReceivingLine[]];
@@ -399,6 +414,9 @@ export interface UnsignedQuantity {
  * A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.
  */
 export interface ReceivingDiscrepancy {
+  /**
+   * What differs, seen from the receiver.
+   */
   reason:
     | "missing"
     | "excess"
@@ -409,13 +427,19 @@ export interface ReceivingDiscrepancy {
     | "late"
     | "other";
   quantity?: UnsignedQuantity;
-  note?: Text;
+  note?: Text1;
 }
 /**
  * A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.
  */
 export interface OrderChange {
+  /**
+   * What the document is.
+   */
   documentType: "orderChange";
+  /**
+   * The version of this schema.
+   */
   schemaVersion: 1;
   /**
    * `change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.
@@ -425,6 +449,9 @@ export interface OrderChange {
   issueDate: Moment;
   requestedDeliveryDate?: CalendarDate;
   currency?: CurrencyCode;
+  /**
+   * The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.
+   */
   parties: {
     buyer: Party;
     supplier: Party;
@@ -448,6 +475,9 @@ export interface OrderChange {
  */
 export interface OrderChangeLine {
   lineNumber: LineNumber;
+  /**
+   * What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.
+   */
   action?: "added" | "changed" | "cancelled" | "unchanged";
   product: Product;
   quantity?: UnsignedQuantity;
