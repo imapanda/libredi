@@ -43,6 +43,7 @@ export type AuditAction =
   | "message.receive"
   | "message.bulk-replay"
   | "alert.acknowledge"
+  | "message.refused"
   | "specification.ingest"
   | "specification.read"
   | "specification.delete";
@@ -58,15 +59,25 @@ export type AlertChannelView =
   | {
       type: "email";
       to: string[];
+      /**
+       * The outbound endpoint of the connectors that sends it (SMTP).
+       */
+      endpoint: string;
     }
   | {
       type: "webhook";
       url: string;
       /**
-       * A secret is kept for this webhook. The secret itself is never returned.
+       * The outbound endpoint of the connectors that posts it, and signs it.
        */
-      secretSet: boolean;
+      endpoint: string;
     };
+/**
+ * A channel names the outbound endpoint of the connectors that sends it, by name: the endpoint
+ * holds the server, its credentials and, for a webhook, the secret that signs every request.
+ * No secret is sent or kept here.
+ *
+ */
 export type AlertChannelInput =
   | {
       type: "email";
@@ -248,14 +259,21 @@ export type AlertChannelInput =
             string,
             string
           ];
+      /**
+       * An `smtp` endpoint; list the same addresses in its `to`.
+       */
+      endpoint: string;
     }
   | {
       type: "webhook";
+      /**
+       * What the alert says it was sent to; the endpoint holds the address it posts to.
+       */
       url: string;
       /**
-       * Signs every request. Leave it out to keep the saved one.
+       * A `webhook` endpoint, which holds the signing secret.
        */
-      secret?: string;
+      endpoint: string;
     };
 export type AlertIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
 
@@ -1224,14 +1242,16 @@ export interface ArchivedFile {
   /**
    * The endpoint the file came through. It gives the direction: an endpoint of a partner
    * receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
-   * message is inbound. An endpoint the environment does not have is 422.
+   * message is inbound, of the partner `partnerId`. An endpoint the environment does not
+   * have is 422.
    *
    */
   endpointId?: string;
   /**
    * Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
    * Through an endpoint of the ERP, the partner the outbound file is for, when the caller
-   * knows it (otherwise the worker finds it from the file and its flow).
+   * knows it (otherwise the worker finds it from the file and its flow). Without an
+   * endpoint, the partner the file comes from. It must be one of the environment (422).
    *
    */
   partnerId?: string;
@@ -1473,6 +1493,10 @@ export interface AlertSettingsView {
    */
   consoleUrl: string;
   channels: AlertChannelView[];
+  /**
+   * When they were saved; null when never, and the worker then alerts from its file.
+   */
+  savedAt: string | null;
 }
 export interface AlertSettingsUpdate {
   failed: boolean;
@@ -1548,11 +1572,11 @@ export interface AlertSettingsUpdate {
 }
 export interface AlertTestResult {
   /**
-   * Identifier of the test alert, as the receivers see it.
+   * Identifier of the test alert, as the receivers see it (Libredi-Event-Id, the event's id).
    */
   id: string;
   /**
-   * How many channels it was handed over for.
+   * How many saved channels it goes to.
    */
   channels: number;
 }

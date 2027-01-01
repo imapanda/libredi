@@ -51,12 +51,21 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | --- | --- | --- |
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
-| `libredi_worker` | `worker` | Its own tables; in `api`, only `record_transition` and `allocate_reference` |
+| `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
 | `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
 
-Queues are created by migrations, as the owner, and each is granted (`api.grant_queue`) only to
-the services that send to it or read it: pgmq functions run with the rights of their caller, so a
-service cannot read or delete the jobs of a queue it was not given.
+Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
+so a service has only the queues it was given: the service that consumes a queue gets its tables
+and its dead-letter queue (`api.grant_queue`), and a service that only sends to it can insert a job
+(its message, when it is visible, its headers) and get its id, nothing more (`api.grant_send`,
+[`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
+`worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
+msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
+sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer
+updates `last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that
+column only: no service sets the throttle interval. The column is granted on every row, so a service
+can still move when another's queue was last notified, which delays its wake-ups (its consumer also
+polls), never its jobs.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -76,11 +85,15 @@ service cannot read or delete the jobs of a queue it was not given.
   marks `production` as production when an older setup left the flag off (the protections of
   promotion and replay read it), and never takes the flag off. The api writes every row of
   configuration and every message for an environment named by its key, and refuses with 503 a
-  write for one the database does not have.
+  write for one the database does not have. It only reads the environments: its role cannot
+  change one since [`0022`](migrations/0022_sealed_to_public_keys.sql), nor create one since
+  [`0028`](migrations/0028_environments_read_only_for_the_api.sql) (#441).
 
 - **The worker never reads the tables of the api.** It changes a message through
-  `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
-  DEFINER` functions owned by `libredi_owner` (not a superuser), with a fixed `search_path`. They
+  `api.try_transition` (over `api.record_transition`) and numbers through
+  `api.allocate_flow_reference` (over `api.allocate_reference`); since 0032 the inner functions
+  are no service's (#558). These are `SECURITY DEFINER` functions owned by `libredi_owner` (not a
+  superuser), with a fixed `search_path`. They
   are the narrow, versioned interface between the two services, in SQL so that the state change
   and the job it triggers (`pgmq.send`) commit in one transaction (ADR 10, section 3). One call
   per state change also saves round trips (load-test question 3). The reads the worker needs (a
@@ -102,7 +115,7 @@ service cannot read or delete the jobs of a queue it was not given.
 | `partners` | a trading partner, in one environment | Per environment, as the rest of the configuration: the test and production partners of one company are two rows, and a partner goes to production by promotion, which finds it by its name (unique per environment). Endpoints, flows, counters and messages point to a partner of their own environment (composite foreign keys) |
 | `partner_identifiers` | GLN, SIRET, EDIFACT id and qualifier | Unique per environment, scheme, qualifier and value, so that an incoming UNB finds one partner of its environment, never two |
 | `endpoints` | how bytes travel (SFTP, AS2, webhook, mailbox, folder) | Per environment; `settings` is JSON per kind and holds **no secret**: a secret is named, and kept by the deployment |
-| `mappings`, `mapping_versions` | a mapping and its revisions | A promoted revision is frozen by a trigger (only `retired` may follow), so a replay with the version used gives the same result; drafts stay editable |
+| `mappings`, `mapping_versions` | a mapping and its revisions | A promoted revision is frozen by a trigger (only `retired` may follow), so a replay with the version used gives the same result; drafts stay editable. The document is kept twice: as written (`written_document`, json), which the api and the worker read since the order of its fields is the order of the output (#533, migration 0033), and as jsonb (`document`), which orders keys its own way, for queries |
 | `flows` | partner + direction + message type and version | Unique per environment, partner, direction, type, version and association code: one flow decides for a given message |
 | `flow_mappings` | the mapping chain of a flow, in order | As `mappings` in a flow file (`examples/README.md`): partner mapping first inbound, last outbound, ERP mappings around it |
 
@@ -216,7 +229,8 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
 
 - `api.outputs`: each run of the mappings of a message gives an output, version 1, then a new
   version linked to the one before (`replay_of`), with the mapping versions it used and its files
-  (`api.output_files`). The worker records it with `api.record_output`.
+  (`api.output_files`). The worker records it with `api.worker_record_output`, which calls
+  `api.record_output` as its owner: no service calls that one itself (#558).
 - Each output has an **idempotency key**. `api.record_delivery(output, endpoint, delivered)` records
   an attempt and gives the key to send with it: the same at every attempt, so that a delivery
   retried after a timeout cannot be imported twice by an ERP or partner that checks it, and says
@@ -296,8 +310,8 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
   retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
   at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
   it stays (of the message, or of one of its interchanges). The policy comes as a default and
-  message types, each with an ISO 8601 duration of a day at least, a year in an environment where
-  `is_production`: the clock is the database's, so the worker cannot reach a younger message. A
+  message types, each with an ISO 8601 duration at least the floor of the environment (`0029`): the
+  clock is the database's, so the worker cannot reach a younger message. A
   message's retention counts from `received_at`, in UTC, the longest of its types (its flow's and
   its documents'), the default otherwise, plus the grace of its state (`api.retention_grace`):
   none for `acknowledged` and `duplicate`, 30 days for `failed` and `delivered`, and a message in
@@ -326,6 +340,54 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
 - A move to `failed` with either code adds an entry to the audit log (`message.sender-refused`,
   with the transition, the code, the partner and the endpoint), written by a trigger whoever makes
   the move, as for a late delivery (0008).
+
+### What a partner sent ([`0027`](migrations/0027_partner_count.sql))
+
+The api's intake counts the inbound files of a partner since midnight (UTC) and in the last
+minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
+a message (`clock_timestamp()` by default, the time of the insert): the count reads it, not
+`received_at`, which a connector gives for the files it archived, on the partial index
+`messages_partner_recorded` (environment, partner, `recorded_at`; inbound, replays left out). The
+messages recorded before the migration have no `recorded_at`: they are not in the index, and not
+counted, on the day of the upgrade only. The index is built in the migration's transaction, under
+its lock of the table: the api waits meanwhile.
+
+### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
+
+From the production review of `0021`:
+
+- `api.retention_floors`: the shortest retention of an environment, which only the database
+  owner sets, each change written in the audit log (`retention.floor-set`,
+  `retention.floor-removed`, with the floor before and after). Without a row, 6 years where
+  `is_production`, a day elsewhere.
+  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
+  duration must have the form of `contracts/retention` (a whole number of years, months or days)
+  and keep to the floor from any day of reception (a month from the 31st is shorter than from the
+  1st), and a policy has 200 message types at most. `api.worker_retention_floor_check` gives the
+  same answer, so that the worker says so before a sweep and removes no message; the files
+  already planned for removal still go.
+- `api.set_legal_hold(environment, message, hold, actor kind, actor)` sets or lifts a hold for the
+  api, which may not update the column itself; the audit entry names that person, as the api
+  says, and the role that called (`details.role`). An operator's `UPDATE` is still audited, under
+  its database role.
+- A policy without a default is compared on the types it names only.
+
+### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
+
+The second duplicate key of ADR 5, for inbound files (#556): the same interchange (environment,
+sender, recipient and control reference of its UNB) is processed once, in whatever file it comes.
+The intake checks the content only; the worker claims the interchanges of a file once it has
+validated it, in the transaction of the step.
+
+- `api.worker_claim_interchanges(message, interchanges)` inserts them into `api.interchanges`,
+  whose unique index of 0008 makes one original of each key, and gives back those an original
+  holds already, with the original's message. It claims all or none: a file that also repeats an
+  interchange, or holds one twice, claims nothing, so that its new interchanges stay free. Two
+  copies claimed at the same moment wait for each other on the index. A replay claims nothing
+  new (0008 marks its interchanges).
+- `api.worker_mark_duplicate(message, component, original)` moves a received message to
+  `duplicate` of its original, which `api.try_transition` cannot say. The move adds an entry to the
+  audit log (`message.duplicate-interchange`, with the original, the partner and the endpoint).
 
 ## What the load test of PR #201 changed
 
@@ -384,7 +446,7 @@ works in a database of its own, copied from a template.
   that claims another environment; a partner, its name and identifiers per environment, and an
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
   a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
-  lifecycle through `record_transition` as the worker, a move the lifecycle does not have, a message
+  lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
   no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
   read the tables of the api, the api cannot change a state directly, write a transition, move a
   counter back or change an audit entry, no service writes in `public` or another service's schema;

@@ -28,6 +28,7 @@ export const AUDIT_ACTIONS = [
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",
+  "message.refused",
   "specification.ingest",
   "specification.read",
   "specification.delete",

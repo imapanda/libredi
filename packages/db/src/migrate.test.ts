@@ -70,6 +70,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     });
     expect(tables).toEqual([
       "alert_acknowledgements",
+      "alert_settings",
+      "alert_tests",
       "archive_objects",
       "audit_log",
       "deliveries",
@@ -91,6 +93,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       "partner_identifiers",
       "partners",
       "reference_counters",
+      "retention_floors",
       "specifications",
       "state_moves",
       "tokens",
