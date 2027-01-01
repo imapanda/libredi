@@ -24,12 +24,16 @@ function tooDeep(value: unknown): boolean {
 function closest(name: string, names: readonly string[]): string | undefined {
   const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
   const wanted = plain(name);
-  if (wanted === "") return undefined;
+  // Two letters are the start of anything.
+  if (wanted.length < 3) return undefined;
   return names.find((known) => {
     const text = plain(known);
     return text === wanted || text.startsWith(wanted) || wanted.startsWith(text);
   });
 }
+
+/** Characters of a name that no argument has, said back. */
+const MOST_NAME = 100;
 
 type Issue = z.core.$ZodIssue;
 
@@ -40,8 +44,9 @@ function line(issue: Issue, names: readonly string[]): string {
     return issue.keys
       .map((key) => {
         const near = issue.path.length === 0 ? closest(key, names) : undefined;
+        const said = key.length > MOST_NAME ? `${key.slice(0, MOST_NAME)}...` : key;
         const meant = near === undefined ? "" : `: did you mean ${near}?`;
-        return `${at === "" ? "" : `${at}: `}no argument is named ${key}${meant}`;
+        return `${at === "" ? "" : `${at}: `}no argument is named ${said}${meant}`;
       })
       .join("\n");
   }

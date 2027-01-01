@@ -1,5 +1,15 @@
 import { ApiError, type LibrediApi } from "@libredi/api-client";
-import { asData, join, listed, NOTHING, type Said, say, untrusted } from "@libredi/mcp-text";
+import {
+  asData,
+  fits,
+  join,
+  jsonText,
+  listed,
+  NOTHING,
+  type Said,
+  say,
+  untrusted,
+} from "@libredi/mcp-text";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { argumentProblems, needsOf } from "./arguments.ts";
@@ -27,7 +37,12 @@ export interface ToolResult {
 
 /** What comes from outside this server: a value, the items of a list, or a text as it is. */
 export type Data =
-  { readonly value: unknown } | { readonly items: readonly unknown[] } | { readonly text: string };
+  | { readonly value: unknown; readonly max?: number }
+  | { readonly items: readonly unknown[] }
+  | { readonly text: string };
+
+/** Characters of the data of an answer about something else: a change, a dry run. */
+export const SHOWN = 20_000;
 
 /** Characters kept of a name or an error in the item of a list. */
 const ITEM_TEXT = 1000;
@@ -35,7 +50,8 @@ const ITEM_TEXT = 1000;
 function shownData(data: Data | undefined): string {
   if (data === undefined) return "";
   if ("text" in data) return `\n${untrusted(data.text)}`;
-  return `\n${"items" in data ? asData(data.items, { most: ITEM_TEXT }) : asData(data.value)}`;
+  if ("items" in data) return `\n${asData(data.items, { most: ITEM_TEXT })}`;
+  return `\n${asData(data.value, data.max === undefined ? {} : { max: data.max })}`;
 }
 
 export const result = (said: Said, data?: Data): ToolResult => ({
@@ -50,6 +66,7 @@ export const ERRORS = {
   INVALID_ARGUMENTS:
     "An argument is missing, unknown or not of the right form: nothing was called.",
   WOULD_BE_REFUSED: "A dry run found why the call would be refused.",
+  UNKNOWN_TOOL: "The server has no tool of this name.",
   NOT_FOUND: "There is no such item in what the token may read.",
   FORBIDDEN:
     "The role or the environments of the token do not allow it, or an assistant may not do it (production).",
@@ -273,6 +290,29 @@ export const dryRun = z
   .default(false)
   .describe("Say what would be done, and what would be refused, without doing it.");
 
+type Handler = (
+  request: { readonly params: { readonly name: string } },
+  context: unknown,
+) => unknown;
+
+/** What a person does, by the words its name would have. */
+const PERSONS = /promot|deploy|token|secret|password|credential/i;
+
+const unknownTool = (name: string): ToolResult =>
+  PERSONS.test(name)
+    ? refusal(
+        "PERSON_ONLY",
+        say`There is no such tool: promotions to production, API tokens and secrets are a person's, in the console.`,
+        say`Tell the user what there is to do there; check_promotion says whether a flow is ready.`,
+        { text: name },
+      )
+    : refusal(
+        "UNKNOWN_TOOL",
+        say`There is no such tool.`,
+        say`Call one of those the server lists.`,
+        { text: name },
+      );
+
 /** A tool as it is registered, its schema built: the same for every request. */
 interface Built {
   readonly name: ToolName;
@@ -298,12 +338,34 @@ export class Toolbox {
    * operation it does not declare when it asks for it. It is made when the tool is called.
    */
   serve(server: McpServer, apiFor: ApiFor, onFault?: OnFault): void {
+    this.#answerUnknown(server);
     for (const { name, config, run } of this.#tools) {
       operationsOf(name);
       server.registerTool(name, config, (input: unknown) =>
         run(input, restrictedTo(apiFor(name), name), onFault),
       );
     }
+  }
+
+  /**
+   * Answers a call of a tool there is not as any refusal: the SDK would answer an error of its own,
+   * with the name as it came and nothing to do next. What is left to a person (ADR 8) is said so.
+   */
+  #answerUnknown(server: McpServer): void {
+    const inner = server.server;
+    const set = inner.setRequestHandler.bind(inner) as (method: string, handler: Handler) => void;
+    const known = new Set<string>(this.#tools.map((tool) => tool.name));
+    const wrapped = (method: string, handler: Handler) =>
+      set(
+        method,
+        method !== "tools/call"
+          ? handler
+          : async (request, context) =>
+              known.has(request.params.name)
+                ? handler(request, context)
+                : unknownTool(request.params.name),
+      );
+    Object.assign(inner, { setRequestHandler: wrapped });
   }
 
   /** What the API refuses comes back in words. */
@@ -376,7 +438,7 @@ export class Toolbox {
           );
         if (access.length > 0) return refused(access);
         const plan = await tool.plan(asked, api);
-        const data = plan.details === undefined ? undefined : { value: shortened(plan.details) };
+        const data = plan.details === undefined ? undefined : { value: plan.details, max: SHOWN };
         return (plan.problems ?? []).length > 0
           ? refused(plan.problems ?? [], data)
           : result(say`Dry run, nothing was done. ${tool.name} would ${plan.would}.`, data);
@@ -485,19 +547,24 @@ const PAGE_TEXT = 60_000;
 export function fitting<T>(items: readonly T[]): readonly T[] {
   let size = 0;
   const end = items.findIndex((item, at) => {
-    size += asData(item, { most: ITEM_TEXT }).length;
+    size += jsonText(item, { most: ITEM_TEXT }).length;
     return at > 0 && size > PAGE_TEXT;
   });
   return end === -1 ? items : items.slice(0, end);
 }
 
-/** A page of a list that the API gives whole, and the sentence that says what it is a page of. */
-export function pageOf<T>(
+/**
+ * A page of a list that the API gives whole, and the sentence that says what it is a page of.
+ * `shape` makes an item as it is given, before the page is measured: what it leaves out (the
+ * settings of a flow, the document of a version) takes no place.
+ */
+export function pageOf<T, Shown = T>(
   items: readonly T[],
   page: { readonly start: number; readonly limit: number },
   what: Said,
-): { items: readonly T[]; said: Said } {
-  const given = fitting(items.slice(page.start, page.start + page.limit));
+  shape: (item: T) => Shown = (item) => item as unknown as Shown,
+): { items: readonly Shown[]; said: Said } {
+  const given = fitting(items.slice(page.start, page.start + page.limit).map(shape));
   const end = page.start + given.length;
   const more =
     end < items.length
@@ -556,6 +623,9 @@ export function partOf(
   let end = Math.min(text.length, start + size);
   const last = text.charCodeAt(end - 1);
   if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
+  // What nobody sees is shown longer than it is: the part ends where the answer does, so that the
+  // next one starts at what was not given.
+  end = start + fits(text.slice(start, end));
   const rest =
     end < text.length
       ? say` More follows: call again with start ${end} (${text.length - end} characters left).`
@@ -578,21 +648,6 @@ export function inParts(what: Said, text: string, start: number, size = TEXT_PAR
       ? NOTHING
       : say`, characters ${part.start} to ${part.end} of ${text.length}`;
   return result(say`${what}${range}.${part.rest}`, { text: part.text });
-}
-
-/** Characters of the JSON of a value that an answer about something else gives. */
-const SHOWN = 20_000;
-
-/**
- * A value that an answer about something else gives (a change, a dry run): as it is, or the start
- * of its JSON when that is long.
- */
-export function shortened(value: unknown, most = SHOWN): unknown {
-  const text = JSON.stringify(value) ?? "null";
-  const part = partOf(text, 0, most);
-  return part === undefined || part.end === text.length
-    ? value
-    : { json: part.text, cut: `${text.length - part.end} characters more` };
 }
 
 /** The same JSON value, whatever the order of the keys of its objects. */

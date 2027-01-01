@@ -3,9 +3,10 @@
 `libredi-mcp` lets an AI assistant such as Claude Code or Claude Desktop work with your EDIFACT
 files and mappings. It runs on your machine, talks to the assistant over standard input and
 output ([MCP](https://modelcontextprotocol.io), stdio transport), and reads: it sends and changes
-nothing, and writes only draft mappings, only in a drafts folder you give it (`--drafts`). It is
-the local variant of [ADR 8](adr/0008-mcp-scope.md), meant for building partner mappings on your
-machine; the [remote MCP server](mcp-remote.md) works on a running instance instead.
+nothing, and writes only in a drafts folder you give it (`--drafts`): draft mappings and flows, and
+the files of a partner taken in. It is the local variant of [ADR 8](adr/0008-mcp-scope.md), meant
+for building partner mappings on your machine; the [remote MCP server](mcp-remote.md) works on a
+running instance instead.
 
 The code is in [`packages/mcp-local`](../packages/mcp-local/README.md). It runs the same code as
 the [`libredi` program](../packages/cli/README.md), so a tool and the command give the same answer.
@@ -72,8 +73,8 @@ claude mcp add libredi -- node /path/to/libredi/packages/mcp-local/src/main.ts /
 ```
 
 `claude mcp list` shows whether it is connected, and `/mcp` inside Claude Code shows its tools.
-Claude Code asks before the first use of each tool; the tools only read, so you can allow them
-for good with the permission rule `mcp__libredi`.
+Claude Code asks before the first use of each tool; without `--drafts` the tools only read, so you
+can allow them for good with the permission rule `mcp__libredi`.
 
 To share the server with a team, put it in the project's `.mcp.json`, which Claude Code asks each
 person to approve:

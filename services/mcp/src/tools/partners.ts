@@ -12,10 +12,10 @@ import {
   pageOf,
   refusal,
   result,
+  SHOWN,
   sameValue,
   say,
   searched,
-  shortened,
   type Toolbox,
   testEnvironment,
 } from "../tool.ts";
@@ -165,7 +165,8 @@ export function registerPartnerTools(tools: Toolbox): void {
         body: body as Parameters<typeof api.updatePartner>[0]["body"],
       });
       return result(say`Partner ${id} of ${environment} is changed (${listed(names)}).`, {
-        value: shortened(partner),
+        value: partner,
+        max: SHOWN,
       });
     },
   });

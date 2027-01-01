@@ -1,16 +1,18 @@
 import { DEFAULT_LIMITS, SLOW_ROUTE_TIMEOUT_MS, TEST_TIMEOUT_MS } from "@libredi/api/testing";
 import { ApiError, createApiClient } from "@libredi/api-client";
+import { dataIn, MOST_DATA } from "@libredi/mcp-text";
 import { describe, expect, it } from "vitest";
 import {
   API_TIMEOUT_MS,
   apiFailure,
   changesOf,
+  cursorPage,
+  inParts,
   pageOf,
   partOf,
   SLOW_API_TIMEOUT_MS,
   sameValue,
   say,
-  shortened,
 } from "./tool.ts";
 
 const textOf = (outcome: ReturnType<typeof apiFailure>) => outcome.content[0]?.text;
@@ -95,6 +97,9 @@ describe("a call of the api that fails", () => {
   });
 });
 
+/** Names long enough for a few items to fill an answer. */
+const fields = (n: number) => Array.from({ length: 10 }, (_, i) => `${n}-${i}-${"x".repeat(900)}`);
+
 describe("pages and parts", () => {
   it("say how many there are and where the next page starts", () => {
     const items = [1, 2, 3, 4, 5];
@@ -113,6 +118,48 @@ describe("pages and parts", () => {
     expect(String(pageOf([], { start: 0, limit: 2 }, say`flows`).said)).toBe("0 flows.");
   });
 
+  it("are measured as they are given: what an item leaves out takes no place", () => {
+    const versions = Array.from({ length: 40 }, (_, n) => ({ n, document: "x".repeat(100_000) }));
+    const all = pageOf(versions, { start: 0, limit: 50 }, say`versions`, ({ n }) => ({ n }));
+    expect(all.items).toHaveLength(40);
+    expect(String(all.said)).toBe("40 versions.");
+  });
+
+  it("end before their limit when the items are long, and the next starts where they ended", () => {
+    const items = Array.from({ length: 30 }, (_, n) => ({ id: `id-${n}`, names: fields(n) }));
+    const seen: unknown[] = [];
+    for (let start = 0; start < items.length; ) {
+      const page = pageOf(items, { start, limit: 100 }, say`items`);
+      expect(page.items.length).toBeGreaterThan(0);
+      expect(page.items.length).toBeLessThan(30);
+      seen.push(...page.items);
+      start += page.items.length;
+    }
+    expect(seen).toEqual(items);
+    // By cursor: the id of the last item given, not the one of the API's page.
+    const text = cursorPage({ items, nextCursor: "id-29" }, say`items`).content[0]?.text ?? "";
+    const given = JSON.parse(dataIn(text) ?? "") as { id: string }[];
+    expect(given.length).toBeLessThan(30);
+    expect(text).toContain(`call again with cursor ${given.at(-1)?.id}.`);
+    const last = cursorPage({ items: items.slice(0, 1), nextCursor: null }, say`items`);
+    expect(last.content[0]?.text).toMatch(/^1 items\.\n/);
+  });
+
+  it("give every character of a text whose characters are shown longer than they are", () => {
+    const hidden = "a\u00ad".repeat(60_000);
+    let read = "";
+    for (let start = 0; start < hidden.length; ) {
+      const part = partOf(hidden, start, 100_000);
+      if (part === undefined) break;
+      const shown = inParts(say`It`, hidden, start, 100_000).content[0]?.text ?? "";
+      expect(shown).not.toContain("cut here");
+      expect(shown.length).toBeLessThan(MOST_DATA + 400);
+      read += part.text;
+      start = part.end;
+    }
+    expect(read).toBe(hidden);
+  });
+
   it("never cut a character in two, and give the whole text once read to the end", () => {
     const text = "a\u{1F600}b\u{1F600}";
     let read = "";
@@ -126,16 +173,6 @@ describe("pages and parts", () => {
     }
     expect(read).toBe(text);
     expect(partOf(text, text.length)).toBeUndefined();
-  });
-});
-
-describe("a long value given besides", () => {
-  it("is cut, and says by how much", () => {
-    expect(shortened({ a: 1 })).toEqual({ a: 1 });
-    expect(shortened("x".repeat(30_000))).toEqual({
-      json: `"${"x".repeat(19_999)}`,
-      cut: "10002 characters more",
-    });
   });
 });
 
