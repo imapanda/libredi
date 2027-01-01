@@ -207,6 +207,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       });
     });
 
+    it("records an error that quotes a U+0000 of the file, which jsonb refuses", async () => {
+      const id = await message();
+      const error = {
+        code: "INVALID_CHARACTER",
+        message: "A \u0000 in the value, and \\u0000 as written.",
+        issues: [
+          {
+            code: "INVALID_CHARACTER",
+            severity: "error" as const,
+            message: "not allowed",
+            expected: null,
+            found: "AB\u0000C",
+            tag: "BGM",
+            element: 1,
+            component: 1,
+            offset: 90,
+          },
+        ],
+      };
+      expect(
+        await as("libredi_worker", (client) =>
+          store.record(client, id, move("received", "failed", { error })),
+        ),
+      ).toBe(true);
+      const recorded = (await one("SELECT error FROM api.messages WHERE id = $1", [id])) as {
+        error: typeof error;
+      };
+      expect(recorded.error.message).toBe("A \uFFFD in the value, and \\u0000 as written.");
+      expect(recorded.error.issues[0]?.found).toBe("AB\uFFFDC");
+    });
+
     it("audits a file refused for its sender, and a CONTRL too, and no other failure", async () => {
       const id = await message();
       const contrl = await message();
@@ -686,8 +717,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
     });
 
     it("counts the partners a sender could be in its environment, and names none (#sender)", async () => {
-      const count = (value: string, qualifier: string, key = "test") =>
-        as("libredi_worker", (client) => store.senderPartners(client, key, value, qualifier));
+      const count = async (value: string, qualifier: string, key = "test") =>
+        (
+          await as("libredi_worker", (client) =>
+            store.senderPartners(client, key, [{ value, qualifier }]),
+          )
+        )[0];
       const partnerWith = async (name: string, qualifier: string, where = environment) => {
         const id = (
           await one(
@@ -721,6 +756,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await count("SENDER-X", "14")).toBe(2);
       expect(await count("SENDER-X", "14", "staging")).toBe(1);
       expect(await count("SENDER-X", "14", "nowhere")).toBe(0);
+      // Several, in their order, in one query.
+      const queries: string[] = [];
+      const counts = await as("libredi_worker", (client) =>
+        store.senderPartners(
+          {
+            query: (text: string, values?: unknown[]) => {
+              queries.push(text);
+              return client.query(text, values);
+            },
+          } as typeof client,
+          "test",
+          ["ZZ", "14", "", "14"].map((qualifier) => ({ value: "SENDER-X", qualifier })),
+        ),
+      );
+      expect(counts).toEqual([1, 2, 1, 2]);
+      expect(queries).toHaveLength(1);
     });
 
     it("gives the identifiers of a partner, and only its own", async () => {
