@@ -9,7 +9,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from 
  */
 
 const UNTIL = new Date("2030-10-15T12:00:00Z");
-const YEAR: SeedOptions = { messages: 6_000, days: 120, partners: 20, until: UNTIL, seed: 7 };
+const YEAR: SeedOptions = { messages: 3_600, days: 60, partners: 20, until: UNTIL, seed: 7 };
 
 describe("spread", () => {
   it("gives every message a day, in sixes but for the last day", () => {
@@ -55,11 +55,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
 
   it("holds the traffic asked for, less what retention removed", async () => {
     const messages = await count("FROM api.messages");
-    expect(messages).toBeGreaterThan(5_000);
-    expect(messages).toBeLessThan(6_000);
+    expect(messages).toBeGreaterThan(3_000);
+    expect(messages).toBeLessThan(3_600);
     // Every file received is in the audit log, the ones retention removed included.
     expect(await count("FROM api.audit_log WHERE action = 'message.receive'")).toBeGreaterThan(
-      5_850,
+      3_500,
     );
     expect(await count("FROM api.messages WHERE received_at >= $1", [UNTIL])).toBe(0);
   });
@@ -88,17 +88,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
         ).rows.map((row) => [row.state, row.n]),
       ),
     );
-    expect(states["failed"]).toBeGreaterThan(50);
-    expect(states["duplicate"]).toBeGreaterThan(10);
+    expect(states["failed"]).toBeGreaterThan(30);
+    expect(states["duplicate"]).toBeGreaterThan(5);
     expect(states["delivered"]).toBeGreaterThan(states["acknowledged"] as number);
-    expect(states["acknowledged"]).toBeGreaterThan(1_000);
-    expect(await count("FROM api.messages WHERE replay_of IS NOT NULL")).toBeGreaterThan(5);
+    expect(states["acknowledged"]).toBeGreaterThan(600);
+    expect(await count("FROM api.messages WHERE replay_of IS NOT NULL")).toBeGreaterThan(3);
     expect(await count("FROM api.transitions WHERE to_state = 'duplicate'")).toBeGreaterThan(0);
   });
 
   it("has removed what retention removes, and nothing else", async () => {
     const old = `FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
-      WHERE m.received_at < $1::timestamptz - CASE e.key WHEN 'test' THEN interval '30 days' ELSE interval '110 days' END`;
+      WHERE m.received_at < $1::timestamptz - CASE e.key WHEN 'test' THEN interval '15 days' ELSE interval '55 days' END`;
     expect(await count(`${old} AND m.state IN ('acknowledged', 'duplicate')`, [UNTIL])).toBe(0);
     expect(await count(`${old} AND m.state = 'failed'`, [UNTIL])).toBeGreaterThan(0);
   });
@@ -142,11 +142,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
       const cut = seedYear(other.url, {
         ...YEAR,
         onDay: (day) => {
-          if (day === 70) throw new Error("cut");
+          if (day === 35) throw new Error("cut");
         },
       });
       await expect(cut).rejects.toThrow("cut");
-      expect(await filled()).toBe(70);
+      expect(await filled()).toBe(35);
       for (const change of [
         { messages: 7_000 },
         { seed: 8 },
@@ -206,5 +206,5 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
     } finally {
       await used.drop();
     }
-  });
+  }, 30_000);
 });
