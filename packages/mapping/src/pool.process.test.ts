@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,13 +13,19 @@ import { example, exampleNames } from "./testing.ts";
  */
 
 const refused = vi.hoisted(() => ({ spawns: 0 }));
+/** The processes the pools started, by pid. */
+const started = vi.hoisted(() => [] as number[]);
 vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   return {
     ...real,
     // The system refuses a process, as it does when it has no memory left: an exception of `fork`.
     fork: (...given: Parameters<typeof real.fork>) => {
-      if (refused.spawns === 0) return real.fork(...given);
+      if (refused.spawns === 0) {
+        const child = real.fork(...given);
+        started.push(child.pid ?? 0);
+        return child;
+      }
       refused.spawns -= 1;
       throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" });
     },
@@ -37,7 +43,7 @@ const pools: MappingPool[] = [];
 afterEach(async () => {
   refused.spawns = 0;
   await Promise.all(pools.splice(0).map((pool) => pool.close()));
-  for (const name of readdirSync(folder)) rmSync(join(folder, name));
+  started.length = 0;
 });
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
@@ -49,15 +55,13 @@ function pool(options: PoolOptions): MappingPool {
 
 /**
  * A pool whose workers run `body` for each job, with `given` the number of jobs of this worker so
- * far. Each worker leaves a file named by its pid, for the tests to look at the process.
+ * far.
  */
 function poolOf(body: string, options: PoolOptions = {}): MappingPool {
   const script = join(folder, "worker.mjs");
   writeFileSync(
     script,
-    `import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(folder)} + "/" + process.pid, "");
-let given = 0;
+    `let given = 0;
 const held = [];
 const allocate = () => { for (;;) held.push(Buffer.alloc(4_000_000, 1)); };
 const answer = (job) => process.send({ id: job.id, ok: true, output: { given, pid: process.pid } });
@@ -67,10 +71,9 @@ process.send("ready");
   );
   return pool({ processUrl: pathToFileURL(script), limits: { timeoutMs: 20_000 }, ...options });
 }
-const pids = () => readdirSync(folder).filter((name) => /^\d+$/.test(name));
-const alive = (pid: string) => {
+const alive = (pid: number) => {
   try {
-    process.kill(Number(pid), 0);
+    process.kill(pid, 0);
     return true;
   } catch {
     return false;
@@ -129,7 +132,7 @@ describe("the whole memory of a worker process", () => {
       // Another document is in the second worker all along.
       let peak = 0;
       const watch = setInterval(() => {
-        for (const pid of pids()) peak = Math.max(peak, residentBytes(Number(pid)) ?? 0);
+        for (const pid of started) peak = Math.max(peak, residentBytes(pid) ?? 0);
       }, 5);
       const hog = limited.run(one("'hog'"), {});
       const others = Promise.all(Array.from({ length: 50 }, () => limited.run(one("1"), {})));
@@ -180,9 +183,9 @@ describe("the places of a pool", () => {
     }
     const after = await Promise.all(Array.from({ length: 8 }, () => stuck.run(one("1"), {})));
     expect(new Set(after.map((output) => output["pid"])).size).toBe(2);
-    expect(pids().filter(alive)).toHaveLength(2);
+    expect(started.filter(alive)).toHaveLength(2);
     await stuck.close();
-    expect(pids().filter(alive)).toEqual([]);
+    expect(started.filter(alive)).toEqual([]);
   });
 
   it("are not taken again before the worker that had them has exited", {
@@ -191,11 +194,11 @@ describe("the places of a pool", () => {
     const stuck = poolOf("for (;;);", { size: 1, limits: { timeoutMs: 50 } });
     let most = 0;
     const watch = setInterval(() => {
-      most = Math.max(most, pids().filter(alive).length);
+      most = Math.max(most, started.filter(alive).length);
     }, 1);
     await Promise.allSettled(Array.from({ length: 5 }, () => stuck.run(one("1"), {})));
     clearInterval(watch);
-    expect(pids()).toHaveLength(5);
+    expect(started).toHaveLength(5);
     expect(most).toBe(1);
   });
 
@@ -203,8 +206,8 @@ describe("the places of a pool", () => {
     const stuck = poolOf("for (;;);", { size: 1, limits: { timeoutMs: 50 } });
     await expect(stuck.run(one("1"), {})).rejects.toMatchObject({ code: "TIMEOUT" });
     await stuck.close();
-    expect(pids()).toHaveLength(1);
-    expect(pids().filter(alive)).toEqual([]);
+    expect(started).toHaveLength(1);
+    expect(started.filter(alive)).toEqual([]);
   });
 
   it("outlive a system that refuses to start a process", async () => {

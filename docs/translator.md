@@ -27,16 +27,16 @@ curl -s -X POST http://translator:8080/v1/mappings/run \
 
 The call is **idempotent**: the output is named by its content, so repeating a call stores nothing
 new and answers the same reference. A caller that gets no answer, or a 503, sends it again, to any
-replica. The mapping runs in a worker thread of the replica's pool, with a time limit and a memory
+replica. The mapping runs in a worker process of the replica's pool, with a time limit and a memory
 limit, and cannot reach the network, the clock or the file system.
 
 | Status | Problem type (`urn:libredi:problem:…`) | Meaning | Send it again? |
 | --- | --- | --- | --- |
 | 200 | | `output` is the reference of the result | |
-| 400 | `invalid-request` | Not JSON, or not what the contract says (`errors` gives the paths) | No |
+| 400 | `invalid-request` | Not JSON, more than 512 lists and objects one inside the other, or not what the contract says (`errors` gives the paths) | No |
 | 404 | `archive-object-not-found` | The archive has no file with that SHA-256 | No, unless the file is still being written |
 | 405, 413, 415 | `method-not-allowed`, `payload-too-large`, `unsupported-media-type` | Not POST, more than 1 MiB, not `application/json` | No |
-| 422 | `mapping-failed` | The mapping failed on this document: `code`, `field`, `position` say how (see `@libredi/mapping`) | No: same answer every time |
+| 422 | `mapping-failed` | The mapping failed on this document: `code`, `field`, `position` say how (see `@libredi/mapping`), and `limit` which limit it reached, if it did | No: same answer every time |
 | 422 | `input-not-json`, `input-too-large` | The input is not a UTF-8 JSON document, or is larger than the replica reads | No |
 | 500 | `archive-corrupted`, `internal-error` | A file of the archive does not match its name, or a bug | Another replica will not help |
 | 503 | `overloaded`, `worker-failed`, `archive-unavailable`, `archive-not-configured` | Not now: `Retry-After` says when | Yes, on another replica if there is one |
@@ -63,12 +63,39 @@ translator that stays unavailable makes the promotion answer 503 with the reason
 | `TRANSLATOR_POOL_SIZE` | cores of the container | Workers: documents mapped at the same time |
 | `TRANSLATOR_ISOLATION` | `process` | `process`: each worker is a process of its own; `thread`: a worker thread, lighter, for mappings you trust |
 | `TRANSLATOR_IDLE_MS` | `30000` | A worker that has had nothing to do for this long is stopped (0 keeps it); the next document starts another |
-| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time for one document; a worker that does not end is stopped |
-| `TRANSLATOR_MEMORY_MB` | `128` | Most heap of one worker |
-| `TRANSLATOR_MAX_IN_FLIGHT` | 8 × pool size | Calls held at once, running or waiting for a worker; the next one is a 503 |
-| `TRANSLATOR_MAX_INPUT_BYTES` | 8 MiB | Largest input read from the archive |
+| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time for one document, 10 to 25000; a worker that does not end is stopped |
+| `TRANSLATOR_MEMORY_MB` | `128` | Most heap of one worker, 16 to 2048; the worker as a whole may take 160 MiB more |
+| `TRANSLATOR_ARCHIVE_TIMEOUT_MS` | `10000` | Most time for one read or one write of the archive, 10 to 25000 |
+| `TRANSLATOR_MAX_IN_FLIGHT` | 8 × pool size | Calls held at once, running or waiting for a worker, 1 to 1024; the next one is a 503 |
+| `TRANSLATOR_MAX_INPUT_BYTES` | 8 MiB | Largest input read from the archive, at most 64 MiB |
 
-A wrong value stops the service at start. The request body is limited to 1 MiB.
+A wrong value, or one out of its bounds, stops the service at start. The times stay under the 30 s
+after which the worker gives a call up and sends it again. The pool has 1 to 64 workers. The request
+body is limited to 1 MiB.
+
+## What a document cannot do
+
+A mapping is written by a user or an assistant, and a file comes from a partner. Whatever they hold,
+a document that goes past a limit **fails alone**: the other calls of the replica are answered, its
+memory does not grow, its place in the pool is free again, and its caller is told which limit it was,
+in a 422 that says not to send it again.
+
+| The document | What stops it | Answer |
+| --- | --- | --- |
+| takes too long, between two steps or in a single one that nothing can interrupt | The service stops the worker 100 ms after `TRANSLATOR_TIMEOUT_MS`, with a signal that cannot be caught | `TIMEOUT`, `timeoutMs` |
+| fills the heap | V8, at `TRANSLATOR_MEMORY_MB`; the process that ends is the worker | `OUT_OF_MEMORY`, `memoryMb` |
+| takes memory outside the heap, which V8 does not limit: nesting, a regular expression, a text encoded | The service, which looks at the resident memory of a worker every 25 ms and stops it past `TRANSLATOR_MEMORY_MB` + 160 MiB. Behind it, the container: the kernel stops a worker first, never the service | `OUT_OF_MEMORY`, `residentMb` |
+| recurses, or builds lists, texts or an output without end | The limits of [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) | `TOO_DEEP`, `TOO_LONG` and the name of the limit |
+| is a small file that is huge once read, such as megabytes of brackets | The same limits: the worker reads the file and writes the output. The service only carries their bytes | as above, or `input-not-json` |
+| is larger than `TRANSLATOR_MAX_INPUT_BYTES` | The service, which stops reading there | `input-too-large` |
+
+Two rules keep that answer true. A worker that reaches a memory limit after other documents may be
+holding what they left: the document runs again, in a new worker, and only fails if it reaches the limit
+there. And a worker that is stopped keeps its place until it has exited, so that a replica never
+runs more workers than its pool has places, whatever it has to stop.
+
+`services/translator/src/hostile.process.test.ts` gives the service, as the image runs it, one of
+each, with ordinary documents going through at the same time.
 
 ## Workers in processes
 
@@ -99,8 +126,10 @@ What it costs, measured on 2026-12-01 (Node.js 26.13.1, AMD EPYC 9R45, 4 workers
 
 (`pnpm --filter @libredi/mapping bench -- --seconds=3 --workers=4 --isolation=thread|process`. Two runs
 on a shared machine move by several per cent either way: read the throughput as "0 to 13 % less", and
-the memory as "about twice".) Size a replica at about 100 MiB for each worker plus 85 MiB for the
-service: with 2 cores, as in `compose.yaml`, about 300 MiB of the 768 MiB it is given.
+the memory as "about twice".) In ordinary use a replica takes about 100 MiB for each worker plus 85 MiB for the
+service: with 2 cores, as in `compose.yaml`, about 300 MiB. Size its container for the worst, with
+every worker at its limit: 288 MiB each (`TRANSLATOR_MEMORY_MB` + 160) plus 190 MiB for the service,
+which is the 768 MiB of `compose.yaml` for 2 workers. A third one needs 288 MiB more.
 
 **Idle workers are stopped.** A process held for nothing is memory held for nothing, and an idle
 replica is measured against the budget of 150 MiB (ADR 10). So a worker that has had nothing to do
@@ -129,5 +158,6 @@ the work of the scaling and failure tests of milestone 3 and of the per-service 
   connectors. The S3 backend of the package cannot be chosen here yet, and Compose does not give
   the translator its volume yet.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
-- The archive is not given a time limit: a volume that hangs holds the call until the replica is
-  restarted. Calls beyond `TRANSLATOR_MAX_IN_FLIGHT` are refused meanwhile.
+- A volume that hangs is answered with a 503 after `TRANSLATOR_ARCHIVE_TIMEOUT_MS`, but Node.js
+  cannot give up a call to a disk: it counts in `TRANSLATOR_MAX_IN_FLIGHT` until it ends, and calls
+  beyond that are refused meanwhile.

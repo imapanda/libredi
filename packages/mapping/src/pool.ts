@@ -1,10 +1,14 @@
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { MappingError, type MappingErrorCode } from "./errors.ts";
-import { DEFAULT_LIMITS, type Limits, type Mapping } from "./evaluate.ts";
+import { type LimitName, MappingError, type MappingErrorCode, overLimit } from "./errors.ts";
+import type { Mapping } from "./evaluate.ts";
+import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
 import { residentBytes, stopFirst } from "./resident.ts";
 import type {
   HeapReply,
@@ -62,13 +66,25 @@ export interface PoolOptions {
    * `process`, 0 for `thread` (a thread is light).
    */
   readonly idleMs?: number;
+  /**
+   * How long a worker may take to load its code, in milliseconds, before it is given up and its
+   * document fails with `WORKER_FAILED`. Default 30 000: a worker starts in tens of milliseconds.
+   */
+  readonly startMs?: number;
 }
 
 /**
  * What a worker process may hold besides its heap, in MiB: Node.js and the code (about 80), the young
  * generation of V8 (48), the document on its way in and out, the stack of a regular expression.
  */
-const OUTSIDE_THE_HEAP_MB = 192;
+const OUTSIDE_THE_HEAP_MB = 160;
+
+/**
+ * The semi-spaces of the young generation, in MiB: there are three. Node.js gives them as much as the
+ * machine allows, whatever the limit on the heap: a worker of 128 MiB of heap took 350 MiB at its
+ * limit, and takes 230 with this.
+ */
+const SEMI_SPACE_MB = 16;
 
 /** The most a worker process of a pool takes, in MiB, for a heap of `memoryMb`: to size a service. */
 export const processMemoryMb = (memoryMb: number): number => memoryMb + OUTSIDE_THE_HEAP_MB;
@@ -172,6 +188,8 @@ interface Slot {
   ready: boolean;
   /** Documents given to it. */
   given: number;
+  /** Gives the worker up when it does not become ready. */
+  startTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /**
@@ -219,8 +237,38 @@ function notJson(value: unknown): string | undefined {
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-const failure = (code: MappingErrorCode, message: string): MappingError =>
-  new MappingError({ code, message, field: null, position: null });
+const failure = (code: MappingErrorCode, message: string, limit?: LimitName): MappingError =>
+  new MappingError({ code, message, field: null, position: null, ...(limit ? { limit } : {}) });
+
+/** The file a path leads to, or the path itself when there is none: the worker then says so. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * The options of Node.js that take from a worker process what no mapping needs, so that an
+ * expression that got out of JSONata would still find nothing to reach: no file but its own code, no
+ * process, no thread, no native addon, no text run as code, and no network (from Node.js 25).
+ */
+function confinement(processUrl: URL | undefined): string[] {
+  // A bundle is one file. From the sources, the worker reads this package and JSONata.
+  const readable =
+    processUrl === undefined
+      ? [
+          fileURLToPath(new URL("..", import.meta.url)),
+          dirname(realpathSync(createRequire(import.meta.url).resolve("jsonata/package.json"))),
+        ]
+      : [realPath(fileURLToPath(processUrl))];
+  return [
+    "--permission",
+    ...readable.map((path) => `--allow-fs-read=${path}`),
+    "--disallow-code-generation-from-strings",
+  ];
+}
 
 export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const size = options.size ?? availableParallelism();
@@ -231,6 +279,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const maxQueue = options.maxQueue ?? Number.POSITIVE_INFINITY;
   const isolation = options.isolation ?? "thread";
   const idleMs = options.idleMs ?? (isolation === "process" ? 30_000 : 0);
+  const startMs = options.startMs ?? 30_000;
   const workerUrl = options.workerUrl ?? new URL("./worker.ts", import.meta.url);
   const processUrl = options.processUrl ?? new URL("./worker-process.ts", import.meta.url);
   if (!Number.isSafeInteger(size) || size < 1) {
@@ -295,6 +344,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const discard = (slot: Slot, error: MappingError): void => {
     if (!slots.delete(slot)) return;
     clearTimeout(slot.idleTimer);
+    clearTimeout(slot.startTimer);
     const pending = settle(slot);
     // A document fails for its memory only, which the documents before it may have left behind: a
     // caller that is told OUT_OF_MEMORY does not send the document again.
@@ -307,12 +357,18 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     stop(slot);
   };
 
-  const outOfMemory = (mb = memoryMb) =>
-    failure("OUT_OF_MEMORY", `The document needed more than ${mb} MiB of memory.`);
+  const outOfMemory = (limit: "memoryMb" | "residentMb" = "memoryMb") =>
+    failure(
+      "OUT_OF_MEMORY",
+      `The document needed more than ${limit === "memoryMb" ? memoryMb : residentMb} MiB of memory (limit ${limit})`,
+      limit,
+    );
 
   const thread = (events: Events): Runner => {
     const worker = new Worker(workerUrl, {
       workerData: limits,
+      // A thread shares the process of the pool, but not its environment.
+      env: {},
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });
     // Answers to stats requests come in the order they were asked, between the replies to jobs.
@@ -348,10 +404,16 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     };
   };
 
+  let confined: readonly string[] | undefined;
   const childProcess = (events: Events): Runner => {
+    confined ??= confinement(options.processUrl);
     // Nothing of the environment of the pool reaches the process but its limits: no secret.
     const child = fork(fileURLToPath(processUrl), [], {
-      execArgv: [`--max-old-space-size=${memoryMb}`],
+      execArgv: [
+        `--max-old-space-size=${memoryMb}`,
+        `--max-semi-space-size=${SEMI_SPACE_MB}`,
+        ...confined,
+      ],
       env: { LIBREDI_MAPPING_LIMITS: JSON.stringify(limits) },
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -455,8 +517,13 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       asking: 0,
       ready: false,
       given: 0,
+      startTimer: undefined,
     };
     self = slot;
+    slot.startTimer = setTimeout(() => {
+      discard(slot, failure("WORKER_FAILED", `The worker did not start within ${startMs} ms.`));
+    }, startMs);
+    slot.startTimer.unref();
     slots.add(slot);
     return slot;
   };
@@ -464,6 +531,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const onMessage = (slot: Slot, reply: Reply | "ready"): void => {
     if (reply === "ready") {
       slot.ready = true;
+      clearTimeout(slot.startTimer);
       if (slot.current !== undefined) arm(slot);
       return;
     }
@@ -478,12 +546,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
 
   const arm = (slot: Slot): void => {
     slot.timer = setTimeout(() => {
-      discard(slot, failure("TIMEOUT", `The document took longer than ${limits.timeoutMs} ms.`));
+      discard(slot, overLimit("timeoutMs", limits));
     }, limits.timeoutMs + graceMs);
     if (slot.worker.residentBytes === undefined) return;
     slot.watch = setInterval(() => {
       if ((slot.worker.residentBytes?.() ?? 0) > residentMb * 1024 * 1024) {
-        discard(slot, outOfMemory(residentMb));
+        discard(slot, outOfMemory("residentMb"));
       }
     }, WATCH_EVERY_MS);
   };
@@ -614,6 +682,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         for (const slot of slots) {
           slots.delete(slot);
           clearTimeout(slot.idleTimer);
+          clearTimeout(slot.startTimer);
           settle(slot)?.reject(failure("WORKER_FAILED", "The pool is closed."));
           stop(slot);
         }

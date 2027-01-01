@@ -176,6 +176,29 @@ describe("POST /v1/mappings/run", () => {
       ]);
     });
 
+    it("is a 400 when it nests without end, as text that is not read further", async () => {
+      const deep = `${'{"fields":{"a":'.repeat(30_000)}{}${"}}".repeat(30_000)}`;
+      const response = await post(
+        replica,
+        `{"mapping":${deep},"input":{"sha256":"${"0".repeat(64)}"}}`,
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:invalid-request",
+        errors: [{ path: "(request)", message: "nests more than 512 lists and objects" }],
+      });
+    });
+
+    it("may hold as many brackets as it likes in the text of an expression", async () => {
+      const { sha256 } = await archive.put(encode({}));
+      const text = `${"[{".repeat(300)}\\"`;
+      const response = await post(
+        replica,
+        `{"mapping":{"fields":{"a":{"expression":"$length('${text}')"}}},"input":{"sha256":"${sha256}"}}`,
+      );
+      expect(response.status).toBe(200);
+    });
+
     it("is a 400 when the mapping or the input is missing", async () => {
       expect((await post(replica, json({ input: { sha256: "0".repeat(64) } }))).status).toBe(400);
       expect((await post(replica, json({ mapping: one("1") }))).status).toBe(400);
@@ -313,6 +336,84 @@ describe("a replica that cannot do the work", () => {
     }
   });
 
+  describe("while a call to its archive hangs", () => {
+    const working = memoryArchive();
+    /** An archive whose volume stops answering once `hanging` is true. */
+    const hangs = (operation: "read" | "put") => {
+      let hanging = true;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = () => {
+          hanging = false;
+          resolve();
+        };
+      });
+      const wait = () => (hanging ? gate : Promise.resolve());
+      const archive = archiveWith(
+        operation === "read"
+          ? {
+              async *read(sha256) {
+                await wait();
+                yield* working.read(sha256);
+              },
+            }
+          : { put: (content, options) => wait().then(() => working.put(content, options)) },
+        working,
+      );
+      return { archive, release };
+    };
+
+    it.each(["read", "put"] as const)("(a %s) answers 503 in time", async (operation) => {
+      quiet();
+      const { archive, release } = hangs(operation);
+      const replica = await startReplica(archive, { archiveTimeoutMs: 100, maxInFlight: 1 });
+      try {
+        const { sha256 } = await working.put(encode({}));
+        const response = await post(replica, body(sha256));
+        expect(response.status).toBe(503);
+        expect(response.headers.get("retry-after")).toBe("1");
+        expect(await response.json()).toMatchObject({
+          type: "urn:libredi:problem:archive-unavailable",
+        });
+        // The call that hangs still counts: calls that kept coming would pile up behind it.
+        expect(await (await post(replica, body(sha256))).json()).toMatchObject({
+          type: "urn:libredi:problem:overloaded",
+        });
+        release();
+        await vi.waitFor(async () => {
+          expect((await post(replica, body(sha256))).status).toBe(200);
+        });
+      } finally {
+        release();
+        await replica.stop();
+      }
+    });
+
+    it("reads no further once it has answered", async () => {
+      quiet();
+      let read = 0;
+      const archive = archiveWith({
+        // A volume that gives a little at a time, for ever.
+        async *read() {
+          for (;;) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            read += 1;
+            yield new Uint8Array([0x20]);
+          }
+        },
+      });
+      const replica = await startReplica(archive, { archiveTimeoutMs: 100 });
+      try {
+        expect((await post(replica, body("0".repeat(64)))).status).toBe(503);
+        const before = read;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(read).toBeLessThanOrEqual(before + 1);
+      } finally {
+        await replica.stop();
+      }
+    });
+  });
+
   it("answers 503 when it cannot write the output", async () => {
     quiet();
     const working = memoryArchive();
@@ -358,7 +459,7 @@ describe("a replica that cannot do the work", () => {
     try {
       // Not the archive, whose failures are 503: something in the service itself.
       // An engine's error quotes the document: a price and a GLN (#400).
-      vi.spyOn(replica.app.pool, "run").mockRejectedValue(
+      vi.spyOn(replica.app.pool, "runJson").mockRejectedValue(
         new TypeError("price 12.50 of GLN 5412345000013 is not a number"),
       );
       const { sha256 } = await archive.put(encode({}));
@@ -386,7 +487,7 @@ describe("a replica that cannot do the work", () => {
     const archive = memoryArchive();
     const replica = await startReplica(archive);
     try {
-      vi.spyOn(replica.app.pool, "run").mockRejectedValue(new TypeError("price 12.50"));
+      vi.spyOn(replica.app.pool, "runJson").mockRejectedValue(new TypeError("price 12.50"));
       const { sha256 } = await archive.put(encode({}));
       expect((await post(replica, body(sha256))).status).toBe(500);
       const lines = errors.mock.calls.map(

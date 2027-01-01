@@ -28,12 +28,14 @@ describe("readConfig", () => {
         TRANSLATOR_MAX_INPUT_BYTES: "1000",
         TRANSLATOR_ISOLATION: "thread",
         TRANSLATOR_IDLE_MS: "0",
+        TRANSLATOR_ARCHIVE_TIMEOUT_MS: "500",
       }),
     ).toEqual({
       archiveDir: "/archive",
       poolSize: 3,
       timeoutMs: 250,
       memoryMb: 64,
+      archiveTimeoutMs: 500,
       isolation: "thread",
       idleMs: 0,
       maxInFlight: 5,
@@ -58,6 +60,14 @@ describe("readConfig", () => {
     ["TRANSLATOR_MAX_INPUT_BYTES", "1e6"],
     ["TRANSLATOR_IDLE_MS", "-1"],
     ["TRANSLATOR_ISOLATION", "container"],
+    ["TRANSLATOR_ARCHIVE_TIMEOUT_MS", "0"],
+    // Above these, a replica holds more than a machine has, or runs for longer than its caller waits.
+    ["TRANSLATOR_POOL_SIZE", "65"],
+    ["TRANSLATOR_TIMEOUT_MS", "25001"],
+    ["TRANSLATOR_ARCHIVE_TIMEOUT_MS", "25001"],
+    ["TRANSLATOR_MEMORY_MB", "2049"],
+    ["TRANSLATOR_MAX_IN_FLIGHT", "1025"],
+    ["TRANSLATOR_MAX_INPUT_BYTES", "67108865"],
   ])("refuses %s=%s at start", (name, value) => {
     expect(() => readConfig({ [name]: value })).toThrow(new RegExp(`^${name} must be`));
   });

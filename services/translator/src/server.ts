@@ -35,6 +35,8 @@ export function createApp(config: Config, archive?: Archive): App {
     memoryMb: config.memoryMb,
     isolation: config.isolation,
     idleMs: config.idleMs,
+    // Well under the 30 s after which the worker service gives the call up.
+    startMs: 10_000,
     ...(bundled
       ? {
           workerUrl: new URL("./worker.js", import.meta.url),
@@ -187,6 +189,7 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
         status: 422,
         detail: error.message,
         code: error.code,
+        ...(error.limit === undefined ? {} : { limit: error.limit }),
         field: error.field,
         position: error.position,
       },

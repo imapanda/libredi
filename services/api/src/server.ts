@@ -36,15 +36,15 @@ export interface ApiServer {
 /**
  * Where the fixtures of a promotion run. With `TRANSLATOR_URL` they run in the translator, over
  * REST, and the api runs no mapping itself: the api and the translator then share the archive of
- * `ARCHIVE_DIR`, through which the fixtures and their outputs travel. Without it, they run in the
- * worker threads of the api, as before; a translator that is set and does not answer is a 503 on
+ * `ARCHIVE_DIR`, through which the fixtures and their outputs travel. Without it, they run in
+ * worker processes that the api starts; a translator that is set and does not answer is a 503 on
  * promotion, never a fall back to the local pool and never a pass.
  */
 export function fixtureRunner(env: NodeJS.ProcessEnv, bundledWorker: URL): FixtureRunner {
   const url = env["TRANSLATOR_URL"];
   if (url === undefined || url === "") {
     return new PooledFixtureRunner(
-      existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
+      existsSync(fileURLToPath(bundledWorker)) ? { processUrl: bundledWorker } : {},
     );
   }
   if (!/^https?:\/\/[^/\s]+/.test(url)) {
