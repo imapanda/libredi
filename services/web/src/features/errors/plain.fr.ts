@@ -17,6 +17,10 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   CONTRL_NO_PARTNER: "Un accusé de réception (CONTRL) venu d’aucun partenaire",
   CONTRL_SENDER_NOT_PARTNER:
     "L’expéditeur de l’accusé de réception (CONTRL) n’est pas son partenaire",
+  SENDER_AMBIGUOUS: "L’expéditeur du fichier pourrait être plus d’un partenaire",
+  CONTRL_SENDER_AMBIGUOUS:
+    "L’expéditeur de l’accusé de réception (CONTRL) pourrait être plus d’un partenaire",
+  INTERCHANGE_RECEIVED_ALREADY: "Des interchanges du fichier ont déjà été reçus",
   TOO_MANY_MESSAGES:
     "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
 };
