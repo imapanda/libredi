@@ -365,7 +365,7 @@ export async function sweepSettings(
         level: "error",
         msg: "the alert settings saved through the api cannot be used: the sweep uses the file's",
         environment,
-        error: (error as Error).message,
+        error: error instanceof Error ? error.message : String(error),
       });
     }
   }
@@ -476,17 +476,28 @@ async function sendTestAlerts(
           environment: settings.environment,
           alertId: test.id,
           endpoint: channel.endpoint,
-          error: (error as Error).message,
+          error: error instanceof Error ? error.message : String(error),
         });
       }
     }
-    log({
-      level: "info",
-      msg: "test alert sent",
-      environment: settings.environment,
-      alertId: test.id,
-      channels: sent,
-    });
+    // A test that reached no channel says so: the request is taken, and a new one is needed.
+    log(
+      sent === 0
+        ? {
+            level: "warn",
+            msg: "test alert not sent to any channel",
+            environment: settings.environment,
+            alertId: test.id,
+            channels: settings.channels.length,
+          }
+        : {
+            level: "info",
+            msg: "test alert sent",
+            environment: settings.environment,
+            alertId: test.id,
+            channels: sent,
+          },
+    );
   }
 }
 

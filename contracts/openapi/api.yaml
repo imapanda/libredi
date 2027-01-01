@@ -1550,7 +1550,9 @@ paths:
         (contracts/alerts/alert-event.schema.json). The worker logs `test alert sent`; a delivery
         that fails is in the connectors' logs. Without saved settings with a channel, 409: the api
         cannot tell the channels of the worker's file. While a test alert waits for the next sweep
-        of the environment, another is 409 too.
+        of the environment, another is 409 too, unless the waiting one was asked 10 minutes ago: no
+        sweep takes it (the environment alerts from its file, or lost its channels), so the new
+        one replaces it, and the worker drops a request that old rather than send it late.
       x-libredi-role: admin
       x-libredi-audit: alert-settings.test
       parameters:

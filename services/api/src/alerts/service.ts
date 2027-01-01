@@ -38,7 +38,7 @@ export interface SavedAlertSettings {
 }
 
 /** checkSettings asks a webhook for a secret; the endpoint of the connectors holds it. */
-const SIGNED_BY_THE_ENDPOINT = "x".repeat(32);
+export const SIGNED_BY_THE_ENDPOINT = "x".repeat(32);
 
 /** A test alert asked for an environment: `id` is the event id its receivers see (64 hex). */
 export interface TestAlert {
@@ -149,11 +149,11 @@ export class AlertSettingsService {
     return { settings, savedAt: await this.#repository.save(settings) };
   }
 
-  /** Hands a test alert to the outbox for every channel of the saved settings. */
   /**
    * Asks for a test alert to every channel of the settings saved through the api: the next sweep
    * of the environment sends it, within a minute. Without saved settings with a channel, 409:
-   * the api cannot tell the channels of the worker's file.
+   * the api cannot tell the channels of the worker's file. While another waits, 409 too, unless
+   * it has waited 10 minutes: no sweep takes it, and the new one replaces it.
    */
   async sendTest(environment: Environment): Promise<{ id: string; channels: number }> {
     const saved = await this.#repository.get(environment);

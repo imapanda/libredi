@@ -293,14 +293,19 @@ not read or write the file.
 
 **A test alert** (*Send a test alert*, or
 `POST /api/environments/{environment}/alert-settings/test`) goes to each channel saved through the
-API: the request is recorded (`api.alert_tests`), and the
-next sweep of the environment takes it, once, and sends an alert of kind `test` through the
-connectors, like any alert. The worker logs `test alert sent` (and, for a channel it could not
-send to, `a test alert could not be sent to a channel`); a delivery that fails is logged as
-`an alert was not delivered, and is not sent again`. Without saved settings with a channel, the
-API answers 409: it cannot tell the channels of the file. One request waits at most per
-environment (another is 409 until a sweep takes it), and a request waits while the environment
-alerts from the file.
+API: the request is recorded (`api.alert_tests`), and the next sweep of the environment takes it,
+once, and sends an alert of kind `test` through the connectors, like any alert.
+
+- **The worker logs** `test alert sent`. For a channel it could not send to, it logs `a test alert
+  could not be sent to a channel`, and `test alert not sent to any channel` when none received
+  it. A delivery that fails later is logged as `an alert was not delivered, and is not sent again`.
+- **Without saved settings with a channel**, the API answers 409: it cannot tell the channels of
+  the file.
+- **One request waits at most per environment**: another is 409 until a sweep takes it. A request
+  waits while the environment alerts from the file or has no channel. After 10 minutes, no sweep
+  is going to take it: a new request replaces it, and the worker drops it rather than send a test
+  nobody is waiting for.
+
 The certificate and host key alerts of the connectors (#329) are in their logs and their
 gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
 these emails yet.

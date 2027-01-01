@@ -580,6 +580,57 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
   });
 });
 
+describe("a test alert no channel received", () => {
+  it("is logged as not sent, not as sent (#548)", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const saved = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://edi.example.org",
+      channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" }],
+    };
+    // A sweep as the database answers it: saved settings, the lock, one test waiting, no message.
+    const client = {
+      query: async (sql: string) => {
+        if (sql.includes("worker_alert_settings")) return { rows: [{ settings: saved }] };
+        if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked: true }] };
+        if (sql.includes("worker_take_alert_tests")) {
+          return { rows: [{ id: "5e".repeat(32), requested_at: new Date() }] };
+        }
+        return { rows: [] };
+      },
+    } as unknown as SqlClient;
+    // Every channel fails: the archive cannot keep the email.
+    const archive = {
+      put: async () => {
+        throw new Error("the archive's disk is full");
+      },
+    } as unknown as Archive;
+    const handler = createAlertSweep({ settings: new Map(), archive, log: (e) => logs.push(e) });
+    await handler(
+      {
+        type: "alerts.sweep",
+        version: 1,
+        environment: "production",
+        enqueuedAt: new Date().toISOString(),
+        payload: {},
+      },
+      client,
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        msg: "a test alert could not be sent to a channel",
+      }),
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({ level: "warn", msg: "test alert not sent to any channel" }),
+    );
+    expect(logs.some((entry) => entry["msg"] === "test alert sent")).toBe(false);
+  });
+});
+
 describe("the metrics of the in-app alerts", () => {
   it("say when an environment without channels was swept, and count the alerts not delivered", async () => {
     const registry = new Registry();

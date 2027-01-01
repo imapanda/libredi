@@ -1,5 +1,11 @@
-import type { AlertSettings, Environment, MessageState } from "@libredi/alerts";
+import {
+  type AlertSettings,
+  checkSettings,
+  type Environment,
+  type MessageState,
+} from "@libredi/alerts";
 import type pg from "pg";
+import { z } from "zod";
 import type {
   Acknowledgement,
   AcknowledgementStore,
@@ -8,11 +14,12 @@ import type {
   AlertMessageSource,
 } from "../alerts/incidents.ts";
 import { MAX_CANDIDATES } from "../alerts/incidents.ts";
-import type {
-  AlertOutbox,
-  AlertSettingsRepository,
-  SavedAlertSettings,
-  TestAlert,
+import {
+  type AlertOutbox,
+  type AlertSettingsRepository,
+  type SavedAlertSettings,
+  SIGNED_BY_THE_ENDPOINT,
+  type TestAlert,
 } from "../alerts/service.ts";
 
 /*
@@ -150,7 +157,7 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
   }
 
   async get(environment: Environment): Promise<SavedAlertSettings | undefined> {
-    const { rows } = await this.#pool.query<{ settings: StoredSettings; saved_at: Date }>(
+    const { rows } = await this.#pool.query<{ settings: unknown; saved_at: Date }>(
       `SELECT s.settings, s.saved_at
           FROM api.alert_settings s
           JOIN api.environments e ON e.id = s.environment_id
@@ -159,18 +166,28 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
     );
     const row = rows[0];
     if (row === undefined) return undefined;
-    const { channels, ...rest } = row.settings;
-    return {
-      settings: {
-        ...rest,
-        environment,
-        // A row edited by hand may hold anything; the worker then logs it and uses its file.
-        channels: (Array.isArray(channels) ? channels : []).map((channel) =>
-          channel.type === "email" ? channel : { ...channel, secret: "" },
-        ),
-      },
-      savedAt: row.saved_at,
+    // A row edited by hand may hold anything. One the worker would not use (it logs it and alerts
+    // from its file) is answered as no saved settings, so that the console shows the defaults and
+    // an administrator can save over it, instead of a 500.
+    const parsed = StoredSettingsSchema.safeParse(row.settings);
+    if (!parsed.success) return undefined;
+    const { channels, ...rest } = parsed.data;
+    const settings: AlertSettings = {
+      ...rest,
+      environment,
+      channels: channels.map((channel) =>
+        channel.type === "email"
+          ? { type: "email", to: [...channel.to], endpoint: channel.endpoint }
+          : { type: "webhook", url: channel.url, secret: "", endpoint: channel.endpoint },
+      ),
     };
+    const problems = checkSettings({
+      ...settings,
+      channels: settings.channels.map((channel) =>
+        channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
+      ),
+    });
+    return problems.length > 0 ? undefined : { settings, savedAt: row.saved_at };
   }
 
   async save(settings: AlertSettings): Promise<Date> {
@@ -205,16 +222,36 @@ export class PgAlertOutbox implements AlertOutbox {
   }
 
   async request(alert: TestAlert): Promise<boolean> {
-    // One request at most waits per environment (the unique index of migration 0030).
+    // One request at most waits per environment (the unique index of migration 0030). One that
+    // waited 10 minutes is one no sweep takes (the file is used, or no channel is saved): the new
+    // request replaces it, so a test can always be asked again.
     const { rowCount } = await this.#pool.query(
       `INSERT INTO api.alert_tests (id, environment_id)
           SELECT $1, id FROM api.environments WHERE key = $2
-        ON CONFLICT (environment_id) WHERE taken_at IS NULL DO NOTHING`,
+        ON CONFLICT (environment_id) WHERE taken_at IS NULL
+          DO UPDATE SET id = EXCLUDED.id, requested_at = now()
+          WHERE api.alert_tests.requested_at < now() - interval '10 minutes'`,
       [alert.id, alert.environment],
     );
     return rowCount === 1;
   }
 }
+
+/** What a stored row must hold to be read back: an entry of the worker's alerts file. */
+const StoredSettingsSchema = z.strictObject({
+  failed: z.boolean(),
+  stuckAfterMinutes: z.int().nullable(),
+  acknowledgementWithinMinutes: z.int().nullable(),
+  consoleUrl: z.string(),
+  channels: z
+    .array(
+      z.discriminatedUnion("type", [
+        z.strictObject({ type: z.literal("email"), to: z.array(z.string()), endpoint: z.string() }),
+        z.strictObject({ type: z.literal("webhook"), url: z.string(), endpoint: z.string() }),
+      ]),
+    )
+    .max(10),
+});
 
 /** A row's settings: an environment's entry of the worker's alerts file. */
 interface StoredSettings {
