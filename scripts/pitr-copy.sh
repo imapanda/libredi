@@ -178,12 +178,20 @@ if [ -n "$archive" ]; then
   # its bytes is older, and a file still being written at the last run would be missed. The mark is
   # two seconds early; a file taken twice is the same file.
   touch -d '2 seconds ago' "$repository/lists/.archived.next"
-  if [ -f "$repository/lists/.archived" ]; then
-    set -- -cnewer "$repository/lists/.archived"
-  else
-    set -- -ctime -2
+  mark="$repository/lists/.archived"
+  if [ ! -f "$mark" ]; then
+    mark="$work/mark"
+    touch -d '2 days ago' "$mark"
   fi
-  (cd "$archive" && find objects -type f "$@") >"$work/files" || fail "the archive $archive cannot be read whole"
+  # The folders first: a file that takes its name changes the time of its folder, and there are 65,536
+  # of them (<2 hex>/<2 hex>) however many millions of files they hold. Then the files of those only:
+  # to read the time of every file of the archive each minute would push the pages of PostgreSQL out of
+  # the memory of the machine.
+  unread() { fail "the archive $archive cannot be read whole"; }
+  (cd "$archive" && find objects -mindepth 2 -maxdepth 2 -type d -cnewer "$mark" -print0) >"$work/folders" || unread
+  # shellcheck disable=SC2016 # expanded by the shell that xargs starts
+  (cd "$archive" && MARK="$mark" xargs -0 -r sh -c 'exec find "$@" -maxdepth 1 -type f -cnewer "$MARK"' folders \
+    <"$work/folders") >"$work/files" || unread
   # Names of the archive only (<2 hex>/<2 hex>/<64 hex>), nothing else of the folder.
   grep -E '^objects/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}$' "$work/files" >"$work/objects" || true
   if [ -s "$work/objects" ]; then

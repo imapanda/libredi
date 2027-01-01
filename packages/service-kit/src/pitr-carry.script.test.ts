@@ -28,10 +28,10 @@ const migrations = readdirSync(root("packages/db/migrations"))
   )
   .join("\n");
 const tables = [
-  ...migrations.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?((?:api|worker|connectors)\.[a-z_]+)/g),
+  ...migrations.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?((?:api|worker|connectors)\.[a-z0-9_]+)/g),
 ].map((match) => match[1] as string);
 // `SELECT pgmq.create(queue) FROM unnest(ARRAY['one', 'one_dlq']) AS queue`, or a name alone.
-const queues = [...migrations.matchAll(/pgmq\.create\(([^)]*)\)([^;]*);/g)].flatMap((match) =>
+const queues = [...migrations.matchAll(/pgmq\.create\w*\(([^)]*)\)([^;]*);/g)].flatMap((match) =>
   [...`${match[1]}${match[2]}`.matchAll(/'([a-z0-9_]+)'/g)].map((name) => name[1] as string),
 );
 
@@ -51,6 +51,10 @@ describe("scripts/pitr-carry.sh", () => {
       expect([...known, ...stay].filter((other) => other === name)).toEqual([name]);
     },
   );
+
+  it.each(list("tables"))("writes what it copies of %s", (name) => {
+    expect(script).toMatch(new RegExp(`^ *(?:INSERT INTO|UPDATE) ${name.replace(".", "\\.")} `, "m"));
+  });
 
   it("names nothing that the migrations do not make", () => {
     const made = new Set([...tables, ...queues.map((name) => `queue:${name}`)]);

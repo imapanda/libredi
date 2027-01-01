@@ -137,6 +137,8 @@ sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_
 sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Without Counter' FROM api.environments WHERE key = 'sample'"
 sql "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) SELECT environment_id, id, 'Invoices', 'outbound', 'INVOIC', 'D.96A' FROM api.partners WHERE name = 'Sample Without Counter'"
 [ "$(sql "SELECT count(*) FROM api.reference_counters")" = 1 ] || die "the counter of the test"
+# And one whose counter has two digits.
+narrow=$(sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Narrow' FROM api.environments WHERE key = 'sample' RETURNING id")
 mkdir -p "$dir/data/archive/objects"
 
 signer="--signer $work/keys/sign.pub"
@@ -162,6 +164,9 @@ before_mistake=$(clock)
 sleep 1
 write 101 200
 sql "UPDATE api.reference_counters SET next_value = 977"
+# A partner made since, which was sent interchanges: the recovery forgets it, and must say so.
+sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Later' FROM api.environments WHERE key = 'sample'"
+sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, id, 'interchange', 42, 'SL', 4 FROM api.partners WHERE name = 'Sample Later'"
 sql "DELETE FROM probe WHERE id <= 50"
 sleep 1
 after_mistake=$(clock)
@@ -187,7 +192,8 @@ ok "nothing in the repository can be read without the private key"
   refused "would be given again" scripts/pitr-restore.sh --to "$before_mistake" --forget $signer $identity
   refused "are in no list signed" scripts/pitr-restore.sh --to "$before_mistake" $signer $identity --no-advance
   refused "holds no base backup of the database" scripts/pitr-restore.sh --to "$before_mistake" --signer "$work/keys/other.pub" $identity --no-advance
-  refused "nothing was changed" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --keep-numbering
+  refused "goes with --forget" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --keep-numbering
+  refused "nothing was changed" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity
   expect_rows "150 51 200" "a recovery that was refused, or not confirmed, changes nothing"
   refused "the wrong private key" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign --identity "$work/keys/wrong.txt" --no-advance --yes
   up
@@ -199,9 +205,12 @@ ok "nothing in the repository can be read without the private key"
   expect_rows "150 51 200" "a recovery that fails at its last step leaves the database as it was"
   [ ! -e "$repository/$first_system/timelines/00000002.history" ] || die "a recovery that failed left a history behind, which the next one would follow"
   ok "and leaves no history behind, which the next recovery would follow"
-  must scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --keep-numbering --yes
+  must scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --yes
 }
+cp "$work/out" "$work/said"
 expect_rows "100 1 100" "recovered to the second before the mistake"
+grep -q "(Sample Later) is not kept.*start it at SL0042" "$work/said" || { cat "$work/said" >&2; die "the counter that is lost is not said"; }
+ok "the counter of a partner made since is said, with the reference to start again from"
 [ "$(counter)" = 977 ] || die "the counter is at $(counter), not at 977, where partners know it"
 ok "the numbering goes on from what was sent (977), not from the time recovered (950)"
 [ "$(sql "SELECT timeline_id FROM pg_control_checkpoint()")" = 2 ] || die "a new timeline"
@@ -255,6 +264,8 @@ expect_rows "130 1 340" "recovered while the database in use hung"
 [ "$(in_dir docker compose ps --quiet postgres | wc -l)" = 1 ] || die "one server, and one only"
 
 # --- The volume lost: everything but the last seconds -------------------------------------------------
+sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, width) SELECT environment_id, id, 'interchange', 90, 2 FROM api.partners WHERE id = $narrow"
+close_log
 : >"$work/committed"
 (
   n=1000
@@ -278,7 +289,12 @@ must docker compose down --volumes
 up
 [ "$(system)" != "$first_system" ] || die "a new database has an identifier of its own"
 # shellcheck disable=SC2086
+refused "is not the one that is recovered" scripts/pitr-restore.sh --latest $signer $sign $identity --keep-numbering --yes
+ok "the counters of another database are not taken for those of the one that is recovered"
+# shellcheck disable=SC2086
 must scripts/pitr-restore.sh --latest $signer $sign $identity --advance-numbering 50 --yes
+grep -q "these counters are past their width.*interchange of the partner $narrow" "$work/out" || { cat "$work/out" >&2; die "a counter past its width is not said"; }
+ok "a counter that the advance puts past its width is said"
 found=$(sql "SELECT max(id) FROM probe")
 last=$(grep -E '^[0-9]+ [0-9.]+$' "$work/committed" | tail -n 1 | cut -d' ' -f1)
 [ "$(sql "SELECT count(*) FROM probe WHERE id > 1000")" = $((found - 1000)) ] || {
@@ -323,7 +339,18 @@ object "a fictitious order"
 refused "the copy to the bucket failed" scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
 ok "a bucket that refuses the copy is said"
 docker exec "$s3" mkdir /data/pitr
+# The run every minute opens the folders that changed, and no other, however large the archive is: one
+# that cannot be opened, and did not change since, is not in its way.
+closed=$(dirname "$(find "$dir/data/archive/objects" -type f)")
+chmod 000 "$closed"
+sleep 1
+touch "$repository/lists/.archived"
+sleep 1
 object "another fictitious order"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
+chmod 750 "$closed"
+ok "the run every minute opens only the folders of the archive that changed"
 # shellcheck disable=SC2086
 must scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
 chmod 644 "$work/bucket.env"
@@ -362,8 +389,13 @@ rm -rf "$dir/data/archive/objects"
 mkdir -p "$dir/data/archive/objects"
 sed -i "s|^LIBREDI_PITR_PATH=.*|LIBREDI_PITR_PATH=$shm/fetched|" "$dir/.env"
 up
+chmod 0500 "$dir/data/archive/objects"
 # shellcheck disable=SC2086
-must scripts/pitr-restore.sh --latest $signer $identity --advance-numbering 50 --archive ./data/archive --yes
+refused "the files of the archive are not all back" scripts/pitr-restore.sh --latest $signer $identity --advance-numbering 50 --archive ./data/archive --yes
+chmod 0750 "$dir/data/archive/objects"
+ok "files that cannot be put back in the archive fail the recovery, which says so"
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --latest $signer $sign $identity --advance-numbering 50 --archive ./data/archive --yes
 expect_rows "$expected" "recovered from the bucket, on a machine that has nothing else"
 [ "$(find "$dir/data/archive/objects" -type f | wc -l)" = 2 ] || die "the two files of the archive"
 ok "the files archived since the last backup came back with it"
@@ -555,7 +587,7 @@ documents() {
 documents edifact read
 receive deleted-and-sent-again "Sample Retail" inbound
 receive deleted-after-its-step
-sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t1', 'sample-old-token', 'admin', repeat('a', 64), now())"
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t1', 'sample-old-token', 'admin', repeat('a', 64), now()), ('t0', 'sample-rotated', 'operator', repeat('0', 64), now())"
 partners=$(sql "SELECT count(*) FROM api.partners")
 sleep 1
 moment=$(clock)
@@ -571,8 +603,11 @@ sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Tomorrow
 tomorrow=$(sql "SELECT id FROM api.partners WHERE name = 'Sample Tomorrow'")
 audit partner.create partner "$tomorrow"
 receive from-tomorrow "Sample Tomorrow" inbound
-sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t2', 'sample-new-token', 'admin', repeat('b', 64), now())"
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t2', 'sample-new-token', 'admin', repeat('b', 64), now()), ('t3', 'sample-rotated', 'operator', repeat('c', 64), now())"
 audit token.create token t2
+# The ERP's token was rotated: the old one ends tomorrow, and the ERP uses the new one.
+sql "UPDATE api.tokens SET revoked_at = now() + interval '1 day' WHERE id = 't0'"
+sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id, details) VALUES ('user', 'sample-operator', 'token.rotate', 'token', 't0', '{\"replacedBy\": \"t3\"}')"
 sql "UPDATE api.tokens SET revoked_at = now() WHERE id = 't1'"
 # The mistakes: messages deleted, and a state written by hand. The file of one was sent again.
 sql "DELETE FROM api.messages WHERE file_name = 'deleted-and-sent-again'"
@@ -603,8 +638,10 @@ grep -q "its partner was made after the time recovered, and is gone" "$work/repo
 [ "$(sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Third' FROM api.environments WHERE key = 'sample' RETURNING id")" -gt "$tomorrow" ] || die "the id of the partner that is gone is given again"
 ok "the configuration is what it was, and the report lists what was undone"
 [ "$(sql "SELECT (revoked_at IS NOT NULL)::text FROM api.tokens WHERE id = 't1'")$(sql "SELECT count(*) FROM api.tokens WHERE id = 't2'")" = true0 ] || die "a token revoked since is valid again"
-ok "a token revoked since stays revoked"
-grep -q "the delivery of under-way.edi to partner-in was under way (attempt 1)" "$work/report" || die "the report does not name the delivery that was under way"
+[ "$(sql "SELECT count(*) FROM api.tokens WHERE (id = 't0' AND revoked_at > now()) OR (id = 't3' AND revoked_at IS NULL)")" = 2 ] || die "a client whose token was rotated since is locked out"
+! grep -q "token.rotate" "$work/report" || die "the report lists as undone a rotation that is kept"
+ok "a token revoked since stays revoked, and one that replaced another is kept"
+grep -q "the delivery of under-way.edi to partner-in was tried (1)" "$work/report" || die "the report does not name the delivery that was under way"
 ok "a delivery that was under way is done again, and the report says so"
 [ "$(sql "SELECT count(*) FROM api.messages WHERE file_name IN ('deleted-and-sent-again', 'sent-again')")" = 1 ] || die "the file that was deleted and sent again is there twice"
 grep -q "is not carried over: its file is that of message" "$work/report" || die "the report does not name the file that was sent again"
@@ -617,7 +654,7 @@ moment=$(clock)
 sleep 1
 went_on=$(send arrived-since)
 receive arrived-last
-object "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+LOST0001'a fictitious order that no message names'"
+object "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+LOST0001+A-FICTITIOUS-PASSWORD:AA'a fictitious order that no message names'"
 after_moment=$(known arrived-since,arrived-last)
 next=$(counter)
 close_log
@@ -639,7 +676,25 @@ grep -q "Files that messages name and that the archive does not have ($(sql "SEL
 ok "the files that messages name and that the archive lacks are counted"
 grep -qF "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+LOST0001" "$work/out" ||
   { cat "$work/out" >&2; die "the report does not name the file of the archive that no message names"; }
-! grep -q "a fictitious order that no message names" "$work/out" || die "the report quotes the content of a file"
+! grep -q "A-FICTITIOUS-PASSWORD\|a fictitious order that no message names" "$work/out" || die "the report quotes the content of a file"
 ok "a file of the archive that no message names is in the report, by its interchange only"
+
+
+# The same time again, and the disk lost again: what came after is in the history that the last recovery
+# began, not at the end of the one of that time.
+went_on=$(send arrived-last)
+receive after-both
+after_moment=$(known arrived-since,arrived-last,after-both)
+next=$(counter)
+close_log
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign
+must docker compose down --volumes
+up
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $identity --no-advance --yes
+[ "$(known arrived-since,arrived-last,after-both)" = "$after_moment" ] || { known arrived-since,arrived-last,after-both >&2; die "what was done after the last recovery is not carried over"; }
+[ "$(counter)" = "$next" ] || die "the counter is at $(counter), not $next, after $went_on"
+ok "what was done since an earlier recovery is carried over by the next one to the same time"
 
 echo "OK: point-in-time recovery"

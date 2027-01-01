@@ -211,7 +211,8 @@ that wrote the log, not on a new one, where what the old machine signed is all t
 - **Nothing is deleted.** The recovery is made in a folder beside the data in use, and takes its
   place only when it reached the time asked for and its counters are moved. The data of before is
   kept in the volume (`…before-pitr-<date>`); the script says where, and how large. Remove it once
-  the gateway works: until then it takes its room. The volume needs the size of the database free.
+  the gateway works: until then it takes its room. The volume needs the size of the database
+  free, and twice that with `--to` when the data that was in use is lost.
 - **The time it ends at** is printed: the last transaction the recovered database holds. Compare it
   with what you expect. The check writes one every minute, so it is a minute before the time you
   asked for at most; further away, the script warns.
@@ -241,7 +242,7 @@ send it a second time, under another reference. So `--to` carries over, from the
 | Kept as it is now | As it was at the time recovered |
 | --- | --- |
 | The messages received since, and those of before that moved on: their state, history, interchanges, outputs and deliveries | The partners, endpoints, flows, mappings, alert settings |
-| Their jobs: what waits goes on, what is done is not done again | The API tokens made since: they are gone |
+| Their jobs: what waits goes on, what is done is not done again | The API tokens made since: they are gone, but for one that replaced another (a rotation) |
 | The counters of references | Everything of PostgreSQL that is not Libredi's messages, the SFTP gateway's users included |
 | A token revoked, a file under legal hold: they stay so | What was deleted since: it is back |
 | The entries of the audit log | |
@@ -331,6 +332,7 @@ the 2 processors of the stack: take them as what to expect at worst, and time yo
 | A base backup of a database of 976 MB | 12 s, 46 MB once compressed (its rows are repetitive) |
 | 420 MB of log, written by 41,000 transactions in a minute | 36 MB in the repository; the archiver kept up with it |
 | The check, and the signing of a minute | 1.0 s and 0.3 s |
+| Finding the new files of an archive of 524,288 files | 0.1 s: only its 65,536 folders are looked at, however many files they hold (1 s if each file were) |
 | The recovery of that database: 976 MB unpacked and checked, 420 MB of log replayed | 52 s |
 
 So a recovery takes seconds for each GB of database and of log, and the people take longer than it does.

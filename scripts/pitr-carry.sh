@@ -195,6 +195,15 @@ INSERT INTO connectors.file_failures SELECT * FROM file_failures_later
 CREATE TEMPORARY TABLE since ON COMMIT DROP AS
   SELECT l.* FROM audit_log_later l WHERE NOT EXISTS (SELECT FROM api.audit_log a WHERE a.id = l.id);
 INSERT INTO api.audit_log OVERRIDING SYSTEM VALUE SELECT * FROM since;
+-- A token that took the place of another (a rotation) is the same access with a new secret, which the
+-- client uses by now: it is kept with the end of the old one.
+CREATE TEMPORARY TABLE replaced (id text) ON COMMIT DROP;
+WITH RECURSIVE heirs AS (
+  SELECT s.details ->> 'replacedBy' AS id FROM since s JOIN api.tokens t ON t.id = s.entity_id WHERE s.action = 'token.rotate'
+  UNION SELECT s.details ->> 'replacedBy' FROM since s JOIN heirs h ON h.id = s.entity_id WHERE s.action = 'token.rotate'
+), new AS (
+  INSERT INTO api.tokens SELECT l.* FROM tokens_later l JOIN heirs h ON h.id = l.id ON CONFLICT DO NOTHING RETURNING id)
+INSERT INTO replaced SELECT id FROM new;
 
 -- No id that was given since is given again, to another partner or flow.
 SELECT setval(format('%I.%I', l.schema, l.name)::regclass, greatest(l.value, coalesce(s.last_value, 1)))
@@ -212,15 +221,16 @@ SELECT '  messages received since: ' || (SELECT count(*) FROM fresh f WHERE NOT 
       SELECT m.state, count(*) AS n FROM api.messages m JOIN fresh USING (id) GROUP BY m.state) AS by_state) || ')', '');
 SELECT '  messages of before that went on: ' || count(*) FROM moved;
 SELECT '  interchanges, with their references: ' || count(*) FROM added;
-SELECT '  tokens revoked since, and revoked again: ' || count(*) || coalesce(': ' || string_agg(name, ', ' ORDER BY name), '') FROM revoked;
+SELECT '  tokens revoked since, which stay so: ' || count(*) || coalesce(': ' || string_agg(name, ', ' ORDER BY name), '') FROM revoked;
+SELECT '  tokens that took their place: ' || count(*) FROM replaced HAVING count(*) > 0;
 SELECT '  entries of the audit log: ' || count(*) FROM since;
 
 SELECT 'What was rolled back (the configuration is what it was; do again what you want to keep):'
-  WHERE EXISTS (SELECT FROM since WHERE entity_type <> 'message' AND actor_kind <> 'service');
+  WHERE EXISTS (SELECT FROM since WHERE entity_type <> 'message' AND actor_kind <> 'service' AND action NOT IN ('token.revoke', 'token.rotate'));
 SELECT format('  %s  %s %s: %s %s %s', to_char(s.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), s.actor_kind, s.actor,
     s.action, s.entity_type, s.entity_id)
-  FROM since s WHERE s.entity_type <> 'message' AND s.actor_kind <> 'service' ORDER BY s.id LIMIT 500;
-SELECT '  and ' || count(*) - 500 || ' more (audit log)' FROM since WHERE entity_type <> 'message' AND actor_kind <> 'service' HAVING count(*) > 500;
+  FROM since s WHERE s.entity_type <> 'message' AND s.actor_kind <> 'service' AND s.action NOT IN ('token.revoke', 'token.rotate') ORDER BY s.id LIMIT 500;
+SELECT '  and ' || count(*) - 500 || ' more (audit log)' FROM since WHERE entity_type <> 'message' AND actor_kind <> 'service' AND action NOT IN ('token.revoke', 'token.rotate') HAVING count(*) > 500;
 
 CREATE TEMPORARY TABLE person (n bigint GENERATED ALWAYS AS IDENTITY, line text NOT NULL) ON COMMIT DROP;
 INSERT INTO person (line) SELECT format('message %s (%s): its %s was made after the time recovered, and is gone', w.id, m.state, string_agg(w.what, ' and its ' ORDER BY w.what))
@@ -232,13 +242,17 @@ INSERT INTO person (line) SELECT format('message %s repeats one that is not carr
 INSERT INTO person (line) SELECT format('interchange %s of message %s: its reference is in a message that is back', l.control_reference, l.message_id)
   FROM interchanges_later l JOIN api.messages m ON m.id = l.message_id
   WHERE NOT EXISTS (SELECT FROM api.interchanges i WHERE i.id = l.id) ORDER BY l.id;
--- It was with the connectors when the services stopped: sent or not, they do it again.
-INSERT INTO person (line) SELECT format('the delivery of %s to %s was under way (attempt %s), and is done again: it may arrive twice',
-    j.message -> 'payload' ->> 'fileName', j.message -> 'payload' ->> 'endpoint', j.read_ct)
-  FROM pgmq.q_connectors_deliver j WHERE j.read_ct > 0 ORDER BY j.msg_id;
 INSERT INTO person (line) SELECT format('deliveries of message %s to an endpoint that was made since, and is gone, are not recorded', o.message_id)
   FROM deliveries_later l JOIN api.outputs o ON o.id = l.output_id
   WHERE NOT EXISTS (SELECT FROM api.endpoints e WHERE e.id = l.endpoint_id) GROUP BY o.message_id ORDER BY 1;
+INSERT INTO person (line) SELECT format('the counter of %s references of the partner %s (%s) is not kept: the partner was made since, and is gone. When you make it again, start it at %s%s',
+    kind, partner_id, name, prefix, lpad(next_value::text, greatest(width, length(next_value::text)), '0'))
+  FROM counters_named k WHERE NOT EXISTS (SELECT FROM api.partners p WHERE p.id = k.partner_id AND p.environment_id = k.environment_id) ORDER BY environment_id, partner_id, kind;
+-- Tried, and still in the queue when the services stopped: either it failed, or its result was not
+-- recorded.
+INSERT INTO person (line) SELECT format('the delivery of %s to %s was tried (%s) and is not known to have arrived: it is tried again, and may arrive twice',
+    j.message -> 'payload' ->> 'fileName', j.message -> 'payload' ->> 'endpoint', j.read_ct)
+  FROM pgmq.q_connectors_deliver j WHERE j.read_ct > 0 ORDER BY j.msg_id;
 SELECT 'What needs a person:' WHERE EXISTS (SELECT FROM person);
 SELECT '  ' || line FROM person ORDER BY n LIMIT 500;
 SELECT '  and ' || count(*) - 500 || ' more' FROM person HAVING count(*) > 500;
@@ -292,6 +306,7 @@ for queue in "${queues[@]}"; do
   later --command="COPY (SELECT * FROM pgmq.q_$queue) TO STDOUT" >"$folder/q_$queue"
 done
 later --command="COPY (SELECT schemaname, sequencename, last_value FROM pg_sequences WHERE last_value IS NOT NULL AND schemaname IN ('api', 'worker', 'connectors', 'pgmq')) TO STDOUT" >"$folder/sequences"
+later --command="COPY (SELECT c.environment_id, c.partner_id, c.kind, c.next_value, c.prefix, c.width, p.name FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id) TO STDOUT" >"$folder/counters"
 # The messages that jobs of the recovered database are about, and that the later one no longer has.
 recovered --command="SELECT DISTINCT message ->> 'messageId' FROM (
     $(for queue in "${queues[@]}"; do printf 'SELECT message FROM pgmq.q_%s UNION ALL ' "$queue"; done) SELECT NULL
@@ -315,10 +330,12 @@ recovered --command="SELECT DISTINCT message ->> 'messageId' FROM (
   cat <<'SQL'
 CREATE TEMPORARY TABLE sequences_later (schema text, name text, value bigint) ON COMMIT DROP;
 CREATE TEMPORARY TABLE gone (id uuid) ON COMMIT DROP;
+CREATE TEMPORARY TABLE counters_named (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint, name text) ON COMMIT DROP;
 SQL
   for table in "${tables[@]}"; do echo "ANALYZE ${table#*.}_later;"; done
   echo "\\copy sequences_later FROM '$folder/sequences'"
   echo "\\copy gone FROM '$folder/gone'"
+  echo "\\copy counters_named FROM '$folder/counters'"
   facts
   # The queues are what they are now. A job of a message that was deleted since, and that is back,
   # goes on when it still waits; when it is gone, what was done of it is not known: it is not done

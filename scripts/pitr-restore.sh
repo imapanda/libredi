@@ -102,6 +102,7 @@ elif [ -z "$latest" ]; then
 fi
 carry=""
 if [ -n "$target" ] && [ -z "$forget" ]; then carry=1; fi
+[ -z "$keep_numbering" ] || [ -z "$carry" ] || fail "--to keeps the counters of the database in use already: --keep-numbering goes with --forget"
 [ -z "$forget" ] || [ -n "$target" ] || fail "--forget goes with --to: after the end of the log, there is nothing to carry over"
 case "${keep_numbering:+1}${advance:+1}${no_advance:+1}" in
   1) ;;
@@ -173,10 +174,6 @@ sql() {
 }
 : >"$work/counters"
 if [ -n "$(in_use postgres)" ] && current=$(sql "SELECT system_identifier FROM pg_control_system()" 2>/dev/null); then
-  if [ -n "$keep_numbering" ]; then
-    sql "COPY (SELECT environment_id, partner_id, kind, next_value, prefix, width FROM api.reference_counters ORDER BY 1, 2, 3) TO STDOUT" >"$work/counters" ||
-      fail "cannot read the counters of the database in use: give --advance-numbering <n> instead"
-  fi
   closed=$(sql "SELECT pg_current_xact_id()" >/dev/null && sql "SELECT pg_walfile_name(pg_switch_wal())") || closed=""
   tries=0
   until [ -n "$closed" ] && [ -e "$repository/$current/wal/$closed.zst.age" ]; do
@@ -219,6 +216,14 @@ fi
 # cover both files, and nothing else is read. The newest that passes and ended before the time asked
 # for is the one; one that does not pass is said, and the one before it is taken: more log to replay.
 # The large file is checked last, for the one chosen only.
+# The counters of the database in use, when it is the one that is recovered: another one (that of a new
+# machine, empty or restored from last night) did not give the last references.
+if [ -n "$keep_numbering" ]; then
+  [ "$current" = "$system" ] ||
+    fail "the database in use ($current) is not the one that is recovered ($system): it does not know the last references that partners were given. Give --advance-numbering <n> instead of --keep-numbering"
+  sql "COPY (SELECT c.environment_id, c.partner_id, c.kind, c.next_value, c.prefix, c.width, p.name FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id ORDER BY 1, 2, 3) TO STDOUT" >"$work/counters" ||
+    fail "cannot read the counters of the database in use: give --advance-numbering <n> instead"
+fi
 field() { sed -n "s/^$1=//p" "$work/bases/$2/base.txt" | head -n 1; }
 sound() {
   kept="$work/bases/$1"
@@ -290,6 +295,29 @@ fi
   (cd "$repository" && find "$system/wal" "$system/timelines" -maxdepth 1 -type f -name '*.history*' ! -name '.*')
 } | sort >"$work/needed"
 
+# What came after that time may be in a later history: a recovery was made since. If the data in use is
+# lost, it is read from that one.
+ahead=$timeline
+if [ -n "$carry" ]; then ahead=$(histories at "$system" latest) || fail "the histories of the database cannot be read"; fi
+newest=$last
+if [ "$ahead" != "$timeline" ]; then
+  # Empty when that history left this one before the base backup: the recovery says so.
+  : >"$work/ahead"
+  if histories on "$system" "$ahead" "$(field timeline "$base")" "$(field stop "$base")"; then
+    status=0
+    histories chain "$system" "$ahead" "$start" >"$work/ahead" || status=$?
+    case "$status" in
+      0) ;;
+      3) echo "pitr-restore: the log of the timeline $ahead has a hole: $(tail -n 1 "$work/ahead") is missing" >&2; sed -i '$d' "$work/ahead" ;;
+      *) fail "the log of the timeline $ahead cannot be listed" ;;
+    esac
+  fi
+  { sed "s|.*|$system/wal/&.zst.age|" "$work/ahead"; sed "s|.*|$system/wal/&.sha256|" "$work/ahead"; cat "$work/needed"; } | sort -u >"$work/both"
+  mv "$work/both" "$work/needed"
+  # The last file of the log: data in use that ends before it is a copy of before.
+  newest=$(tail -n 1 "$work/ahead")
+fi
+
 # 4. Where the log comes from, and that all of it is there and whole.
 : >"$work/signed"
 if [ -n "$signer" ]; then
@@ -351,7 +379,7 @@ recover=$(
 set -euo pipefail
 export LC_ALL=C
 umask 077
-system=$1 base=$2 start=$3 target=$4 timeline=$5 stamp=$6 numbering=$7 bytes=$8 sealed=$9 carry=${10}
+system=$1 base=$2 start=$3 target=$4 timeline=$5 stamp=$6 numbering=$7 bytes=$8 sealed=$9 carry=${10} ahead=${11} newest=${12}
 say() { echo "pitr-restore: $*" >&2; }
 fail() { echo "pitr-restore: $*" >&2; exit 1; }
 # In memory, as /tmp is a tmpfs: the private key, the hashes that the signer vouches for (none: an
@@ -364,6 +392,7 @@ part /tmp/counters
 repository="/var/lib/libredi/pitr/$system"
 [[ -d $repository/wal ]] || fail "the container does not see $repository"
 new="$PGDATA.pitr-$stamp"
+copies=1
 later="$PGDATA.pitr-later-$stamp"
 finish() {
   status=$?
@@ -383,8 +412,9 @@ unpack() {
   local folder=$1 free hashing path name saved=0
   mkdir -m 700 "$folder"
   free=$(df -Pk "$folder" | awk 'NR == 2 { print $4 }')
-  ((free > bytes / 1024 + 262144)) ||
-    fail "the volume of the database has $((free / 1024)) MiB free, and the recovery needs $((bytes / 1048576 + 256)) MiB beside what it holds"
+  ((free > copies * (bytes / 1024 + 262144))) ||
+    fail "the volume of the database has $((free / 1024)) MiB free, and the recovery needs $((copies * (bytes / 1048576 + 256))) MiB beside what it holds"
+  copies=1
   say "unpacking the base backup..."
   # Hashed as it is read: what is unpacked is what was checked, or it is thrown away.
   rm -f /tmp/base
@@ -419,7 +449,7 @@ unpack() {
 
 # Replays the log in a folder, up to a time or (-) to its end. Leaves its server running, in $started.
 replay() {
-  local folder=$1 until=$2 port=$3 log=$4
+  local folder=$1 until=$2 port=$3 log=$4 history=$5
   say "replaying the log up to $([[ $until == - ]] && echo "its end" || echo "$until")..."
   touch "$folder/recovery.signal"
   local settings=(-p "$port" -c listen_addresses= -c hot_standby=off -c logging_collector=off
@@ -429,7 +459,7 @@ replay() {
     # server does it once the recovered database is in place.
     -c archive_mode=on -c archive_command=false
     -c "restore_command=bash /usr/local/lib/libredi/pitr-wal.sh fetch %f %p"
-    -c "recovery_target_timeline=$timeline" -c recovery_target_action=promote)
+    -c "recovery_target_timeline=$history" -c recovery_target_action=promote)
   [[ $until == - ]] || settings+=(-c "recovery_target_time=$until")
   postgres -D "$folder" "${settings[@]}" >"$log" 2>&1 &
   started=$!
@@ -446,6 +476,9 @@ replay() {
   done
 }
 
+later() { psql --username=libredi --dbname=libredi --port=5433 --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 --command="$1"; }
+# With nothing in place, what came after is read from the log too: a second copy, beside.
+[[ $carry != 1 || -d $PGDATA/global ]] || copies=2
 unpack "$new"
 # The data in use, which knows what came after that time, when it still starts. Read only, and with
 # none of its log removed.
@@ -462,6 +495,18 @@ if [[ $carry == 1 ]]; then
       sleep 0.5
     done
   fi
+  # Where it is now, which its control file may not say yet. The repository may know more: then this is
+  # a copy of before, put back.
+  if [[ -n $beside ]]; then
+    place=$(later "SELECT pg_walfile_name(pg_current_wal_lsn())")
+    used=$((16#${place:0:8}))
+    if ((used < ahead)) || [[ -n $newest && ${place:8} < ${newest:8} ]]; then
+      say "the data that was in use ends before the log of the repository ($place, $newest): it is not taken for what came after"
+      kill -INT "$beside"
+      wait "$beside" || true
+      beside=""
+    fi
+  fi
   if [[ -z $beside ]]; then
     [[ $numbering != carried ]] ||
       fail "the data that was in use is lost, or does not start: what came after that time is read from the log, whose last minute may be missing. Give --advance-numbering <n> too, past what any partner was sent in it, or --no-advance"
@@ -469,7 +514,7 @@ if [[ $carry == 1 ]]; then
   fi
 fi
 log=/tmp/recovery.log
-replay "$new" "$target" 5432 "$log"
+replay "$new" "$target" 5432 "$log" "$timeline"
 server=$started
 sql() { psql --username=libredi --dbname=libredi --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 "$@"; }
 [[ $(sql --command="SELECT pg_is_in_recovery()") == f ]] || fail "the recovery did not end"
@@ -480,16 +525,13 @@ since=$(sql --command="SELECT pg_snapshot_xmax(pg_current_snapshot())")
 if [[ $carry == 1 ]]; then
   began=$(grep -E "^$timeline[[:space:]]" "$(find "$new/pg_wal" -name '*.history' | sort | tail -n 1)" | tail -n 1 | cut -f2)
   if [[ -n $beside ]]; then
-    # Where it is now, which its control file may not say yet.
-    later() { psql --username=libredi --dbname=libredi --port=5433 --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 --command="$1"; }
-    used=$((16#$(later "SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)")))
-    [[ $(later "SELECT pg_current_wal_lsn() >= '$began'") == t ]] ||
-      fail "the data that was in use is older than that time: it was put back from a copy, and does not know what came after. Move it away to read that from the log, or --forget"
     bash /usr/local/lib/libredi/pitr-wal.sh on "$system" "$used" "$timeline" "$began" ||
       fail "the database in use (timeline $used) left the history of that time (timeline $timeline) before it: what it did since is not what came after. To go back there all the same: --forget, with --keep-numbering"
   else
+    bash /usr/local/lib/libredi/pitr-wal.sh on "$system" "$ahead" "$timeline" "$began" ||
+      fail "the latest history of the database (timeline $ahead) left that time's (timeline $timeline) before it: what was done since is not what came after. To go back there all the same: --forget"
     unpack "$later"
-    replay "$later" - 5433 /tmp/later.log
+    replay "$later" - 5433 /tmp/later.log "$ahead"
     beside=$started
   fi
   say "carrying over what the gateway did since..."
@@ -503,15 +545,19 @@ fi
 # The numbering, before anything can number. All in one transaction, and before the change of place.
 case "$numbering" in
   keep)
-    { echo "CREATE TEMPORARY TABLE kept (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint);"
+    { echo "CREATE TEMPORARY TABLE kept (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint, name text);"
       echo "COPY kept FROM STDIN;"; cat /tmp/counters; echo '\.'
       cat <<'SQL'
+SELECT format('pitr-restore: the counter of %s references of the partner %s (%s) is not kept: the partner was made after that time, and is gone. When you make it again, start it at %s%s',
+    k.kind, k.partner_id, k.name, k.prefix, lpad(k.next_value::text, greatest(k.width, length(k.next_value::text)), '0'))
+  FROM kept k WHERE NOT EXISTS (SELECT FROM api.partners p WHERE p.id = k.partner_id AND p.environment_id = k.environment_id)
+  ORDER BY k.environment_id, k.partner_id, k.kind;
 INSERT INTO api.reference_counters AS c (environment_id, partner_id, kind, next_value, prefix, width)
-SELECT k.* FROM kept k JOIN api.partners p ON p.id = k.partner_id AND p.environment_id = k.environment_id
+SELECT k.environment_id, k.partner_id, k.kind, k.next_value, k.prefix, k.width FROM kept k JOIN api.partners p ON p.id = k.partner_id AND p.environment_id = k.environment_id
 ON CONFLICT (environment_id, partner_id, kind)
 DO UPDATE SET next_value = greatest(c.next_value, excluded.next_value), updated_at = now();
 SQL
-    } | sql --single-transaction || fail "the counters could not be kept" ;;
+    } | sql --single-transaction >&2 || fail "the counters could not be kept" ;;
   none | carried) ;;
   *) # And a partner that is sent interchanges and had no counter yet: it would start again at 1.
     sql --set=n="$numbering" --single-transaction <<'SQL' || fail "the counters could not be moved"
@@ -523,6 +569,11 @@ ON CONFLICT DO NOTHING;
 SQL
     ;;
 esac
+# One that is past its width, or past the 14 characters of a reference, refuses to number.
+full=$(sql --command="SELECT string_agg(format('%s of the partner %s in the environment %s', kind, partner_id, environment_id), ', ')
+  FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14") ||
+  fail "the counters cannot be read"
+[[ -z $full ]] || echo "pitr-restore: these counters are past their width, and refuse to number until they are widened: $full" >&2
 sql --command="CHECKPOINT"
 history=$(find "$new/pg_wal/archive_status" -name '*.history.ready')
 [[ -n $history ]] || fail "the history of the new timeline is not marked to be archived"
@@ -573,8 +624,15 @@ done | compose run --rm --no-deps --no-TTY \
   --volume "$repo/scripts/pitr-carry.sh:/usr/local/lib/libredi/pitr-carry.sh:ro" \
   --env "LIBREDI_MAX_CONNECTIONS=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}" --entrypoint bash postgres \
   -c "$recover" pitr-restore "$system" "$base" "$start" "${target:--}" "$timeline" "$stamp" "$numbering" \
-  "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" "${carry:-0}" >"$work/report" ||
+  "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" "${carry:-0}" "$ahead" "$newest" >"$work/report" ||
   fail "the database is as it was before: start it again with docker compose up --detach --wait"
+# The only record of what was undone: kept before anything else can fail.
+report="$repo/recovery-$stamp.txt"
+{
+  echo "Recovery of $(date -u +%Y-%m-%dT%H:%M:%SZ): the database $system, $([ -n "$target" ] && echo "to $target" || echo "to the end of its log")"
+  [ -z "$forget" ] || echo "What came after that time was forgotten (--forget): the messages sent since may be sent again."
+  cat "$work/report"
+} >"$report" || fail "the database is recovered, and its report could not be written in $report: $(cat "$work/report")"
 compose up --detach --wait --no-deps postgres >/dev/null 2>&1 ||
   fail "the database is recovered and does not start: docker compose logs postgres"
 
@@ -604,23 +662,19 @@ if [ -n "$archive" ]; then
     mkdir -p "$archive/objects"
     (cd "$staging/objects" && find . -type f) | while read -r file; do
       [ ! -e "$archive/objects/$file" ] || continue
-      mkdir -p "$(dirname "$archive/objects/$file")"
-      chmod 0440 "$staging/objects/$file"
-      mv "$staging/objects/$file" "$archive/objects/$file"
+      # `set -e` is off here, before an `||`.
+      mkdir -p "$(dirname "$archive/objects/$file")" || exit 1
+      chmod 0440 "$staging/objects/$file" || exit 1
+      mv "$staging/objects/$file" "$archive/objects/$file" || exit 1
       echo "$file"
     done >"$work/added" || fail "the database is recovered; the files of the archive are not all back: run again with --archive"
     added=$(wc -l <"$work/added" | tr -d ' ')
   fi
 fi
 
-# 7. What was carried over and rolled back, and the files of the archive that the database does not
-# know: received in the last minute of a machine that is lost, they have no message. For a person.
-report="$repo/recovery-$stamp.txt"
-{
-  echo "Recovery of $(date -u +%Y-%m-%dT%H:%M:%SZ): the database $system, $([ -n "$target" ] && echo "to $target" || echo "to the end of its log")"
-  [ -z "$forget" ] || echo "What came after that time was forgotten (--forget): the messages sent since may be sent again."
-  cat "$work/report"
-} >"$report"
+# 7. The archive and the database, one against the other: the files that are missing, and those that
+# the database does not know. Received in the last minute of a machine that is lost, they have no
+# message. For a person, in the report.
 files=$archive
 if [ -z "$files" ]; then
   files=${LIBREDI_ARCHIVE_PATH:-$(sed -n 's/^LIBREDI_ARCHIVE_PATH=//p' "$repo/.env" 2>/dev/null |
@@ -656,9 +710,10 @@ if [ -d "$files/objects" ]; then
       echo "  send again those that are not: docs/point-in-time-recovery.md#files-that-no-message-names."
       head -n 200 "$work/strangers" | while read -r sha256; do
         file="$(echo "$sha256" | cut -c1-2)/$(echo "$sha256" | cut -c3-4)/$sha256"
-        # Only the service segment is quoted, printable characters only: never the content.
+        # Of the service segment, up to the reference (0020): what follows can be a password (0022).
+        # Printable characters only, and nothing of the content.
         interchange=$(head -c 1000 "$files/objects/$file" | tr '\r\n' '  ' | LC_ALL=C tr -cd ' -~' |
-          sed -nE "s/^(UNA.{6})? *UNB\+([^']{0,150}).*/UNB+\\2/p")
+          sed -nE "s/^(UNA.{6})? *UNB\+([^']{0,150}).*/UNB+\\2/p" | cut -d+ -f1-6)
         echo "  $(date -u -d "@$(stat -c %Y "$files/objects/$file")" '+%Y-%m-%d %H:%M:%S') $file${interchange:+ $interchange}"
       done
       [ "$(wc -l <"$work/strangers")" -le 200 ] || echo "  and $(($(wc -l <"$work/strangers") - 200)) more"
