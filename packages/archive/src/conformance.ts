@@ -199,7 +199,8 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
         expect(new Set(claims).size).toBe(1);
         expect(await mine.claim("d")).toBe(claims[0]);
         // And it is none of its objects.
-        for await (const _ of mine.list({ stray: () => expect.unreachable() })) expect.unreachable();
+        for await (const _ of mine.list({ stray: () => expect.unreachable() }))
+          expect.unreachable();
       });
     });
 

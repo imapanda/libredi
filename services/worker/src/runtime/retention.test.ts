@@ -777,7 +777,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     it("stay when the archive cannot say when they were last stored", async () => {
       const unsure = await stored("a file whose date cannot be read");
       await run(aged(40), true);
-      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
       const from = aged(40);
       from.storedAt = async () => {
         throw new ArchiveError("UNAVAILABLE", "EIO: i/o error");
@@ -791,7 +793,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
           filesFailed: expect.arrayContaining([{ sha256: unsure, error: "EIO: i/o error" }]),
         }),
       );
-      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
       await run(aged(40), true);
       expect(await archive.has(unsure)).toBe(false);
     });
@@ -811,7 +815,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     });
 
     it("are looked for over several sweeps when one has not the time", async () => {
-      const files = [];
+      const files: string[] = [];
       for (let i = 0; i < 12; i++) files.push(await stored(`a file of a slow disk ${i}`));
       const from = aged(40);
       const count = async () => (await Promise.all(files.map(planned))).filter(Boolean).length;
@@ -841,7 +845,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     });
 
     it("are found in every part of the archive, one after the other", async () => {
-      const files = [];
+      const files: string[] = [];
       for (let i = 0; i < 40; i++) files.push(await stored(`a file of some part ${i}`));
       const from = aged(40);
       await run(from, true, {}, 8);
@@ -856,7 +860,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     });
 
     it("are looked for in the next part when one cannot be read", async () => {
-      const files = [];
+      const files: string[] = [];
       for (let i = 0; i < 40; i++) files.push(await stored(`a file beside a bad folder ${i}`));
       const from = aged(40);
       const { list } = from;

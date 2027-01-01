@@ -317,7 +317,8 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
         // date cannot be read, nothing says that it is not needed: the plan waits with the file.
         try {
           const storedAt = await options.orphans?.archive.storedAt(file);
-          const again = storedAt !== undefined && storedAt.getTime() > planned_at.getTime() - HOUR_MS;
+          const again =
+            storedAt !== undefined && storedAt.getTime() > planned_at.getTime() - HOUR_MS;
           (again ? storedAgain : removable).push(file);
         } catch (error) {
           undated.push({
