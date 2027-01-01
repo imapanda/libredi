@@ -14,6 +14,7 @@ import { ProblemMessage } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type NewFlow = Components["schemas"]["NewFlow"];
+type Flow = Components["schemas"]["Flow"];
 
 export function FlowsPage() {
   const { t } = useI18n();
@@ -23,6 +24,7 @@ export function FlowsPage() {
   const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState<string | undefined>();
+  const [toggled, setToggled] = useState<string | undefined>();
   const id = useId();
   const focusNext = useFocusNext();
   const flows = useQuery({
@@ -35,6 +37,16 @@ export function FlowsPage() {
   });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
   const editable = admin && environment !== "production";
+  const queryClient = useQueryClient();
+  const toggle = useMutation({
+    mutationFn: ({ id: flowId, enabled }: Flow) =>
+      api.updateFlow({ params: { environment, id: flowId }, body: { enabled: !enabled } }),
+    onSuccess: (flow) => {
+      // Said without moving the focus: the button stays, with its other name.
+      setToggled(t(flow.enabled ? "flows.isEnabled" : "flows.isDisabled", { name: flow.name }));
+      return queryClient.invalidateQueries({ queryKey: ["flows", environment] });
+    },
+  });
 
   return (
     <section>
@@ -44,6 +56,8 @@ export function FlowsPage() {
         onChange={(value) => {
           setCreating(false);
           setSaved(undefined);
+          setToggled(undefined);
+          toggle.reset();
           setEnvironment(value);
         }}
       />
@@ -79,6 +93,8 @@ export function FlowsPage() {
           {saved}
         </p>
       )}
+      <div role="status">{toggled !== undefined && <p>{toggled}</p>}</div>
+      {toggle.isError && <ProblemMessage error={toggle.error} message="flows.statusError" />}
       {flows.isPending ? (
         <p role="status">{t("flows.loading")}</p>
       ) : flows.isError ? (
@@ -95,6 +111,7 @@ export function FlowsPage() {
               <th scope="col">{t("flows.column.message")}</th>
               <th scope="col">{t("flows.column.mappings")}</th>
               <th scope="col">{t("flows.column.rules")}</th>
+              <th scope="col">{t("flows.column.status")}</th>
               {editable && <th scope="col">{t("flows.column.actions")}</th>}
             </tr>
           </thead>
@@ -128,8 +145,23 @@ export function FlowsPage() {
                   {t(`flows.validation.${flow.validation}`)},{" "}
                   {t(`flows.acknowledgement.${flow.acknowledgement}`)}
                 </td>
+                <td>{t(flow.enabled ? "flows.enabled" : "flows.disabled")}</td>
                 {editable && (
                   <td>
+                    <BusyButton
+                      busy={toggle.isPending}
+                      aria-label={t(flow.enabled ? "flows.disableLabel" : "flows.enableLabel", {
+                        name: flow.name,
+                      })}
+                      onClick={() => {
+                        const question = t("flows.disableConfirm", { name: flow.name });
+                        if (flow.enabled && !globalThis.confirm(question)) return;
+                        setSaved(undefined);
+                        toggle.mutate(flow);
+                      }}
+                    >
+                      {t(flow.enabled ? "flows.disable" : "flows.enable")}
+                    </BusyButton>{" "}
                     <Link
                       to="/flows/$id/promotion"
                       params={{ id: flow.id }}

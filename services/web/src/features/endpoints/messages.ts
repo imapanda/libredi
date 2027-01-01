@@ -11,7 +11,8 @@ export const endpointsEn = {
   "endpointForm.edit": "Change the endpoint “{name}”",
   "endpointForm.fixed":
     "{kind}, {partner}. Neither changes: create another endpoint for another kind or partner.",
-  "endpointForm.enabled": "Enabled (receives files)",
+  "endpointForm.enabled":
+    "Enabled (when off, the files received through it are refused and set aside)",
   "endpointForm.settingsHint":
     "The connectors transfer files with their own configuration (connectors.json), which names the endpoint by its name. What is saved here is what the connection test uses and, for the largest file accepted, what the API applies: change both.",
   "endpointForm.missing": "To be tested, its settings still need {settings}.",

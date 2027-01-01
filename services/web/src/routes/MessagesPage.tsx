@@ -1,7 +1,6 @@
-import type { Components } from "@libredi/contracts/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   type EnvironmentKey,
   useAllowedEnvironments,
@@ -16,32 +15,26 @@ import { localMidnight } from "../local-midnight.ts";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { usePartners } from "../partners.ts";
+import {
+  MESSAGE_STATES,
+  type MessageState,
+  messagesSearch,
+  rememberMessagesSearch,
+} from "../search.ts";
 import { useMe, useSession } from "../session.tsx";
 import { mayReplay, replaysInBulk } from "./ReplayPanel.tsx";
 
-type State = Components["schemas"]["Message"]["state"];
-const STATES: readonly State[] = [
-  "received",
-  "duplicate",
-  "parsed",
-  "validated",
-  "mapped",
-  "delivered",
-  "acknowledged",
-  "failed",
-];
-
+/** The filters as the form holds them: an empty one is text too. */
 interface Filters {
   readonly environment: EnvironmentKey;
-  readonly state: State | "";
-  readonly partnerId: string;
+  readonly state: MessageState | "";
+  readonly partner: string;
   /** Dates of <input type="date">, YYYY-MM-DD: days of the operator's time zone. */
   readonly from: string;
   readonly to: string;
   readonly q: string;
 }
 
-const EMPTY: Filters = { environment: "test", state: "", partnerId: "", from: "", to: "", q: "" };
 const PAGE_SIZE = "50";
 
 /** The query of the api for these filters: empty fields are left out. */
@@ -50,7 +43,7 @@ function query(filters: Filters, cursor: string | undefined) {
     environment: filters.environment,
     limit: PAGE_SIZE,
     ...(filters.state === "" ? {} : { state: filters.state }),
-    ...(filters.partnerId === "" ? {} : { partnerId: filters.partnerId }),
+    ...(filters.partner === "" ? {} : { partnerId: filters.partner }),
     ...(filters.from === "" ? {} : { receivedFrom: localMidnight(filters.from) }),
     ...(filters.to === "" ? {} : { receivedTo: localMidnight(filters.to) }),
     ...(filters.q.trim() === "" ? {} : { q: filters.q.trim() }),
@@ -76,9 +69,27 @@ export function MessagesPage() {
   const focusNext = useFocusNext();
   // The token's environments only (#274): test first when it has it.
   const environments = useAllowedEnvironments();
-  const start: Filters = { ...EMPTY, environment: useStartEnvironment("test") };
-  const [draft, setDraft] = useState<Filters>(start);
-  const [filters, setFilters] = useState<Filters>(start);
+  const preferred = useStartEnvironment("test");
+  // The address holds the filters: a reload, a link or the way back from a message keeps them.
+  const search = useSearch({ from: "/messages" });
+  const navigate = useNavigate();
+  const filters = useMemo<Filters>(
+    () => ({
+      // An address of an environment the token does not have shows the one it has.
+      environment: environments.find((key) => key === search.environment) ?? preferred,
+      state: search.state ?? "",
+      partner: search.partner ?? "",
+      from: search.from ?? "",
+      to: search.to ?? "",
+      q: search.q ?? "",
+    }),
+    [search, environments, preferred],
+  );
+  const [draft, setDraft] = useState<Filters>(filters);
+  useEffect(() => {
+    setDraft(filters);
+    rememberMessagesSearch(messagesSearch({ ...filters }));
+  }, [filters]);
   const messages = useInfiniteQuery({
     queryKey: ["messages", filters],
     queryFn: ({ pageParam }) => api.listMessages({ query: query(filters, pageParam) }),
@@ -133,8 +144,14 @@ export function MessagesPage() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setFilters(draft);
     clear();
+    const next = messagesSearch({ ...draft, q: draft.q.trim() });
+    // The same filters again: the person wants the messages received since.
+    if (JSON.stringify(next) === JSON.stringify(messagesSearch({ ...filters }))) {
+      void messages.refetch();
+    } else {
+      void navigate({ to: "/messages", search: next });
+    }
   };
   const field = <K extends keyof Filters>(key: K) => ({
     id: `${id}-${key}`,
@@ -154,7 +171,7 @@ export function MessagesPage() {
           onChange={(event) => {
             const environment = event.target.value as EnvironmentKey;
             // A partner of one environment does not exist in the other.
-            setDraft((current) => ({ ...current, environment, partnerId: "" }));
+            setDraft((current) => ({ ...current, environment, partner: "" }));
           }}
         >
           {environments.map((key) => (
@@ -166,14 +183,14 @@ export function MessagesPage() {
         <label htmlFor={`${id}-state`}>{t("messages.state")}</label>
         <select {...field("state")}>
           <option value="">{t("messages.state.any")}</option>
-          {STATES.map((state) => (
+          {MESSAGE_STATES.map((state) => (
             <option key={state} value={state}>
               {t(`state.${state}`)}
             </option>
           ))}
         </select>
-        <label htmlFor={`${id}-partnerId`}>{t("messages.partner")}</label>
-        <select {...field("partnerId")}>
+        <label htmlFor={`${id}-partner`}>{t("messages.partner")}</label>
+        <select {...field("partner")}>
           <option value="">{t("messages.partner.any")}</option>
           {offered.data?.items.map((partner) => (
             <option key={partner.id} value={partner.id}>

@@ -20,6 +20,7 @@ import { PromotionPage } from "./routes/PromotionPage.tsx";
 import { SamplePage } from "./routes/SamplePage.tsx";
 import { TokensPage } from "./routes/TokensPage.tsx";
 import { UsagePage } from "./routes/UsagePage.tsx";
+import { environmentSearch, messagesSearch, parseSearch, stringifySearch } from "./search.ts";
 
 const rootRoute = createRootRoute({ component: Layout, notFoundComponent: NotFoundPage });
 const dashboardRoute = createRoute({
@@ -30,6 +31,7 @@ const dashboardRoute = createRoute({
 const messagesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/messages",
+  validateSearch: messagesSearch,
   component: MessagesPage,
 });
 const messageRoute = createRoute({
@@ -55,6 +57,7 @@ const flowsRoute = createRoute({
 const alertsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/alerts",
+  validateSearch: environmentSearch,
   component: AlertsPage,
 });
 const samplesRoute = createRoute({
@@ -118,7 +121,12 @@ const routeTree = rootRoute.addChildren([
 
 /** Code-based routes: no file-based route generation step to keep in sync. */
 export function createAppRouter(history?: RouterHistory) {
-  return createRouter({ routeTree, ...(history === undefined ? {} : { history }) });
+  return createRouter({
+    routeTree,
+    parseSearch,
+    stringifySearch,
+    ...(history === undefined ? {} : { history }),
+  });
 }
 
 declare module "@tanstack/react-router" {

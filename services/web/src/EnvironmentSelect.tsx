@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useMemo } from "react";
 import { useI18n } from "./i18n/i18n.tsx";
 import { useMe } from "./session.tsx";
 
@@ -38,7 +38,7 @@ export function EnvironmentSelect({
 /** The environments of the signed-in token, in the usual order. */
 export function useAllowedEnvironments(): EnvironmentKey[] {
   const mine = useMe().environments;
-  return ENVIRONMENTS.filter((key) => mine.includes(key));
+  return useMemo(() => ENVIRONMENTS.filter((key) => mine.includes(key)), [mine]);
 }
 
 /** The environment a page starts on: the one it prefers when the token has it, else the first. */

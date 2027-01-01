@@ -47,6 +47,16 @@ function TokensAdmin() {
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
   const now = Date.now();
 
+  // Same name, role and environments, and a day for both to work: a program changes its token
+  // without a gap, and nobody has to remember what the old one could do.
+  const rotate = useMutation({
+    mutationFn: (id: string) => api.rotateToken({ params: { id }, body: {} }),
+    onSuccess: ({ token, secret }) => {
+      setRevoked(undefined);
+      setCreated({ id: token.id, name: token.name, secret });
+      return queryClient.invalidateQueries({ queryKey: ["tokens"] });
+    },
+  });
   const revoke = useMutation({
     mutationFn: (id: string) => api.revokeToken({ params: { id } }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["tokens"] }),
@@ -61,6 +71,7 @@ function TokensAdmin() {
       </p>
       {created !== undefined && (
         <CreatedSecret
+          key={created.id}
           secret={created.secret}
           onDismiss={() => {
             setCreated(undefined);
@@ -120,6 +131,20 @@ function TokensAdmin() {
                       : t(`tokens.status.${state}`)}
                   </td>
                   <td>
+                    {state === "active" && (
+                      <>
+                        <BusyButton
+                          aria-label={t("tokens.rotateLabel", { name: token.name })}
+                          busy={rotate.isPending}
+                          onClick={() => {
+                            if (globalThis.confirm(t("tokens.rotateConfirm", { name: token.name })))
+                              rotate.mutate(token.id);
+                          }}
+                        >
+                          {t("tokens.rotate")}
+                        </BusyButton>{" "}
+                      </>
+                    )}
                     {(state === "active" || state === "retiring") && (
                       <BusyButton
                         aria-label={t("tokens.revokeLabel", { name: token.name })}
@@ -153,6 +178,7 @@ function TokensAdmin() {
       )}
       {/* A refused revoke says why (#585): the api's reason, such as the last admin token. */}
       <div aria-live="polite">
+        {rotate.isError && <ProblemMessage error={rotate.error} message="tokens.rotateError" />}
         {revoke.isError && <ProblemMessage error={revoke.error} message="tokens.revokeError" />}
       </div>
     </section>
