@@ -96,10 +96,11 @@ read-only users do not see the guide.
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
 Everyone sees it.
 
-- **Filters**: the environment (test or production), the state, the partner, a period, or a file
-  name or message id; *Show* applies them, and *Show more* loads the next page. The days of the
-  period are those of your browser's time zone: *Received from* starts at your midnight, and
-  *Received before* stops at the midnight that starts its day.
+- **Filters**: the environment (test or production), the state, the partner by its name (among
+  those of the environment chosen), a period, or a file name or message id; *Show* applies them,
+  and *Show more* loads the next page. The days of the period are those of your browser's time
+  zone: *Received from* starts at your midnight, and *Received before* stops at the midnight that
+  starts its day.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
   *Delivered*, *Acknowledged*, or *Failed*.
@@ -210,6 +211,8 @@ with the promotion of its first flow, which copies it there with its identifiers
   qualifier, or with no qualifier on either side, whatever the scheme. A sender that identifiers
   recorded before this rule name for two partners is refused
   ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)), until each has its own.
+- **Id**: the number the configuration of the connectors names a partner by (`partner`,
+  `sftpGateway.partners`).
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
 
@@ -220,10 +223,22 @@ server, AS2, an HTTP webhook, a mailbox, a local folder. Each belongs to a partn
 Everyone sees them; an administrator creates them.
 
 - Choose the environment, then *New endpoint*: a name, the kind, the partner (or the ERP), and its
-  settings (*Add a setting*: a host, a port, a folder, a user).
-- **Settings never hold a password or a key**: give the name of the secret, which the installation
-  provides. A setting named like a secret (`password`, `apiToken`) with a value is refused, and
-  such settings are shown *(hidden)*.
+  settings. *Change*, on a row, changes the name, the settings, and whether files are received
+  through it; the kind and the partner stay.
+- **Id**: the number the configuration of the connectors gives the endpoint (`id`), which a stored
+  secret needs.
+- **Settings** (#587): the form offers those the connection test reads for the kind (the server,
+  the port, the user, the password or the key, the host key, the folder), and *Largest file
+  accepted* (`maxFileBytes`). Each is saved in the type the connectors take: a port is a number.
+  *Other settings* takes any other one: a text, a number, a yes or no, a secret by its name, or a
+  list or object in JSON. The form says which settings the connection test still needs.
+- **They are not the configuration of the connectors**: files are transferred with
+  `connectors.json`, which names the endpoint by its name ([connectors](connectors.md)). Change
+  both.
+- **Settings never hold a password or a key**: the form asks where the secret is (sealed here, a
+  variable or a file of the connectors) and its name there. A setting named like a secret
+  (`password`, `apiToken`) with a value is refused, and such settings are shown *(hidden)*. After
+  an endpoint is saved with a sealed secret that is not stored yet, the panel that stores it opens.
 - **Secrets** (#397): an administrator stores a password, a private key or a webhook secret of an
   endpoint in its *Secrets* panel. It is sealed at once and never shown again, to anyone; the panel
   lists which fields are set, to which sealing key and since when. The settings name it as

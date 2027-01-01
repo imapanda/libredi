@@ -5,6 +5,7 @@ import axe from "axe-core";
 import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
 import { BULK_MESSAGES } from "./features/bulk-replay/messages.ts";
+import { ENDPOINTS_MESSAGES } from "./features/endpoints/messages.ts";
 import { VALID } from "./features/errors/fixtures.ts";
 import { MAPPINGS_MESSAGES } from "./features/mappings/messages.ts";
 import { DETAIL_MESSAGES } from "./features/message-detail/messages.ts";
@@ -154,6 +155,36 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     await signIn(language, "viewer", path);
     await screen.findByRole("heading", { level: 1, name: heading(t) });
     await settled();
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the form of an endpoint to change, with a setting of each type and a problem", async () => {
+    const e = ENDPOINTS_MESSAGES[language];
+    const { user } = await signIn(language, "admin", "/endpoints", (api) => {
+      api.config.endpoints[0] = {
+        ...(api.config.endpoints[0] as (typeof api.config.endpoints)[number]),
+        kind: "sftp-remote",
+        settings: {
+          host: "sftp.example.com",
+          password: { stored: "password" },
+          token: { env: "TOKEN" },
+          folder: "/in",
+          retries: 3,
+          verbose: false,
+          hostKeyAlgorithms: ["ssh-ed25519"],
+        },
+      };
+    });
+    const name = e["endpointForm.edit"].replace("{name}", "erp drop");
+    await user.click(await screen.findByRole("button", { name }));
+    const form = screen.getByRole("form", { name });
+    expect(within(form).getAllByLabelText(e["endpointForm.other.name"])).toHaveLength(5);
+    expect(await audit()).toEqual([]);
+    await user.clear(
+      within(form).getByLabelText(e["endpointForm.other.value"], { selector: "textarea" }),
+    );
+    await user.click(within(form).getByRole("button", { name: t["form.save"] }));
+    await within(form).findByRole("alert");
     expect(await audit()).toEqual([]);
   });
 

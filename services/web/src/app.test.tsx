@@ -526,7 +526,7 @@ describe("configuration screens", () => {
     expect(screen.queryByRole("button", { name: "New partner" })).toBeNull();
   });
 
-  it("masks settings named like secrets, and refuses to save a pasted secret", async () => {
+  it("masks settings named like secrets", async () => {
     const api = fakeApi();
     api.config.endpoints.push({
       id: "1",
@@ -540,18 +540,10 @@ describe("configuration screens", () => {
       updatedAt: "2026-11-01T10:00:00.000Z",
     });
     renderApp(api, "/endpoints");
-    const user = await signIn(api.add("root", "admin"));
+    await signIn(api.add("root", "admin"));
     expect(await screen.findByText("/in")).toBeTruthy();
     expect(screen.queryByText("hunter2")).toBeNull();
     expect(screen.getByText("(hidden)")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "New endpoint" }));
-    await user.type(screen.getByLabelText("Name"), "partner sftp");
-    await user.type(screen.getByLabelText("Setting"), "apiToken");
-    await user.type(screen.getByLabelText("Value"), "s3cret");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/named like a secret/);
-    expect(api.config.endpoints).toHaveLength(1);
   });
 
   it("closes the new-endpoint form when the environment changes (#586)", async () => {

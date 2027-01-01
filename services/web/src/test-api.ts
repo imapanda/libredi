@@ -322,6 +322,7 @@ export function fakeApi() {
       const matching = messages
         .filter((m) => m.environment === query.get("environment"))
         .filter((m) => !query.has("state") || m.state === query.get("state"))
+        .filter((m) => !query.has("partnerId") || m.partnerId === query.get("partnerId"))
         .filter((m) => cursor === null || m.id < cursor)
         .sort((a, b) => (a.id < b.id ? 1 : -1));
       const page = matching.slice(0, limit);
@@ -577,6 +578,15 @@ export function fakeApi() {
       } as unknown as Schemas["Endpoint"];
       config.endpoints.push(endpoint);
       return json(201, endpoint);
+    }
+    const endpointUpdate = /^\/environments\/(\w+)\/endpoints\/(\w+)$/.exec(path);
+    if (endpointUpdate !== null && method === "PATCH") {
+      const endpoint = config.endpoints.find(
+        (e) => e.environment === endpointUpdate[1] && e.id === endpointUpdate[2],
+      );
+      if (endpoint === undefined) return problem(404, "Not Found");
+      Object.assign(endpoint, body());
+      return json(200, endpoint);
     }
     if (path.endsWith("/flows") && method === "POST") {
       const flow = {

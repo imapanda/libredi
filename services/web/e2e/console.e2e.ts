@@ -27,13 +27,13 @@ async function signIn(page: Page) {
   await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
 }
 
-async function openMessages(page: Page) {
-  await page
-    .getByRole("navigation", { name: "Main" })
-    .getByRole("link", { name: "Messages" })
-    .click();
-  await expect(page.getByRole("heading", { level: 1, name: "Messages" })).toBeVisible();
+/** Opens a page from the navigation, by its name there, which is its heading too. */
+async function openPage(page: Page, name: string) {
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name }).click();
+  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
 }
+
+const openMessages = (page: Page) => openPage(page, "Messages");
 
 /** The state shown on the page of a message; the page is reloaded until it is the one expected. */
 async function expectStateWithin(page: Page, state: string, seconds: number) {
@@ -42,6 +42,21 @@ async function expectStateWithin(page: Page, state: string, seconds: number) {
     await page.reload();
     await expect(shown).toBeVisible({ timeout: 3_000 });
   }).toPass({ intervals: [2_000], timeout: seconds * 1_000 });
+}
+
+// WCAG 2.0 to 2.2, A and AA, in the real browser: the contrast of colours is measured there, which
+// jsdom cannot do.
+const WCAG = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"];
+
+async function expectNoViolation(page: Page, what: string) {
+  const { violations } = await new AxeBuilder({ page }).withTags(WCAG).analyze();
+  const found = violations.map(
+    (violation) =>
+      `${violation.id}: ${violation.help}\n${violation.nodes
+        .map((node) => `  ${node.target.join(" ")}\n    ${node.failureSummary ?? ""}`)
+        .join("\n")}`,
+  );
+  expect(found, `axe on ${what}`).toEqual([]);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -131,6 +146,58 @@ test("delivered messages are replayed in bulk from the list", async ({ page }) =
   await expectStateWithin(page, "Delivered", 60);
 });
 
+test("the messages of a partner are found by its name", async ({ page }) => {
+  await openMessages(page);
+  await page.getByLabel("Partner", { exact: true }).selectOption({ label: PARTNER });
+  await page.getByRole("button", { name: "Show", exact: true }).click();
+  await expect(page.getByRole("link", { name: ORDER_FILE, exact: true }).first()).toBeVisible();
+  const rows = page.getByRole("table", { name: "Messages" }).locator("tbody tr");
+  await expect(rows.filter({ hasNotText: PARTNER })).toHaveCount(0);
+});
+
+// An endpoint made in the console is one the connectors can read (#587): it is created with the host
+// key it expects wrong, then corrected with the key the server presents, and the test passes.
+test("an endpoint is created, changed, and its connection tested", async ({ page }) => {
+  await openPage(page, "Endpoints");
+  await page.getByRole("button", { name: "New endpoint" }).click();
+  const form = page.getByRole("form", { name: "New endpoint" });
+  await form.getByLabel("Name", { exact: true }).fill("globex-pickup");
+  await form.getByLabel("Partner", { exact: true }).selectOption({ label: "Second Retail" });
+  await form.getByLabel(/^Name or address of the server/).fill("sftp-gateway");
+  await form.getByLabel(/^Port/).fill("2022");
+  await form.getByLabel(/^User name/).fill("globex");
+  const key = form.getByRole("group", { name: /^Private key/ });
+  await key.getByLabel("Where the secret is").selectOption("A file of the connectors");
+  await key.getByLabel("Path of the file").fill("/srv/partner/keys/globex.key");
+  await form.getByLabel(/^Fingerprint/).fill(`SHA256:${"A".repeat(43)} (ED25519)`);
+  await form.getByLabel(/^Folder/).fill("/in");
+  await expectNoViolation(page, "the form of an endpoint");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("The endpoint “globex-pickup” is saved.")).toBeFocused();
+
+  const panel = page.getByRole("region", { name: "Connection test of “globex-pickup”" });
+  const run = async () => {
+    await page.getByRole("button", { name: "Test the connection to “globex-pickup”" }).click();
+    await panel.getByRole("button", { name: "Run the test" }).click();
+  };
+  await run();
+  await expect(panel.getByRole("status")).toContainText("The test failed");
+  const presented = panel.getByText(/^Host key presented: /);
+  const fingerprint = ((await presented.textContent()) ?? "").replace("Host key presented: ", "");
+  expect(fingerprint).toMatch(/^SHA256:/);
+
+  await page.getByRole("button", { name: "Change the endpoint “globex-pickup”" }).click();
+  const change = page.getByRole("form", { name: "Change the endpoint “globex-pickup”" });
+  await expect(change.getByLabel(/^Port/)).toHaveValue("2022");
+  await change.getByLabel(/^Fingerprint/).fill(`${fingerprint} (ED25519)`);
+  await change.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("The endpoint “globex-pickup” is saved.")).toBeFocused();
+  await panel.getByRole("button", { name: "Close" }).click();
+  await run();
+  await expect(panel.getByRole("status")).toContainText("Every step passed");
+  await expectNoViolation(page, "the endpoints, a connection tested");
+});
+
 test("the dashboard counts the messages of the partner per state", async ({ page }) => {
   const table = page.getByRole("table", { name: COUNTS });
   await expect(table).toBeVisible();
@@ -145,21 +212,6 @@ test("the dashboard counts the messages of the partner per state", async ({ page
   await expect(delivered).toHaveText(/^\d+$/);
   expect(Number(await delivered.textContent())).toBeGreaterThanOrEqual(1);
 });
-
-// WCAG 2.0 to 2.2, A and AA, in the real browser: the contrast of colours is measured there, which
-// jsdom cannot do.
-const WCAG = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"];
-
-async function expectNoViolation(page: Page, what: string) {
-  const { violations } = await new AxeBuilder({ page }).withTags(WCAG).analyze();
-  const found = violations.map(
-    (violation) =>
-      `${violation.id}: ${violation.help}\n${violation.nodes
-        .map((node) => `  ${node.target.join(" ")}\n    ${node.failureSummary ?? ""}`)
-        .join("\n")}`,
-  );
-  expect(found, `axe on ${what}`).toEqual([]);
-}
 
 test("axe finds no violation of WCAG 2.2 AA, contrast included", async ({ page }) => {
   await expect(page.getByRole("table", { name: COUNTS })).toBeVisible();
