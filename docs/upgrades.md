@@ -86,9 +86,11 @@ Since 1.0.0-rc.1, these changes ask something of an upgrade:
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
 - **What goes to partners** (#604, #608, migration 0036): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
-  marks none, whatever `envelope.test` says in a flow's settings. In production the names change
-  only where two partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a
-  partner whose system reads the names of your test files.
+  marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
+  whose settings hold `envelope.test`, or a `fileNames` it does not know, which 1.0.0-rc.1 took:
+  remove them from the documents and scripts you send. In production the names change only where two
+  partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
+  reads the names of your test files.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
