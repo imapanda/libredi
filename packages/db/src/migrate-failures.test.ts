@@ -3,8 +3,10 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FIRST_RELEASE } from "./lint/tables.ts";
+import { ensureLogins } from "./logins.ts";
 import {
   MIGRATION_LOCK,
   MIGRATIONS,
@@ -112,8 +114,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("an upgrade that is stopped", () => {
   it("leaves the database as it was, wherever the runner is killed, and goes through the next time", {
     timeout: 120_000,
   }, async () => {
-    await add(LAST + 1, "slow", "CREATE TABLE worker.slow (id int);\nSELECT pg_sleep(1);\n");
-    // At the first migration, in the middle, and once all but the last second is done.
+    await add(LAST + 1, "slow", "CREATE TABLE worker.slow (id int);\nSELECT pg_sleep(600);\n");
+    // At the first migration, in the middle, and in the last one, once the others are done.
     for (const [version, afterMs] of [
       [FIRST_RELEASE + 1, 0],
       [27, 0],
@@ -123,6 +125,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("an upgrade that is stopped", () => {
       await killedAt(version, afterMs);
       expect(await state(), `killed at ${version}`).toEqual(before);
     }
+    await add(LAST + 1, "slow", "CREATE TABLE worker.slow (id int);\n");
     await migrate(options());
     expect(await state()).toEqual({ versions: [...VERSIONS, LAST + 1], upgraded: true });
   });
@@ -141,7 +144,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("an upgrade that is stopped", () => {
   it("says that nothing changed when PostgreSQL goes away, and can be started again", {
     timeout: 60_000,
   }, async () => {
-    await add(LAST + 1, "slow", "SELECT pg_sleep(30);\n");
+    await add(LAST + 1, "slow", "SELECT pg_sleep(600);\n");
     const upgrade = migrate({
       ...options(),
       onStarted: (migration) => {
@@ -174,12 +177,54 @@ describe.skipIf(TEST_DATABASE_URL === "")("an upgrade that is stopped", () => {
     expect(await state()).toEqual(before);
   });
 
-  it("refuses a migration that ends the transaction, and does not record it", async () => {
-    await add(LAST + 1, "commits", "CREATE TABLE worker.half (id int);\nCOMMIT;\nSELECT 1;\n");
-    await expect(migrate(options())).rejects.toThrow(
-      `migration ${LAST + 1} (commits) ended the transaction of the upgrade`,
-    );
+  it.each([
+    ["and goes on", "SELECT 1;"],
+    ["and then fails", "SELECT 1/0;"],
+    ["and then meets a lock", "SET lock_timeout = '50ms'; SELECT pg_advisory_lock(42);"],
+  ])("never says that nothing changed for a migration that commits %s", async (_, then) => {
+    await add(LAST + 1, "commits", `CREATE TABLE worker.half (id int);\nCOMMIT;\n${then}\n`);
+    const retries: string[] = [];
+    await withClient(database.url, async (other) => {
+      await other.query("SELECT pg_advisory_lock(42)");
+      const upgrade = migrate({ ...options(), onRetry: (reason) => retries.push(reason) });
+      await expect(upgrade).rejects.toThrow(
+        new RegExp(
+          `^migration ${LAST + 1} \\(commits\\) has a COMMIT or a ROLLBACK.* Restore the backup taken before the upgrade$`,
+        ),
+      );
+    });
+    expect(retries).toEqual([]);
     expect((await state())?.versions).not.toContain(LAST + 1);
+  });
+
+  it("says that nothing changed when PostgreSQL refuses the commit", async () => {
+    await add(
+      LAST + 1,
+      "deferred",
+      `CREATE TABLE worker.parent (id int PRIMARY KEY);
+CREATE TABLE worker.child (id int REFERENCES worker.parent DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO worker.child VALUES (1);
+`,
+    );
+    await expect(migrate(options())).rejects.toThrow(
+      /^the upgrade failed: insert or update on table "child" violates foreign key .* Nothing was changed/,
+    );
+    expect(await state()).toEqual(before);
+  });
+
+  it("gives the session its limits, which a migration changes for itself only", async () => {
+    await add(LAST + 1, "changes", "SET lock_timeout = '9s';\n");
+    const limits = ["lock_timeout", "idle_in_transaction_session_timeout"];
+    await add(
+      LAST + 2,
+      "limits",
+      `CREATE TABLE worker.limits AS SELECT ${limits.map((name) => `current_setting('${name}') AS ${name}`).join(", ")};\n`,
+    );
+    await migrate(options());
+    const { rows } = await withClient(database.url, (client) =>
+      client.query("SELECT * FROM worker.limits"),
+    );
+    expect(rows).toEqual([{ lock_timeout: "5s", idle_in_transaction_session_timeout: "1min" }]);
   });
 
   it("tries again when a lock is held, and then goes through", { timeout: 30_000 }, async () => {
@@ -194,15 +239,64 @@ describe.skipIf(TEST_DATABASE_URL === "")("an upgrade that is stopped", () => {
       await reader.query("BEGIN; SELECT FROM api.messages");
       const upgrade = migrate({
         ...options(),
-        onRetry: (error, waitMs) => {
-          retries.push(`${error.message} ${waitMs}`);
+        onRetry: (reason, waitMs) => {
+          retries.push(`${reason} ${waitMs}`);
           void reader.query("COMMIT");
         },
       });
       expect((await upgrade).applied).toContain(LAST + 1);
     });
-    expect(retries).toHaveLength(1);
-    expect(retries[0]).toContain("canceling statement due to lock timeout");
+    expect(retries).toEqual([
+      "migration 27 (partner_count) failed: canceling statement due to lock timeout 1000",
+    ]);
+  });
+
+  describe("because a service of the version before still runs", () => {
+    const LOGIN = {
+      role: "libredi_worker_login",
+      group: "libredi_worker",
+      password: "test-only-password",
+    };
+    const service = async () => {
+      await ensureLogins(database.url, [LOGIN]);
+      const url = new URL(database.url);
+      url.username = LOGIN.role;
+      url.password = LOGIN.password;
+      const client = new pg.Client(url.toString());
+      await client.connect();
+      return client;
+    };
+
+    it("is refused, and says which to stop", async () => {
+      const worker = await service();
+      try {
+        await expect(migrate({ ...options(), attempts: 1 })).rejects.toThrow(
+          `services of the version before are still connected (worker), and may fail on the new schema. Nothing was changed: the database is still at migration ${FIRST_RELEASE}, and the version that ran on it can start again. Stop them (docker compose stop worker)`,
+        );
+        expect(await state()).toEqual(before);
+      } finally {
+        await worker.end();
+      }
+    });
+
+    it("waits for one that is stopping, and does not mind one when nothing is missing", async () => {
+      const worker = await service();
+      const retries: string[] = [];
+      await migrate({
+        ...options(),
+        onRetry: (reason) => {
+          retries.push(reason);
+          void worker.end();
+        },
+      });
+      expect(retries).toEqual(["services of the version before are still connected (worker)"]);
+      const again = await service();
+      try {
+        expect((await migrate({ ...options(), attempts: 1 })).applied).toEqual([]);
+      } finally {
+        await again.end();
+      }
+    });
   });
 
   it("says that another runner is at work, rather than wait for it without end", async () => {
@@ -240,9 +334,9 @@ SELECT count(*) FROM api.environments;
       expect((await state())?.versions).toContain(LAST + 1);
     });
 
-    it("is planned without a change, and without waiting for a lock", async () => {
+    it("is planned without a change, while another runner is at work", async () => {
       await withClient(database.url, async (client) => {
-        await client.query("BEGIN; LOCK TABLE api.messages IN ROW EXCLUSIVE MODE");
+        await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK.toString()]);
         const plan = await planMigrations(options());
         expect(plan.current).toBe(FIRST_RELEASE);
         expect(plan.missing.map((m) => m.version)).toEqual([
@@ -289,10 +383,10 @@ SELECT count(*) FROM api.environments;
         });
       expect(await may()).toContain("public");
       const again = { connection: restored.url, directory: join(folder, "new") };
-      expect((await migrate(again)).applied).toEqual([]);
+      expect(await migrate(again)).toMatchObject({ applied: [], closed: true });
       const roles = ["libredi_owner", "libredi_api", "libredi_worker", "libredi_connectors"];
       expect(await may()).toEqual(roles);
-      await migrate(again);
+      expect((await migrate(again)).closed).toBeUndefined();
       expect(await may()).toEqual(roles);
     } finally {
       await withClient(maintenance.toString(), (client) =>
@@ -320,5 +414,24 @@ SELECT count(*) FROM api.environments;
     expect(applied.stdout).toMatch(/^applied 27 partner_count \(\d+ ms\)$/m);
     expect(applied.status).toBe(0);
     expect(command(["--plan"]).stdout).toBe(`the database is at migration ${LAST}, 0 to apply\n`);
+  });
+
+  it("is a failure for what starts the command, with its reason", async () => {
+    const run = (url: string, args: string[] = []) =>
+      spawnSync(process.execPath, [source("./main.ts"), ...args], {
+        encoding: "utf8",
+        env: { ...process.env, LIBREDI_DATABASE_URL: url },
+      });
+    const nobody = run("postgres://libredi:x@localhost:1/libredi");
+    expect(nobody.stderr).toMatch(/^libredi-migrate: .*ECONNREFUSED/);
+    expect(nobody.status).toBe(3);
+    await withClient(database.url, (client) =>
+      client.query("UPDATE libredi_migrations.applied SET checksum = 'other' WHERE version = 1"),
+    );
+    for (const args of [[], ["--plan"]]) {
+      const changed = run(database.url, args);
+      expect(changed.stderr).toContain("migration 1 (roles_and_schemas) was applied, then changed");
+      expect(changed.status).toBe(1);
+    }
   });
 });

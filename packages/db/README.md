@@ -29,9 +29,13 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
   says the migration, its line when PostgreSQL gives one, and the number the database is still at.
   (So a statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, has no
   place in a migration, nor has a `COMMIT`: the runner stops on it and says that the backup is
-  needed.)
-- **A lock held by another session** stops the upgrade, which is tried again from its start, five
-  times at most, with a longer pause each time.
+  needed. And a table that one migration locks stays locked until the end of the upgrade.)
+- **The services are stopped**: when migrations are missing, the runner refuses to start while the
+  api, the worker or the connectors are connected (by their login roles), and says which to stop.
+  The code of one release is not made to run on the schema of another
+  ([what breaks](../../docs/upgrades.md#why-the-services-stop)).
+- **Another session in the way**, a lock or a service that is stopping: the upgrade is tried again
+  from its start, five times at most, with a longer pause each time.
 - **Large tables are not held for long by surprise**: from the times that the migrations give
   ([the linter](#the-linter)) and the rows of the database, the runner estimates how long it will
   hold the large tables. Over 60 seconds, it refuses to start and says how to accept it
@@ -49,10 +53,8 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
 - **A migration never changes once applied**: the runner records the SHA-256 of each file
   (`libredi_migrations.applied`) and refuses to go on when an applied file has changed, or when a
   new file is numbered before one already applied. Fix forward, with a new file.
-- **Rolling upgrades**: versions in the database that this code does not have (a newer release
-  ran) are reported, not refused, so that an older replica still starts during an upgrade.
-  Migrations are therefore written expand then contract: add, deploy, then remove in a later
-  release.
+- **Not on the database of a newer release**: the runner refuses versions in the database that this
+  code does not have, so an older version is not started on a schema it was not made for.
 - **Who runs them**: a role that may create schemas and roles, the owner of the database (the
   `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). In Compose, the one-shot `migrate`
   service runs [`src/main.ts`](src/main.ts), bundled in the api's image as `dist/migrate.js`, before
@@ -563,7 +565,7 @@ works in a database of its own, copied from a template.
   table for long is refused, and planned without a change.
 - **Migrations**: an empty database gets all of them, then a second run applies nothing; 8 runners
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
-  a changed or misnumbered migration is refused; versions from a newer release are reported; a
+  a changed or misnumbered migration is refused, and so is the database of a newer release; a
   migration that waits for a lock gives up and leaves nothing.
 - **The linter**: each rule refuses a sample and accepts its other form, the migrations of the
   package have nothing unexplained, and PostgreSQL agrees on what reads or rewrites a large table

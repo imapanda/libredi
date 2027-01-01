@@ -41,8 +41,10 @@ export function costsOf(migration: Measured): Cost[] {
     .filter((line) => /^\s*--/.test(line))
     .map((line) => line.replace(/^\s*--\s*/, "").trim())
     .join(" ");
+  const own = measuredCosts(comments);
+  if (own.length > 0) return own;
   const before = ALLOWED.filter((allowance) => allowance.version === migration.version);
-  return [comments, ...before.map((allowance) => allowance.reason)].flatMap(measuredCosts);
+  return before.flatMap((allowance) => measuredCosts(allowance.reason));
 }
 
 /** A large table that a migration holds while it goes through it. */

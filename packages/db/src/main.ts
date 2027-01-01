@@ -20,7 +20,13 @@ import { MAX_WAIT_SECONDS, MigrationError, migrate, planMigrations } from "./mig
 import { describeWait } from "./migration-cost.ts";
 
 const say = (line: string) => process.stdout.write(`${line}\n`);
-const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** What went wrong: a host with several addresses gives one error for each, and none of its own. */
+const reasonOf = (error: unknown): string =>
+  error instanceof AggregateError
+    ? error.errors.map(reasonOf).join("; ")
+    : error instanceof Error
+      ? error.message
+      : String(error);
 
 const url = process.env["LIBREDI_DATABASE_URL"];
 if (url === undefined || url === "") {
@@ -54,6 +60,8 @@ async function printPlan(connection: string, maxWaitSeconds: number): Promise<vo
 let logins: ReturnType<typeof loginsFromEnv>;
 let maxWaitSeconds: number;
 const isPlan = process.argv.includes("--plan");
+/** Said after an error that came once the upgrade was committed. */
+let isMigrated = false;
 try {
   logins = loginsFromEnv(process.env);
   maxWaitSeconds = maxWaitFromEnv();
@@ -71,12 +79,11 @@ try {
       onStarted: (migration) => say(`applying ${migration.version} ${migration.name}`),
       onApplied: (migration, ms) =>
         say(`applied ${migration.version} ${migration.name} (${ms} ms)`),
-      onRetry: (error, waitMs) => say(`${error.message}. Trying again in ${waitMs / 1000} s`),
+      onRetry: (reason, waitMs) => say(`${reason}. Trying again in ${waitMs / 1000} s`),
     });
+    isMigrated = true;
     if (result.applied.length === 0) say("nothing to apply");
-    if (result.unknown.length > 0) {
-      say(`the database also has ${result.unknown.join(", ")}, from a newer release`);
-    }
+    if (result.closed === true) say("only the roles of Libredi may connect to the database again");
     const environments = await ensureEnvironments(url);
     for (const key of environments.created) say(`environment ${key} created`);
     for (const key of environments.markedProduction) {
@@ -86,6 +93,7 @@ try {
     for (const login of logins) say(`login role ${login.role} ready`);
   }
 } catch (error) {
-  process.stderr.write(`libredi-migrate: ${reasonOf(error)}\n`);
+  const after = isMigrated ? " (the migrations are applied: run this again for the rest)" : "";
+  process.stderr.write(`libredi-migrate: ${reasonOf(error)}${after}\n`);
   process.exitCode = error instanceof MigrationError || error instanceof LoginError ? 1 : 3;
 }
