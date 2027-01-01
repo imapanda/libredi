@@ -15,6 +15,7 @@ reference flows of [`examples/flows`](../../examples/README.md) are its examples
 | `format` | The ERP format file: CSV or fixed width both ways, JSON and XML written only. |
 | `message` | `agency` (default `UN`) and `associationCode` of UNH; the type and version are those of the partner mapping. |
 | `envelope` | Outbound only: `syntax` (`identifier` UNOA to UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. `test` is for `libredi convert`: on the platform, the environment marks the tests (below). |
+| `overrides` | Optional: what the partner changes in the directory, a list of [`contracts/overrides`](../overrides/README.md) files applied in order, such as the partner's rules, then those of this flow. |
 | `fixtures` | Files a conversion reads and the files it must give, byte for byte. |
 | `parties` | Optional: the parties each message must name, by environment ([below](#the-expected-parties)). |
 
@@ -75,6 +76,7 @@ file there, through the api. What it needs that a column does not say is in `set
 | `outputName` | The file name of a JSON or XML format, which names none; `output.json` or `output.xml` when absent |
 | `fileNames` | Inbound: `per-message` (the default: the message id before the extension) or `as-configured`. Outbound: `per-message` adds the message id to the name of each interchange ([below](#the-names-of-what-goes-to-a-partner)) |
 | `acknowledgements` | `{ "endpoint": "<name>" }`: where the CONTRLs of an inbound flow with `acknowledgement` `contrl` go; `"fileNames": "per-message"` beside it adds the message id to their names |
+| `overrides` | The partner's rules, as documents (the content of the files), at most 8, in order ([below](#the-partners-rules)) |
 | `parties` | The expected parties, by environment, as in the file ([below](#the-expected-parties)) |
 
 The worker delivers to the flow's destination endpoint, by its name, which must be one of the
@@ -99,6 +101,23 @@ environment, so two partners reach the same number. Where the files of several p
 folder (a VAN, a hub), set `fileNames` to `per-message` on their flows, or give their counters
 prefixes of their own: otherwise the second file of a name is refused (`CONFLICT`) and its message
 fails (#608).
+
+## The partner's rules
+
+`overrides` are the rules the partner changes in the directory (#711). They belong to the flow, so
+they are promoted with it, and a message is checked with those its flow has when it runs. They
+apply to every step that knows the directory:
+
+- **what the partner sends** is checked with them, and the CONTRL says what that check found;
+- **what is sent to the partner** is checked with them before it leaves;
+- **the tree of a message**, which the mappings read or write, follows the directory, with one
+  exception: where a rule lets a segment, a group or an element come several times and the directory
+  only once, it is a list. A rule that asks for fewer changes no tree.
+
+A document that does not follow its contract, or is for another directory than the flow's messages,
+is refused by the api and by `libredi convert`. One that names what the directory does not have is
+refused by `convert`, and fails the messages of the flow with `FLOW_NOT_CONFIGURED`: a rule that
+would change nothing is a mistake.
 
 ## The expected parties
 

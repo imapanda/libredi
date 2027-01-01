@@ -56,6 +56,10 @@ pnpm --filter @libredi/cli libredi inspect samples/po-0042.edi \
 Stop when every sample is valid and every remaining warning is understood. Each rule of the
 overrides should point to a line of the guide.
 
+Name the documents in the flow file (`overrides: [retailer.overrides.json]`, step 6): `libredi
+convert` and the worker check with them what the partner sends and what you send it, and the CONTRL
+says what that check found ([the partner's rules](../contracts/flow/README.md#the-partners-rules)).
+
 ## 4. Write the mapping
 
 A [mapping](../contracts/mapping/README.md) turns the partner's message into a canonical document
