@@ -220,6 +220,18 @@ describe("the permissions of the remote MCP tools (#149)", () => {
     expect(asked.sort()).toEqual(Object.keys(TOOL_OPERATIONS).sort());
   });
 
+  it("has no tool for the secrets of an endpoint (#674)", () => {
+    const secrets = [...byId.keys()].filter((operation) => /secret/i.test(operation));
+    // The contract's operations on them, so that a new one is looked for under its own name.
+    expect(secrets.sort()).toEqual([
+      "deleteEndpointSecret",
+      "listEndpointSecrets",
+      "setEndpointSecret",
+    ]);
+    const declared: readonly string[] = Object.values(TOOL_OPERATIONS).flat();
+    expect(declared.filter((operation) => secrets.includes(operation))).toEqual([]);
+  });
+
   it("is the table of docs/permissions.md", () => {
     const page = readFileSync(DOC, "utf8");
     const from = page.indexOf(START);
