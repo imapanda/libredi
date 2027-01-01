@@ -559,6 +559,12 @@ describe("compileMapping", () => {
       );
     });
 
+    it("says at most 100 characters of a timestamp it cannot read (review)", async () => {
+      const error = await one("$toMillis(t)", { t: "x".repeat(10_000) }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: "EXPRESSION_FAILED" });
+      expect((error as Error).message.length).toBeLessThan(400);
+    });
+
     it("refuses a number that JSON cannot hold, rather than giving null", async () => {
       await expect(one("n", { n: Number.NaN })).rejects.toMatchObject({
         code: "EXPRESSION_FAILED",

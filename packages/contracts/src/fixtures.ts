@@ -100,7 +100,18 @@ export function fixtureProblems(mapping: MappingFixtures): Map<string, string> {
       ? validatorFor(documentType)
       : undefined;
   const readsEdifact = direction === "inbound" && mapping.flow?.message?.syntax === "edifact";
+  const names = new Set<string>();
   for (const fixture of mapping.fixtures ?? []) {
+    // The names are unique (contracts/mapping): the results and the problems go by name, so a
+    // second fixture of a name would share the first one's.
+    if (names.has(fixture.name)) {
+      problems.set(
+        fixture.name,
+        `another fixture is named "${cut(fixture.name)}": give each its own name.`,
+      );
+      continue;
+    }
+    names.add(fixture.name);
     if (readsEdifact) {
       const found = firstNotText(fixture.input, "input");
       if (found !== undefined) {

@@ -100,6 +100,16 @@ describe("fixtureProblems (#537)", () => {
     expect(problems.get("a long name")?.length).toBeLessThan(500);
   });
 
+  it("reports a second fixture of a name, whose results would be mixed with the first (review)", () => {
+    const problems = fixtureProblems(
+      mapping("inbound", "json", [
+        { name: "twice", input: {}, expected: order },
+        { name: "twice", input: {}, expected: order },
+      ]),
+    );
+    expect(problems.get("twice")).toMatch(/^another fixture is named "twice"/);
+  });
+
   it("checks the input of an outbound mapping, which is the canonical side", () => {
     const { documentNumber: _, ...withoutNumber } = order;
     const problems = fixtureProblems(

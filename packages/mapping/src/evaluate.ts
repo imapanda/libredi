@@ -174,7 +174,13 @@ const ISO_8601 =
 /** The error JSONata gives for a timestamp it cannot read, so that the message is its own. */
 const unreadable = (timestamp: unknown) => ({
   code: "D3110",
-  value: timestamp,
+  // A partner's value goes into the message: 100 characters of it at most.
+  value:
+    typeof timestamp === "string" && timestamp.length > 100
+      ? `${timestamp.slice(0, 100)}...`
+      : typeof timestamp === "string"
+        ? timestamp
+        : typeof timestamp,
   stack: new Error().stack,
 });
 
