@@ -59,8 +59,6 @@ async function example(name: string, overrides: Partial<FlowRecord> = {}): Promi
     },
     enabled: true,
     destinationEndpoint: "erp-orders",
-    destinationShared: false,
-    acknowledgementsShared: false,
     mappings,
     ...overrides,
   };
@@ -125,7 +123,7 @@ describe("a stored flow", () => {
     expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
   });
 
-  it("names what goes to a partner per message when its settings ask, or another partner's go there (#608)", async () => {
+  it("names what goes to a partner per message when its settings ask (#608)", async () => {
     const outbound = await example("csv-to-desadv");
     const asked = (record: FlowRecord, fileNames: string) => ({
       ...record,
@@ -136,22 +134,18 @@ describe("a stored flow", () => {
     expect(flowOfRecord(asked(outbound, "per-message"), [])).toMatchObject({
       fileNames: "per-message",
     });
-    expect(
-      flowOfRecord(asked({ ...outbound, destinationShared: true }, "as-configured"), []),
-    ).toMatchObject({ fileNames: "per-message" });
 
     const inbound = await example("orders-to-csv", { acknowledgement: "contrl" });
-    const contrls = (fileNames?: string, acknowledgementsShared = false) => {
+    const contrls = (fileNames?: string) => {
       const acknowledgements = { endpoint: "partner-in", ...(fileNames ? { fileNames } : {}) };
       const settings = { ...inbound.settings, acknowledgements };
-      return flowOfRecord({ ...inbound, settings, acknowledgementsShared }, []);
+      return flowOfRecord({ ...inbound, settings }, []);
     };
     expect(contrls()).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
     expect(contrls()).not.toHaveProperty("acknowledgements.fileNames");
     expect(contrls("per-message")).toHaveProperty("acknowledgements.fileNames", "per-message");
-    expect(contrls(undefined, true)).toHaveProperty("acknowledgements.fileNames", "per-message");
     // The names of the ERP files are another setting.
-    expect(contrls(undefined, true)).not.toHaveProperty("fileNames");
+    expect(contrls("per-message")).not.toHaveProperty("fileNames");
   });
 
   it("is refused, before any file is accepted, when its files could not be delivered under their names (#654)", async () => {
