@@ -1,4 +1,4 @@
-import type { LibrediApi } from "@libredi/api-client";
+import { ApiError, type LibrediApi } from "@libredi/api-client";
 
 type Page = Awaited<ReturnType<LibrediApi["listMappingVersions"]>>;
 
@@ -20,6 +20,14 @@ export async function* mappingVersions(
       query: { limit: PAGE, ...(cursor === undefined ? {} : { cursor }) },
     });
     yield* page.items ?? [];
-    cursor = page.nextCursor ?? undefined;
+    const next = page.nextCursor ?? undefined;
+    // Each page starts lower than the one before: another answer would never end.
+    if (next !== undefined && cursor !== undefined && !(Number(next) < Number(cursor))) {
+      throw new ApiError(
+        "The versions of the mapping cannot be read: the pages do not move on.",
+        502,
+      );
+    }
+    cursor = next;
   } while (cursor !== undefined);
 }

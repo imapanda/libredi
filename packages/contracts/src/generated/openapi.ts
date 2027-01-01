@@ -5780,7 +5780,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "archivedBytes": {
             "type": "integer",
             "minimum": 0,
-            "description": "Bytes written to the archive; a duplicate writes none."
+            "description": "Bytes of the files received, which the archive keeps; a duplicate adds none."
           },
           "translationMs": {
             "type": "integer",

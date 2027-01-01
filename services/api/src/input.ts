@@ -76,12 +76,18 @@ export function inputProblem(
   }
   if (value === null || typeof value !== "object" || value instanceof Uint8Array) return undefined;
   const open: Frame[] = [{ value, parent: undefined, key: "", depth: 1, free: false }];
+  // A YAML body may hold the same list a hundred times over (its aliases): it is read once.
+  const seen = new WeakSet<object>([value]);
   for (let frame = open.pop(); frame !== undefined; frame = open.pop()) {
-    const list = Array.isArray(frame.value);
-    for (const [name, item] of Object.entries(frame.value)) {
-      const key = list ? Number(name) : name;
-      const isFree = frame.free || (frame.parent === undefined && free.has(name));
-      if (!list && !isFree) {
+    const list = Array.isArray(frame.value) ? (frame.value as unknown[]) : undefined;
+    const names = list === undefined ? Object.keys(frame.value) : undefined;
+    const size = list?.length ?? (names as string[]).length;
+    for (let index = 0; index < size; index++) {
+      const key = names === undefined ? index : (names[index] as string);
+      const item = (frame.value as Record<string | number, unknown>)[key];
+      const isFree = frame.free || (frame.parent === undefined && free.has(String(key)));
+      if (names !== undefined && !isFree) {
+        const name = String(key);
         const message = textProblem(name);
         // The name as it can be written: the path goes into the answer.
         if (message !== undefined) return { path: pathOf(frame, printable(name)), message };
@@ -97,6 +103,8 @@ export function inputProblem(
             message: `The JSON nests deeper than ${MAX_JSON_DEPTH} levels.`,
           };
         }
+        if (seen.has(item)) continue;
+        seen.add(item);
         open.push({ value: item, parent: frame, key, depth: frame.depth + 1, free: isFree });
       }
     }

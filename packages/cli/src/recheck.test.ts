@@ -107,6 +107,65 @@ describe("libredi recheck", () => {
     ]);
   });
 
+  it("reads an instance from before the pages, which gives every version at once", async () => {
+    const good = parse(await readFile(example, "utf8"));
+    const { fetch: paged } = await instance({
+      "1": [
+        { status: "retired", document: good },
+        { status: "promoted", document: good },
+      ],
+    });
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (!url.pathname.endsWith("/versions")) return paged(input, init);
+      const version = (number: number, status: string) => ({
+        mappingId: "1",
+        version: number,
+        status,
+        sha256: "0".repeat(64),
+        document: good,
+        createdAt: "2030-10-15T08:00:00Z",
+        promotedAt: null,
+      });
+      return Response.json({ items: [version(2, "promoted"), version(1, "retired")] });
+    }) as typeof globalThis.fetch;
+    const ran = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      fetch,
+    });
+    expect(ran.status, ran.err).toBe(0);
+    expect(ran.out).toContain("1 promoted and 1 retired mapping versions.");
+  });
+
+  it("stops at a page that fails or does not move on, and says nothing passed", async () => {
+    const good = parse(await readFile(example, "utf8"));
+    const { fetch: paged } = await instance({
+      "1": Array.from({ length: 3 }, () => ({ status: "promoted" as const, document: good })),
+    });
+    for (const [answer, status] of [
+      [() => new Response("{}", { status: 503 }), 4],
+      [
+        () =>
+          Response.json({
+            items: [{ mappingId: "1", version: 3, status: "draft", sha256: "0".repeat(64) }],
+            nextCursor: "3",
+          }),
+        4,
+      ],
+    ] as const) {
+      const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        return url.searchParams.has("cursor") ? answer() : paged(input, init);
+      }) as typeof globalThis.fetch;
+      const ran = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+        env: { LIBREDI_API_TOKEN: TOKEN },
+        fetch,
+      });
+      expect(ran.status).toBe(status);
+      expect(ran.out).not.toContain("Result:");
+    }
+  });
+
   it("passes when every promoted version passes, and changes nothing", async () => {
     const good = parse(await readFile(example, "utf8"));
     const { fetch } = await instance({ "1": [{ status: "promoted", document: good }] });

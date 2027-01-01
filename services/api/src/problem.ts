@@ -4,10 +4,17 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import { ZodError } from "zod";
 import type { Problem, ValidationIssue } from "./schemas.ts";
 
+/** What a caller reads of a failure of the api: the log says the rest, under the request id. */
+const FAILED = "The server could not process the request. Quote the request id to report it.";
+
 export const PROBLEM_TYPE = "application/problem+json; charset=utf-8";
 
 type Location = ValidationIssue["location"];
 const LOCATIONS: readonly Location[] = ["body", "querystring", "params", "headers"];
+
+/** Parts of a request that an answer says are wrong, and the length of what it says of each. */
+const MOST_ISSUES = 20;
+const LONGEST_MESSAGE = 300;
 
 /** JSON Pointer (RFC 6901) of a Zod issue path. */
 function pointer(path: readonly PropertyKey[]): string {
@@ -35,10 +42,14 @@ export function sendProblem(
 }
 
 function validationIssues(error: ZodError, location: Location): ValidationIssue[] {
-  return error.issues.map((issue) => ({
+  // Bounded: a message names the keys that the schema does not know, as many as the caller sent.
+  return error.issues.slice(0, MOST_ISSUES).map((issue) => ({
     location,
-    ...(issue.path.length > 0 ? { path: pointer(issue.path) } : {}),
-    message: issue.message,
+    ...(issue.path.length > 0 ? { path: pointer(issue.path).slice(0, LONGEST_MESSAGE) } : {}),
+    message:
+      issue.message.length > LONGEST_MESSAGE
+        ? `${issue.message.slice(0, LONGEST_MESSAGE).toWellFormed()}…`
+        : issue.message,
   }));
 }
 
@@ -48,6 +59,11 @@ function validationIssues(error: ZodError, location: Location): ValidationIssue[
  */
 export function refusePath(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
   const status = error.statusCode ?? 500;
+  if (status >= 500) {
+    request.log.error(errorFields(error), "request failed");
+    return sendProblem(request, reply, 500, { detail: FAILED });
+  }
+  request.log.info(errorFields(error), "request refused: its path cannot be read");
   return sendProblem(request, reply, status, {
     detail:
       status === 414
@@ -82,7 +98,8 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     // A statement that ran past the api's statement_timeout (server.ts): too much was asked for, or
     // the database is too busy. The caller can ask for less, or later.
     if ((error as { code?: unknown }).code === "57014") {
-      request.log.warn(errorFields(error), "request refused: the database took too long");
+      // For the operator: a query that often takes this long needs an index or a larger machine.
+      request.log.error(errorFields(error), "request stopped: the database took too long");
       reply.header("retry-after", "30");
       return sendProblem(request, reply, 503, {
         detail:
@@ -106,7 +123,7 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     request.log.error(errorFields(error), "request failed");
     request.log.debug(errorDetails(error), "request failed");
     return sendProblem(request, reply, status >= 500 && status <= 599 ? status : 500, {
-      detail: "The server could not process the request. Quote the request id to report it.",
+      detail: FAILED,
     });
   });
 }

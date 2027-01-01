@@ -36,6 +36,8 @@ export interface ConfigurationRepository {
   /** Every mapping, each with its newest version's number: no version is read for it (#581). */
   listMappings(): Promise<ListedMapping[]>;
   getMapping(id: string): Promise<ListedMapping | undefined>;
+  /** Inside a transaction: the versions of the mapping are added one after the other until it ends. */
+  lockMapping(id: string): Promise<void>;
   saveMapping(mapping: Mapping): Promise<void>;
   /** At most `limit` versions older than `before`, newest first, without their documents. */
   listVersions(
@@ -45,7 +47,7 @@ export interface ConfigurationRepository {
   /** One version without its document: whether there is one, and its status. */
   getVersionInfo(mappingId: string, version: number): Promise<MappingVersionInfo | undefined>;
   getVersion(mappingId: string, version: number): Promise<MappingVersion | undefined>;
-  /** Adds a version: its number is taken by no other (of two at the same moment, one is refused). */
+  /** Adds a version: its number is taken by no other, or it is refused. */
   addVersion(version: MappingVersion): Promise<void>;
   /** Freezes a draft: production may run it from `at` on. A version that is no draft stays as it is. */
   promoteVersion(mappingId: string, version: number, at: Date): Promise<void>;
@@ -120,6 +122,8 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     const mapping = this.#mappings.get(id);
     return mapping === undefined ? undefined : this.#listed(mapping);
   }
+  /** Nothing to take: transactions already run one at a time here. */
+  async lockMapping(_id: string): Promise<void> {}
   async saveMapping(mapping: Mapping) {
     this.#mappings.set(mapping.id, mapping);
   }

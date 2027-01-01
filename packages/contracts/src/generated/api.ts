@@ -1675,7 +1675,7 @@ export interface UsageRow {
    */
   failed: number;
   /**
-   * Bytes written to the archive; a duplicate writes none.
+   * Bytes of the files received, which the archive keeps; a duplicate adds none.
    */
   archivedBytes: number;
   /**

@@ -59,6 +59,7 @@ import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 import { PgSpecificationRepository } from "./specifications.ts";
+import { inTransaction } from "./transaction.ts";
 import { PgUsageReader } from "./usage.ts";
 
 /*
@@ -177,20 +178,7 @@ function recordedPartner(p: {
  * transaction can go on to say why.
  */
 async function atomically(db: Db, work: (client: pg.PoolClient) => Promise<void>): Promise<void> {
-  if (db instanceof pg.Pool) {
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      await work(client);
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-    return;
-  }
+  if (db instanceof pg.Pool) return inTransaction(db, work);
   await db.query("SAVEPOINT adapter_write");
   try {
     await work(db);
@@ -1039,36 +1027,21 @@ export class PgTokens implements TokenRepository {
   ): Promise<StoredToken | undefined> {
     if (check === undefined)
       return (await this.#repository.revoke(id, at)) as StoredToken | undefined;
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
+    return inTransaction(this.#pool, async (client) => {
       await client.query(
         "SELECT id FROM api.tokens WHERE role = 'admin' OR id = $1 ORDER BY id FOR UPDATE",
         [id],
       );
       const tokens = new PgTokenRepository(client);
       const target = (await tokens.findById(id)) as StoredToken | undefined;
-      if (target === undefined) {
-        await client.query("COMMIT");
-        return target;
-      }
+      if (target === undefined) return target;
       // The check sees the token as it is, revoked or retiring (a rotation refuses one already
       // replaced), under the lock.
       const admins = (await tokens.list()).filter((token) => token.role === "admin");
       check(target, admins as StoredToken[]);
-      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) {
-        await client.query("COMMIT");
-        return target;
-      }
-      const revoked = await tokens.revoke(id, at);
-      await client.query("COMMIT");
-      return revoked as StoredToken | undefined;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) return target;
+      return (await tokens.revoke(id, at)) as StoredToken | undefined;
+    });
   }
 }
 
@@ -1084,22 +1057,13 @@ export class PgIntakeUnitOfWork implements IntakeUnitOfWork {
   }
 
   async run<T>(work: (ports: IntakePorts) => Promise<T>): Promise<T> {
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work({
+    return inTransaction(this.#pool, (client) =>
+      work({
         duplicates: new PgDuplicateCheck(client),
         messages: new PgMessageRepository(client),
         queue: new PgProcessingQueue(client),
-      });
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      }),
+    );
   }
 }
 

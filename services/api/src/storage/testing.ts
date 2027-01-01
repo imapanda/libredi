@@ -14,7 +14,7 @@ import { createApiServer } from "../server.ts";
  * LIBREDI_TEST_DATABASE_URL (scripts/test-database.sh sets it).
  */
 
-const ADMIN_TOKEN = `libredi_0123456789abcdef_${"s".repeat(43)}`;
+const BOOTSTRAP_TOKEN = `libredi_0123456789abcdef_${"s".repeat(43)}`;
 
 export interface Answer {
   readonly status: number;
@@ -60,7 +60,7 @@ export async function startTestApi(env: NodeJS.ProcessEnv = {}): Promise<TestApi
       PGHOST: url.hostname,
       PGPORT: url.port,
       LIBREDI_ARCHIVE_DIR: archive,
-      LIBREDI_ADMIN_TOKEN: ADMIN_TOKEN,
+      LIBREDI_ADMIN_TOKEN: BOOTSTRAP_TOKEN,
       LIBREDI_API_DATABASE_CONNECTIONS: "4",
       LIBREDI_API_REQUESTS_PER_MINUTE: "1000000",
       LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: "1000000",
@@ -71,6 +71,13 @@ export async function startTestApi(env: NodeJS.ProcessEnv = {}): Promise<TestApi
   );
   await new Promise<void>((resolve) => api.server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  // The bootstrap token ends with the first administrator it makes.
+  const created = await fetch(`${base}/tokens`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${BOOTSTRAP_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: "root", role: "admin", environments: ["test", "production"] }),
+  });
+  const { secret: admin } = (await created.json()) as { secret: string };
   return {
     database,
     owner,
@@ -80,7 +87,7 @@ export async function startTestApi(env: NodeJS.ProcessEnv = {}): Promise<TestApi
       const response = await fetch(`${base}${path}`, {
         method,
         headers: {
-          authorization: `Bearer ${ADMIN_TOKEN}`,
+          authorization: `Bearer ${admin}`,
           ...(body === undefined
             ? {}
             : { "content-type": bytes ? "application/octet-stream" : "application/json" }),
