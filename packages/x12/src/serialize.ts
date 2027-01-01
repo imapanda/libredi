@@ -154,6 +154,7 @@ export function readInterchanges(
         {
           offset: segment.start,
           ...current.locate(segment.start),
+          interchange: current.index,
           segment: segment.number,
           tag: segment.tag,
           element: null,
@@ -203,6 +204,7 @@ function textOf(component: Component, element: Element, segment: Segment): strin
       {
         offset: at,
         ...segment.interchange.locate(at),
+        interchange: segment.interchange.index,
         segment: segment.number,
         tag: segment.tag,
         element: element.number,

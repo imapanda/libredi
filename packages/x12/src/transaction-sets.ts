@@ -179,6 +179,7 @@ function* split(
         {
           offset: st.start,
           ...st.interchange.locate(st.start),
+          interchange: st.interchange.index,
           segment: st.number,
           tag: "ST",
           element: null,

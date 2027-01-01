@@ -336,7 +336,10 @@ function checkSegmentUse(
 function checkErrorCodes(document: SchemaDocument, add: Add): void {
   for (const [level, codes] of Object.entries(document.acknowledgement?.errorCodes ?? {})) {
     for (const code of Object.keys(codes)) {
-      const special = code === "default" || (code === "withElementErrors" && level === "segment");
+      const special =
+        code === "default" ||
+        (code === "withElementErrors" && level === "segment") ||
+        (code === "withSegmentErrors" && level === "transactionSet");
       if (!special && !isIssueCode(code)) {
         add(
           `/acknowledgement/errorCodes/${level}/${code}`,

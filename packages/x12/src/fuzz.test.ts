@@ -253,10 +253,12 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
       expect(report.complete).toBe(error === null);
       expect(report.transactionSetCount).toBe(items.filter((s) => s.tag === "ST").length);
       expect(report.interchangeCount).toBe(items.filter((s) => s.tag === "ISA").length);
-      if (error !== null) {
-        expect(report.issues.some((i) => i.code === error.code && i.offset === error.offset)).toBe(
-          true,
-        );
+      expect([report.stoppedBy?.code, report.stoppedBy?.offset]).toEqual([
+        error?.code,
+        error?.offset,
+      ]);
+      if (report.stoppedBy !== null) {
+        expect(report.issues).toContainEqual(report.stoppedBy);
       }
     },
   );

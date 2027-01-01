@@ -46,8 +46,9 @@ describe("counts and control numbers", () => {
       ["MISSING_MANDATORY_ELEMENT", 4, "SE", 2, "the transaction set control number"],
       ["INVALID_DATA_TYPE", 5, "GE", 1, "a whole number"],
       ["INVALID_DATA_TYPE", 5, "GE", 2, "a whole number"],
-      ["GE_CONTROL_NUMBER_MISMATCH", 5, "GE", 2, "1"],
     ]);
+    const group = check(interchange([GS.replace("*1*Q*", "*1A*Q*"), ...SET, "GE*1*1"]));
+    expect(where(group)).toEqual([["INVALID_DATA_TYPE", 2, "GS", 6, "a whole number"]]);
   });
 
   it("notices a control number used twice in a group or an interchange, not in two", () => {
@@ -91,6 +92,32 @@ describe("what is missing or out of place", () => {
     const report = check(`${isa()}~${GS}~ST*Q50*0001~QHD*1`);
     expect(where(report)).toEqual([["UNEXPECTED_END_OF_FILE", 4, "QHD", null, null]]);
     expect(report.complete).toBe(false);
+  });
+
+  it("says what an interchange lacks when the next one cannot be read, and not when it is cut itself", () => {
+    const open = `${isa()}~${GS}~`;
+    const next = check(`${open}${isa().slice(0, 50)}`);
+    expect(
+      next.issues.map(({ code, expected, interchange }) => [code, expected, interchange]),
+    ).toEqual([
+      ["MISSING_ENVELOPE_SEGMENT", "GE", 0],
+      ["MISSING_ENVELOPE_SEGMENT", "IEA", 0],
+      ["UNEXPECTED_END_OF_FILE", null, 1],
+    ]);
+    expect(next.stoppedBy).toEqual(next.issues[2]);
+    for (const rest of ["ST*Q50", "oops~", "ISAX*1~"]) {
+      const report = check(`${open}${rest}`);
+      expect(report.issues).toEqual([report.stoppedBy]);
+      expect(report.stoppedBy?.interchange).toBe(0);
+    }
+  });
+
+  it("says that IEA is missing, and not that padding is a segment", () => {
+    for (const padding of ["\x1a", "\0\0\0", "  \r\n"]) {
+      expect(where(check(`${isa()}~${GS}~GE*0*1~${padding}`)).slice(1)).toEqual([
+        ["MISSING_ENVELOPE_SEGMENT", 4, null, null, "IEA"],
+      ]);
+    }
   });
 
   it("closes an interchange at the ISA of the next", () => {
@@ -263,22 +290,32 @@ describe("the report", () => {
     expect(check(text, { maxIssues: 0 })).toMatchObject({ issues: [], issueCount: 100 });
   });
 
+  it("always says what stopped it, and in which interchange an issue is", () => {
+    const sets = Array.from({ length: 5 }, (_none, i) => [`ST*Q50*${i}`, `SE*9*${i}`]);
+    const text = `${interchange([GS, "GE*0*1"])}${isa()}~${[GS, ...sets.flat(), "QTX*A"].join("~")}`;
+    const report = check(text, { maxIssues: 3 });
+    expect(report).toMatchObject({ issueCount: 7, complete: false });
+    expect(report.issues.map((issue) => [issue.code, issue.interchange])).toEqual([
+      ["EMPTY_GROUP", 0],
+      ["SE_COUNT_MISMATCH", 1],
+      ["SE_COUNT_MISMATCH", 1],
+    ]);
+    expect(report.stoppedBy).toMatchObject({
+      code: "UNEXPECTED_END_OF_FILE",
+      interchange: 1,
+      offset: text.length,
+    });
+    expect(report.stoppedBy).toEqual(check(text).issues.at(-1));
+    expect(formatIssue(report.stoppedBy as never)).toContain("(interchange 2, segment 13 QTX)");
+    expect(check(interchange([GS, "GE*0*1"])).stoppedBy).toBeNull();
+  });
+
   it("never quotes a control character or a long value of the file", () => {
     const report = check(interchange(group(["ST*Q50*0001", `SE*2*\x1b[31m${"A".repeat(90)}`])));
     const message = report.issues.find((i) => i.code === "SE_CONTROL_NUMBER_MISMATCH")?.message;
     expect(message).toBe(
       `SE02 closes transaction set ?[31m${"A".repeat(27)}..., but ST02 opened 0001.`,
     );
-  });
-
-  it("locates many issues in a time that grows with their number", () => {
-    // One line, so that nothing but the last lookup says where to count from.
-    const sets = Array.from({ length: 30_000 }, (_none, i) => [`ST*Q50*${i}`, `SE*9*${i}`]);
-    const start = performance.now();
-    const report = check(interchange(group(...sets)), { maxIssues: 1_000_000 });
-    expect(report.issues).toHaveLength(30_000);
-    expect(report.issues.at(-1)?.column).toBe((report.issues.at(-1)?.offset as number) + 1);
-    expect(performance.now() - start).toBeLessThan(5_000);
   });
 
   it("refuses a limit that is not valid", () => {

@@ -200,7 +200,10 @@
     },
     "max": {
       "description": "A number of times, or `unlimited`.",
-      "oneOf": [{ "type": "integer", "minimum": 1, "maximum": 1000000000 }, { "const": "unlimited" }]
+      "oneOf": [
+        { "type": "integer", "minimum": 1, "maximum": 1000000000 },
+        { "const": "unlimited" }
+      ]
     },
     "position": { "type": "integer", "minimum": 1, "maximum": 200 },
     "positions": {
@@ -370,7 +373,10 @@
           "additionalProperties": false,
           "properties": {
             "group": { "$ref": "#/$defs/errorCodes" },
-            "transactionSet": { "$ref": "#/$defs/errorCodes" },
+            "transactionSet": {
+              "description": "Also `withSegmentErrors`, for a transaction set that has something wrong inside it.",
+              "$ref": "#/$defs/errorCodes"
+            },
             "segment": {
               "description": "Also `withElementErrors`, for a segment that has nothing wrong but its elements.",
               "$ref": "#/$defs/errorCodes"
@@ -395,7 +401,9 @@
     },
     "errorCodes": {
       "type": "object",
-      "propertyNames": { "pattern": "^([A-Z]+(_[A-Z]+)+|default|withElementErrors)$" },
+      "propertyNames": {
+        "pattern": "^([A-Z]+(_[A-Z]+)+|default|withElementErrors|withSegmentErrors)$"
+      },
       "additionalProperties": { "$ref": "#/$defs/code" }
     },
     "templates": {

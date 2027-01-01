@@ -36,6 +36,8 @@ export interface ValidationIssue {
   readonly code: IssueCode;
   readonly severity: Severity;
   readonly layer: ValidationLayer;
+  /** Number of the interchange in the file, from 0: `position` counts within it. */
+  readonly interchange: number;
   readonly position: IssuePosition;
   /** What the rules ask for, as a short phrase; null when there is nothing to compare. */
   readonly expected: string | null;
@@ -80,7 +82,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "The file is empty, does not start with an ISA segment, or goes on after an IEA segment with anything but another ISA. ISA declares the delimiters, so nothing can be read without it.",
     message: 'The file does not start with an ISA segment, but with "U".',
-    hint: "Check that this is an X12 file, that it was not cut at the start, and that nothing was put in front of it.",
+    hint: "Check that this is an X12 file, that it was not cut at the start, and that nothing was put in front of it. A file in UTF-16 is not read: have it written in UTF-8.",
   },
   INVALID_ISA: {
     layer: "tokenizer",
@@ -235,7 +237,7 @@ export const ISSUE_CATALOGUE = {
     severity: "warning",
     title: "A control number is used twice",
     meaning:
-      "Two transaction sets of a group, or two groups of an interchange, have the same control number. An acknowledgement names them by that number, and could not tell them apart. The first 100,000 numbers of a group, and of an interchange, are remembered.",
+      "Two transaction sets of a group, or two groups of an interchange, have the same control number. An acknowledgement names them by that number, and could not tell them apart. Only the first 100,000 numbers of a group, and of an interchange, are compared, and none of more than 32 characters.",
     message: "{name} {found} is used twice in the same {expected}.",
     hint: "Give each transaction set of a group, and each group of an interchange, a control number of its own.",
     example: { name: "The transaction set control number", found: "0001", expected: "group" },
@@ -469,6 +471,7 @@ export function shown(text: string): string {
 /** Makes an issue of a draft: the position, the text of the catalogue, and where in the file. */
 export function makeIssue(
   draft: IssueDraft,
+  interchange: number,
   locate: (offset: number) => LineColumn,
 ): ValidationIssue {
   const info: CodeInfo = ISSUE_CATALOGUE[draft.code];
@@ -483,6 +486,7 @@ export function makeIssue(
     code: draft.code,
     severity: info.severity,
     layer: draft.layer ?? info.layer,
+    interchange,
     position: {
       segment: draft.segment,
       tag: draft.tag,
@@ -518,6 +522,7 @@ export function exampleMessage(code: IssueCode): string {
 export function formatIssue(issue: ValidationIssue): string {
   const { segment, tag, element, component, repetition } = issue.position;
   const where = [
+    ...(issue.interchange === 0 ? [] : [`interchange ${issue.interchange + 1}`]),
     `segment ${segment}${tag === null ? "" : ` ${tag}`}`,
     ...(element === null ? [] : [`element ${element}`]),
     ...(repetition === null ? [] : [`repetition ${repetition}`]),

@@ -106,7 +106,7 @@ acknowledgement:
     group: { accepted: YES, partlyAccepted: SOME, rejected: "NO" }
   errorCodes:
     group: { GE_COUNT_MISMATCH: G1, GE_CONTROL_NUMBER_MISMATCH: G2, default: G9 }
-    transactionSet: { SE_COUNT_MISMATCH: T1, SE_CONTROL_NUMBER_MISMATCH: T2, default: T9 }
+    transactionSet: { SE_COUNT_MISMATCH: T1, SE_CONTROL_NUMBER_MISMATCH: T2, withSegmentErrors: T5, default: T9 }
     segment:
       MISSING_MANDATORY_SEGMENT: S1
       UNKNOWN_SEGMENT: S2

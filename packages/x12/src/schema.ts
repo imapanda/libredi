@@ -79,7 +79,7 @@ export interface SegmentTemplate {
 }
 
 export type ErrorCodes = Readonly<
-  Partial<Record<IssueCode | "default" | "withElementErrors", string>>
+  Partial<Record<IssueCode | "default" | "withElementErrors" | "withSegmentErrors", string>>
 >;
 
 /** Where in an acknowledgement a template is written. */

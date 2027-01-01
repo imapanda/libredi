@@ -44,6 +44,8 @@ export interface TransactionSetSummary extends Faults {
    * transaction sets of a file. `errorCount` counts them all.
    */
   readonly details: readonly ErrorRecord[];
+  /** How many errors there are inside it, those that are not in `details` included. */
+  readonly detailCount: number;
 }
 
 export interface GroupSummary extends Faults {
@@ -150,6 +152,7 @@ export class Summaries implements EnvelopeListener {
       errorCount: 0,
       errors: [],
       details: [],
+      detailCount: 0,
     };
     this.#group?.transactionSets.push(this.#set);
   }
@@ -172,6 +175,7 @@ export class Summaries implements EnvelopeListener {
     const isEnvelope = (draft.layer ?? info.layer) === "envelope" || ENVELOPE.has(draft.tag ?? "");
     if (set !== null && !isEnvelope) {
       set.errorCount++;
+      set.detailCount++;
       if (set.details.length < MAX_DETAILS && this.#details < MAX_DETAILS_IN_FILE) {
         this.#details++;
         set.details.push({
@@ -197,10 +201,10 @@ export class Summaries implements EnvelopeListener {
     }
   }
 
-  /** The error that stopped the reader: nothing that is open can be trusted to be whole. */
-  stop(code: IssueCode): void {
+  /** The error that stopped the reader in an interchange: nothing that is open there is whole. */
+  stop(code: IssueCode, index: number): void {
     const interchange = this.#interchange;
-    if (interchange !== null) {
+    if (interchange !== null && interchange.index === index) {
       interchange.errorCount++;
       interchange.errors.push(code);
     }

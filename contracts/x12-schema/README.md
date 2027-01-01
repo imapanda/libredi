@@ -171,7 +171,8 @@ not known is left empty, and empty elements at the end of a segment are not writ
 
 `errorCodes` gives the code for each [issue](../../docs/x12-validation-errors.md) at each level, and
 `default` for the others. At the level `segment`, `withElementErrors` is the code of a segment whose
-elements alone are at fault; without it, nothing stands for the code.
+elements alone are at fault; at the level `transactionSet`, `withSegmentErrors` is added when
+something inside it is. Without them nothing stands for the code.
 
 ## What is checked when a schema is loaded
 

@@ -36,13 +36,18 @@ export interface ValidationReport {
   readonly issueCount: number;
   readonly errorCount: number;
   readonly warningCount: number;
-  /** No error was found. Warnings do not count. */
+  /**
+   * No error was found: the file can be read and its envelopes are well formed. Warnings do not count. It
+   * does not say that the qualifiers, versions and flags of the envelopes are the ones you expect.
+   */
   readonly valid: boolean;
   /**
    * The whole file was read. False when the check stopped on a problem that makes the rest of the file
-   * unreadable: the issue says which, and what comes after it has not been checked.
+   * unreadable: `stoppedBy` is that problem, and what comes after it has not been checked.
    */
   readonly complete: boolean;
+  /** What stopped the check, or null. It is one of `issues` too, unless `maxIssues` came first. */
+  readonly stoppedBy: ValidationIssue | null;
   /** Read before the check ended. */
   readonly interchangeCount: number;
   readonly groupCount: number;
@@ -73,29 +78,29 @@ class Collector implements IssueSink {
     if (ISSUE_CATALOGUE[draft.code].severity === "error") {
       this.#summaries?.note(draft);
     }
-    this.#note(draft, (offset) => interchange.locate(offset));
+    this.#note(draft, interchange.index, (offset) => interchange.locate(offset));
   }
 
   /** The error that stopped the reader. */
-  addStop(error: X12ReadError): void {
+  addStop(error: X12ReadError): ValidationIssue {
     if (!isIssueCode(error.code)) {
       throw error;
     }
-    this.#summaries?.stop(error.code);
-    this.#note(
-      {
-        code: error.code,
-        segment: error.segment,
-        tag: error.tag,
-        element: error.element,
-        message: error.detail,
-        offset: error.offset,
-      },
-      () => ({ line: error.line, column: error.column }),
-    );
+    this.#summaries?.stop(error.code, error.interchange);
+    const draft = {
+      code: error.code,
+      segment: error.segment,
+      tag: error.tag,
+      element: error.element,
+      message: error.detail,
+      offset: error.offset,
+    };
+    const locate = (): LineColumn => ({ line: error.line, column: error.column });
+    this.#note(draft, error.interchange, locate);
+    return makeIssue(draft, error.interchange, locate);
   }
 
-  #note(draft: IssueDraft, locate: (offset: number) => LineColumn): void {
+  #note(draft: IssueDraft, interchange: number, locate: (offset: number) => LineColumn): void {
     if (ISSUE_CATALOGUE[draft.code].severity === "error") {
       this.errors++;
     } else {
@@ -105,7 +110,7 @@ class Collector implements IssueSink {
     if (kept.length >= this.#max && draft.offset >= (kept[kept.length - 1]?.offset ?? 0)) {
       return;
     }
-    const issue = makeIssue(draft, locate);
+    const issue = makeIssue(draft, interchange, locate);
     let at = kept.length;
     while (at > 0 && (kept[at - 1] as ValidationIssue).offset > issue.offset) {
       at--;
@@ -142,7 +147,7 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     ...(summaries === null ? [] : [summaries]),
   ]);
   const counts = { ISA: 0, GS: 0, ST: 0 };
-  let complete = true;
+  let stoppedBy: ValidationIssue | null = null;
   const segments = readSegments(bytes, options);
   try {
     for (const segment of segments) {
@@ -156,10 +161,10 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     if (!(error instanceof X12ReadError)) {
       throw error;
     }
-    complete = false;
-    collector.addStop(error);
+    stoppedBy = collector.addStop(error);
   }
-  envelope.finish(complete);
+  // An interchange that the error is not in was over, and lacks what it lacks.
+  envelope.finish(stoppedBy !== null && stoppedBy.interchange === counts.ISA - 1);
 
   return {
     issues: collector.kept,
@@ -167,7 +172,8 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     errorCount: collector.errors,
     warningCount: collector.warnings,
     valid: collector.errors === 0,
-    complete,
+    complete: stoppedBy === null,
+    stoppedBy,
     interchangeCount: counts.ISA,
     groupCount: counts.GS,
     transactionSetCount: counts.ST,
