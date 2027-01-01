@@ -699,21 +699,36 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   });
 
   describe("the count of a partner's files (#479)", () => {
+    // An environment of its own: the files below, thousands of them and some old, would be
+    // failed or stuck messages for the tests of the alerts of "test".
+    let count: string;
+    beforeAll(async () => {
+      count = String(
+        (
+          await owner.query(
+            "INSERT INTO api.environments (key, name) VALUES ('count', 'Count') RETURNING id",
+          )
+        ).rows[0].id,
+      );
+    });
+
     it("reads the time the database recorded a file, not the one its caller gave", async () => {
       const messages = new PgMessageRepository(api);
       const later = String(
         (
           await owner.query(
-            "INSERT INTO api.partners (environment_id, name) SELECT id, 'Later Retail' FROM api.environments WHERE key = 'test' RETURNING id",
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Later Retail') RETURNING id",
+            [count],
           )
         ).rows[0].id,
       );
       const now = Date.now();
       // Said to be received in 2099, and before the day: recorded now, both are counted now.
-      await messages.insert(message({ partnerId: later, receivedAt: new Date("2099-01-01Z") }));
-      await messages.insert(message({ partnerId: later, receivedAt: new Date("2001-01-01Z") }));
+      for (const receivedAt of [new Date("2099-01-01Z"), new Date("2001-01-01Z")]) {
+        await messages.insert(message({ environment: "count", partnerId: later, receivedAt }));
+      }
       const usage = await messages.partnerUsage(
-        "test",
+        "count",
         later,
         new Date(now - 3_600_000),
         new Date(now - 60_000),
@@ -725,7 +740,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       // 40 partners, 100 files each over the day.
       await owner.query(
         `INSERT INTO api.partners (environment_id, name)
-          SELECT e.id, 'Bulk ' || n FROM api.environments e, generate_series(1, 40) n WHERE e.key = 'test'`,
+          SELECT $1, 'Bulk ' || n FROM generate_series(1, 40) n`,
+        [count],
       );
       await owner.query(
         `INSERT INTO api.archive_objects (sha256, size)
@@ -736,33 +752,55 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           SELECT p.environment_id, 'inbound', p.id, sha256(('bulk ' || n)::bytea),
             now() - make_interval(secs => n * 20), now() - make_interval(secs => n * 20)
           FROM generate_series(1, 4000) n
-          JOIN api.partners p ON p.name = 'Bulk ' || (n % 40 + 1)`,
+          JOIN api.partners p ON p.environment_id = $1 AND p.name = 'Bulk ' || (n % 40 + 1)`,
+        [count],
+      );
+      // Files of before the migration, which have no time of record: never counted, nor indexed.
+      await owner.query(
+        `INSERT INTO api.archive_objects (sha256, size)
+          SELECT sha256(('bulk old ' || n)::bytea), 10 FROM generate_series(1, 40) n`,
+      );
+      await owner.query(
+        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, received_at, recorded_at)
+          SELECT p.environment_id, 'inbound', p.id, sha256(('bulk old ' || n)::bytea), now(), NULL
+          FROM generate_series(1, 40) n
+          JOIN api.partners p ON p.environment_id = $1 AND p.name = 'Bulk 7'`,
+        [count],
       );
       await owner.query("ANALYZE api.messages");
       const bulk = String(
-        (await owner.query("SELECT id FROM api.partners WHERE name = 'Bulk 7'")).rows[0].id,
+        (
+          await owner.query(
+            "SELECT id FROM api.partners WHERE environment_id = $1 AND name = 'Bulk 7'",
+            [count],
+          )
+        ).rows[0].id,
       );
       const day = new Date(Date.now() - 86_400_000);
       // Without the choice of a scan of the whole table, which a table this small may win: which
       // index the count can use is the question.
       const client = await owner.connect();
-      await client.query("BEGIN");
-      await client.query("SET LOCAL enable_seqscan = off");
-      const plan = JSON.stringify(
-        (
-          await client.query(`EXPLAIN (FORMAT JSON) ${PARTNER_USAGE_SQL}`, [
-            "test",
-            bulk,
-            day,
-            new Date(Date.now() - 60_000),
-          ])
-        ).rows[0],
-      );
-      await client.query("ROLLBACK");
-      client.release();
-      expect(plan).toContain("messages_partner_recorded");
+      let plan: string;
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL enable_seqscan = off");
+        plan = JSON.stringify(
+          (
+            await client.query(`EXPLAIN (FORMAT JSON) ${PARTNER_USAGE_SQL}`, [
+              "count",
+              bulk,
+              day,
+              new Date(Date.now() - 60_000),
+            ])
+          ).rows[0],
+        );
+      } finally {
+        await client.query("ROLLBACK").catch(() => {});
+        client.release();
+      }
+      expect(plan).toContain('"Index Name":"messages_partner_recorded"');
       expect(
-        await new PgMessageRepository(api).partnerUsage("test", bulk, day, new Date(0)),
+        await new PgMessageRepository(api).partnerUsage("count", bulk, day, new Date(0)),
       ).toMatchObject({ files: 100, bytes: 1000 });
     });
   });

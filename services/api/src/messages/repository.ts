@@ -146,7 +146,9 @@ export interface MessageRepository {
   /**
    * What a partner sent in an environment (#398): its inbound messages received since `day`,
    * duplicates included, the bytes of the originals among them, and its messages since `recent`.
-   * Replays are a person's doing, not the partner's, and are left out.
+   * Replays are a person's doing, not the partner's, and are left out. On PostgreSQL, "since" is
+   * by the time the database recorded a message, whatever time its caller gave (#479); the
+   * repository in memory counts by `receivedAt`, which the intake gives.
    */
   partnerUsage(
     environment: string,

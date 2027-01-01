@@ -331,10 +331,12 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
 
 The api's intake counts the inbound files of a partner since midnight (UTC) and in the last
 minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
-a message (`now()` by default): the count reads it, not `received_at`, which a connector gives for
-the files it archived, on the partial index `messages_partner_recorded` (environment, partner,
-`recorded_at`; inbound, replays left out). The messages recorded before the migration have no
-`recorded_at` and are not counted, on the day of the upgrade only.
+a message (`clock_timestamp()` by default, the time of the insert): the count reads it, not
+`received_at`, which a connector gives for the files it archived, on the partial index
+`messages_partner_recorded` (environment, partner, `recorded_at`; inbound, replays left out). The
+messages recorded before the migration have no `recorded_at`: they are not in the index, and not
+counted, on the day of the upgrade only. The index is built in the migration's transaction, under
+its lock of the table: the api waits meanwhile.
 
 ## What the load test of PR #201 changed
 
