@@ -8,6 +8,7 @@ import {
 } from "../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
+import { useListFilter } from "../ListFilter.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
@@ -22,6 +23,10 @@ const SCHEMES: readonly Identifier["scheme"][] = [
   "x12",
   "other",
 ];
+
+/** What the filter of the list looks in: the name, the id and the identifiers. */
+const partnerText = ({ id, name, identifiers }: Partner) =>
+  [name, id, ...identifiers.map(({ value }) => value)].join(" ");
 
 /** Checks the console can make before the api does: the format of the well-known identifiers. */
 export function identifierProblem(
@@ -53,6 +58,8 @@ export function PartnersPage() {
     setSaved(undefined);
     setEditing(what);
   };
+
+  const { lines, filter, more } = useListFilter(partners.data?.items, partnerText);
 
   return (
     <section>
@@ -100,51 +107,57 @@ export function PartnersPage() {
       ) : partners.data.items.length === 0 ? (
         <p>{t("partners.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">{t("partners.title")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("partners.column.name")}</th>
-              <th scope="col">{t("column.id")}</th>
-              <th scope="col">{t("partners.column.identifiers")}</th>
-              <th scope="col">{t("partners.column.status")}</th>
-              {admin && <th scope="col">{t("partners.column.actions")}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {partners.data.items.map((partner) => (
-              <tr key={partner.id}>
-                <th scope="row">{partner.name}</th>
-                <td>
-                  <code>{partner.id}</code>
-                </td>
-                <td>
-                  <ul className="plain">
-                    {partner.identifiers.map((identifier) => (
-                      <li key={`${identifier.scheme}-${identifier.qualifier}-${identifier.value}`}>
-                        {t(`partners.scheme.${identifier.scheme}`)} {identifier.qualifier}{" "}
-                        <code>{identifier.value}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </td>
-                <td>{t(partner.active ? "partners.active" : "partners.inactive")}</td>
-                {admin && (
-                  <td>
-                    <button
-                      type="button"
-                      id={`${id}-${partner.id}`}
-                      aria-label={t("partners.editLabel", { name: partner.name })}
-                      onClick={() => edit(partner)}
-                    >
-                      {t("partners.edit")}
-                    </button>
-                  </td>
-                )}
+        <>
+          {filter}
+          <table>
+            <caption className="visually-hidden">{t("partners.title")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("partners.column.name")}</th>
+                <th scope="col">{t("column.id")}</th>
+                <th scope="col">{t("partners.column.identifiers")}</th>
+                <th scope="col">{t("partners.column.status")}</th>
+                {admin && <th scope="col">{t("partners.column.actions")}</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {lines.map((partner) => (
+                <tr key={partner.id}>
+                  <th scope="row">{partner.name}</th>
+                  <td>
+                    <code>{partner.id}</code>
+                  </td>
+                  <td>
+                    <ul className="plain">
+                      {partner.identifiers.map((identifier) => (
+                        <li
+                          key={`${identifier.scheme}-${identifier.qualifier}-${identifier.value}`}
+                        >
+                          {t(`partners.scheme.${identifier.scheme}`)} {identifier.qualifier}{" "}
+                          <code>{identifier.value}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </td>
+                  <td>{t(partner.active ? "partners.active" : "partners.inactive")}</td>
+                  {admin && (
+                    <td>
+                      <button
+                        type="button"
+                        id={`${id}-${partner.id}`}
+                        aria-label={t("partners.editLabel", { name: partner.name })}
+                        onClick={() => edit(partner)}
+                      >
+                        {t("partners.edit")}
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {more}
+        </>
       )}
     </section>
   );

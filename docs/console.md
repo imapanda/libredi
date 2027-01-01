@@ -39,6 +39,9 @@ On every page:
 - **The environment** chosen on a page is the one of the next pages, in this tab.
 - **What was read stays** when it cannot be read again: a list keeps what was loaded and chosen in
   it, and says that it may be out of date.
+- **A long list** of partners, endpoints or flows (more than 10) has a field that finds lines by
+  name, by identifier, by partner or by message, without case nor accents, and shows a hundred
+  lines at a time.
 - **The times** are those of the browser, whose zone the foot of the page gives; the alerts sent by
   email or webhook give theirs in UTC.
 - **Signing out** of a token kept on the device signs out the other tabs that had it.

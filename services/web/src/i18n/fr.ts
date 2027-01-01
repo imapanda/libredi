@@ -112,6 +112,8 @@ export const fr: Messages = {
   "nav.partners": "Partenaires",
   "nav.endpoints": "Points d’échange",
   "nav.flows": "Flux",
+  "list.filter": "Chercher dans la liste",
+  "list.count": "Affichés\u00A0: {shown}. Trouvés\u00A0: {found}, sur {count}.",
   "column.id": "Identifiant",
   "form.save": "Enregistrer",
   "form.saving": "Enregistrement…",

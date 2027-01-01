@@ -110,6 +110,8 @@ export const en = {
   "nav.partners": "Partners",
   "nav.endpoints": "Endpoints",
   "nav.flows": "Flows",
+  "list.filter": "Find in the list",
+  "list.count": "Shown: {shown}. Found: {found}, of {count}.",
   "column.id": "Id",
   "form.save": "Save",
   "form.saving": "Saving…",
