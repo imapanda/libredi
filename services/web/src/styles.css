@@ -241,7 +241,8 @@ h2:focus-visible {
   align-items: end;
 }
 
-.row label {
+.row label,
+.field {
   display: grid;
   gap: var(--space-1);
 }

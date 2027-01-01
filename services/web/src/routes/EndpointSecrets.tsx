@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../EnvironmentSelect.tsx";
+import { SECRET_FIELD, storedSecrets } from "../features/endpoints/settings.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
@@ -9,16 +10,8 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 type Endpoint = Components["schemas"]["Endpoint"];
 
 /** Whether settings name the stored secret `field` (`{"stored": "<field>"}`), at any depth. */
-export function namesSecret(settings: unknown, field: string): boolean {
-  if (Array.isArray(settings)) return settings.some((item) => namesSecret(item, field));
-  if (typeof settings !== "object" || settings === null) return false;
-  const value = settings as Record<string, unknown>;
-  if (value["stored"] === field && Object.keys(value).length === 1) return true;
-  return Object.values(value).some((item) => namesSecret(item, field));
-}
-
-/** Must match the api: a letter, then letters, digits and dashes, 32 characters at most. */
-const FIELD_PATTERN = "[a-z][a-zA-Z0-9\\-]{0,31}";
+export const namesSecret = (settings: unknown, field: string): boolean =>
+  storedSecrets(settings).includes(field);
 
 /**
  * The sealed secrets of one endpoint. Everyone who sees the page reads the list (field, key
@@ -29,10 +22,13 @@ const FIELD_PATTERN = "[a-z][a-zA-Z0-9\\-]{0,31}";
 export function EndpointSecrets({
   environment,
   endpoint,
+  firstField = "password",
   onClose,
 }: {
   environment: EnvironmentKey;
   endpoint: Endpoint;
+  /** The field the form starts on: one the settings name and that is not stored yet. */
+  firstField?: string | undefined;
   onClose: () => void;
 }) {
   const { t, language } = useI18n();
@@ -44,7 +40,7 @@ export function EndpointSecrets({
   const value = useRef<HTMLInputElement>(null);
   /** The value on its way to the api: taken by the request, then forgotten. */
   const sending = useRef<string | undefined>(undefined);
-  const [field, setField] = useState("password");
+  const [field, setField] = useState(firstField);
   const [done, setDone] = useState<string | undefined>(undefined);
   const key = ["endpoint-secrets", environment, endpoint.id];
   const params = { environment, id: endpoint.id };
@@ -172,7 +168,7 @@ export function EndpointSecrets({
           <input
             id={`${id}-field`}
             required
-            pattern={FIELD_PATTERN}
+            pattern={SECRET_FIELD}
             maxLength={32}
             autoComplete="off"
             spellCheck={false}
