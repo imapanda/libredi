@@ -153,7 +153,6 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **mapping:** field order, impossible dates, padded numbers, frozen lookups and fixtures a message can give (#565)
 * **mcp:** a 1 MiB sample reaches validate_sample, run_mapping's dry run checks the token, and the api's idempotent results are bounded in bytes (#566)
 * **observability:** export the metrics that the alerts on messages, jobs and queues read (#474)
-* pin promtool and name SFTPGo at the versions #619 ships (#645)
 * refuse a sender identifier that more than one partner could own (#641)
 * **sftp:** leave a client's temporary name to its rename, and record the file it renames into in/ (#512)
 * size every service's postgresql connections, and give postgresql room for the replicas (#568)
