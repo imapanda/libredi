@@ -29,8 +29,8 @@ Commands:
     Compare the ERP files that Libredi and the EDI provider wrote on one day, for each flow of
     the shadow pilot, and write the reports of the day.
   recheck --api <url>
-    Run the fixtures of every promoted mapping version of an instance on this release's engine,
-    before upgrading it.
+    Run the fixtures of every promoted and retired mapping version of an instance on this
+    release's engine, before upgrading it.
   flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
     Import a flow file, its mappings and its ERP format into a test environment through the
     api: the worker runs the flows the api stores.
