@@ -72,7 +72,7 @@ export function rulesWith(on: readonly RuleName[], off: readonly RuleName[]): Ru
 /** Tags whose first component says what the segment is: the order date, the invoiced quantity. */
 export const QUALIFIED: ReadonlySet<string> = new Set(
   (
-    "AGR AJT ALC ALI CCI CNT COM CTA CUX DTM FTX GIN GIR HAN IDE IMD LOC MEA MOA NAD PAT PCD PCI " +
+    "AGR AJT ALC ALI CCI CNT COM CTA CUX DTM FTX GIN HAN IDE IMD LOC MEA MOA NAD PAT PCD PCI " +
     "PIA PRI QTY RFF RNG STS TAX TDT TOD TMD"
   ).split(" "),
 );
