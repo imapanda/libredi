@@ -119,11 +119,14 @@ UPDATE api.messages m SET state = c.state, error = c.error, duplicate_of = c.dup
 -- A file kept as evidence stays kept.
 UPDATE api.messages m SET legal_hold = true FROM carried c WHERE m.id = c.id AND c.legal_hold AND NOT m.legal_hold;
 
-INSERT INTO api.interchanges OVERRIDING SYSTEM VALUE SELECT l.* FROM interchanges_later l
-  WHERE EXISTS (SELECT FROM api.messages m WHERE m.id = l.message_id)
-    AND (l.duplicate_of IS NULL OR EXISTS (SELECT FROM api.interchanges o WHERE o.id = l.duplicate_of)
-      OR EXISTS (SELECT FROM interchanges_later o WHERE o.id = l.duplicate_of))
-  ON CONFLICT DO NOTHING;
+CREATE TEMPORARY TABLE added (id bigint) ON COMMIT DROP;
+WITH new AS (
+  INSERT INTO api.interchanges OVERRIDING SYSTEM VALUE SELECT l.* FROM interchanges_later l
+    WHERE EXISTS (SELECT FROM api.messages m WHERE m.id = l.message_id)
+      AND (l.duplicate_of IS NULL OR EXISTS (SELECT FROM api.interchanges o WHERE o.id = l.duplicate_of)
+        OR EXISTS (SELECT FROM interchanges_later o WHERE o.id = l.duplicate_of))
+    ON CONFLICT DO NOTHING RETURNING id)
+INSERT INTO added SELECT id FROM new;
 INSERT INTO api.documents OVERRIDING SYSTEM VALUE SELECT l.* FROM documents_later l
   WHERE EXISTS (SELECT FROM api.messages m WHERE m.id = l.message_id)
     AND (l.interchange_id IS NULL OR EXISTS (SELECT FROM api.interchanges i WHERE i.id = l.interchange_id))
@@ -186,8 +189,7 @@ SELECT '  messages received since: ' || (SELECT count(*) FROM fresh f WHERE NOT 
   || coalesce(' (' || (SELECT string_agg(state || ' ' || n, ', ' ORDER BY state) FROM (
       SELECT m.state, count(*) AS n FROM api.messages m JOIN fresh USING (id) GROUP BY m.state) AS by_state) || ')', '');
 SELECT '  messages of before that went on: ' || count(*) FROM moved;
-SELECT '  interchanges, with their references: ' || count(*) FROM interchanges_later l
-  WHERE EXISTS (SELECT FROM api.interchanges i WHERE i.id = l.id) AND EXISTS (SELECT FROM fresh f WHERE f.id = l.message_id);
+SELECT '  interchanges, with their references: ' || count(*) FROM added;
 SELECT '  tokens revoked since, and revoked again: ' || count(*) || coalesce(': ' || string_agg(name, ', ' ORDER BY name), '') FROM revoked;
 SELECT '  entries of the audit log: ' || count(*) FROM since;
 

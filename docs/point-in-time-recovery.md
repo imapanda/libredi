@@ -13,7 +13,7 @@ changes in nothing.
 
 | What happened | What is lost | How to come back |
 | --- | --- | --- |
-| Rows deleted or changed by mistake; an upgrade that went wrong | What was written after the second you choose, and nothing else. The numbering of interchanges is kept | [`--to`](#recover), from the repository on the machine |
+| A mistake: partners, flows or messages deleted or changed, a mapping overwritten | What people changed after the second you choose. What the gateway received, sent and numbered since [is kept](#what-a-recovery-keeps) | [`--to`](#recover), from the repository on the machine |
 | The disk of the database | At most the last minute | [`--latest`](#recover), from the repository, which is on another disk |
 | The machine | At most the last two minutes, with a [bucket](#off-the-machine) | The last backup, then [`--latest`](#a-lost-machine) from the bucket |
 
@@ -183,11 +183,11 @@ archives the very last of its log, then stops it.
 docker compose stop api worker connectors sftp-gateway
 ```
 
-**To undo a mistake**, give the second before it, with its zone. Messages, references and
-configuration written after it are rolled back:
+**To undo a mistake**, give the second before it, with its zone. What was configured after it is rolled
+back; what the gateway did with partners since [is kept](#what-a-recovery-keeps):
 
 ```bash
-scripts/pitr-restore.sh --to '2030-10-15 14:05:00+02:00' --keep-numbering \
+scripts/pitr-restore.sh --to '2030-10-15 14:05:00+02:00' \
   --signer ~/backup-signing.key.pub --sign-key /etc/libredi/backup-signing.key \
   --identity /dev/shm/libredi-backup.key --yes
 ```
@@ -209,11 +209,10 @@ scripts/pitr-restore.sh --latest --advance-numbering 100 \
 - **The time it ends at** is printed: the last transaction the recovered database holds. Compare it
   with what you expect. The check writes one every minute, so it is a minute before the time you
   asked for at most; further away, the script warns.
-- **The numbering.** The recovered database has forgotten the references it gave after that time, and
-  a partner drops an interchange whose reference it has seen. So one of these is asked for:
-  `--keep-numbering` goes on from the database in use, when it still answers;
-  `--advance-numbering <n>` moves every counter past what any partner was sent since;
-  `--no-advance` says that nothing was sent.
+- **The numbering.** A partner drops an interchange whose reference it has seen. With `--to`, the
+  counters go on from the last reference given. What is not known must be said: after the end of the
+  log (`--latest`, or the disk of the database lost), `--advance-numbering <n>` moves every counter
+  past what any partner was sent in the last minutes; `--no-advance` says that nothing was sent.
 - **The private key** is read once, and kept in the memory of the container that recovers, which has
   no network but the database's. Bring it in `/dev/shm`, and remove it afterwards.
 - **A time the log does not reach** is refused, with the last time it has. So is the end of a log
@@ -226,18 +225,40 @@ scripts/pitr-restore.sh --latest --advance-numbering 100 \
   again: `--to` takes the history that was in use at the time you give, so any time brings back what
   people saw then. `--timeline` names another one.
 
+### What a recovery keeps
+
+A recovery undoes what people did to Libredi, not what Libredi did with its partners. An invoice that
+was sent at 14:10 was sent, whatever the database holds after going back to 14:05; forgetting it would
+send it a second time, under another reference. So `--to` carries over, from the data that was in use
+(or, when its disk is lost, from the log replayed to its end):
+
+| Kept as it is now | As it was at the time recovered |
+| --- | --- |
+| The messages received since, and those of before that moved on: their state, history, interchanges, outputs and deliveries | The partners, endpoints, flows, mappings, alert settings |
+| Their jobs: what waits goes on, what is done is not done again | The API tokens made since: they are gone |
+| The counters of references | Everything of PostgreSQL that is not Libredi's messages, the SFTP gateway's users included |
+| A token revoked, a file under legal hold: they stay so | What was deleted since: it is back |
+| The entries of the audit log | |
+
+- **A change made by hand in the database** (a state written with SQL) is a mistake to undo: only the
+  moves that the gateway recorded are carried over.
+- **A message that was deleted and is back** goes on if its job still waits. If its job is gone, its
+  next step may have been done before the deletion: it is `failed`, with the code `RECOVERED`, and
+  waits for a person, who replays it or leaves it.
+- **It is all or nothing**: one transaction, before the recovered database takes its place.
+- **Not across an upgrade** that changed the tables: give a time after it. `--forget` carries nothing
+  over, and the gateway sends again what it sent since: for a copy, or a test installation.
+
 ### After a recovery
 
-Before you start the services:
+The script writes a report, `recovery-<date>.txt`, beside `.env`. Read it before you start the
+services:
 
-1. **Files received after that time** are in the archive, and the database does not know them. With
-   `--latest`, they are those of the last minute. With `--to`, they are everything since: what the
-   partners sent must be taken in again.
-2. **Messages on their way at that time** are there again with their jobs, and go out again. One that
-   was delivered since goes out a second time: a webhook carries the same idempotency key, a folder
-   or an SFTP server takes the same content as delivered already.
-3. **What was configured since is gone**: partners, flows, tokens. A token revoked after that time is
-   **valid again**: revoke it.
+1. **What was rolled back**, from the audit log: who changed what since. Do again what you want to
+   keep. An API client that was given a token since needs another one.
+2. **What needs a person**: messages whose partner was made since, and is gone; messages that are back
+   and may have been processed; a file that was deleted, and sent again since.
+3. **[Files that no message names](#files-that-no-message-names)**.
 
 Then start them, and take a new base backup at once, so that the next recovery is short:
 
@@ -245,6 +266,27 @@ Then start them, and take a new base backup at once, so that the next recovery i
 docker compose up --detach --wait
 scripts/pitr-base.sh --sign-key /etc/libredi/backup-signing.key
 ```
+
+### Files that no message names
+
+The gateway writes a file to the archive before it records the message. When the end of the log is
+lost with the machine, the files of its last minute are in the archive (or in the bucket, up to the
+last copy) and the database does not know them. The report lists them, with the sender, the recipient
+and the reference of those that are interchanges. The others are what Libredi made from them.
+
+Look for the reference in the console. If it is not there and the sender is a partner, take the file
+in again, as that partner's; a file that was received after all is recorded as a duplicate, and not
+processed:
+
+```bash
+curl --fail-with-body -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/octet-stream' \
+  --data-binary @data/archive/objects/c0/1b/c01bd47e274cb7b2... \
+  'http://127.0.0.1:8080/api/messages?environment=production&partnerId=7&fileName=recovered.edi'
+```
+
+An interchange whose sender is you was sent, or about to be: look at its reference with the partner
+before you send the document again, and set the counter past it.
 
 ### A lost machine
 
