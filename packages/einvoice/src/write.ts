@@ -18,8 +18,8 @@ export interface WrittenEInvoice {
 
 /**
  * A canonical invoice as the electronic invoice of a format: completed with the format's data,
- * checked against EN 16931 and the requirements of the format, then written in its syntax. Throws an
- * {@link EInvoiceError} that lists everything missing or wrong, and writes nothing then.
+ * checked (`checkEn16931` and the requirements of the format), then written in its syntax. Throws an
+ * {@link EInvoiceError} that lists every problem the checks find, and writes nothing then.
  */
 export function writeEInvoice(format: EInvoiceFormat, document: unknown): WrittenEInvoice {
   const schema = invoiceSchemaProblem(document);
@@ -30,13 +30,35 @@ export function writeEInvoice(format: EInvoiceFormat, document: unknown): Writte
     ...completed.problems,
     ...checkEn16931(completed.invoice).problems,
     ...(france ? checkFrance(completed.invoice) : []),
-  ];
+  ].map((problem) => {
+    // The format has the address and it was not used: the operator looks there, not for a datum
+    // that is missing.
+    const other = completed.otherAddress.some((role) =>
+      problem.path.startsWith(`parties.${role}.address`),
+    );
+    return other
+      ? {
+          ...problem,
+          message: `${problem.message}; the data of the format has another address for this party, which was not used`,
+        }
+      : problem;
+  });
+  const codes = format.data.businessProcess;
+  const { operationCategory: category } = completed.invoice;
+  const businessProcess = category === undefined ? undefined : codes?.[category];
+  if (codes !== undefined && businessProcess === undefined) {
+    problems.push({
+      code: "MISSING_BUSINESS_PROCESS",
+      path: "operationCategory",
+      message:
+        category === undefined
+          ? "the format gives a business process by what is invoiced, and the invoice does not say what that is"
+          : `the format gives no business process for ${category}, and gives one for other invoices`,
+    });
+  }
   const [first, ...others] = problems;
   if (first !== undefined) throw new EInvoiceError([first, ...others]);
   const invoice = france ? addFrenchMentions(completed.invoice) : completed.invoice;
-  const { operationCategory: category } = invoice;
-  const businessProcess =
-    category === undefined ? undefined : format.data.businessProcess?.[category];
   const xml = (format.syntax === "ubl" ? toUbl : toCii)(invoice, { businessProcess });
   return { bytes: new TextEncoder().encode(xml), invoice, added: completed.added };
 }
@@ -57,6 +79,11 @@ export function renderEInvoices(
   format: EInvoiceFormat,
   documents: readonly unknown[],
 ): EInvoiceFile[] {
+  if (documents.length === 0) {
+    throw new EInvoiceError([
+      { code: "NOT_AN_INVOICE", path: "documents", message: "the message holds no invoice" },
+    ]);
+  }
   const several = documents.length > 1;
   const problems: EInvoiceProblem[] = [];
   const files: EInvoiceFile[] = [];

@@ -1,7 +1,8 @@
 /*
  * Reads the SVRL reports of the EN 16931 validation (one per invoice and syntax) and fails if any
  * rule flagged `fatal` failed; warnings are listed. A report that fired no rule fails too: the
- * validation did not run on that file.
+ * validation did not run on that file; so does an invoice without its report, and a syntax without
+ * any invoice.
  *
  *   node scripts/check-reports.ts <folder>
  */
@@ -14,6 +15,13 @@ let fatal = 0;
 let checked = 0;
 const lines: string[] = [];
 for (const syntax of ["ubl", "cii"]) {
+  const names = readdirSync(join(folder, syntax));
+  const missing = names.filter(
+    (name) => name.endsWith(".xml") && !names.includes(name.replace(/\.xml$/, ".svrl")),
+  );
+  for (const name of missing) lines.push(`| ${syntax} | ${name} |  | fatal: no report |  |`);
+  if (!names.some((name) => name.endsWith(".xml"))) missing.push("any invoice");
+  fatal += missing.length;
   for (const name of readdirSync(join(folder, syntax))
     .filter((file) => file.endsWith(".svrl"))
     .sort()) {

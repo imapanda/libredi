@@ -9,15 +9,16 @@ import {
   exemptionReason,
   legalIdOf,
   number,
+  sameParty,
   type Totals,
   vatOf,
 } from "./model.ts";
 
 /*
- * What EN 16931 requires of an invoice, checked on the canonical document before any XML is
- * written. Nothing runs the official validation artefacts when a message is processed (they run in
- * the CI, on the invoices of this package), so what they would refuse for lack of a datum or for
- * amounts that disagree is said here, with the business rule, all at once.
+ * A part of what EN 16931 requires of an invoice, checked on the canonical document before any XML
+ * is written: the data it must hold and the amounts that must agree. Nothing runs the official
+ * validation artefacts when a message is processed (they run in the CI, on sample invoices), and
+ * only the rules named here are written again: an invoice that passes them may still break another.
  */
 
 /** How the rules of a VAT category are named: `BR-S-08`, `BR-IC-02`... */
@@ -59,7 +60,8 @@ function taxOf(base: bigint, rate: string): bigint {
 }
 
 /**
- * Every problem of an invoice against EN 16931, and its totals when there is none. The order is
+ * The problems of an invoice against the rules of EN 16931 checked here, and its totals when there
+ * is none. The order is
  * that of the document, so that the same invoice always gives the same first problem.
  */
 export function checkEn16931(
@@ -129,6 +131,14 @@ export function checkEn16931(
         "BR-O-02",
       );
     }
+  }
+  const { invoicee } = invoice.parties;
+  if (invoicee !== undefined && !sameParty(buyer, invoicee)) {
+    add(
+      "CUSTOMER_AMBIGUOUS",
+      "parties.invoicee",
+      "the invoice names an invoicee that is not its buyer, and an electronic invoice has one customer: the data of the format says which (customer: buyer or invoicee)",
+    );
   }
   if (
     supplier.gln === undefined &&
@@ -203,8 +213,17 @@ export function checkEn16931(
     groups.set(keyOf(tax), group);
   };
   const needsRate = (tax: Tax, path: string, rule: string) => {
-    if (tax.category === "standard" && /^[0.]*$/.test(tax.rate ?? "")) {
+    const zero = /^[0.]*$/.test(tax.rate ?? "");
+    if (tax.category === "standard" && zero) {
       add("MISSING_TAX_RATE", path, "a standard rate is above zero", rule);
+    } else if (tax.category !== "standard" && !zero) {
+      // The invoice would say 0 %: a rate given next to such a category is not dropped unsaid.
+      add(
+        "TAX_RATE_NOT_ALLOWED",
+        path,
+        `VAT category ${CATEGORY[tax.category]} has no rate but zero, and this one gives ${number(tax.rate ?? "").slice(0, 20)}`,
+        `${RULE[tax.category]}-05`,
+      );
     }
   };
   const net = invoice.lines.map((line, i) => {
@@ -244,6 +263,17 @@ export function checkEn16931(
       exemptionReason(subtotal.category, subtotal.exemptionReason, `${path}.exemptionReason`),
     );
     needsRate(subtotal, `${path}.rate`, "BR-48");
+    if (
+      subtotal.exemptionReason !== undefined &&
+      (subtotal.category === "standard" || subtotal.category === "zero")
+    ) {
+      add(
+        "EXEMPTION_REASON_NOT_ALLOWED",
+        `${path}.exemptionReason`,
+        `${nameOf(subtotal)} is no exemption, and this one gives the reason of one`,
+        `${RULE[subtotal.category]}-10`,
+      );
+    }
     const key = keyOf(subtotal);
     if (seen.has(key)) {
       add(
@@ -399,7 +429,7 @@ export function checkEn16931(
 }
 
 /**
- * The totals of an invoice that EN 16931 takes. Throws an {@link EInvoiceError} that lists every
+ * The totals of an invoice that passes {@link checkEn16931}. Throws an {@link EInvoiceError} that lists every
  * problem, each with its code, its place and its rule.
  */
 export function checkInvoice(invoice: Invoice): Totals {

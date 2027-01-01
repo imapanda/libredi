@@ -4,7 +4,14 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { checkInvoice, EInvoiceError, toCii, toUbl } from "./index.ts";
+import {
+  checkEn16931,
+  checkInvoice,
+  describeProblems,
+  EInvoiceError,
+  toCii,
+  toUbl,
+} from "./index.ts";
 
 const canonical = new URL("../../../contracts/canonical/v1/", import.meta.url);
 const read = (url: URL) => JSON.parse(readFileSync(url, "utf8"));
@@ -198,12 +205,161 @@ describe("what EN 16931 refuses, said before writing", () => {
       },
       { code: "MISSING_PAYMENT_TERMS", path: "payment", rule: "BR-CO-25" },
     ],
+    [
+      "a seller without a name",
+      (i: Invoice) => {
+        delete i.parties.supplier.name;
+      },
+      { code: "MISSING_NAME", path: "parties.supplier.name", rule: "BR-06" },
+    ],
+    [
+      "a seller without a VAT number",
+      (i: Invoice) => {
+        i.parties.supplier.identifiers = [];
+      },
+      { code: "MISSING_VAT_ID", path: "parties.supplier.identifiers", rule: "BR-S-02" },
+    ],
+    [
+      "a seller nothing identifies",
+      (i: Invoice) => {
+        i.parties.supplier = { ...i.parties.supplier, identifiers: [] };
+        delete i.parties.supplier.gln;
+      },
+      { code: "MISSING_SELLER_ID", path: "parties.supplier", rule: "BR-CO-26" },
+    ],
+    [
+      "a VAT number without its country",
+      (i: Invoice) => {
+        i.parties.buyer.identifiers = [{ scheme: "vat", value: "00000000000" }];
+      },
+      { code: "INVALID_VAT_ID", path: "parties.buyer.identifiers", rule: "BR-CO-09" },
+    ],
+    [
+      "a delivery address without its country",
+      (i: Invoice) => {
+        i.parties.shipTo = { address: { city: "EXEMPLEVILLE" } };
+      },
+      { code: "MISSING_COUNTRY", path: "parties.shipTo.address.country", rule: "BR-57" },
+    ],
+    [
+      "a standard rate of zero",
+      (i: Invoice) => {
+        (i.lines[1] as Invoice["lines"][0]).tax = { category: "standard", rate: "0.00" };
+      },
+      { code: "MISSING_TAX_RATE", path: "lines[1].tax.rate", rule: "BR-S-05" },
+    ],
+    [
+      "a rate on a category that has none",
+      (i: Invoice) => {
+        (i.lines[1] as Invoice["lines"][0]).tax = { category: "zero", rate: "20" };
+      },
+      { code: "TAX_RATE_NOT_ALLOWED", path: "lines[1].tax.rate", rule: "BR-Z-05" },
+    ],
+    [
+      "the reason of an exemption on a taxed subtotal",
+      (i: Invoice) => {
+        i.taxSubtotals[0].exemptionReason = "Fictitious";
+      },
+      {
+        code: "EXEMPTION_REASON_NOT_ALLOWED",
+        path: "taxSubtotals[0].exemptionReason",
+        rule: "BR-S-10",
+      },
+    ],
+    [
+      "a tax subtotal that is not its lines, discounts and charges",
+      (i: Invoice) => {
+        i.taxSubtotals[0].taxableAmount = "72.01";
+      },
+      { code: "TOTALS_MISMATCH", path: "taxSubtotals[0].taxableAmount", rule: "BR-S-08" },
+    ],
+    [
+      "a tax a unit away from its rate",
+      (i: Invoice) => {
+        i.taxSubtotals[0].taxAmount = "4.96";
+      },
+      { code: "TOTALS_MISMATCH", path: "taxSubtotals[0].taxAmount", rule: "BR-S-09" },
+    ],
+    [
+      "a rate without its subtotal",
+      (i: Invoice) => {
+        (i.lines[1] as Invoice["lines"][0]).tax = { category: "standard", rate: "10" };
+        i.taxSubtotals[0].taxableAmount = "12.00";
+        i.taxSubtotals[0].taxAmount = "0.66";
+      },
+      { code: "TOTALS_MISMATCH", path: "taxSubtotals", rule: "BR-S-01" },
+    ],
+    [
+      "two subtotals for one rate",
+      (i: Invoice) => {
+        i.taxSubtotals.push({ ...i.taxSubtotals[0], rate: "5.50" });
+      },
+      { code: "TOTALS_MISMATCH", path: "taxSubtotals[2]", rule: "BR-S-08" },
+    ],
   ])("refuses %s", (_label, change, expected) => {
     const invoice = clone();
     change(invoice);
     expect(failure(invoice)).toEqual(expected);
     expect(() => toUbl(invoice)).toThrow(EInvoiceError);
     expect(() => toCii(invoice)).toThrow(EInvoiceError);
+  });
+
+  it("refuses an intra-Community supply without its date, its place or the buyer's VAT number", () => {
+    const invoice = read(new URL("intra-community.json", fixtures)) as Invoice;
+    delete invoice.deliveryDate;
+    delete invoice.parties.shipTo;
+    delete invoice.parties.buyer.identifiers;
+    const { problems } = checkEn16931(invoice);
+    expect(problems.map(({ code, path, rule }) => [code, path, rule])).toEqual([
+      ["MISSING_VAT_ID", "parties.buyer.identifiers", "BR-IC-02"],
+      ["MISSING_DELIVERY_DATE", "deliveryDate", "BR-IC-11"],
+      ["MISSING_COUNTRY", "parties.shipTo.address.country", "BR-IC-12"],
+    ]);
+  });
+
+  it("refuses a reverse charge to a buyer without any company number", () => {
+    const invoice = read(new URL("reverse-charge.json", fixtures)) as Invoice;
+    delete invoice.parties.buyer.identifiers;
+    expect(failure(invoice)).toEqual({
+      code: "MISSING_VAT_ID",
+      path: "parties.buyer.identifiers",
+      rule: "BR-AE-02",
+    });
+  });
+
+  it("refuses a VAT number or another category on an invoice not subject to VAT", () => {
+    const invoice = read(new URL("not-subject.json", fixtures)) as Invoice;
+    invoice.parties.supplier.identifiers = [{ scheme: "vat", value: "FR00000000000" }];
+    expect(failure(invoice)).toMatchObject({ code: "VAT_ID_NOT_ALLOWED", rule: "BR-O-02" });
+    const mixed = read(new URL("not-subject.json", fixtures)) as Invoice;
+    (mixed.lines[0] as Invoice["lines"][0]).tax = { category: "zero" };
+    expect(checkEn16931(mixed).problems.map(({ code }) => code)).toContain("TAX_CATEGORIES_MIXED");
+  });
+
+  it("takes a tax added up line by line, less than a unit away from the base at its rate", () => {
+    const invoice = clone();
+    invoice.taxSubtotals[0].taxAmount = "4.95";
+    invoice.totals.taxTotal = "21.35";
+    invoice.totals.grossTotal = invoice.totals.payableAmount = "175.35";
+    expect(failure(invoice).code).toBe("none");
+  });
+
+  it("lists every problem, in the order of the document, and cuts the text to what fits", () => {
+    const invoice = clone();
+    delete invoice.parties.supplier.name;
+    invoice.totals.taxTotal = "1.00";
+    invoice.totals.grossTotal = "2.00";
+    const { problems } = checkEn16931(invoice);
+    expect(problems.map(({ path }) => path)).toEqual([
+      "parties.supplier.name",
+      "totals.taxTotal",
+      "totals.grossTotal",
+      "totals.payableAmount",
+    ]);
+    expect(describeProblems(problems)).toMatch(
+      /^MISSING_NAME at parties\.supplier\.name: .* \(BR-06\); TOTALS_MISMATCH at totals\.taxTotal: /,
+    );
+    expect(describeProblems(problems, 120)).toMatch(/\(BR-06\); and 3 more$/);
   });
 
   it("accepts the same amounts written with trailing zeros or none", () => {

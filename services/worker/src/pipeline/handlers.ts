@@ -1003,16 +1003,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
     let files: { name: string; bytes: Uint8Array }[];
     try {
       const { format } = flow;
-      files =
-        format.format === "csv"
-          ? renderCsv(format, documents)
-          : format.format === "fixed-width"
-            ? renderFixedWidth(format, documents)
-            : format.format === "json"
-              ? [{ name: flow.outputName, bytes: renderJson(format, documents) }]
-              : format.format === "einvoice"
-                ? renderEInvoices(format, documents)
-                : [{ name: flow.outputName, bytes: renderXml(format, documents) }];
+      switch (format.format) {
+        case "csv":
+          files = renderCsv(format, documents);
+          break;
+        case "fixed-width":
+          files = renderFixedWidth(format, documents);
+          break;
+        case "json":
+          files = [{ name: flow.outputName, bytes: renderJson(format, documents) }];
+          break;
+        case "xml":
+          files = [{ name: flow.outputName, bytes: renderXml(format, documents) }];
+          break;
+        case "einvoice":
+          files = renderEInvoices(format, documents);
+          break;
+      }
     } catch (error) {
       if (error instanceof EInvoiceError) {
         // Every datum that is missing or wrong, by code and place in the canonical invoice: the

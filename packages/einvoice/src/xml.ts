@@ -4,7 +4,7 @@ export type Node = string | undefined | false | null | readonly Node[];
 /** Escapes text and attribute values; refuses characters XML 1.0 cannot carry. */
 export function escapeXml(text: string): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: these are what XML 1.0 forbids
-  const cleaned = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿]/g, " ");
+  const cleaned = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, " ");
   return cleaned
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")

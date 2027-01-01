@@ -10,7 +10,9 @@ export type EInvoiceErrorCode =
   | "MISSING_COUNTRY"
   | "MISSING_TAX"
   | "MISSING_TAX_RATE"
+  | "TAX_RATE_NOT_ALLOWED"
   | "MISSING_EXEMPTION_REASON"
+  | "EXEMPTION_REASON_NOT_ALLOWED"
   | "MISSING_PAYMENT_TERMS"
   | "MISSING_SELLER_ID"
   | "MISSING_VAT_ID"
@@ -18,12 +20,14 @@ export type EInvoiceErrorCode =
   | "INVALID_VAT_ID"
   | "VAT_ID_NOT_ALLOWED"
   | "TAX_CATEGORIES_MIXED"
+  | "CUSTOMER_AMBIGUOUS"
   // What completing the invoice found (complete.ts).
   | "PARTY_DATA_CONFLICT"
-  | "CUSTOMER_AMBIGUOUS"
+  | "MISSING_BUSINESS_PROCESS"
   // The requirements `france` (france.ts).
   | "MISSING_SIREN"
   | "INVALID_SIREN"
+  | "INVALID_SIRET"
   | "MISSING_ADDRESS"
   | "MISSING_ITEM_NAME"
   | "MISSING_OPERATION_CATEGORY"
@@ -232,6 +236,18 @@ export function idsOf(party: Party, registered = true): { id: string; scheme: st
       : [{ id: siret, scheme: ICD["siret"] as string }]),
   ];
 }
+
+/** Whether two descriptions of a party have a number in common, such as their VAT number. */
+export const shareIdentifier = (a: Party, b: Party): boolean =>
+  (a.identifiers ?? []).some((mine) =>
+    (b.identifiers ?? []).some(
+      (theirs) => mine.scheme === theirs.scheme && plainId(mine.value) === plainId(theirs.value),
+    ),
+  );
+
+/** Whether two parties of an invoice are the same: by GLN when both have one. */
+export const sameParty = (a: Party, b: Party): boolean =>
+  a.gln !== undefined && b.gln !== undefined ? a.gln === b.gln : shareIdentifier(a, b);
 
 /** The date part of a moment: EN 16931 dates have no time. */
 export const dateOf = (moment: string): string => moment.slice(0, 10);

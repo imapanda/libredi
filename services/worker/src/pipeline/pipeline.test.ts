@@ -467,7 +467,7 @@ describe("the pipeline of the worker", () => {
       );
     });
 
-    it("sends nothing when a mandatory datum is missing, and lists them all by code and place", async () => {
+    it("sends nothing when a datum the checks ask for is missing, and lists those by code and place", async () => {
       flow = await invoiceFlow({ deliveredToBuyer: true });
       const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);
       const outcomes = await work();
