@@ -1,6 +1,6 @@
 import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
-import { PgTokenRepository } from "@libredi/db";
+import { type ConnectionRoom, connectionRoom, PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
 import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
@@ -1125,6 +1125,8 @@ export interface PostgresStorage {
   readonly figures: MessageFiguresSource;
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
+  /** What PostgreSQL has left for the services. */
+  room(): Promise<ConnectionRoom>;
   close(): Promise<void>;
 }
 
@@ -1187,6 +1189,7 @@ export async function postgresStorage(
     alertSettings: new PgAlertSettingsRepository(pool),
     alertTests: new PgAlertOutbox(pool),
     archive: await FilesystemArchive.open(archiveDir),
+    room: () => connectionRoom(pool),
     close: () => pool.end(),
   };
 }

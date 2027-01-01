@@ -871,8 +871,9 @@ each new session (`53300`, #557).
 | `migrate` | 1, at each start, then it exits | |
 
 So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5, under 100 of the
-197. The worker says at start how many it takes, and warns when fewer are free
-(`PostgreSQL has fewer connections free than this replica takes`). Who holds them now:
+197 ([how many replicas fit](scaling.md#the-connections-of-postgresql)). The worker says at start
+how many it takes. When there is no room for them, it stops with `PostgreSQL has no room for this
+replica`, rather than take those of the other services: it leaves them 30. Who holds them now:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"

@@ -25,6 +25,7 @@ import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
+import { requireConnections } from "./room.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
@@ -167,6 +168,29 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
   };
+  // The heartbeats of every lease of the replica, one short UPDATE per job every third of its
+  // lease, and the scheduler: a connection of their own each would sit idle (#557).
+  const shared = new pg.Pool({
+    connectionString: config.databaseUrl,
+    max: SHARED_CONNECTIONS,
+    idleTimeoutMillis: 60_000,
+    // A database that does not answer fails the heartbeat, which is tried again, rather than
+    // holding it forever.
+    connectionTimeoutMillis: 10_000,
+  });
+  // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
+  // statement opens another.
+  shared.on("error", (error) =>
+    log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
+  );
+  // Before any other connection: a replica there is no room for takes none.
+  try {
+    await requireConnections(shared as unknown as SqlClient, connectionsOf(config), log);
+  } catch (error) {
+    clearInterval(cleaning);
+    await shared.end().catch(() => undefined);
+    throw error;
+  }
   const pipeline = createPipeline({ store, archive, translator, flows, references });
   const configuration = new ConfigurationListener(
     connect,
@@ -188,23 +212,6 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     const wakeup = wakeups.get(queue);
     return wakeup === undefined ? {} : { wait: wakeup.wait };
   };
-  // The heartbeats of every lease of the replica, one short UPDATE per job every third of its
-  // lease, and the scheduler: a connection of their own each would sit idle (#557). Opened once
-  // the listeners have started: a start that fails before leaves nothing open.
-  const shared = new pg.Pool({
-    connectionString: config.databaseUrl,
-    max: SHARED_CONNECTIONS,
-    idleTimeoutMillis: 60_000,
-    // A database that does not answer fails the heartbeat, which is tried again, rather than
-    // holding it forever.
-    connectionTimeoutMillis: 10_000,
-  });
-  // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
-  // statement opens another.
-  shared.on("error", (error) =>
-    log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
-  );
-  await checkConnections(shared, connectionsOf(config), log);
   const heartbeat = shared as unknown as SqlClient;
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
@@ -305,34 +312,4 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       await shared.end().catch(() => undefined);
     },
   };
-}
-
-/**
- * Says at start how many connections the replica takes, and warns when PostgreSQL has fewer free
- * for the services: its consumers would then fail to connect, and the replica restart in a loop,
- * or take the last connections of the api and the connectors (docs/operations.md#connections).
- */
-async function checkConnections(database: pg.Pool, needed: number, log: Log): Promise<void> {
-  try {
-    const { rows } = await database.query<{ usable: number; used: number }>(
-      `SELECT current_setting('max_connections')::int
-          - current_setting('superuser_reserved_connections')::int
-          - current_setting('reserved_connections')::int AS usable,
-        (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')::int AS used`,
-    );
-    const { usable, used } = rows[0] ?? { usable: 0, used: 0 };
-    // The query's own connection is counted in `used`, and is one of `needed`.
-    const free = usable - used + 1;
-    log({ level: "info", msg: "PostgreSQL connections", replica: needed, usable, used });
-    if (free < needed) {
-      log({
-        level: "warn",
-        msg: "PostgreSQL has fewer connections free than this replica takes: run fewer replicas, a lower LIBREDI_WORKER_CONCURRENCY, or raise LIBREDI_POSTGRES_MAX_CONNECTIONS (docs/operations.md#connections)",
-        replica: needed,
-        free,
-      });
-    }
-  } catch (error) {
-    log({ level: "warn", msg: "cannot count PostgreSQL's connections", ...errorFields(error) });
-  }
 }
