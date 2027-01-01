@@ -373,6 +373,21 @@ describe("the filesystem archive", () => {
     }
   });
 
+  it("opens an archive that is there without making anything in it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
+    try {
+      await expect(FilesystemArchive.existing(root)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      expect(await readdir(root)).toEqual([]);
+      const { sha256 } = await (await FilesystemArchive.open(root)).put(new Uint8Array([1]));
+      await rm(join(root, "tmp"), { recursive: true }); // as a restore leaves it
+      const archive = await FilesystemArchive.existing(root);
+      expect(await archive.get(sha256)).toEqual(new Uint8Array([1]));
+      expect(await readdir(root)).toEqual(["objects"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("may be a link to a volume, whose objects are not missing when the volume goes", async () => {
     const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
     try {

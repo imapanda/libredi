@@ -54,10 +54,18 @@ describe("scripts/check-archive.sh", () => {
       "--rm",
       "--no-deps",
       "--no-TTY",
+      "--name",
+      "libredi-check-archive",
       "--user",
       "1234:1235",
       "--volume",
       `${join(install, "data/archive")}:/var/lib/libredi/archive:ro`,
+      "--env",
+      "LIBREDI_API_DB_PASSWORD=",
+      "--env",
+      "LIBREDI_WORKER_DB_PASSWORD=",
+      "--env",
+      "LIBREDI_CONNECTORS_DB_PASSWORD=",
       "migrate",
       "node",
       "dist/check-archive.js",
@@ -72,7 +80,7 @@ describe("scripts/check-archive.sh", () => {
     mkdirSync(join(elsewhere, "objects"), { recursive: true });
     writeFileSync(
       join(install, ".env"),
-      `LIBREDI_ARCHIVE_PATH=/not/this/one\nLIBREDI_ARCHIVE_PATH="${elsewhere}"\n`,
+      `LIBREDI_UID=1\nLIBREDI_GID=1\nLIBREDI_ARCHIVE_PATH=/not/this\nLIBREDI_ARCHIVE_PATH="${elsewhere}"\n`,
     );
     expect(check().status).toBe(0);
     expect(readFileSync(called, "utf8")).toContain(`${elsewhere}:/var/lib/libredi/archive:ro`);
@@ -103,10 +111,23 @@ describe("scripts/check-archive.sh", () => {
     expect(arguments_).toContain("77:78");
   });
 
-  it("does not take a volume that is not mounted for an archive without files", () => {
-    rmSync(join(install, "data/archive/objects"), { recursive: true });
-    const unmounted = check();
-    expect(unmounted.status).toBe(2);
-    expect(unmounted.stderr).toContain("is its volume mounted?");
+  it("says what is missing, and makes nothing in its place", () => {
+    rmSync(join(install, "data/archive"), { recursive: true });
+    const nowhere = check();
+    expect(nowhere.status).toBe(2);
+    expect(nowhere.stderr).toContain("./data/archive is not there");
+    rmSync(join(install, ".env"));
+    expect(check().stderr).toContain("LIBREDI_UID and LIBREDI_GID are not in .env");
+  });
+
+  it("gives its help without an installation, with every option it takes", () => {
+    rmSync(join(install, ".env"));
+    const { status, stdout } = check(["--help"]);
+    expect(status).toBe(0);
+    for (const option of ["read", "rate", "part", "after", "orphans", "database", "json"]) {
+      expect(stdout).toContain(`\n  --${option} `);
+    }
+    expect(stdout).toContain("Exit codes: 0,");
+    expect(stdout).not.toMatch(/^#|set -eu/m);
   });
 });

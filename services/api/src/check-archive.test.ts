@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FilesystemArchive } from "@libredi/archive";
@@ -7,7 +7,7 @@ import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { readArguments, run, summary, USAGE } from "./check-archive.ts";
+import { describeFinding, readArguments, run, summary, toGoOn } from "./check-archive.ts";
 import { ArchiveReferences } from "./storage/archive-references.ts";
 
 const MIB = 1024 * 1024;
@@ -39,7 +39,7 @@ describe("the command line of the check of the archive", () => {
     expect(readArguments(["--part", "2/4", "--after", "0".repeat(64)]).after).toBe(part.after);
   });
 
-  it("refuses what it does not know, with its usage and the code 2", async () => {
+  it("refuses what it does not know, and says where the options are", async () => {
     for (const args of [
       ["--remove"],
       ["--rate", "fast"],
@@ -49,24 +49,37 @@ describe("the command line of the check of the archive", () => {
       ["--part", "4/3"],
       ["--part", "3"],
       ["--after", "abc"],
+      ["--after", "f".repeat(64)],
+      ["--part", "1/30", "--after", "5".repeat(64)],
       ["somewhere"],
     ]) {
       const said: string[] = [];
       const code = await run(args, {}, { out: () => {}, err: (line) => said.push(line) });
       expect(code, args.join(" ")).toBe(2);
-      expect(said.join("\n"), args.join(" ")).toContain(USAGE);
+      expect(said.join("\n"), args.join(" ")).toContain("See scripts/check-archive.sh --help.");
     }
     const said: string[] = [];
     expect(await run([], {}, { out: () => {}, err: (line) => said.push(line) })).toBe(2);
     expect(said.join("\n")).toContain("LIBREDI_DATABASE_URL is not set");
   });
 
-  it("shows its usage when asked", async () => {
-    const said: string[] = [];
-    expect(await run(["--help"], {}, { out: (line) => void said.push(line), err: () => {} })).toBe(
-      0,
+  it("gives the command that goes on, with the options of the one that stopped", () => {
+    const reached = "5".repeat(64);
+    expect(toGoOn(["--read", "--part", "3/9", "--after", "4".repeat(64)], reached)).toBe(
+      `scripts/check-archive.sh --read --part 3/9 --after ${reached}`,
     );
-    expect(said).toEqual([USAGE]);
+    expect(toGoOn([`--after=${"4".repeat(64)}`, "--json"], reached)).toBe(
+      `scripts/check-archive.sh --json --after ${reached}`,
+    );
+  });
+
+  it("quotes a name that is not of the archive, and says when it does not know who needs a file", () => {
+    expect(describeFinding({ kind: "stray", path: "objects/a\nMISSING" }, [])).toBe(
+      'stray      "objects/a\\nMISSING" is not a file of the archive',
+    );
+    const missing = { kind: "missing", sha256: "0".repeat(64), size: 10 } as const;
+    expect(describeFinding(missing)).toContain("the messages that need it could not be read");
+    expect(describeFinding(missing, [])).toContain("no message needs it");
   });
 
   it("says plainly whether the archive is sound", () => {
@@ -84,11 +97,14 @@ describe("the command line of the check of the archive", () => {
       planned: 0,
       strays: 0,
     };
-    const sound = summary(counts, { read: false });
+    const all = { read: false, after: undefined, until: undefined, database: undefined };
+    const sound = summary(counts, all);
     expect(sound).toContain("9 files the database refers to, 10 in the archive (3.0 MiB).");
     expect(sound).toContain("is there, with its size");
     expect(sound).not.toContain("NOT SOUND");
-    expect(summary({ ...counts, missing: 2 }, { read: true })).toContain("NOT SOUND: 2 missing");
+    expect(summary({ ...counts, missing: 2 }, all)).toContain("NOT SOUND: 2 missing");
+    const part = { ...all, read: true, until: "5", database: "libredi_copy" };
+    expect(summary(counts, part)).toContain("Database libredi_copy. Addresses up to 5 only.");
   });
 });
 
@@ -236,6 +252,66 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
     }
   });
 
+  it("goes on when the database drops its connection, as it does when it restarts", async () => {
+    const references = await ArchiveReferences.connect(database.url);
+    try {
+      await references.standing("0".repeat(64));
+      await owner.query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'libredi-check-archive'",
+      );
+      expect(await references.standing("0".repeat(64))).toBeUndefined();
+    } finally {
+      await references.close();
+    }
+  });
+
+  it("does not take a database that knows nothing of the archive for a sound one", async () => {
+    const empty = await freshDatabase();
+    try {
+      const name = new URL(empty.url).pathname.slice(1);
+      const before = await check("--database", name);
+      expect(before.code).toBe(2);
+      expect(before.err).toContain("has not the tables of this version of Libredi");
+      await migrate({ connection: empty.url });
+      // Every file is old enough to have been recorded.
+      const old = new Date(Date.now() - 3 * 86_400_000);
+      for await (const { sha256 } of archive.list()) await utimes(archive.pathOf(sha256), old, old);
+      const after = await check("--database", name);
+      expect(after.code).toBe(2);
+      expect(after.err).toContain("refers to no file at all");
+      expect(after.out).toContain(`Database ${name}.`);
+    } finally {
+      await empty.drop();
+    }
+  });
+
+  it("tells what it found when it cannot go to its end", async () => {
+    // A file is missing, then the volume goes: not sound, whatever the rest is.
+    const { sha256 } = await store("a file that will be lost first");
+    const path = archive.pathOf(sha256);
+    await rename(path, `${path}.gone`);
+    const out: string[] = [];
+    const err: string[] = [];
+    const stop = new AbortController();
+    const code = await run(
+      ["--json"],
+      { LIBREDI_DATABASE_URL: database.url, LIBREDI_ARCHIVE_DIR: root },
+      {
+        out: (line) => {
+          out.push(line);
+          if (line.includes(sha256)) stop.abort();
+        },
+        err: (line) => err.push(line),
+      },
+      stop.signal,
+    );
+    await rename(`${path}.gone`, path);
+    expect(code).toBe(3);
+    expect(out.map((line) => JSON.parse(line).kind)).toContain("missing");
+    expect(err.join("\n")).toContain("Not checked to the end.");
+    expect(err.join("\n")).toContain("To go on: scripts/check-archive.sh --json --after");
+  });
+
   it("says that it could not check, and where to go on, rather than that files are missing", async () => {
     await rename(join(root, "objects"), join(root, "gone"));
     try {
@@ -259,13 +335,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
     );
     expect(code).toBe(2);
     expect(said.join("\n")).toContain("stopped");
-    expect(said.join("\n")).toContain(`To go on: --after ${"5".repeat(64)}`);
+    expect(said.join("\n")).toContain(
+      `To go on: scripts/check-archive.sh --after ${"5".repeat(64)}`,
+    );
     const nowhere = await run(
       [],
       { LIBREDI_DATABASE_URL: "postgres://libredi@127.0.0.1:1/libredi", LIBREDI_ARCHIVE_DIR: root },
       { out: () => {}, err: (line) => said.push(line) },
     );
     expect(nowhere).toBe(2);
-    expect(said.at(-1)).toContain("check-archive: the database:");
+    expect(said.at(-2)).toContain("check-archive: the database:");
   });
 });

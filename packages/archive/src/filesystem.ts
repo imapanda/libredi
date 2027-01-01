@@ -163,6 +163,16 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     return archive;
   }
 
+  /**
+   * Opens an archive that is there, to read it: makes nothing, so that it may be on a volume mounted
+   * read-only. UNAVAILABLE without its folder of objects.
+   */
+  static async existing(root: string): Promise<FilesystemArchive> {
+    const archive = new FilesystemArchive(root);
+    await answering(`open ${root}`, null, () => stat(archive.#objects));
+    return archive;
+  }
+
   /** The file of an object. */
   pathOf(sha256: Sha256): string {
     checkAddress(sha256);

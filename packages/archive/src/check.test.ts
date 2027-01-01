@@ -233,6 +233,47 @@ describe("the check of an archive", () => {
     );
   });
 
+  it("tells of something else in the place of an object, and goes on", async () => {
+    // A folder or a link there is no object to the listing, and the archive says that it is damaged.
+    const { archive, addresses, check } = await world(20);
+    const place = addresses[4] as Sha256;
+    const list = archive.list.bind(archive);
+    archive.list = async function* (options) {
+      for await (const object of list(options)) if (object.sha256 !== place) yield object;
+    };
+    const stat = archive.stat.bind(archive);
+    archive.stat = async (sha256) => {
+      if (sha256 === place) throw new ArchiveError("CORRUPTED", "it is a link", sha256);
+      return stat(sha256);
+    };
+    const { counts, findings } = await check();
+    expect(findings).toEqual([{ kind: "damaged", sha256: place, detail: "it is a link" }]);
+    expect(counts).toMatchObject({ references: 20, objects: 19, missing: 0 });
+  });
+
+  it("refuses a range without an address, in which nothing wrong could be found", async () => {
+    const { check } = await world(5);
+    const middle = `7fff${"f".repeat(60)}`;
+    await expect(check({ after: middle, until: middle })).rejects.toThrow(RangeError);
+    await expect(check({ after: "8".repeat(64), until: middle })).rejects.toThrow(RangeError);
+    await expect(check({ after: "f".repeat(64) })).rejects.toThrow(RangeError);
+  });
+
+  it("says where it had come when it stops, so that nothing is skipped after it", async () => {
+    const { addresses, standing, check, references } = await world(50);
+    const reached: string[] = [];
+    references.delete(addresses[30] as Sha256); // asked about, once the database has gone
+    const stopped = check({
+      standing: async (sha256) => {
+        if (sha256 === addresses[30]) throw new Error("the connection is closed");
+        return standing(sha256);
+      },
+      onProgress: (sha256) => reached.push(sha256),
+    });
+    await expect(stopped).rejects.toThrow("the connection is closed");
+    expect(reached).toEqual([addresses[29]]);
+  });
+
   it("tells of files that are not objects", async () => {
     const { archive, check } = await world(3);
     const list = archive.list.bind(archive);

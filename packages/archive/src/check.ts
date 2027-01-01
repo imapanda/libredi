@@ -67,7 +67,10 @@ export interface CheckOptions {
   /** What is known of an address now: asked before anything is told of it. */
   readonly standing: (sha256: Sha256) => Promise<Standing>;
   readonly onFinding: (finding: Finding) => void | Promise<void>;
-  /** Told of the address the check has reached, to go on from there. */
+  /**
+   * Told of the last address that is checked, every so often and when the check stops before its
+   * end, to go on from there.
+   */
   readonly onProgress?: (reached: Sha256, counts: CheckCounts) => void;
   /** The addresses to check: after `after`, up to `until`. */
   readonly after?: Sha256 | undefined;
@@ -151,6 +154,10 @@ export async function checkArchive(
   };
   const recentAfter = Date.now() - (options.recentMs ?? DAY);
   const until = options.until ?? "f".repeat(64);
+  if (options.after !== undefined && options.after >= until) {
+    // Nothing would be looked at, and nothing wrong would be found.
+    throw new RangeError("no address is after the first bound and up to the last");
+  }
   const pace = pacer(options.bytesPerSecond, signal);
   const strays: string[] = [];
   let unreadable = 0;
@@ -158,6 +165,19 @@ export async function checkArchive(
   const damaged = async (sha256: Sha256, detail: string) => {
     counts.damaged++;
     await onFinding({ kind: "damaged", sha256, detail });
+  };
+
+  /** Tells what the archive said of an object instead of giving it; throws when it fails itself. */
+  const refused = async (sha256: Sha256, error: unknown) => {
+    if (!(error instanceof ArchiveError)) throw error;
+    if (error.code === "CORRUPTED") {
+      unreadable = 0;
+      await damaged(sha256, message(error));
+    } else {
+      counts.unreadable++;
+      await onFinding({ kind: "unreadable", sha256, detail: message(error) });
+      if (++unreadable >= UNREADABLE_IN_A_ROW) throw error;
+    }
   };
 
   /** Checks an object of the archive that something refers to. */
@@ -170,7 +190,7 @@ export async function checkArchive(
   };
 
   /** Reads an object to its end, where the archive checks its bytes. */
-  const readWhole = async (sha256: Sha256, reference?: Reference) => {
+  const readWhole = async (sha256: Sha256, reference: Reference) => {
     try {
       for await (const chunk of archive.read(sha256)) {
         await pace(chunk.length);
@@ -179,17 +199,10 @@ export async function checkArchive(
       counts.read++;
       unreadable = 0;
     } catch (error) {
-      if (!(error instanceof ArchiveError)) throw error;
-      if (error.code === "CORRUPTED") {
-        unreadable = 0;
-        await damaged(sha256, "its bytes are not those of its address");
-      } else if (error.code === "NOT_FOUND") {
-        // Went since it was listed: as if it had not been there.
-        if (reference) await notThere(reference);
+      if (error instanceof ArchiveError && error.code === "NOT_FOUND") {
+        await notThere(reference); // went since it was listed: as if it had not been there
       } else {
-        counts.unreadable++;
-        await onFinding({ kind: "unreadable", sha256, detail: message(error) });
-        if (++unreadable >= UNREADABLE_IN_A_ROW) throw error;
+        await refused(sha256, error);
       }
     }
   };
@@ -198,7 +211,13 @@ export async function checkArchive(
   const notThere = async (reference: Reference) => {
     const now = await standing(reference.sha256);
     if (now === undefined || now === "planned") return; // let go since
-    const size = (await archive.stat(reference.sha256))?.size;
+    let size: number | undefined;
+    try {
+      size = (await archive.stat(reference.sha256))?.size;
+    } catch (error) {
+      await refused(reference.sha256, error);
+      return;
+    }
     if (size === undefined) {
       counts.missing++;
       await onFinding({ kind: "missing", ...now });
@@ -227,6 +246,7 @@ export async function checkArchive(
   });
   const objects = listing[Symbol.asyncIterator]();
   const references = options.references[Symbol.asyncIterator]();
+  let reached = options.after;
   try {
     const nextObject = async () => {
       const { value, done } = await objects.next();
@@ -257,10 +277,14 @@ export async function checkArchive(
       if (object && reference && there && referred) await compare(object, reference);
       else if (reference && referred) await notThere(reference);
       else if (object) await notReferred(object);
+      reached = first;
       if (seen % PROGRESS === 0) options.onProgress?.(first, counts);
       if (there) object = await nextObject();
       if (referred) reference = await nextReference();
     }
+  } catch (error) {
+    if (reached !== undefined) options.onProgress?.(reached, counts);
+    throw error;
   } finally {
     await objects.return?.();
     await references.return?.();

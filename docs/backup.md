@@ -186,8 +186,8 @@ docker compose up --wait
    alone: an object never changes. If one cannot be written, the script says so and fails: run it
    again once the cause is fixed.
 
-Once the stack runs again, `scripts/check-archive.sh` says whether every file the database refers to is
-in the archive, whatever the backup held ([the check of the
+Once the stack runs again, `scripts/check-archive.sh` says whether every file the database refers to
+is in the archive, whatever the backup held ([the check of the
 archive](operations.md#the-check-of-the-archive)).
 
 To restore on a new machine, follow [disaster recovery](disaster-recovery.md#on-the-new-machine),

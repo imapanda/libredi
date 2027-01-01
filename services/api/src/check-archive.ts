@@ -6,7 +6,7 @@
  *   LIBREDI_DATABASE_URL=postgres://... LIBREDI_ARCHIVE_DIR=... node dist/check-archive.js [options]
  *
  * scripts/check-archive.sh runs it in the stack, from the image of the api, with the archive mounted
- * read-only. Exit codes: 0, every file the database refers to is there; 3, some are missing or
+ * read-only, and its --help says what the options are. Exit codes: 0, every file the database refers to is there; 3, some are missing or
  * damaged (not 1, which Node.js and docker compose give for failures of their own; the script gives
  * 1); 2, the check could not be made, or not to its end.
  */
@@ -21,23 +21,6 @@ import {
   isAddress,
 } from "@libredi/archive";
 import { ArchiveReferences, type Referrer } from "./storage/archive-references.ts";
-
-export const USAGE = `Usage: scripts/check-archive.sh [options]
-
-Checks that every file the database refers to is in the archive, with its size, and counts the files
-of the archive that nothing refers to. Changes nothing.
-
-  --read              read every file too, and check that its bytes are those it was stored with
-  --rate <MiB/s>      with --read: the most to read in a second (default 20; 0 for no limit)
-  --part <k>/<n>      check one part of n only: with --read, a night for each part
-  --after <address>   go on after this address, which an interrupted check gives
-  --orphans           list the files that nothing refers to, not only their number
-  --database <name>   check against another database of the same server (a restored copy)
-  --json              one JSON object per line: each finding, then the summary
-
-Exit codes: 0, every file the database refers to is there (and intact, with --read); 1, some are
-missing or damaged: docs/operations.md says what to do; 2, the check could not be made to its end.
-`;
 
 const MIB = 1024 * 1024;
 
@@ -90,6 +73,9 @@ export function readArguments(args: readonly string[]): Arguments {
   const after = text("after");
   if (after !== undefined) {
     if (!isAddress(after)) throw new UsageError("--after is an address: 64 hexadecimal characters");
+    if (after >= (range.until ?? "f".repeat(64))) {
+      throw new UsageError("--after is past the last address to check: is it of another --part?");
+    }
     if (after > (range.after ?? "")) range = { ...range, after };
   }
   return {
@@ -106,10 +92,18 @@ export function readArguments(args: readonly string[]): Arguments {
 const size = (bytes: number) =>
   bytes < MIB ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / MIB).toFixed(1)} MiB`;
 
-/** A finding as a line for a person: what, which file, then who refers to it. */
-export function describeFinding(finding: Finding, referrers: readonly Referrer[]): string {
-  const who = referrers.map(({ message, environment, as }) => `${as} of ${environment} ${message}`);
-  const needed = who.length === 0 ? "" : `: ${who.join(", ")}`;
+/**
+ * A finding as a line for a person: what, which file, then who refers to it, when that is known. A
+ * name that is not of the archive is quoted: it may hold anything.
+ */
+export function describeFinding(finding: Finding, referrers?: readonly Referrer[]): string {
+  const who = referrers?.map(
+    ({ message, environment, as }) => `${as} of ${environment} ${message}`,
+  );
+  const needed =
+    who === undefined
+      ? ": the messages that need it could not be read"
+      : `: ${who.join(", ") || "no message needs it"}`;
   switch (finding.kind) {
     case "missing":
       return `MISSING    ${finding.sha256} (${size(finding.size)})${needed}`;
@@ -120,25 +114,31 @@ export function describeFinding(finding: Finding, referrers: readonly Referrer[]
     case "orphan":
       return `orphan     ${finding.sha256} (${size(finding.size)}, stored ${finding.storedAt.toISOString()})`;
     case "stray":
-      return `stray      ${finding.path} is not a file of the archive`;
+      return `stray      ${JSON.stringify(finding.path)} is not a file of the archive`;
   }
 }
 
 /** The end of a report: what was checked, what is wrong, and what to do about it. */
-export function summary(counts: CheckCounts, { read }: { read: boolean }): string {
+export function summary(
+  counts: CheckCounts,
+  { read, after, until, database }: Pick<Arguments, "read" | "after" | "until" | "database">,
+): string {
+  const range = [after && `after ${after}`, until && `up to ${until}`].filter(Boolean).join(", ");
+  const where = [database && `Database ${database}.`, range && `Addresses ${range} only.`];
   const lines = [
+    ...(database || range ? [where.filter(Boolean).join(" ")] : []),
     `${counts.references} files the database refers to, ${counts.objects} in the archive (${size(counts.bytes)})${read ? `, ${counts.read} read and intact` : ""}.`,
   ];
   const bad = counts.missing + counts.damaged + counts.unreadable;
-  if (bad === 0) {
-    lines.push(
-      read
-        ? "Every file the database refers to is there and intact."
-        : "Every file the database refers to is there, with its size. --read checks their bytes too.",
-    );
-  } else {
+  if (bad > 0) {
     lines.push(
       `NOT SOUND: ${counts.missing} missing, ${counts.damaged} damaged, ${counts.unreadable} unreadable. See "The check of the archive" in docs/operations.md.`,
+    );
+  } else if (read) {
+    lines.push("Every file the database refers to is there and intact.");
+  } else {
+    lines.push(
+      "Every file the database refers to is there, with its size. --read checks their bytes too.",
     );
   }
   if (counts.orphans > 0) {
@@ -156,6 +156,14 @@ export function summary(counts: CheckCounts, { read }: { read: boolean }): strin
   return lines.join("\n");
 }
 
+/** The command that goes on from an address, with the options of the one that stopped. */
+export function toGoOn(args: readonly string[], reached: string): string {
+  const kept = args.filter(
+    (arg, i) => !arg.startsWith("--after=") && arg !== "--after" && args[i - 1] !== "--after",
+  );
+  return ["scripts/check-archive.sh", ...kept, "--after", reached].join(" ");
+}
+
 export interface Streams {
   /** The report. */
   out(line: string): void | Promise<void>;
@@ -170,16 +178,12 @@ export async function run(
   { out, err }: Streams,
   signal: AbortSignal = new AbortController().signal,
 ): Promise<0 | 2 | 3> {
-  if (args.includes("--help") || args.includes("-h")) {
-    await out(USAGE);
-    return 0;
-  }
   let options: Arguments;
   try {
     options = readArguments(args);
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
-    err(`check-archive: ${error.message}\n\n${USAGE}`);
+    err(`check-archive: ${error.message}. See scripts/check-archive.sh --help.`);
     return 2;
   }
   const url = env["LIBREDI_DATABASE_URL"];
@@ -189,15 +193,16 @@ export async function run(
   }
   let references: ArchiveReferences | undefined;
   let reached = options.after;
+  let said = 0;
   let bad = 0;
   try {
     references = await ArchiveReferences.connect(url, options.database);
     const database = references;
-    const archive = await FilesystemArchive.open(
+    const archive = await FilesystemArchive.existing(
       env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
     );
     const counts = await checkArchive(archive, {
-      references: database.list(options.after),
+      references: database.list(options.after, options.until),
       standing: (sha256) => database.standing(sha256),
       after: options.after,
       until: options.until,
@@ -206,13 +211,18 @@ export async function run(
       signal,
       onProgress: (address, { objects }) => {
         reached = address;
-        if (objects % 100_000 < 1_000) err(`${objects} files checked, up to ${address}`);
+        if (objects - said < 100_000) return;
+        said = objects;
+        err(`${objects} files checked, up to ${address}`);
       },
       onFinding: async (finding) => {
         if (finding.kind === "orphan" && !options.orphans) return;
         const needed = finding.kind !== "orphan" && finding.kind !== "stray";
         if (needed) bad++;
-        const referrers = needed ? await database.referrers(finding.sha256) : [];
+        // A finding is told whatever happens to what is said of it.
+        const referrers = needed
+          ? await database.referrers(finding.sha256).catch(() => undefined)
+          : [];
         await out(
           options.json
             ? JSON.stringify({ ...finding, ...(needed ? { referrers } : {}) })
@@ -223,16 +233,23 @@ export async function run(
     await out(
       options.json ? JSON.stringify({ kind: "summary", ...counts }) : summary(counts, options),
     );
-    return counts.missing + counts.damaged + counts.unreadable > 0 ? 3 : 0;
+    const whole = options.after === undefined && options.until === undefined;
+    if (whole && counts.references === 0 && counts.orphans > 0) {
+      err("check-archive: the database refers to no file at all: is it the one of this archive?");
+      return 2;
+    }
+    return bad > 0 ? 3 : 0;
   } catch (error) {
     if (signal.aborted) err("check-archive: stopped");
     else {
       const what = error instanceof ArchiveError ? "the archive" : "the database";
       err(`check-archive: ${what}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (bad > 0) err(`${bad} files missing or damaged so far, listed above.`);
-    if (reached !== undefined) err(`Not checked to the end. To go on: --after ${reached}`);
-    return 2;
+    err("Not checked to the end.");
+    if (reached !== undefined) err(`To go on: ${toGoOn(args, reached)}`);
+    if (bad === 0) return 2;
+    err(`${bad} files missing or damaged so far, listed above.`);
+    return 3;
   } finally {
     await references?.close();
   }

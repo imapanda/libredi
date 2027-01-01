@@ -670,20 +670,22 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 
 ## The check of the archive
 
-The database says which files it refers to; the archive holds them. `scripts/check-archive.sh` checks
-one against the other, on the running stack, and changes neither:
+The database says which files it refers to; the archive holds them. `scripts/check-archive.sh`
+checks one against the other, on the running stack, and changes neither:
 
 ```bash
 scripts/check-archive.sh
 ```
 
 It looks for every file the database refers to, compares its size, and counts the files that nothing
-refers to. A few minutes for a million files, in little memory, without a long transaction. Run it
-after a restore, after a move of the archive, and after any trouble with its volume.
+refers to, in little memory and without a long transaction. Run it after a restore, after a move of
+the archive, and after any trouble with its volume, as the user that runs the stack; one at a time.
+It reads the list of the files from the database and looks at each one on the disk, as a backup
+does.
 
-With `--read`, it reads every file too and checks its bytes, at 20 MiB a second at most (`--rate`): the
-only way to find a file that the disk damaged before someone needs it. `--part 3/30` takes a thirtieth
-of the archive, so that a month of nights reads all of it:
+With `--read`, it reads every file too and checks its bytes, at 20 MiB a second at most (`--rate`):
+the only way to find a file that the disk damaged before someone needs it. `--part 3/30` takes a
+thirtieth of the archive, so that a month of nights reads all of it:
 
 ```cron
 30 3 * * * cd /srv/libredi && scripts/check-archive.sh --read --part $(( $(date +\%s) / 86400 \% 30 + 1 ))/30 >/var/log/libredi-archive-check.log 2>&1 || logger -p user.err -t libredi "the check of the archive failed: see /var/log/libredi-archive-check.log"
@@ -692,36 +694,43 @@ of the archive, so that a month of nights reads all of it:
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Every file the database refers to is there, with its size; intact too, with `--read` |
-| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it |
-| 2 | The check could not be made to its end (the archive or the database does not answer, a wrong option, an interruption): it says from where to go on, with `--after` |
+| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it. Also when the check then stopped: it says so |
+| 2 | The check could not be made to its end, and found nothing wrong before: the archive or the database does not answer, a wrong option, an interruption. It gives the command that goes on |
 
 What a line says, and what to do:
 
 | Line | What it is | What to do |
 | --- | --- | --- |
 | `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
-| `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | Move it away, then as above. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
+| `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
 | `UNREADABLE` | The disk gave an error instead of the file | Look at the disk first, then as above |
 | `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: it takes room, and no more |
 | `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
 
-Files stored in the last day that nothing refers to, and those that retention is about to remove, are
-counted apart: both are normal. With `--database <name>`, the check is made against another database of
-the same server: a copy restored beside the one in use, before it takes its place.
+Files stored in the last day that nothing refers to, and those that retention is about to remove,
+are counted apart: both are normal. With `--database <name>`, the check is made against another
+database of the same server: a copy restored beside the one in use, before it takes its place.
 
-**To bring one file back from a backup**, without touching the database (`restore.sh` replaces it): the
-files of the archive are in `archive.tar.age`, each at its place. Where the private key is, and `age`:
+**To bring one file back from a backup**, without touching the database (`restore.sh` replaces it):
+the files of the archive are in `archive.tar.age`, each at its place. Where the private key is:
 
 ```bash
 file=objects/2c/f2/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
-age -d -i ~/libredi-backup.key /backups/libredi-2030-10-15/archive.tar.age | tar -x -O "$file" >/tmp/file
-sha256sum /tmp/file   # must be the last part of the name: then the file is the one
+umask 077
+age -d -i ~/libredi-backup.key /backups/libredi-2030-10-15/archive.tar.age | tar -x -O "$file" >~/found
+sha256sum ~/found
 ```
 
-Then put it in its place, as the user that owns the archive, and check again:
+The sum must be the last part of the name: the file is then the right one (an empty `~/found` means
+that this backup does not have it). On the machine of the stack, in its folder, put it in its place
+for the user of the services (`LIBREDI_UID` and `LIBREDI_GID` of `.env`, here 10001), remove the
+copy, and check again:
 
 ```bash
-install -D -m 0440 /tmp/file "./data/archive/$file"
+folder=./data/archive/$(dirname "$file")
+sudo install -d -m 0750 -o 10001 -g 10001 "$(dirname "$folder")" "$folder"
+sudo install -m 0440 -o 10001 -g 10001 ~/found "./data/archive/$file"
+rm ~/found
 scripts/check-archive.sh --read
 ```
 
