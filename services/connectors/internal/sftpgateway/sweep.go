@@ -64,10 +64,12 @@ const (
 // time, refusalPause apart. It makes no call at all for a while once its key or its account is
 // refused, or its address banned.
 //
-// A sweep lists each user once, and sends its MaxFiles oldest files. The users take turns, filesPerTurn
-// files at a time, a few users at once, so that the many files of one partner, after an outage, do not
-// make another's only one wait; the files of one user go one after the other, in their order. A sweep
-// that left files it could have sent says so (More), for its caller to sweep again at once. When the
+// A sweep lists each user once, and sends its oldest files, MaxFiles at most. The users take turns,
+// filesPerTurn files at a time, a few users at once, so that the many files of one partner, after an
+// outage, do not make another's only one wait; the files of one user go one after the other, in their
+// order, one that fails by itself being passed by the others. A sweep that left files it could have
+// sent says so (More), for its caller to Continue at once with the users that have them, each with a
+// larger share: a folder of a million files is listed some twenty times, not a thousand. When the
 // intake, the archive or SFTPGo fails for the files of several users in a row, the sweep ends there:
 // the other users would get the same, each after its timeout.
 type Sweeper struct {
@@ -78,7 +80,7 @@ type Sweeper struct {
 	Archive  archive.Archive
 	Known    KnownUsers   // how SFTPGo takes each user, across restarts; this process only when nil
 	MaxSize  int64        // as the hook's; 50 MiB when zero
-	MaxFiles int          // files handled per user and sweep; 1,000 when zero
+	MaxFiles int          // files of a user a sweep holds; the share of each of heldAtOnce when zero
 	Parallel int          // users whose files are sent at once, with an Account; 4 when zero
 	MaxTries int          // sweeps a file recorded is not moved before it is left alone; 3 when zero
 	Log      *slog.Logger // where each file left in /in is reported
@@ -92,6 +94,7 @@ type Sweeper struct {
 	// that keeps the times of its files, with its clock ahead, must not hide them from the sweep.
 	ahead   map[string]map[string]time.Time
 	backlog map[string]backlog // user -> what its last listing left to send
+	more    []string           // the users the last sweep left files of: Continue takes them up
 	failed  map[string]bool    // the users whose last sweep ended with an error: they go last
 	calls   callState
 }
@@ -185,7 +188,11 @@ type SweepReport struct {
 const (
 	// filesPerTurn is how many files of a user a sweep sends before the next user's turn.
 	filesPerTurn = 20
-	// maxFailing is how many users in a row end a sweep by a failure that is not theirs.
+	// heldAtOnce is how many files the users of a sweep have to send at once, of any number that wait:
+	// what bounds its memory, some 20 MB, whatever the number of users and of files.
+	heldAtOnce = 50_000
+	// maxFailing is how many users, with no file sent in between, end a sweep by a failure that is not
+	// theirs.
 	maxFailing = 3
 	// maxReported bounds what a sweep says of the odd files of a user, one line each.
 	maxReported = 50
@@ -196,11 +203,24 @@ const (
 // logged once and counted in the report, not an error; neither is a user the intake asked to
 // wait, whose files wait for the time it gave.
 func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
+	return s.sweep(ctx, s.Users)
+}
+
+// Continue is a sweep of the users the last one left files of (SweepReport.More), and of no other.
+func (s *Sweeper) Continue(ctx context.Context) (SweepReport, error) {
 	s.mu.Lock()
-	s.calls.halted, s.calls.full, s.calls.failing = false, false, 0
+	users := s.more
+	s.mu.Unlock()
+	return s.sweep(ctx, users)
+}
+
+func (s *Sweeper) sweep(ctx context.Context, users []string) (SweepReport, error) {
+	s.mu.Lock()
+	s.calls.halted, s.calls.full, s.calls.failing, s.more = false, false, 0, nil
 	s.mu.Unlock()
 	s.recall(ctx)
-	users := s.turns()
+	users = s.turns(users)
+	share := cmp(s.MaxFiles, max(heldAtOnce/max(len(users), 1), filesPerTurn))
 	// Without an account, one call at a time: two refused at once could ban the connectors (refusalPause).
 	workers := 1
 	if s.API.Account != "" {
@@ -208,13 +228,13 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 	}
 	// Each user is in the line once at most, or with the worker that has its turn.
 	line := make(chan *userSweep, len(users))
-	var left sync.WaitGroup
+	var pending sync.WaitGroup
 	for _, user := range users {
-		left.Add(1)
-		line <- &userSweep{user: user}
+		pending.Add(1)
+		line <- &userSweep{user: user, first: firstOf{max: share}}
 	}
 	go func() {
-		left.Wait()
+		pending.Wait()
 		close(line)
 	}()
 	var ended sync.Mutex
@@ -248,7 +268,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 					errs = append(errs, err)
 				}
 				ended.Unlock()
-				left.Done()
+				pending.Done()
 			}
 		})
 	}
@@ -340,7 +360,7 @@ func (s *Sweeper) note(ctx context.Context, user string, accepted bool) {
 // turns is the order of a sweep: the users SFTPGo accepts, those it was not asked about yet, then
 // those it refused, the one refused the longest ago first. Among them, those whose last sweep failed
 // go last: what fails for them must not keep a sweep from the others.
-func (s *Sweeper) turns() []string {
+func (s *Sweeper) turns(users []string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rank := func(user string) int64 {
@@ -355,7 +375,7 @@ func (s *Sweeper) turns() []string {
 		}
 		return 0
 	}
-	users := slices.Clone(s.Users)
+	users = slices.Clone(users)
 	last := func(user string) int {
 		if s.failed[user] {
 			return 1
@@ -407,6 +427,7 @@ func (s *Sweeper) noFolder(user string) {
 	defer s.mu.Unlock()
 	c := &s.calls
 	delete(c.accepted, user)
+	delete(s.backlog, user)
 	if c.absent[user] {
 		return
 	}
@@ -523,11 +544,12 @@ type userSweep struct {
 	files   []left           // to send, in their order
 	folders map[string]bool  // those of the rules that exist
 	tries   map[string]tries // of the files of the listing that failed: the others are forgotten
-	waiting backlog          // what the listing has to send, less what was sent
+	first   firstOf          // the files of the listing to send first
+	kept    backlog          // the files that wait for another sweep: failed, left alone
 	// answered is true once SFTPGo took a call of this sweep of the user, and listed once the user has
 	// its in folder read.
 	answered, listed bool
-	more             bool // the listing has files over MaxFiles
+	paused           bool // the intake asked to wait for this user
 	report           SweepReport
 	errs             []error
 }
@@ -546,7 +568,7 @@ func (s *Sweeper) turn(ctx context.Context, u *userSweep) (over bool) {
 		}
 	}
 	for range filesPerTurn {
-		if len(u.files) == 0 {
+		if len(u.files) == 0 || u.paused {
 			return true
 		}
 		if ctx.Err() != nil || s.halted() {
@@ -579,7 +601,6 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 	odd := &oddities{reported: s.stale[u.user], log: s.Log.With("user", u.user)}
 	s.mu.Unlock()
 	u.folders, u.tries = map[string]bool{}, map[string]tries{}
-	first := firstOf{max: cmp(s.MaxFiles, 1000)}
 	// The age of a file is the time since it was written, or since it was first seen when that
 	// time is still to come.
 	ahead := map[string]time.Time{}
@@ -627,9 +648,10 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 				f.tries = t
 				u.tries[f.id] = t // kept as it is unless this sweep gets to the file
 			}
-			u.waiting.add(f.at)
-			if f.notMoved < maxTries { // otherwise left alone: logged when it was given up
-				first.add(f)
+			if f.notMoved >= maxTries { // left alone: logged when it was given up
+				u.kept.add(f.at)
+			} else {
+				u.first.add(f)
 			}
 			return true
 		})
@@ -654,25 +676,36 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 	keep(&s.stale, u.user, odd.seen)
 	keep(&s.ahead, u.user, ahead)
 	s.mu.Unlock()
-	if u.waiting.files > 0 && before.files == 0 {
+	u.files = u.first.sorted()
+	if all := u.left(); all.files > 0 && before.files == 0 {
 		s.Log.Warn("uploads wait in the in folder, their hook call having failed: sending them again",
-			"user", u.user, "files", u.waiting.files, "oldestSeconds", int(now.Sub(u.waiting.oldest).Seconds()))
+			"user", u.user, "files", all.files, "oldestSeconds", int(now.Sub(all.oldest).Seconds()))
 	}
-	if !now.Before(wait) { // otherwise the intake asked to wait: nothing is downloaded again before
-		u.files, u.more = first.sorted(), first.more
-	}
+	u.paused = now.Before(wait) // the intake asked to wait: nothing is downloaded again before
 	return nil
+}
+
+// left is what of the listing still waits: what the sweep did not come to, and what it could not send.
+func (u *userSweep) left() backlog {
+	all := u.kept
+	all.join(u.first.others)
+	for _, f := range u.files {
+		all.add(f.at)
+	}
+	return all
 }
 
 // end keeps what the sweep of a user learnt, and gives its error.
 func (s *Sweeper) end(ctx context.Context, u *userSweep) error {
-	u.report.More = u.report.Recorded+u.report.Rejected > 0 && u.more && len(u.files) == 0
+	u.report.More = u.report.Recorded+u.report.Rejected > 0 && u.first.others.files > 0 && len(u.files) == 0
 	err := errors.Join(u.errs...)
 	s.mu.Lock()
 	if u.listed {
 		keep(&s.tries, u.user, u.tries)
-		u.waiting.files -= u.report.Recorded + u.report.Rejected
-		keep(&s.backlog, u.user, u.waiting)
+		keep(&s.backlog, u.user, u.left())
+	}
+	if u.report.More {
+		s.more = append(s.more, u.user)
 	}
 	keep(&s.failed, u.user, err != nil)
 	s.mu.Unlock()
@@ -688,8 +721,9 @@ func (s *Sweeper) end(ctx context.Context, u *userSweep) error {
 }
 
 // failedFor ends the sweep when err, which ended that of a user, is what the other users would get:
-// the token of the intake refused, or maxFailing users in a row whose sweep ended by a failure that is
-// not theirs. Their files are then not downloaded for nothing, each until its timeout.
+// the token of the intake refused, or maxFailing users, with no file sent in between, whose sweep ended
+// by a failure that is not theirs. Their files are then not downloaded for nothing, each until its
+// timeout.
 func (s *Sweeper) failedFor(ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		return
@@ -711,17 +745,20 @@ func (s *Sweeper) failedFor(ctx context.Context, err error) {
 }
 
 // everybodys reports whether an error is a failure of the intake, the archive or SFTPGo itself: no
-// answer, or one that says nothing of the file, the user or the configuration.
+// answer, or one that says nothing of the file, the user or the configuration. An answer of SFTPGo that
+// is cut short or too slow is about the file or the folder it gives: one user with a folder that takes
+// too long must not end the sweep of the others.
 func everybodys(err error) bool {
-	var gateway *StatusError
-	var answer *intake.StatusError
-	switch {
-	case errors.Is(err, ErrUnnamedUser), errors.As(err, &gateway):
-		return false
-	case errors.As(err, &answer):
-		return !answer.RefusesTheCaller() && !answer.RefusesTheFile() && answer.StatusCode != http.StatusTooManyRequests
+	var silent Silent
+	if errors.As(err, &silent) {
+		return true
 	}
-	return true
+	if _, later := retry.AfterOf(err); !later || errors.Is(err, ErrUnnamedUser) {
+		return false
+	}
+	var answer *intake.StatusError
+	return !errors.As(err, &answer) ||
+		!answer.RefusesTheCaller() && !answer.RefusesTheFile() && answer.StatusCode != http.StatusTooManyRequests
 }
 
 // send sends one file, and reports whether the next ones of the user can be.
@@ -735,6 +772,7 @@ func (s *Sweeper) send(ctx context.Context, u *userSweep, f left) bool {
 		u.report.Failed++
 		t.failed++ // logged as a warning from now on
 		u.tries[f.id] = t
+		u.kept.add(f.at)
 		if later == 0 {
 			u.errs = append(u.errs, err)
 			return false
@@ -753,6 +791,7 @@ func (s *Sweeper) send(ctx context.Context, u *userSweep, f left) bool {
 		// call would count against the address of the connectors.
 		u.report.Failed++
 		u.errs = append(u.errs, err)
+		u.kept.add(f.at)
 		return false
 	}
 	switch {
@@ -761,6 +800,9 @@ func (s *Sweeper) send(ctx context.Context, u *userSweep, f left) bool {
 			"reason", err.Error())
 		t.failed++ // the files that can be taken go first at the next sweep
 		u.tries[f.id] = t
+		if errors.Is(err, errChanged) {
+			u.kept.add(f.at)
+		}
 	case err != nil:
 		u.report.Failed++
 		t.failed++
@@ -768,6 +810,7 @@ func (s *Sweeper) send(ctx context.Context, u *userSweep, f left) bool {
 			t.notMoved++
 		}
 		u.tries[f.id] = t
+		u.kept.add(f.at)
 		u.errs = append(u.errs, err)
 		if t.notMoved == cmp(s.MaxTries, 3) {
 			s.Log.Error("an upload left in the in folder cannot be moved out of it: left alone until a restart, a person must look",
@@ -794,6 +837,13 @@ func (b *backlog) add(at time.Time) {
 	b.files++
 }
 
+func (b *backlog) join(o backlog) {
+	if o.files > 0 {
+		b.add(o.oldest)
+		b.files += o.files - 1
+	}
+}
+
 // keep sets a value of a map that may not be made yet. s.mu is held.
 func keep[V any](m *map[string]V, key string, value V) {
 	if *m == nil {
@@ -804,9 +854,9 @@ func keep[V any](m *map[string]V, key string, value V) {
 
 // firstOf keeps the max files to send first, of any number: a heap, the last of them at its root.
 type firstOf struct {
-	max   int
-	files []left
-	more  bool // there were others
+	max    int
+	files  []left
+	others backlog // those that are not among them
 }
 
 // inOrder compares two files by the order they are sent in.
@@ -829,11 +879,11 @@ func (h *firstOf) add(f left) {
 		heap.Push(h, f)
 		return
 	}
-	h.more = true
 	if inOrder(f, h.files[0]) < 0 {
-		h.files[0] = f
+		f, h.files[0] = h.files[0], f
 		heap.Fix(h, 0)
 	}
+	h.others.add(f.at)
 }
 
 func (h *firstOf) sorted() []left {
@@ -922,13 +972,16 @@ func (s *Sweeper) resend(ctx context.Context, user string, f left, now time.Time
 	}
 	// Streamed from SFTPGo to the archive, never more than the size listed: the sweeper holds a
 	// few kilobytes of a file, and a file that grew is left for a later sweep.
-	body, err := s.API.Open(ctx, user, f.path())
+	body, written, err := s.API.Open(ctx, user, f.path())
 	var status *StatusError
 	switch {
 	case errors.As(err, &status) && status.Status == 404:
 		return false, errGone // moved meanwhile, or a name SFTPGo's listing could not render
 	case err != nil:
 		return false, err
+	case f.dir == InDir && !written.IsZero() && written.Unix() != f.LastModified.Unix():
+		_ = body.Close()
+		return false, errChanged // another upload of the name since the listing, whose hook call may run
 	}
 	ref, size, err := s.Archive.Put(ctx, archive.Exactly(body, f.Size))
 	_ = body.Close()

@@ -129,46 +129,6 @@
           ]
         }
       }
-    },
-    {
-      "name": "libredi-mkdir-waiting",
-      "description": "Make sure the folder of the files to send again exists",
-      "type": 9,
-      "options": {
-        "fs_config": { "type": 3, "mkdirs": ["/in/.waiting"] }
-      }
-    },
-    {
-      "name": "libredi-move-waiting",
-      "description": "Move a file Libredi did not record out of the in folder, for the connectors to send it again",
-      "type": 9,
-      "options": {
-        "fs_config": {
-          "type": 1,
-          "renames": [
-            {
-              "key": "{{.VirtualPath}}",
-              "value": "/in/.waiting/{{.Timestamp}}-{{.ObjectName}}"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "libredi-move-waiting-renamed",
-      "description": "Move a renamed file Libredi did not record out of the in folder, for the connectors to send it again",
-      "type": 9,
-      "options": {
-        "fs_config": {
-          "type": 1,
-          "renames": [
-            {
-              "key": "/in/{{.TargetName}}",
-              "value": "/in/.waiting/{{.Timestamp}}-{{.TargetName}}"
-            }
-          ]
-        }
-      }
     }
   ],
   "event_rules": [

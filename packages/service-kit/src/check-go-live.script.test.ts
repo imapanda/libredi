@@ -631,11 +631,36 @@ describe("scripts/check-go-live.sh", () => {
       STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0||0|0", "wholesale|0|2|4|1|0|1||0|0|"),
       STUB_SFTP_CLEANING: "0",
     });
-    expect(problems(run.out)).toEqual([]);
+    expect(problems(run.out)).toEqual([
+      "1 users have a quota, and nothing deletes the files of in/.processed, which count in it: once it is full, their uploads are refused (scripts/sftp-gateway.sh rules --keep-processed <days>)",
+    ]);
     expect(run.out).toContain("note     retail has no quota: what it sends can fill the disk");
     expect(run.out).toContain("note     retail may send files of any size");
     expect(run.out).not.toContain("wholesale has no quota");
-    expect(run.out).toContain("note     the files of in/.processed stay on the gateway for ever");
+    const unlimited = check({
+      STUB_SFTP_USERS: gatewayUsers(
+        "retail|0|1|2|1|0|1||0|0||0|1",
+        "wholesale|0|2|4|1|0|1||0|0||0|1",
+      ),
+      STUB_SFTP_CLEANING: "0",
+    });
+    expect(problems(unlimited.out)).toEqual([]);
+    expect(unlimited.out).toContain(
+      "note     the files of in/.processed stay on the gateway for ever",
+    );
+  });
+
+  it("names a user of the gateway the sweeper is not told of", () => {
+    const run = check({
+      STUB_SFTP_USERS: gatewayUsers(
+        "retail|0|1|2|1|0|1||0|0|",
+        "wholesale|0|2|4|1|0|1||0|0|",
+        "forgotten|0|1|2|1|0|1||0|0|",
+      ),
+    });
+    expect(problems(run.out)).toEqual([
+      "the sweeper does not look at forgotten: a file of it whose hook call fails waits for ever (sftpGateway.endpoints, or sweep.users, of connectors.json)",
+    ]);
   });
 
   it("checks that each user lets the sweeper act as it, when the sweeper has no account", () => {

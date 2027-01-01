@@ -1,12 +1,15 @@
 package sftpgateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -184,6 +187,54 @@ func TestHookOfABusyPartnerServesTheOthers(t *testing.T) {
 	}
 }
 
+// Every call that does not record its file leaves a trace: its outcome is counted, and its reason logged,
+// each once a minute, without what the error quotes.
+func TestHookSaysWhyAFileIsNotRecorded(t *testing.T) {
+	var logs bytes.Buffer
+	got := map[Outcome]int{}
+	down := &quotedError{}
+	h := &Hook{Username: "sftpgo", Password: []byte("s"), Archive: &archive.Memory{}, MaxSize: 10,
+		Log:      slog.New(slog.NewJSONHandler(&logs, nil)),
+		Answered: func(o Outcome) { got[o]++ },
+		Intake:   intakeFunc(func(context.Context, Upload) (string, error) { return "", down })}
+	call := func(password, path, content string) int {
+		body, contentType := formAt(t, "retail", path, "1", content)
+		return post(t, h, "sftpgo", password, body, contentType).Code
+	}
+	for range 3 {
+		for _, c := range []struct {
+			password, path, content string
+			status                  int
+		}{
+			{"another", "/in/a.edi", "UNB", http.StatusUnauthorized},
+			{"s", "/in/a.edi", "UNB", http.StatusServiceUnavailable},
+			{"s", "/in/a.edi", "UNB+1234567890'", http.StatusRequestEntityTooLarge},
+			{"s", "/in/a.tmp", "UNB", http.StatusUnprocessableEntity},
+			{"s", "no path", "UNB", http.StatusBadRequest},
+		} {
+			if status := call(c.password, c.path, c.content); status != c.status {
+				t.Errorf("%+v: %d", c, status)
+			}
+		}
+	}
+	want := map[Outcome]int{OutcomeDenied: 3, OutcomeFailed: 3, OutcomeRefused: 3, OutcomeSkipped: 3, OutcomeInvalid: 3}
+	if !maps.Equal(got, want) {
+		t.Errorf("outcomes %v, want %v", got, want)
+	}
+	for _, o := range []Outcome{OutcomeDenied, OutcomeFailed, OutcomeRefused, OutcomeInvalid} {
+		if n := strings.Count(logs.String(), `"outcome":"`+string(o)+`"`); n != 1 {
+			t.Errorf("%s is logged %d times, want once a minute", o, n)
+		}
+	}
+	if strings.Contains(logs.String(), "partner's text") {
+		t.Errorf("the log quotes the error:\n%s", logs.String())
+	}
+}
+
+type quotedError struct{}
+
+func (*quotedError) Error() string { return "the partner's text" }
+
 // A request refused before its file, or cut in the middle of it, keeps no slot.
 func TestHookGivesBackTheSlotOfWhatItRefuses(t *testing.T) {
 	h := &Hook{Username: "sftpgo", Password: []byte("s"), Archive: &archive.Memory{}, MaxConcurrent: 1, MaxSize: 10,
@@ -214,7 +265,7 @@ func TestTurnsUnderLoad(t *testing.T) {
 	const slots = 4
 	turns := newTurns(slots, 50, 400)
 	var mu sync.Mutex
-	inside, most := 0, 0
+	inside, most, served := 0, 0, 0
 	var wg sync.WaitGroup
 	for i := range 2000 {
 		wg.Go(func() {
@@ -225,6 +276,7 @@ func TestTurnsUnderLoad(t *testing.T) {
 			}
 			mu.Lock()
 			inside++
+			served++
 			most = max(most, inside)
 			mu.Unlock()
 			time.Sleep(10 * time.Microsecond)
@@ -237,5 +289,8 @@ func TestTurnsUnderLoad(t *testing.T) {
 	wg.Wait()
 	if most > slots || turns.free != slots || turns.depth() != 0 || len(turns.waiting) != 0 || len(turns.order) != 0 {
 		t.Errorf("%d at once; left: %+v", most, turns)
+	}
+	if served < 100 || most < 2 {
+		t.Errorf("%d served, %d at once at most: the test proves nothing", served, most)
 	}
 }

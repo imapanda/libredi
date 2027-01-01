@@ -213,7 +213,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		intakeRefusals: r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment"),
 		mailsRefused:   r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
 		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
-		uploads:        r.Counter("libredi_sftp_gateway_uploads_total", "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, failed or crowded (the sweeper sends those two again)", "outcome"),
+		uploads:        r.Counter("libredi_sftp_gateway_uploads_total", "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record)", "outcome"),
 		waiting:        r.Gauge("libredi_sftp_gateway_waiting_files", "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep"),
 		oldestWaiting:  r.Gauge("libredi_sftp_gateway_oldest_waiting_seconds", "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does"),
 		tooLarge:       r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
@@ -300,7 +300,13 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
 			Environment: cfg.GatewayEnvironment}
+		if s.metrics != nil { // at zero: Prometheus sees the first of each (startRefusals)
+			for _, o := range sftpgateway.Outcomes {
+				s.metrics.uploads.Add(0, string(o))
+			}
+		}
 		s.hook = &sftpgateway.Hook{
+			Log:      log.With("component", "sftp-gateway-hook"),
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
@@ -1062,14 +1068,9 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
 	}
 	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
-	client := &http.Client{
-		Timeout: 2 * time.Minute,
-		// The key is a header of every request: a redirect must not carry it elsewhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: client},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
@@ -1091,18 +1092,16 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
 			for {
+				began := time.Now()
 				report, err := sweeper.Sweep(ctx)
-				if s.metrics != nil {
-					for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
-						s.metrics.swept.Add(float64(n), outcome)
-					}
-					files, oldest := sweeper.Backlog()
-					s.metrics.unswept.Set(float64(report.Unswept))
-					s.metrics.waiting.Set(float64(files))
-					s.metrics.oldestWaiting.Set(oldest.Seconds())
-				}
+				s.swept(sweeper, report)
 				// After an outage, the files that wait are more than one sweep takes: the next one starts at
-				// once, as long as each takes some.
+				// once, as long as each takes some. It is about the users that have them, until the interval
+				// is over and every user is looked at again.
+				for report.More && ctx.Err() == nil && time.Since(began) < interval {
+					report, err = sweeper.Continue(ctx)
+					s.swept(sweeper, report)
+				}
 				if !report.More || ctx.Err() != nil {
 					return err
 				}
@@ -1120,6 +1119,20 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, interval, "sftp-gateway", sweep) })
 	return nil
+}
+
+// swept counts what a sweep did, and says what still waits.
+func (s *Service) swept(sweeper *sftpgateway.Sweeper, report sftpgateway.SweepReport) {
+	if s.metrics == nil {
+		return
+	}
+	for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
+		s.metrics.swept.Add(float64(n), outcome)
+	}
+	files, oldest := sweeper.Backlog()
+	s.metrics.unswept.Set(float64(report.Unswept))
+	s.metrics.waiting.Set(float64(files))
+	s.metrics.oldestWaiting.Set(oldest.Seconds())
 }
 
 // HookPath is where SFTPGo's upload action posts (infra/sftpgo/upload-rule.json).

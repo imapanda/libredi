@@ -487,8 +487,14 @@ SQL
 SELECT count(*) FROM events_rules WHERE status = 1 AND deleted_at = 0 AND name = 'libredi-clean-processed'
 SQL
     ) || cleaning=""
-    [ "$cleaning" != 0 ] || [ "$count" -eq 0 ] ||
+    limited=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" && $13 != 0 { n++ } END { print n + 0 }')
+    if [ -z "$cleaning" ]; then
+      problem "cannot read the gateway's rules (database sftpgo)"
+    elif [ "$cleaning" = 0 ] && [ "$limited" -gt 0 ]; then
+      problem "$limited users have a quota, and nothing deletes the files of in/.processed, which count in it: once it is full, their uploads are refused (scripts/sftp-gateway.sh rules --keep-processed <days>)"
+    elif [ "$cleaning" = 0 ] && [ "$count" -gt 0 ]; then
       note "the files of in/.processed stay on the gateway for ever: decide how long (scripts/sftp-gateway.sh rules --keep-processed <days>)"
+    fi
     # The sweeper, which sends again the files whose hook call failed (#421): its key, its account and
     # the folder of each user it looks at; without an account, each user allowing it.
     if [ -z "$gateway" ]; then
@@ -542,6 +548,12 @@ SQL
             note "$user may connect from the addresses it has only, and so may the sweeper, which acts as it: the connectors' must be one of them"
         fi
       done <"$work/swept"
+      # The other way round: a user that can log in, and that nobody told the sweeper of.
+      printf '%s\n' "$partners" | awk -F'|' '$2 != 0 || $3 > 0 { print $1 }' >"$work/partners"
+      while IFS= read -r user; do
+        [ -z "$user" ] || grep -qxF -e "$user" "$work/swept" ||
+          problem "the sweeper does not look at $user: a file of it whose hook call fails waits for ever (sftpGateway.endpoints, or sweep.users, of connectors.json)"
+      done <"$work/partners"
       [ "$swept" -eq 0 ] || ok "the settings let the sweeper send again the files whose hook call failed, for $swept users"
       # What its last sweep met, which says more than the settings.
       # shellcheck disable=SC2016 # a program of node

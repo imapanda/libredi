@@ -485,7 +485,7 @@ func TestSweepGoesThroughTheOthersWhenAFewAlwaysFail(t *testing.T) {
 // The files of a user with many go in turns with those of the others, in their own order: another's only
 // file does not wait for the thousand before it.
 func TestSweepGivesEachUserItsTurn(t *testing.T) {
-	_, s, _ := manyUsers(t, 10, func(i int) int {
+	fake, s, _ := manyUsers(t, 10, func(i int) int {
 		if i == 0 {
 			return 1500
 		}
@@ -514,8 +514,26 @@ func TestSweepGivesEachUserItsTurn(t *testing.T) {
 	if last > 200 {
 		t.Errorf("the last of the other users' files is the %dth sent", last)
 	}
-	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 500}) {
+	// What follows is about that user only: the others, with nothing left, are not listed again.
+	lists := func() (n int) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		for _, c := range fake.calls {
+			if strings.HasPrefix(c, "GET /api/v2/user/dirs ") {
+				n++
+			}
+		}
+		return n
+	}
+	before := lists()
+	if report, err := s.Continue(t.Context()); err != nil || report != (SweepReport{Recorded: 500}) {
 		t.Fatalf("the second sweep: %+v, %v", report, err)
+	}
+	if n := lists() - before; n != 2 {
+		t.Errorf("%d listings to go on with one user, want its two folders", n)
+	}
+	if report, err := s.Continue(t.Context()); err != nil || report != (SweepReport{}) || lists() != before+2 {
+		t.Errorf("with nothing left to go on with: %+v, %v", report, err)
 	}
 	if files, oldest := s.Backlog(); files != 0 || oldest != 0 {
 		t.Errorf("backlog %d, %v at the end", files, oldest)
@@ -549,6 +567,74 @@ func TestSweepBacklog(t *testing.T) {
 	}
 }
 
+// The age of the backlog is that of the oldest file that still waits, not of one sent since.
+func TestSweepBacklogForgetsWhatWasSent(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	quiet(fake)
+	for i, name := range []string{"sent.edi", "stays.edi", "sent-too.edi"} {
+		waiting(fake, fmt.Sprintf("%d-%s", now.Add(time.Duration(i-3)*time.Hour).UnixNano(), name), "UNB+"+name, now)
+	}
+	stuck := WaitingDir + fmt.Sprintf("/%d-stays.edi", now.Add(-2*time.Hour).UnixNano())
+	fake.failGet = map[string]bool{stuck: true}
+	if report, _ := s.Sweep(t.Context()); report != (SweepReport{Recorded: 2, Failed: 1}) || len(in.received) != 2 {
+		t.Fatalf("report %+v", report)
+	}
+	if files, oldest := s.Backlog(); files != 1 || oldest != 2*time.Hour {
+		t.Errorf("%d files, the oldest of %v; want the one of two hours ago", files, oldest)
+	}
+}
+
+// One user whose folder SFTPGo cannot give whole is that user's failure: a few of them, met first, do
+// not end the sweep of the others. SFTPGo giving no answer at all is everybody's.
+func TestSweepTellsTheFailureOfAFolderFromThatOfTheGateway(t *testing.T) {
+	fake, s, _ := manyUsers(t, 30, func(int) int { return 1 })
+	s.Intake = &ledger{}
+	s.API.URL = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		for _, user := range []string{"u000", "u001", "u002", "u003", "u004"} {
+			if r.URL.Query().Get("path") == "/"+user+WaitingDir {
+				_, _ = io.WriteString(w, `[{"name":"1-a.edi","size":3,"mode":420,`) // then cut
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}
+		}
+		fake.ServeHTTP(w, r)
+	})
+	report, err := s.Sweep(t.Context())
+	if err == nil || report.Recorded != 25 {
+		t.Fatalf("five folders that cannot be read: %+v, %v; want the files of the 25 others", report, err)
+	}
+
+	var calls atomic.Int64
+	s.API.URL = serve(t, func(http.ResponseWriter, *http.Request) {
+		calls.Add(1)
+		panic(http.ErrAbortHandler)
+	})
+	if _, err := s.Sweep(t.Context()); !errors.As(err, &Silent{}) || calls.Load() > 2*(maxFailing+4) {
+		t.Fatalf("a gateway that does not answer: %v after %d calls", err, calls.Load())
+	}
+}
+
+// A file of /in replaced since the listing, by another of the same size, is another upload, whose hook
+// call may be running: it is left for a later sweep.
+func TestSweepLeavesAFileReplacedSinceTheListing(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	quiet(fake)
+	old := now.Add(-time.Hour)
+	fake.files["retail"]["/in/a.edi"] = fakeFile{body: "UNB+1'", modified: old}
+	fake.files["retail"]["/in/b.edi"] = fakeFile{body: "UNB+2'", modified: old.Add(time.Minute)}
+	in.after = func(int) { // the other file is replaced while this one is sent
+		fake.mu.Lock()
+		fake.files["retail"]["/in/b.edi"] = fakeFile{body: "UNB+3'", modified: now}
+		fake.mu.Unlock()
+	}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) || len(in.received) != 1 {
+		t.Fatalf("report %+v, %v, %d recorded", report, err, len(in.received))
+	}
+	if left := fake.in("retail", InDir); !slices.Equal(left, []string{"b.edi"}) {
+		t.Errorf("left in /in: %v", left)
+	}
+}
+
 // Of any number of files, the sweep holds MaxFiles and sends the oldest.
 func TestFirstOfKeepsTheOldest(t *testing.T) {
 	h := firstOf{max: 100}
@@ -557,7 +643,7 @@ func TestFirstOfKeepsTheOldest(t *testing.T) {
 		h.add(left{at: now.Add(time.Duration(i) * time.Second), upload: "a", tries: tries{failed: i % 2}})
 	}
 	files := h.sorted()
-	if len(files) != 100 || cap(h.files) > 256 || !h.more {
+	if len(files) != 100 || cap(h.files) > 256 || h.others.files != 9_900 || !h.others.oldest.Equal(now.Add(time.Second)) {
 		t.Fatalf("%d files, room for %d", len(files), cap(h.files))
 	}
 	for i, f := range files {

@@ -6,8 +6,8 @@
 #       The event rules of infra/sftpgo/upload-rule.json, which hand each file uploaded into an in/
 #       folder to the connectors, with the password of config/secrets/sftpgo-hook-password. --hook is
 #       the connectors' hook as the gateway reaches it, when it is not Compose's. --keep-processed
-#       adds a rule that deletes, every night, the files of in/.processed taken more days ago: copies
-#       of what the archive holds, which otherwise stay for ever. With 0, the rule goes.
+#       adds a rule that deletes, every night, the files of in/.processed uploaded more days ago:
+#       copies of what the archive holds, which otherwise stay for ever. With 0, the rule goes.
 #   scripts/sftp-gateway.sh sweeper [--new-key]
 #       The account of the connectors' sweeper, libredi-sweeper, which sends again the files whose
 #       call failed: it reaches the in/ folders only, with an API key only. Its key goes to
@@ -19,7 +19,8 @@
 #       The user of a partner, or of the ERP: it logs in with the public keys of the file (one a
 #       line), from the addresses given, with at most n sessions at once (2); it puts files in in/ and
 #       renames them there, overwrites none, and takes files from out/. No file is over the 50 MiB that
-#       the connectors take, and all of its files, those of in/.processed included, hold in the quota.
+#       the connectors take, and all of its files, those of in/.processed included, hold in the quota
+#       (0 for none).
 #       A user that exists keeps what is not given. Disabled, or given other keys, its open sessions are closed. While the sweeper has
 #       no account in connectors.json, it acts as the user, which keeps what that takes.
 #
@@ -44,7 +45,11 @@ for tool in curl jq; do command -v "$tool" >/dev/null 2>&1 || fail "$tool is nee
 # A setting: the environment's, or the last line of .env that sets it, without quotes, a comment or a
 # carriage return.
 setting() {
-  printenv "$1" 2>/dev/null && return
+  value=$(printenv "$1" || true)
+  if [ -n "$value" ]; then
+    printf '%s\n' "$value"
+    return
+  fi
   sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d '\r' |
     sed -e 's/[[:space:]][[:space:]]*#.*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"
 }
@@ -132,15 +137,25 @@ rules() {
   login
   # The actions first: a rule names its actions.
   for kind in event_actions event_rules; do
-    jq -r --arg kind "$kind" '.[$kind][].name' "$file" >"$work/names"
-    while IFS= read -r name; do
-      jq --arg kind "$kind" --arg name "$name" --arg hook "$hook" --rawfile password "$secrets/sftpgo-hook-password" '
-        .[$kind][] | select(.name == $name)
-        | if .type == 1 then .options.http_config.password.payload = ($password | rtrimstr("\n"))
-            | if $hook != "" then .options.http_config.endpoint = $hook else . end
-          else . end' "$file" >"$work/body"
-      put "$(printf '%s' "$kind" | tr -d _)" "$name"
-    done <"$work/names"
+    collection=$(printf '%s' "$kind" | tr -d _)
+    must GET "$collection?limit=500" "list the $collection"
+    jq -r '.[].name' "$work/answer" >"$work/there"
+    # Two lines for each object: its name, and the whole of it.
+    jq -r --arg kind "$kind" --arg hook "$hook" --rawfile password "$secrets/sftpgo-hook-password" '
+      .[$kind][]
+      | if .type == 1 then .options.http_config.password.payload = ($password | rtrimstr("\n"))
+          | if $hook != "" then .options.http_config.endpoint = $hook else . end
+        else . end
+      | .name, tojson' "$file" >"$work/objects"
+    while IFS= read -r name && IFS= read -r object; do
+      printf '%s' "$object" >"$work/body"
+      if grep -qxF -e "$name" "$work/there"; then
+        must PUT "$collection/$name" "update $name" <"$work/body"
+      else
+        must POST "$collection" "create $name" <"$work/body"
+      fi
+    done <"$work/objects"
+    rm -f "$work/objects"
   done
   rm -f "$work/body"
   cleaning=libredi-clean-processed
@@ -151,7 +166,7 @@ rules() {
     echo "The files of in/.processed stay for ever."
   elif [ -n "$keep" ]; then
     jq -n --arg name "$cleaning" --argjson days "$keep" '{name: $name, type: 8,
-      description: "Delete the files of in/.processed that Libredi took more than \($days) days ago",
+      description: "Delete the files of in/.processed uploaded more than \($days) days ago",
       options: {retention_config: {folders: [{path: "/in/.processed", retention: ($days * 24)}]}}}' >"$work/body"
     put eventactions "$cleaning"
     # Every user but the account of the sweeper, at 3 in the morning.
@@ -161,7 +176,7 @@ rules() {
         options: {names: [{pattern: $account, inverse_match: true}]}},
       actions: [{name: $name, order: 1}]}' >"$work/body"
     put eventrules "$cleaning"
-    echo "The files of in/.processed are deleted $keep days after Libredi took them."
+    echo "The files of in/.processed are deleted $keep days after their upload."
   fi
   echo "The rules $(jq -r '[.event_rules[].name] | join(" and ")' "$file") are set."
 }
@@ -253,7 +268,7 @@ user() {
     shift 2
   done
   case "$sessions" in *[!0-9]* | 0*) fail "--sessions is a number, 1 or more" ;; esac
-  case "$quota" in *[!0-9]* | 0* | ??????*) fail "--quota is a number of gigabytes, 1 or more" ;; esac
+  case "$quota" in *[!0-9]* | 0?* | ??????*) fail "--quota is a number of gigabytes, or 0 for none" ;; esac
   if [ -n "$keys" ]; then
     grep -v '^[[:space:]]*$' "$keys" >"$work/keys" 2>/dev/null || fail "no public key in $keys"
     ! grep -q 'PRIVATE KEY' "$work/keys" || fail "$keys is a private key: give the public one (.pub)"
@@ -286,7 +301,7 @@ user() {
         | .filters.denied_login_methods -= ["password"] end
     | if ($keys | lines) != [] then .public_keys = ($keys | lines) else . end
     | if ($addresses | lines) != [] then .filters.allowed_ip = ($addresses | lines) else . end
-    | if $quota != "" then .quota_size = ($quota | tonumber * 1073741824) else . end
+    | if $quota != "" then .quota_size = ($quota | tonumber * 1000000000) else . end
     | if (.filters.max_upload_file_size // 0) == 0 then .filters.max_upload_file_size = 52428800 else . end
     | if $state != "" then .status = ($state | tonumber) else . end
     | if $sessions != "" then .max_sessions = ($sessions | tonumber)
@@ -296,12 +311,14 @@ user() {
   closing=""
   if [ "$state" = 0 ] || [ -n "$keys" ]; then closing="?disconnect=1"; fi
   put users "$name" "$closing"
+  # What the user holds, counted again: a file removed on the disk by hand still counts in its quota.
+  [ "$(jq -r '.quota_size // 0' "$work/body")" = 0 ] || request POST "quotas/users/$name/scan" </dev/null
   # Its folders, which the user may not make: with the right to list / only, it cannot.
   # shellcheck disable=SC2086 # a command and its arguments
   ${SFTPGO_EXEC:-docker compose exec -T sftp-gateway} mkdir -p \
     "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
     fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
-  echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end), \(if (.quota_size // 0) == 0 then "no quota" else "\(.quota_size / 1073741824 | . * 10 | round / 10) GB at most" end)"' "$work/body")."
+  echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end), \(if (.quota_size // 0) == 0 then "no quota" else "\(.quota_size / 1000000000 | . * 10 | round / 10) GB at most" end)"' "$work/body")."
   [ -z "$acts" ] ||
     echo "Without sftpGateway.sweep.account in connectors.json, the sweeper still acts as $name, which keeps what that takes: give the sweeper its account (docs/sftp-gateway.md#the-sweepers-account), then run this again."
 }

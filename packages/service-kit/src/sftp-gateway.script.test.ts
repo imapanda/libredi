@@ -61,6 +61,7 @@ function sftpgo() {
         return answer(400, { message: "Validation error", error: "a fictitious reason" });
       }
       const [collection] = path.split("/");
+      if (path.endsWith("/scan")) return answer(202, { message: "Scan started" });
       if (request.method === "POST") {
         const value = JSON.parse(body) as Body;
         if (collection === "apikeys") {
@@ -75,11 +76,11 @@ function sftpgo() {
         objects.set(`${collection}/${value.username ?? value.name}`, value);
         return answer(201, value);
       }
-      if (path === "apikeys") {
-        const keys = [...objects].filter(([name]) => name.startsWith("apikeys/"));
+      if (!path.includes("/")) {
+        const listed = [...objects].filter(([name]) => name.startsWith(`${path}/`));
         return answer(
           200,
-          keys.map(([, key]) => key),
+          listed.map(([, object]) => object),
         );
       }
       if (!objects.has(path)) return answer(404, { message: "Not Found" });
@@ -166,7 +167,7 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
     const set = await run("rules", "--keep-processed", "30");
     expect(set.err).toBe("");
-    expect(set.out).toContain("deleted 30 days after Libredi took them");
+    expect(set.out).toContain("deleted 30 days after their upload");
     expect(objects.get("eventactions/libredi-clean-processed")).toMatchObject({
       type: 8,
       options: { retention_config: { folders: [{ path: "/in/.processed", retention: 720 }] } },
@@ -174,11 +175,20 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(objects.get("eventrules/libredi-clean-processed")).toMatchObject({
       status: 1,
       trigger: 3,
-      conditions: { options: { names: [{ pattern: "libredi-sweeper", inverse_match: true }] } },
+      conditions: {
+        schedules: [{ hour: "3", day_of_week: "*", day_of_month: "*", month: "*" }],
+        options: { names: [{ pattern: "libredi-sweeper", inverse_match: true }] },
+      },
       actions: [{ name: "libredi-clean-processed" }],
     });
     await run("rules"); // it stays when nothing is said of it
     expect(objects.has("eventrules/libredi-clean-processed")).toBe(true);
+  });
+
+  it("stops deleting them when asked, and refuses what is not a number of days", async () => {
+    for (const name of ["eventrules", "eventactions"]) {
+      objects.set(`${name}/libredi-clean-processed`, { name: "libredi-clean-processed" });
+    }
     await run("rules", "--keep-processed", "0");
     expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
     expect(objects.has("eventactions/libredi-clean-processed")).toBe(false);
@@ -358,10 +368,13 @@ describe("scripts/sftp-gateway.sh", () => {
     const quota = await run("user", "retail", "--quota", "5");
     expect(quota.out).toContain("5 GB at most");
     expect(objects.get("users/retail")).toMatchObject({
-      quota_size: 5 * 1024 ** 3,
+      quota_size: 5_000_000_000,
       filters: { max_upload_file_size: 9 },
     });
-    expect((await run("user", "retail", "--quota", "0")).status).toBe(1);
+    expect(calls).toContain("POST quotas/users/retail/scan");
+    expect((await run("user", "retail", "--quota", "0")).out).toContain("no quota");
+    expect(objects.get("users/retail")?.["quota_size"]).toBe(0);
+    expect((await run("user", "retail", "--quota", "5GB")).status).toBe(1);
 
     // A leaked key: the user disabled, then given another one, its sessions closed each time.
     expect((await run("user", "retail", "--disable")).out).toContain("updated: disabled, 1 public");

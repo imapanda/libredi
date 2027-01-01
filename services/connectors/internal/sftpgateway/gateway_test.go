@@ -559,7 +559,7 @@ func TestGatewayTheSweepersAccountReachesTheInFoldersOnly(t *testing.T) {
 		t.Fatalf("the in folder: %v", err)
 	}
 	for _, p := range []string{"/out/secret.edi", "/in/../out/secret.edi", "/in/.processed/../../out/secret.edi"} {
-		if body, err := api.Open(t.Context(), "renames", p); err == nil {
+		if body, _, err := api.Open(t.Context(), "renames", p); err == nil {
 			_ = body.Close()
 			t.Errorf("read %s", p)
 		}
