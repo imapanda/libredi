@@ -193,7 +193,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 
 type serviceMetrics struct {
 	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
-	disabled                                                                                          *obs.Metric
+	disabled, unswept, intakeRefused, mailsRefused                                                    *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -202,17 +202,20 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 	}
 	// The endpoint label is the name from the configuration, a bounded set.
 	return &serviceMetrics{
-		received:    r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
-		delivered:   r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
-		pollErrors:  r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
-		depth:       r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
-		oldest:      r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
-		certDays:    r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
-		untrusted:   r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
-		swept:       r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
-		tooLarge:    r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
-		quarantined: r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
-		disabled:    r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
+		received:      r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
+		delivered:     r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
+		pollErrors:    r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
+		depth:         r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
+		oldest:        r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+		certDays:      r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
+		untrusted:     r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
+		swept:         r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
+		intakeRefused: r.Gauge("libredi_connector_intake_refused", "1 while the api refuses the connectors rather than the files of an endpoint: their token, or what the configuration says", "endpoint", "environment"),
+		mailsRefused:  r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
+		unswept:       r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it: an upload left in their in folder stays there"),
+		tooLarge:      r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
+		quarantined:   r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
+		disabled:      r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
 	}
 }
 
@@ -281,7 +284,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	var in *intake.Client
 	if cfg.Intake != nil {
 		var err error
-		if in, err = newIntake(cfg.Intake, getenv); err != nil {
+		if in, err = newIntake(cfg.Intake, getenv, s.intakeAnswered); err != nil {
 			return nil, err
 		}
 	}
@@ -412,17 +415,25 @@ func giveBackDelay(base, waited time.Duration) time.Duration {
 func senderKey(environment, name string) string { return environment + "/" + name }
 
 func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
-	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
+	received := func(ctx context.Context, f receivedFile) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
-		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
+		recorded, err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, f)
+		if err != nil {
 			obs.LogWarn(ctx, log, intakeFailure(err), err)
 			return err
 		}
+		if recorded.Earlier {
+			// Not taken away from its source the last time, or sent again as it was, its time
+			// included: nothing new is recorded, and this line is its only trace (#579).
+			log.Info("a file recorded already was received again: no new message", "size", f.size,
+				"messageId", recorded.MessageID)
+			return nil
+		}
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
-		log.Info("file received", "size", size)
-		log.Debug("file received", "remoteName", remoteName, "archiveSha256", string(ref))
+		log.Info("file received", "size", f.size)
+		log.Debug("file received", "remoteName", f.remoteName, "archiveSha256", string(f.ref))
 		return nil
 	}
 	// A file that keeps failing, or that the intake refuses for good, is set aside, logged once
@@ -477,7 +488,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
 				Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r remote.Received) error {
-					return received(ctx, r.RemotePath, r.Ref, r.Size)
+					return received(ctx, receivedFile{r.RemotePath, writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
 				if err := poller.Run(ctx, time.Duration(p.Interval), onError); err != nil {
@@ -499,7 +510,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
 				Name: e.Name, Quarantine: setAside,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
-					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
+					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), e.Name, w.Scan) })
 		} else {
@@ -523,11 +534,12 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}
 		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
 		p.Deliver = func(ctx context.Context, r email.Received) error {
-			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
+			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}
 		p.TooLarge = tooLarge
 		// The reason is a code; who sent the mail and its id only go to the debug log.
 		p.Rejected = func(reason, from, id string) {
+			s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.mailsRefused }, e.Name, reason)
 			s.log.Warn("mail refused", "endpoint", e.Name, "errorCode", reason)
 			s.log.Debug("mail refused", "endpoint", e.Name, "errorCode", reason, "from", from, "mailMessageId", id)
 		}
@@ -572,6 +584,22 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}
 	}
 	return nil
+}
+
+// intakeAnswered notes whether the api refuses the files of an endpoint for a reason that is not
+// the files', such as the connectors' token expired: they wait at their source until a person fixes
+// it, and the gauge has an alert (#648).
+func (s *Service) intakeAnswered(f intake.File, err error) {
+	if s.metrics == nil {
+		return
+	}
+	var refused *intake.StatusError
+	switch {
+	case err == nil:
+		s.metrics.intakeRefused.Set(0, f.EndpointID, f.Environment)
+	case errors.As(err, &refused) && refused.RefusesTheCaller():
+		s.metrics.intakeRefused.Set(1, f.EndpointID, f.Environment)
+	}
 }
 
 // every runs scan every interval until ctx is done; a lease held elsewhere is silent.
@@ -1002,7 +1030,7 @@ func (s *Service) Close() {
 const sweepLease = "sftp-gateway-sweep"
 
 // addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
-func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
+func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.SweepIntake, getenv func(string) string, leaser lease.Leaser, owner string) error {
 	key, err := sw.APIKey.Resolve(getenv)
 	if err != nil {
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
@@ -1034,6 +1062,9 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 				for range n {
 					s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.swept }, outcome)
 				}
+			}
+			if s.metrics != nil {
+				s.metrics.unswept.Set(float64(report.Unswept))
 			}
 			return err
 		})

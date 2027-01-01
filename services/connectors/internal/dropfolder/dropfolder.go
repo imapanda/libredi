@@ -256,14 +256,17 @@ type Received struct {
 	Name string
 	Ref  archive.Ref
 	Size int64
+	// ModTime is the time the file was written: with its name and Ref, the same when it is
+	// delivered again, another when the ERP writes the same file again.
+	ModTime time.Time
 }
 
 // Watcher scans a drop folder and hands complete files over.
 type Watcher struct {
 	Config  Config
 	Archive archive.Archive
-	// Deliver hands a file over. It must be idempotent on Ref: a crash between Deliver
-	// and the move to the done folder delivers the file again.
+	// Deliver hands a file over. It must be idempotent on Name, ModTime and Ref: a crash between
+	// Deliver and the move to the done folder delivers the file again.
 	Deliver func(ctx context.Context, r Received) error
 	// Leases, when set, lets replicas that share the folder scan it one at a time.
 	Leases lease.Leaser
@@ -458,7 +461,7 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 	if size != listed.size || !unchanged(root, name, listed) {
 		return Received{}, nil
 	}
-	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size}
+	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size, ModTime: listed.modTime}
 	if err := w.Deliver(ctx, r); err != nil {
 		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
 	}

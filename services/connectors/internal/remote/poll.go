@@ -45,8 +45,8 @@ type Poller struct {
 	MoveTo  string
 	Archive archive.Archive
 	// Deliver hands a received file over, for example by enqueuing a job. It must be
-	// idempotent on Ref: a crash between Deliver and the removal of the remote file
-	// downloads that file again on the next poll.
+	// idempotent on RemotePath, ModTime and Ref: a crash between Deliver and the removal of the
+	// remote file downloads that file again on the next poll.
 	Deliver func(ctx context.Context, r Received) error
 
 	// TakeUnstable turns off the stability check. By default a file is taken only once

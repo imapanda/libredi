@@ -1,0 +1,180 @@
+package sftpgateway
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+)
+
+// formAt is the form of the upload rule, with the time of SFTPGo's event.
+func formAt(t *testing.T, user, path, at, content string) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField(FieldUser, user)
+	_ = w.WriteField(FieldPath, path)
+	_ = w.WriteField(FieldTime, at)
+	fw, err := w.CreateFormFile(FieldFile, "orders.edi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(fw, content)
+	_ = w.Close()
+	return &buf, w.FormDataContentType()
+}
+
+// #579: the same file uploaded again is another upload, so the api records it (as a duplicate of
+// the first); the hook called again for one upload gives its message.
+func TestTheSameFileUploadedAgainIsAnotherMessage(t *testing.T) {
+	store := &archive.Memory{}
+	api := &fakeAPI{archive: store, byKey: map[string]string{}}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,
+		Intake: &APIIntake{Client: newIntakeClient(t, srv.URL, "test-token")}}
+	send := func(body io.Reader, contentType string) string {
+		t.Helper()
+		w := post(t, hook, "sftpgo", "hook-secret", body, contentType)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	first := send(formAt(t, "acme", "/in/orders.edi", "1797048895164265382", "UNB'"))
+	if called := send(formAt(t, "acme", "/in/orders.edi", "1797048895164265382", "UNB'")); called != first {
+		t.Errorf("the hook called again for one upload: %s, want %s", called, first)
+	}
+	if again := send(formAt(t, "acme", "/in/orders.edi", "1797048926363427720", "UNB'")); again == first {
+		t.Errorf("the same file uploaded again gave the first message, %s", again)
+	}
+	// A rule loaded before it sent the time: SFTPGo calls once per upload, so each call is one.
+	old := send(form(t, "acme", "/in/orders.edi", "UNB'"))
+	if again := send(form(t, "acme", "/in/orders.edi", "UNB'")); again == old {
+		t.Errorf("without the event's time, the same file uploaded again gave the first message, %s", again)
+	}
+	if len(api.byKey) != 4 {
+		t.Errorf("%d messages, want 4", len(api.byKey))
+	}
+}
+
+// The time is a number, given once, before the file.
+func TestHookRefusesATimeThatIsNotOne(t *testing.T) {
+	hook := &Hook{Username: "sftpgo", Password: []byte("s"), Archive: &archive.Memory{}, Intake: &recordingIntake{}}
+	for _, at := range []string{"yesterday", "-1", "1e9", "17970488951642653821797", "{{.Timestamp}}"} {
+		body, contentType := formAt(t, "acme", "/in/orders.edi", at, "UNB'")
+		if w := post(t, hook, "sftpgo", "s", body, contentType); w.Code != http.StatusBadRequest {
+			t.Errorf("time %q: status %d, want 400", at, w.Code)
+		}
+	}
+}
+
+// A file the hook did record, its answer lost or its move failed, gives no second message: it
+// moves, and the log names the message it has.
+func TestSweepFindsTheMessageTheHookRecorded(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	in.before = []recordedBefore{{"msg-hook", "retail", "/in/po-0100.edi", "UNB+UNOA:3+RETAIL'", now.Add(-time.Hour)}}
+	report, err := s.Sweep(t.Context())
+	if err != nil || report != (SweepReport{Recorded: 1}) {
+		t.Fatalf("report %+v, %v", report, err)
+	}
+	if len(in.received) != 0 {
+		t.Fatalf("recorded a second time: %+v", in.received)
+	}
+	if left := fake.in("retail", "/in"); len(left) != 2 {
+		t.Fatalf("left in /in: %v, want the file moved", left)
+	}
+	if !strings.Contains(logs.String(), `"messageId":"msg-hook"`) {
+		t.Fatalf("the log does not name the message:\n%s", logs)
+	}
+}
+
+// The same file uploaded again while the hook failed is a new upload: the message of the earlier
+// one, received before this file was written, is not its message.
+func TestSweepRecordsAnUploadLikeAnEarlierOne(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	in.before = []recordedBefore{
+		{"msg-before", "retail", "/in/po-0100.edi", "UNB+UNOA:3+RETAIL'", now.Add(-2 * time.Hour)},
+		{"msg-other-user", "globex", "/in/po-0100.edi", "UNB+UNOA:3+RETAIL'", now},
+	}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) || len(in.received) != 1 {
+		t.Fatalf("report %+v, %v, %d recorded", report, err, len(in.received))
+	}
+	// And a third upload of it, later, is another one still.
+	first := in.received[0].IdempotencyKey
+	fake.files["retail"]["/in/po-0100.edi"] = fakeFile{body: "UNB+UNOA:3+RETAIL'", modified: now.Add(-30 * time.Minute)}
+	if _, err := s.Sweep(t.Context()); err != nil || len(in.received) != 2 || in.received[1].IdempotencyKey == first {
+		t.Fatalf("the file uploaded again: %v, %d recorded", err, len(in.received))
+	}
+}
+
+// When the api cannot say whether it has the file, the file waits for the next sweep; when it
+// refuses to say, the file is recorded all the same: at worst a duplicate, never a file lost.
+func TestSweepWhenTheEarlierMessagesCannotBeRead(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	in.lost = errors.New("api unavailable")
+	if report, err := s.Sweep(t.Context()); err == nil || report != (SweepReport{Failed: 1}) || len(in.received) != 0 {
+		t.Fatalf("unavailable: %+v, %v", report, err)
+	}
+	in.lost = ErrNotSaid
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) || len(in.received) != 1 {
+		t.Fatalf("refused: %+v, %v", report, err)
+	}
+}
+
+// #648: the api refuses the connectors' token, or what their configuration says: the files stay in
+// the in folder, and are recorded once the api takes them. Nothing goes to /in/.rejected.
+func TestSweepKeepsTheFilesWhileTheIntakeRefusesTheToken(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity} {
+		fake, _, s, _ := sweepSetup(t)
+		answer := status
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case answer != http.StatusCreated:
+				w.WriteHeader(answer)
+			case r.Method == http.MethodGet:
+				_, _ = io.WriteString(w, `{"items":[],"nextCursor":null}`)
+			default:
+				w.WriteHeader(answer)
+				_, _ = io.WriteString(w, `{"id":"msg-1"}`)
+			}
+		}))
+		defer api.Close()
+		s.Intake = &APIIntake{Client: newIntakeClient(t, api.URL, "expired")}
+		for range 5 {
+			if report, err := s.Sweep(t.Context()); err == nil || report != (SweepReport{Failed: 1}) {
+				t.Fatalf("%d: report %+v, %v; want the sweep to stop at the first file", status, report, err)
+			}
+		}
+		if left, rejected := fake.in("retail", "/in"), fake.in("retail", RejectedDir); len(left) != 4 || len(rejected) != 0 {
+			t.Fatalf("%d: left in /in %v, set aside %v", status, left, rejected)
+		}
+		answer = http.StatusCreated
+		if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 2}) {
+			t.Fatalf("%d: once the token works: %+v, %v", status, report, err)
+		}
+	}
+}
+
+// The files of a user sftpGateway.endpoints does not name stay until it does.
+func TestSweepKeepsTheFilesOfAUserWithoutAnEndpoint(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	in := &APIIntake{Client: newIntakeClient(t, "http://127.0.0.1:1", "t"), Endpoints: map[string]string{"erp": "erp-sftp"}}
+	s.Intake = in
+	if report, err := s.Sweep(t.Context()); !errors.Is(err, ErrUnnamedUser) || report != (SweepReport{Failed: 1}) {
+		t.Fatalf("report %+v, %v", report, err)
+	}
+	if rejected := fake.in("retail", RejectedDir); len(rejected) != 0 {
+		t.Fatalf("set aside: %v", rejected)
+	}
+}

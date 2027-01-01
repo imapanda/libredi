@@ -1,6 +1,7 @@
 package sftpgateway
 
 import (
+	gocmp "cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,8 +32,9 @@ const (
 // SFTPGo posts each upload to the Hook once; on any answer but 2xx (the api or the
 // connectors restarting, PostgreSQL unavailable, a call slower than SFTPGo's timeout) it
 // stops, and the file stays in /in. The sweeper lists /in of each user, and every file
-// older than After goes through the same steps as the hook: the archive, then the intake
-// with the same idempotency key, so that a file the hook did record gives the same message.
+// older than After goes through the same steps as the hook: the archive, then the intake,
+// unless the api has the file already: the hook did record it, and its answer was lost or the
+// move failed.
 // The file then moves to /in/.processed, as the rule would have moved it; a file the intake
 // refuses for good, or one too large, moves to /in/.rejected, and is logged as an error.
 //
@@ -41,11 +43,16 @@ const (
 // it. Any other failure (the intake, the archive or SFTPGo unavailable) leaves the file for
 // the next sweep, however many times. When the intake asks to wait (429: the partner's quota),
 // the user's files are not sent again before the time it gave.
+//
+// SFTPGo's defender counts each call it refuses against the address of the connectors, and a
+// banned address is refused for every user, longer at each call (#646). So the sweeper calls as a
+// user SFTPGo refused (not created yet, removed, without allow_api_key_auth) one at a time,
+// refusalPause apart, and not at all for a while once it is banned.
 type Sweeper struct {
 	API      *API
 	Users    []string
 	After    time.Duration // a file this old was not handled by the hook; 10 min when zero
-	Intake   Intake
+	Intake   SweepIntake
 	Archive  archive.Archive
 	MaxSize  int64        // as the hook's; 50 MiB when zero
 	MaxFiles int          // files handled per user and sweep; 100 when zero
@@ -57,6 +64,35 @@ type Sweeper struct {
 	tries map[string]map[string]tries // user -> file -> its failed sweeps
 	waits map[string]time.Time        // user -> when the intake may take its files again
 	stale map[string]map[string]bool  // user -> files under a temporary name reported already
+	calls callState
+}
+
+// SweepIntake is the Intake of the sweeper, which also looks for the files the hook recorded.
+type SweepIntake interface {
+	Intake
+	// Recorded returns the id of the message the api received for the same file (its user, its
+	// path and its content) at or after since, "" when there is none.
+	Recorded(ctx context.Context, u Upload, since time.Time) (messageID string, err error)
+}
+
+const (
+	// refusalPause is how long after a refused call the sweeper calls again as a user SFTPGo is
+	// not known to accept: over the 10 minutes the defender counts for. SFTPGo v2.8.0 scores a
+	// user it does not have twice, 6 in all, of the 10 that ban an address (compose.yaml).
+	refusalPause = 11 * time.Minute
+	// banPause is how long the sweeper stays away once it is banned, doubled up to maxBanPause
+	// each time it still is: over the 30 minutes of a ban, and the 15 that each call adds to it.
+	banPause    = time.Hour
+	maxBanPause = 24 * time.Hour
+)
+
+// callState is what the sweeper knows of how SFTPGo takes its calls.
+type callState struct {
+	accepted map[string]bool      // users SFTPGo let it act as, the last time
+	refused  map[string]time.Time // users SFTPGo refused, and when last
+	last     time.Time            // the last refusal, of any user
+	paused   time.Time            // no call at all before
+	banned   time.Duration        // the last wait for the end of a ban, 0 when not banned
 }
 
 // StaleTemporary is how long a file may keep a temporary name (Temporary) in an in folder
@@ -73,23 +109,141 @@ type SweepReport struct {
 	Recorded int // files sent again and recorded, moved to /in/.processed
 	Rejected int // files refused for good, moved to /in/.rejected
 	Failed   int // files left in /in for the next sweep
+	// Unswept is how many users the sweep could not look at, SFTPGo refusing it: a file a failed
+	// hook call left in their in folder stays there.
+	Unswept int
 }
 
 // Sweep looks at the in folder of every user once. The error joins what failed; the files
-// that did not fail are handled whatever happened to the others.
+// that did not fail are handled whatever happened to the others. A user SFTPGo refuses is
+// logged once and counted in the report, not an error.
 func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 	var report SweepReport
 	var errs []error
-	for _, user := range s.Users {
+	for _, user := range s.turns() {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			break
 		}
-		if err := s.sweepUser(ctx, user, &report); err != nil {
+		if !s.mayCall(user) {
+			continue
+		}
+		err := s.sweepUser(ctx, user, &report)
+		if s.refusedAs(user, err) {
+			continue
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("user %q: %w", user, err))
 		}
 	}
+	report.Unswept = s.unswept()
 	return report, errors.Join(errs...)
+}
+
+func (s *Sweeper) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// turns is the order of a sweep: the users SFTPGo accepts, those it was not asked about yet, then
+// those it refused, the one refused the longest ago first.
+func (s *Sweeper) turns() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rank := func(user string) int64 {
+		if s.calls.accepted[user] {
+			return -1
+		}
+		if at, ok := s.calls.refused[user]; ok {
+			return at.UnixNano()
+		}
+		return 0
+	}
+	users := slices.Clone(s.Users)
+	slices.SortStableFunc(users, func(a, b string) int { return gocmp.Compare(rank(a), rank(b)) })
+	return users
+}
+
+// mayCall reports whether the sweeper may call SFTPGo as user now.
+func (s *Sweeper) mayCall(user string) bool {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.Before(s.calls.paused) {
+		return false
+	}
+	return s.calls.accepted[user] || s.calls.last.IsZero() || now.Sub(s.calls.last) >= refusalPause
+}
+
+// acceptedAs notes that SFTPGo let the sweeper act as user.
+func (s *Sweeper) acceptedAs(user string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := &s.calls
+	if c.accepted == nil {
+		c.accepted = map[string]bool{}
+	}
+	c.accepted[user], c.banned = true, 0
+	if _, before := c.refused[user]; before {
+		delete(c.refused, user)
+		s.Log.Info("the SFTP gateway lets the sweeper look at the user again", "user", user)
+	}
+}
+
+// refusedAs notes a refusal of SFTPGo in err, the error of the calls made as user, and says what
+// the operator must know of it, once. It reports whether err is said already: the user is refused.
+func (s *Sweeper) refusedAs(user string, err error) bool {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := &s.calls
+	switch refusalOf(err) {
+	case addressBanned:
+		if c.banned == 0 {
+			s.Log.Error("the SFTP gateway has banned the connectors' address: no upload left in an in folder is sent again until the ban ends; see docs/sftp-gateway.md to lift it or to put the address on the safe list",
+				"errorCode", "SFTPGO_ADDRESS_BANNED")
+		}
+		c.banned = min(max(2*c.banned, banPause), maxBanPause)
+		c.paused = now.Add(c.banned)
+		return false
+	case keyRefused: // the same for every user
+		c.last, c.paused = now, now.Add(refusalPause)
+		return false
+	case userRefused:
+		if _, before := c.refused[user]; !before {
+			s.Log.Warn("the SFTP gateway refuses the sweeper as this user, so an upload left in its in folder is not sent again: SFTPGo does not have the user, or the user does not let an API key act as it (allow_api_key_auth)",
+				"user", user, "errorCode", "SFTPGO_USER_REFUSED")
+		}
+		if now.Sub(c.last) < refusalPause && !c.last.IsZero() {
+			c.paused = now.Add(refusalPause) // the second one: a third could ban the address
+		}
+		if c.refused == nil {
+			c.refused = map[string]time.Time{}
+		}
+		delete(c.accepted, user)
+		c.refused[user], c.last = now, now
+		return true
+	}
+	return false
+}
+
+// unswept counts the users the sweeper cannot look at now.
+func (s *Sweeper) unswept() int {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.Before(s.calls.paused) {
+		return len(s.Users)
+	}
+	n := 0
+	for _, user := range s.Users {
+		if !s.calls.accepted[user] {
+			n++
+		}
+	}
+	return n
 }
 
 // Errors of one file that are not failures: it is looked at again on the next sweep.
@@ -106,11 +260,13 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	entries, err := s.API.List(ctx, user, InDir)
 	var status *StatusError
 	if errors.As(err, &status) && status.Status == 404 {
+		s.acceptedAs(user)
 		return nil // no in folder yet: nothing was uploaded
 	}
 	if err != nil {
 		return err
 	}
+	s.acceptedAs(user)
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
 	dirs := map[string]bool{}
 	for _, e := range entries {
@@ -118,10 +274,7 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 			dirs[path.Join(InDir, e.Name)] = true
 		}
 	}
-	now := time.Now
-	if s.Now != nil {
-		now = s.Now
-	}
+	now := s.now
 	after := cmp(s.After, 10*time.Minute)
 	maxFiles, maxTries := cmp(s.MaxFiles, 100), cmp(s.MaxTries, 3)
 
@@ -207,6 +360,13 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 			}
 			break
 		}
+		if refusalOf(err) != notRefused {
+			// SFTPGo's refusal, not the file's failure: the next files would get it too, and each
+			// call would count against the address of the connectors.
+			report.Failed++
+			errs = append(errs, err)
+			break
+		}
 		switch {
 		case errors.Is(err, errGone), errors.Is(err, errChanged):
 			s.Log.Warn("an upload left in the in folder was not taken", "user", user, "file", path.Join(InDir, e.Name),
@@ -285,19 +445,35 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 		return false, errChanged
 	}
 	u := Upload{User: user, Path: file, FileName: e.Name, Ref: ref, Size: size,
-		IdempotencyKey: uploadKey(user, file, string(ref))}
-	id, err := s.Intake.Receive(ctx, u)
-	if errors.Is(err, ErrRejected) {
-		return true, s.setAside(ctx, user, e, now, dirs, log, "refused by the intake")
+		IdempotencyKey: uploadKey(user, file, string(ref), leftSince(e.LastModified))}
+	// A message of this file, received since it was written: the hook did record it, or a sweep
+	// that could not move it. Without the answer, the file is recorded: a duplicate at worst.
+	id, err := s.Intake.Recorded(ctx, u, e.LastModified)
+	if errors.Is(err, ErrNotSaid) {
+		log.Warn("the api does not say whether it has the file already: recording it", "error", err.Error())
+		id, err = "", nil
 	}
-	if err != nil {
+	earlier := id != ""
+	if err == nil && !earlier {
+		id, err = s.Intake.Receive(ctx, u)
+	}
+	switch {
+	case errors.Is(err, ErrUnnamedUser):
+		return false, retry.Later(err) // the configuration's: the files stay until the user is named
+	case errors.Is(err, ErrRejected):
+		return true, s.setAside(ctx, user, e, now, dirs, log, "refused by the intake")
+	case err != nil:
 		return false, err
 	}
 	// Recorded: a failed move leaves the file for the next sweep, which gets the same message.
 	if err := s.moveTo(ctx, user, e, ProcessedDir, now, dirs); err != nil {
 		return false, fmt.Errorf("recorded as message %s, then %w: %w", id, errNotMoved, err)
 	}
-	log.Info("an upload left in the in folder is recorded", "messageId", id)
+	if earlier {
+		log.Info("an upload left in the in folder was recorded already: no new message", "messageId", id)
+	} else {
+		log.Info("an upload left in the in folder is recorded", "messageId", id)
+	}
 	return false, nil
 }
 
