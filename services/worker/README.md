@@ -248,7 +248,8 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 What each CONTRL said is kept with the message it is about (`api.acknowledgements`, migration
 `0038`): its outcome, its file, the message that carried it, and whether the answer was taken. The
 file is kept as long as the message it acknowledges, even when retention has removed the CONTRL's
-own message.
+own message. The api gives them with the history of the message (`GET /messages/{id}/history`,
+`acknowledgements`), and their files.
 
 The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
 CONTRL in the `message.parse` step, whatever its check found: written by

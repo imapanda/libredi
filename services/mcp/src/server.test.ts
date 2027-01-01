@@ -117,6 +117,13 @@ const api = (async (input: string | URL | Request, init?: RequestInit) => {
         ? null
         : { flow: { id: "7", name: "Distributor orders" }, mappings: [v3], at: stamp },
       replayedWith: null,
+      acknowledgements: {
+        requested: null,
+        awaitedSince: null,
+        items: failed
+          ? Array.from({ length: 25 }, (_, i) => ({ direction: "sent", position: i + 1 }))
+          : [],
+      },
     });
   }
   if (path.startsWith("/messages/")) {
@@ -464,6 +471,7 @@ describe("the mcp service over HTTP", () => {
         mappings: [{ versionId: "57", mappingId: "12", name: "orders-in", version: 3 }],
       },
       replayedWith: null,
+      acknowledgements: { requested: null, awaitedSince: null, items: [], count: 0 },
       replays: [],
     });
     // A failed one says why, without the issues, which quote the file.
@@ -477,6 +485,12 @@ describe("the mcp service over HTTP", () => {
       issueCount: 1,
     });
     expect(failed["processedWith"]).toBeNull();
+    // Its last acknowledgements, and how many it has: a file of many interchanges has one for each.
+    const given = failed["acknowledgements"] as { count: number; items: { position: number }[] };
+    expect(given.count).toBe(25);
+    expect(given.items.map((item) => item.position)).toEqual(
+      Array.from({ length: 20 }, (_, i) => i + 6),
+    );
     // A history that cannot be read now leaves the message.
     const alone = body((await call(client, "get_message", { id: messages[2]?.id })).text);
     expect(alone).toMatchObject({ id: messages[2]?.id, history: "not available now" });

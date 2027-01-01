@@ -41,6 +41,7 @@ async function setup() {
   const canonical = await archive.put(bytes('{"documentNumber":"PO-1"}'));
   const csv = await archive.put(bytes("number;PO-1\n"));
   const stranger = await archive.put(bytes("a file of another message"));
+  const contrl = await archive.put(bytes("UNB+UNOA:3+A+B+301015:0800+CT1'"));
   const messages = new MemoryMessageRepository();
   await messages.insert(message({}));
   await messages.insert(
@@ -115,6 +116,26 @@ async function setup() {
         ],
       },
     ],
+    acknowledgements: {
+      requested: null,
+      awaitedSince: null,
+      items: [
+        {
+          direction: "sent",
+          position: 1,
+          interchange: "IC000101",
+          outcome: "rejected",
+          at: new Date("2030-10-15T08:00:02Z"),
+          file: { fileName: "CT1.contrl.edi", sha256: contrl.sha256, size: contrl.size },
+          reference: "CT1",
+          deliveredAt: null,
+          failedAt: new Date("2030-10-15T08:05:00Z"),
+          error: { code: "REFUSED", message: "The server refused the password." },
+          messageId: null,
+          applied: null,
+        },
+      ],
+    },
   });
   // A message of production with a document of its own, to show who reaches its files.
   messages.recordHistory(PRODUCTION, {
@@ -133,12 +154,12 @@ async function setup() {
   const app = buildApp({ tokens, intake });
   const get = (url: string, token = viewer) =>
     app.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
-  return { app, get, both, tree, canonical, csv, stranger, messages };
+  return { app, get, both, tree, canonical, csv, stranger, contrl, messages };
 }
 
 describe("the history of a message", () => {
   it("gives every move, the error with its positions, the documents, the outputs and the replays", async () => {
-    const { get, tree, canonical, csv } = await setup();
+    const { get, tree, canonical, csv, contrl } = await setup();
     const response = await get(`/messages/${ORIGINAL}/history`);
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
@@ -212,6 +233,27 @@ describe("the history of a message", () => {
       // Never mapped, and not a replay.
       processedWith: null,
       replayedWith: null,
+      // Our CONTRL did not reach the partner: the message says so, and why.
+      acknowledgements: {
+        requested: null,
+        awaitedSince: null,
+        items: [
+          {
+            direction: "sent",
+            position: 1,
+            interchange: "IC000101",
+            outcome: "rejected",
+            at: "2030-10-15T08:00:02.000Z",
+            file: { fileName: "CT1.contrl.edi", sha256: contrl.sha256, size: contrl.size },
+            reference: "CT1",
+            deliveredAt: null,
+            failedAt: "2030-10-15T08:05:00.000Z",
+            error: { code: "REFUSED", message: "The server refused the password." },
+            messageId: null,
+            applied: null,
+          },
+        ],
+      },
     });
   });
 
@@ -261,6 +303,7 @@ describe("the history of a message", () => {
       replays: [],
       processedWith: null,
       replayedWith: [],
+      acknowledgements: { requested: null, awaitedSince: null, items: [] },
     });
   });
 
@@ -284,8 +327,8 @@ describe("the history of a message", () => {
 });
 
 describe("a file of a message", () => {
-  it("serves each form of a document and each output file, under its name", async () => {
-    const { get, tree, canonical, csv } = await setup();
+  it("serves each form of a document, each output file and each CONTRL, under its name", async () => {
+    const { get, tree, canonical, csv, contrl } = await setup();
     const edifact = await get(`/messages/${ORIGINAL}/files/${tree.sha256}`);
     expect(edifact.statusCode).toBe(200);
     expect(edifact.body).toBe('{"message":{"type":"ORDERS"}}');
@@ -303,6 +346,9 @@ describe("a file of a message", () => {
     expect(output.headers["content-disposition"]).toBe(
       `attachment; filename="orders-${ORIGINAL}.csv"; filename*=UTF-8''orders-${ORIGINAL}.csv`,
     );
+    const answer = await get(`/messages/${ORIGINAL}/files/${contrl.sha256}`);
+    expect(answer.body).toBe("UNB+UNOA:3+A+B+301015:0800+CT1'");
+    expect(answer.headers["content-disposition"]).toContain('filename="CT1.contrl.edi"');
   });
 
   it("never serves a file of the archive the message does not name", async () => {
@@ -311,7 +357,7 @@ describe("a file of a message", () => {
     const response = await get(`/messages/${ORIGINAL}/files/${stranger.sha256}`);
     expect(response.statusCode).toBe(404);
     expect(response.json().detail).toBe(
-      "This message has no document or output file with this SHA-256.",
+      "This message has no document, output file or acknowledgement with this SHA-256.",
     );
     // A file of another message.
     expect((await get(`/messages/${REPLAY}/files/${tree.sha256}`)).statusCode).toBe(404);

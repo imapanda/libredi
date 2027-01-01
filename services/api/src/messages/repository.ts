@@ -248,7 +248,45 @@ export interface StoredOutput {
   }[];
 }
 
+/** An acknowledgement (CONTRL) of a message, as the worker records it (migration 0038). */
+export interface StoredAcknowledgement {
+  /** `sent`: ours, for an interchange received. `received`: the partner's, for what was sent. */
+  readonly direction: "sent" | "received";
+  /** The interchange it answers: its place in the file, from 1, and its control reference. */
+  readonly position: number;
+  readonly interchange: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  readonly at: Date;
+  readonly file: ArchivedObjectRef & { readonly fileName: string | null };
+  /** Ours: its own control reference, and what became of its delivery. */
+  readonly reference: string | null;
+  readonly deliveredAt: Date | null;
+  readonly failedAt: Date | null;
+  readonly error: { readonly code: string; readonly message: string } | null;
+  /** The partner's: the message of the CONTRL, null once retention removed it. */
+  readonly messageId: string | null;
+  /** The partner's: false when it says the contrary of an answer the message had already. */
+  readonly applied: boolean | null;
+}
+
+export interface StoredAcknowledgements {
+  /** Whether the interchange sent asked for one: null for a message received, or when not known. */
+  readonly requested: boolean | null;
+  /** Since when the partner's is awaited; null when none is. */
+  readonly awaitedSince: Date | null;
+  /** Oldest first, at most {@link HISTORY_LIMITS}.acknowledgements. */
+  readonly items: readonly StoredAcknowledgement[];
+}
+
+/** What a message that has no acknowledgement gives. */
+export const NO_ACKNOWLEDGEMENTS: StoredAcknowledgements = {
+  requested: null,
+  awaitedSince: null,
+  items: [],
+};
+
 export interface MessageHistory {
+  readonly acknowledgements: StoredAcknowledgements;
   readonly error: {
     readonly code: string;
     readonly message: string;
@@ -294,6 +332,7 @@ export const HISTORY_LIMITS = {
   documents: 1000,
   outputFiles: 1000,
   replays: 100,
+  acknowledgements: 1000,
 } as const;
 
 /** What the worker would have recorded, for the in-memory repository (tests, no database). */
@@ -463,6 +502,7 @@ export class MemoryMessageRepository implements MessageRepository {
     const recorded = this.#histories.get(id) ?? {};
     const transitions = recorded.transitions ?? [];
     return {
+      acknowledgements: recorded.acknowledgements ?? NO_ACKNOWLEDGEMENTS,
       error: recorded.error ?? null,
       transitions: transitions.slice(0, HISTORY_LIMITS.transitions),
       transitionsTruncated: transitions.length > HISTORY_LIMITS.transitions,

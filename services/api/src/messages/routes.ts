@@ -123,6 +123,18 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
         : processingOf(history.transitions),
     ),
     replayedWith: history.replayedWith?.map((ref) => ({ ...ref })) ?? null,
+    acknowledgements: {
+      requested: history.acknowledgements.requested,
+      awaitedSince: history.acknowledgements.awaitedSince?.toISOString() ?? null,
+      items: history.acknowledgements.items.map((item) => ({
+        ...item,
+        at: item.at.toISOString(),
+        file: { ...item.file },
+        deliveredAt: item.deliveredAt?.toISOString() ?? null,
+        failedAt: item.failedAt?.toISOString() ?? null,
+        error: item.error === null ? null : { ...item.error },
+      })),
+    },
   };
 }
 
@@ -604,7 +616,7 @@ export function registerMessageRoutes(
           : await intake.file(message.id, request.params.sha256);
       if (file === undefined) {
         return sendProblem(request, reply, 404, {
-          detail: "This message has no document or output file with this SHA-256.",
+          detail: "This message has no document, output file or acknowledgement with this SHA-256.",
         });
       }
       return sendFile(reply, file.name, file);

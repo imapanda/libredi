@@ -216,9 +216,10 @@ needs someone now, even at night; `warning` the same day.
 
 - **Means**: a partner's interchange was read and answered, and the connectors gave up delivering the
   answer (its CONTRL) to the partner. The message itself goes on: only the partner does not know.
-- **Do**: read the error on the message, and fix the endpoint the flow sends its acknowledgements to
-  (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery again from the
-  dead-letter queue `connectors_deliver_dlq`
+- **Do**: read the error in the history of the message (`GET /messages/{id}/history`,
+  `acknowledgements`, or the MCP tool `get_message`), and fix the endpoint the flow sends its
+  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery
+  again from the dead-letter queue `connectors_deliver_dlq`
   ([how](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
   Replaying the message does not send it again: a replay answers the partner nothing.
 - **Resolved when**: the CONTRL is delivered.

@@ -693,5 +693,8 @@ function fileNameIn(history: MessageHistory, id: string, sha256: string): string
     const file = output.files.find((candidate) => candidate.sha256 === sha256);
     if (file !== undefined) return file.fileName;
   }
+  for (const { direction, position, file } of history.acknowledgements.items) {
+    if (file.sha256 === sha256) return file.fileName ?? `${id}-${position}.${direction}.contrl.edi`;
+  }
   return undefined;
 }

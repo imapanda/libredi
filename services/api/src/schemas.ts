@@ -231,6 +231,31 @@ export const MessageReplayLink = z.strictObject({
   receivedAt: DateTime,
 });
 
+export const MessageAcknowledgement = z.strictObject({
+  direction: z.enum(["sent", "received"]),
+  position: z.int().min(1),
+  interchange: z.string(),
+  outcome: z.enum(["accepted", "partially_rejected", "rejected", "received"]),
+  at: DateTime,
+  file: z.strictObject({
+    fileName: z.string().nullable(),
+    sha256: Sha256,
+    size: z.int().min(0),
+  }),
+  reference: z.string().nullable(),
+  deliveredAt: DateTime.nullable(),
+  failedAt: DateTime.nullable(),
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+  messageId: z.string().nullable(),
+  applied: z.boolean().nullable(),
+});
+
+export const MessageAcknowledgements = z.strictObject({
+  requested: z.boolean().nullable(),
+  awaitedSince: DateTime.nullable(),
+  items: z.array(MessageAcknowledgement),
+});
+
 export const MessageHistory = z.strictObject({
   error: MessageError.nullable(),
   transitions: z.array(MessageTransition),
@@ -240,6 +265,7 @@ export const MessageHistory = z.strictObject({
   replays: z.array(MessageReplayLink),
   processedWith: MessageProcessing.nullable(),
   replayedWith: z.array(MappingVersionRef).nullable(),
+  acknowledgements: MessageAcknowledgements,
 });
 
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -707,6 +733,8 @@ export const COMPONENTS = {
   MessageDocument,
   MessageOutputFile,
   MessageOutput,
+  MessageAcknowledgement,
+  MessageAcknowledgements,
   MessageReplayLink,
   MessageHistory,
   MessageBulkReplay,

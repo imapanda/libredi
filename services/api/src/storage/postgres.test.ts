@@ -556,7 +556,104 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(history?.replays).toEqual([
         { id: replay, state: "received", receivedAt: new Date("2026-11-30T11:00:00Z") },
       ]);
+      expect(history?.acknowledgements).toEqual({ requested: null, awaitedSince: null, items: [] });
       expect(await messages.history(uuidv7(Date.now()))).toBeUndefined();
+    });
+
+    it("reads the acknowledgements of a message, both ways, and what became of ours (#684)", async () => {
+      const messages = new PgMessageRepository(api);
+      const order = message();
+      const answer = message();
+      const despatch = message({ direction: "outbound" });
+      for (const value of [order, answer, despatch]) await messages.insert(value);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const at = new Date("2030-10-15T08:00:00Z");
+      const ours = { sha256: hex("our contrl"), at };
+      try {
+        await store.recordAcknowledgementsSent(worker, order.id, [
+          {
+            sha256: ours.sha256,
+            size: 210,
+            name: "12.contrl.edi",
+            position: 1,
+            interchange: "IC000112",
+            outcome: "accepted",
+            reference: "12",
+          },
+        ]);
+        const sent = {
+          direction: "sent",
+          position: 1,
+          interchange: "IC000112",
+          outcome: "accepted",
+          at: expect.any(Date),
+          file: { fileName: "12.contrl.edi", sha256: ours.sha256, size: 210 },
+          reference: "12",
+          deliveredAt: null,
+          failedAt: null,
+          error: null,
+          messageId: null,
+          applied: null,
+        };
+        const read = async (id: string) => (await messages.history(id))?.acknowledgements;
+        expect(await read(order.id)).toEqual({
+          requested: null,
+          awaitedSince: null,
+          items: [sent],
+        });
+        const error = { code: "REFUSED", message: "The server refused the password." };
+        await store.acknowledgementResult(worker, order.id, { ...ours, error });
+        expect((await read(order.id))?.items).toEqual([{ ...sent, failedAt: at, error }]);
+        await store.acknowledgementResult(worker, order.id, ours);
+        expect((await read(order.id))?.items).toEqual([{ ...sent, deliveredAt: at }]);
+
+        const parties = { sender: "9520000000035", recipient: "9520000000011" };
+        await store.setSent(worker, despatch.id, { reference: "IC000684", ...parties }, true);
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+          ["mapped", "delivered"],
+        ] as const) {
+          await store.record(worker, despatch.id, { from, to, at, component: "worker" });
+        }
+        expect(await read(despatch.id)).toEqual({
+          requested: true,
+          awaitedSince: expect.any(Date),
+          items: [],
+        });
+        await store.record(worker, despatch.id, {
+          from: "delivered",
+          to: "acknowledged",
+          at,
+          component: "worker",
+        });
+        await store.recordAcknowledgementsReceived(worker, answer.id, [
+          { messageId: despatch.id, outcome: "accepted", applied: true },
+        ]);
+        expect(await read(despatch.id)).toEqual({
+          requested: true,
+          awaitedSince: null,
+          items: [
+            {
+              ...sent,
+              direction: "received",
+              interchange: "IC000684",
+              file: { fileName: answer.fileName, sha256: answer.fileSha256, size: answer.size },
+              reference: null,
+              messageId: answer.id,
+              applied: true,
+            },
+          ],
+        });
+      } finally {
+        await worker.end();
+      }
     });
 
     it("names the flow and the mapping versions that mapped a message, made its output, and a replay was given (#452)", async () => {

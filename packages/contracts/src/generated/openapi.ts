@@ -2139,7 +2139,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Read what happened to a message",
-        "description": "What the worker recorded since the message was received: every move between states\n(oldest first, with the component, the flow, the mapping versions and, for a move to\n`failed`, the error as it was then), the current error with the positions in the file of\nthe first problems, the documents of the file in their two forms (the EDIFACT message as\na tree and the canonical document), the outputs and their files, and the messages that\nreplay it (newest first). A message of an environment the token does not have is not\nfound.\n",
+        "description": "What the worker recorded since the message was received: every move between states\n(oldest first, with the component, the flow, the mapping versions and, for a move to\n`failed`, the error as it was then), the current error with the positions in the file of\nthe first problems, the documents of the file in their two forms (the EDIFACT message as\na tree and the canonical document), the outputs and their files, the messages that\nreplay it (newest first), and its acknowledgements (CONTRL): those we sent for a message\nreceived, with what became of their delivery, and those a partner sent for what we sent. A\nmessage of an environment the token does not have is not\nfound.\n",
         "x-libredi-role": "viewer",
         "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
@@ -2176,7 +2176,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Read a document or an output file of a message",
-        "description": "The bytes of one form of a document of the message (a JSON tree or canonical document) or\nof a file of one of its outputs, from the archive, under the name it is downloaded with.\nOnly the files the history of the message names are served: any other SHA-256 is not\nfound.\n",
+        "description": "The bytes of one form of a document of the message (a JSON tree or canonical document), of\na file of one of its outputs or of one of its acknowledgements (CONTRL), from the archive,\nunder the name it is downloaded with.\nOnly the files the history of the message names are served: any other SHA-256 is not\nfound.\n",
         "x-libredi-role": "viewer",
         "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
@@ -4283,7 +4283,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "outputs",
           "replays",
           "processedWith",
-          "replayedWith"
+          "replayedWith",
+          "acknowledgements"
         ],
         "additionalProperties": false,
         "properties": {
@@ -4415,6 +4416,178 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/MappingVersionRef"
             }
+          },
+          "acknowledgements": {
+            "$ref": "#/components/schemas/MessageAcknowledgements"
+          }
+        }
+      },
+      "MessageAcknowledgements": {
+        "type": "object",
+        "description": "The acknowledgements (CONTRL) of a message, both ways.",
+        "required": [
+          "requested",
+          "awaitedSince",
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "requested": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded)."
+          },
+          "awaitedSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Since when the partner's acknowledgement is awaited; null when none is."
+          },
+          "items": {
+            "type": "array",
+            "description": "Oldest first, at most 1,000.",
+            "items": {
+              "$ref": "#/components/schemas/MessageAcknowledgement"
+            }
+          }
+        }
+      },
+      "MessageAcknowledgement": {
+        "type": "object",
+        "description": "What an acknowledgement says of an interchange of the message.",
+        "required": [
+          "direction",
+          "position",
+          "interchange",
+          "outcome",
+          "at",
+          "file",
+          "reference",
+          "deliveredAt",
+          "failedAt",
+          "error",
+          "messageId",
+          "applied"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "received"
+            ],
+            "description": "`sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent."
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The place of the interchange in the file, from 1."
+          },
+          "interchange": {
+            "type": "string",
+            "description": "The control reference of the interchange it answers (UNB 0020)."
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "partially_rejected",
+              "rejected",
+              "received"
+            ],
+            "description": "`received` says only that the partner has the interchange: its answer is still to come."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was written (sent) or read (received)."
+          },
+          "file": {
+            "type": "object",
+            "description": "The CONTRL, read with `GET /messages/{id}/files/{sha256}`.",
+            "required": [
+              "fileName",
+              "sha256",
+              "size"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "fileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For one sent, its own control reference; null for one received."
+          },
+          "deliveredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way."
+          },
+          "failedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For one sent, when its delivery was given up; `error` says why."
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For one received, the message of the CONTRL itself; null once retention removed it."
+          },
+          "applied": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent."
           }
         }
       },

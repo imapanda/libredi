@@ -257,6 +257,7 @@ export function fakeApi() {
         return json(200, {
           processedWith: null,
           replayedWith: found.replayOf === null ? null : [],
+          acknowledgements: { requested: null, awaitedSince: null, items: [] },
           error: null,
           transitions: [],
           transitionsTruncated: false,

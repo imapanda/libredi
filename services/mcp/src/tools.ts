@@ -92,6 +92,9 @@ const states = [
 /** Messages read for the statistics: the most recent ones, up to this many. */
 export const STATISTICS_WINDOW = 1000;
 
+/** The acknowledgements of a message that `get_message` gives: the latest, with their count. */
+export const MOST_ACKNOWLEDGEMENTS = 20;
+
 /**
  * The read tools of the remote MCP server, over the API of one caller: every call carries that
  * caller's token, so the API's roles decide what they may read. `apiFor` gives the client of one
@@ -141,7 +144,7 @@ export function createReadTools(
     {
       title: "Read a message",
       description:
-        "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates or replays, reception time; why it failed (`error`: code, plain-language message, how many problems); `processedWith`, the flow and the mapping versions (id, mapping, name, number) that mapped it, null until it is mapped; for a replay, `replayedWith`, the versions it was given; and the messages that replay it.",
+        "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates or replays, reception time; why it failed (`error`: code, plain-language message, how many problems); `processedWith`, the flow and the mapping versions (id, mapping, name, number) that mapped it, null until it is mapped; for a replay, `replayedWith`, the versions it was given; the messages that replay it; and its acknowledgements (CONTRL), both ways: for a message sent, whether one was asked for, since when it is awaited and what the partner answered; for a message received, what we answered and whether the partner got it.",
       inputSchema: z.object({ id: z.string().min(1).max(64).describe("The message id (a UUID).") }),
       annotations: { readOnlyHint: true },
     },
@@ -173,6 +176,12 @@ export function createReadTools(
             processedWith: history.processedWith,
             replayedWith: history.replayedWith,
             replays: history.replays,
+            acknowledgements: {
+              ...history.acknowledgements,
+              // The latest: a file of many interchanges has one for each.
+              items: history.acknowledgements.items.slice(-MOST_ACKNOWLEDGEMENTS),
+              count: history.acknowledgements.items.length,
+            },
           }),
         ),
       );
