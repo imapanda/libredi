@@ -35,10 +35,11 @@ fields:
     expression: "1"
   documentNumber:
     expression: >-
-      ($lost := discrepancies[$not(line in $root.lines.line)];
+      ($known := lines{$string(line): true};
+      $lost := discrepancies[$not($exists($lookup($known, $string(line))))];
       $exists($lost)
         ? $error("receipt " & header.receiptNumber & " has a D row for line " & $lost[0].line & ", which has no L row")
-        : $count($distinct(lines.line)) < $count(lines)
+        : $count($keys($known)) < $count(lines)
           ? $error("receipt " & header.receiptNumber & " has two L rows with the same line number")
           : header.receiptNumber)
   issueDate:
@@ -63,33 +64,35 @@ fields:
         expression: '$lookup($lookups.kinds, kind) ?? $error("unknown reference kind " & kind)'
       value: { expression: number }
   lines:
-    forEach: lines
+    forEach: >-
+      ($byLine := discrepancies{$string(line): [$]};
+      lines.{"row": $, "discrepancies": $lookup($byLine, $string(line))})
+    note: An L row with its D rows, found by the number of the line.
     fields:
-      lineNumber: { expression: line }
+      lineNumber: { expression: row.line }
       product:
         fields:
-          gtin: { expression: gtin }
-          supplierItemId: { expression: supplierItem }
+          gtin: { expression: row.gtin }
+          supplierItemId: { expression: row.supplierItem }
       despatchedQuantity:
         fields:
-          value: { expression: despatched }
-          unit: { expression: 'despatched ? unit' }
+          value: { expression: row.despatched }
+          unit: { expression: 'row.despatched ? row.unit' }
       receivedQuantity:
         fields:
-          value: { expression: received }
-          unit: { expression: unit }
+          value: { expression: row.received }
+          unit: { expression: row.unit }
       acceptedQuantity:
         fields:
           value:
             expression: >-
-              ($line := line;
-              $doubt := $root.discrepancies[line = $line and reason in ["DAMAGED", "EXPIRED", "WRONG"]];
-              $exists($doubt) and $not($exists(accepted))
-                ? $error("line " & line & " is " & $doubt[0].reason & " and does not say how much of it is accepted")
-                : accepted)
-          unit: { expression: 'accepted ? unit' }
+              ($doubt := discrepancies[reason in ["DAMAGED", "EXPIRED", "WRONG"]];
+              $exists($doubt) and $not($exists(row.accepted))
+                ? $error("line " & row.line & " is " & $doubt[0].reason & " and does not say how much of it is accepted")
+                : row.accepted)
+          unit: { expression: 'row.accepted ? row.unit' }
       discrepancies:
-        forEach: '($line := line; $unit := unit; $root.discrepancies[line = $line].{"item": $, "unit": $unit})'
+        forEach: '($unit := row.unit; discrepancies.{"item": $, "unit": $unit})'
         fields:
           reason:
             expression: '$lookup($lookups.reasons, item.reason) ?? $error("unknown reason " & item.reason)'
@@ -98,9 +101,9 @@ fields:
               value: { expression: item.quantity }
               unit: { expression: 'item.quantity ? unit' }
       sscc:
-        expression: 'sscc ? $split(sscc, " ")[$ != ""][]'
+        expression: 'row.sscc ? $split(row.sscc, " ")[$ != ""][]'
         note: The units a line arrived on, with a space between, in one column.
-      batchNumber: { expression: batch }
+      batchNumber: { expression: row.batch }
 fixtures:
   - name: a line accepted in part
     input:

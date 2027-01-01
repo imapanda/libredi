@@ -36,7 +36,7 @@ kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 | --- | --- | --- | --- |
 | `$eval`, `$now`, `$millis`, `$random`, `$shuffle` | refused | the compiler, which looks in the syntax tree for those the expression reads where it has not bound them itself (following its scopes: a block after a `:=`, a function for its parameters, a path for `@$` and `#$`), even in a branch never taken; they are also replaced by functions that throw when reached | `UNAVAILABLE_FUNCTION` |
 | Time for one document | 1,000 ms (`timeoutMs`) | JSONata, between two steps of an evaluation, and the runner between two fields; the pool terminates a worker that has not answered 100 ms (`graceMs`) after the limit | `TIMEOUT` |
-| Recursion depth | 500 nested evaluations (`maxDepth`), about 100 levels of a recursive function | JSONata | `TOO_DEEP` |
+| Recursion depth | 500 nested evaluations (`maxDepth`), about 100 levels of a recursive function. An expression that writes no function cannot recurse: it is bounded by its own syntax tree, and may group thousands of rows (`rows{key: value}`), which an expression with a function may do for a few hundred only | JSONata, and the compiler for the syntax tree | `TOO_DEEP` |
 | Sequence length | 1,000,000 items (`maxSequence`), ranges `[1..n]` included | JSONata | `TOO_LONG` |
 | Padding added by `$pad` | 100,000 characters (`maxPadLength`) | the runner's own `$pad`, the same as JSONata's otherwise | `TOO_LONG` |
 | Length of a string | 1,000,000 characters (`maxStringLength`) | a check of the result of every step of an evaluation, and the runner's own `$join`, which checks before it builds | `TOO_LONG` |

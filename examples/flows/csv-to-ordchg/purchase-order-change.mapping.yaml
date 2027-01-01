@@ -40,7 +40,7 @@ fields:
           : $lookup($lookups.kinds, header.kind) ?? $error("unknown kind of change " & header.kind)
   documentNumber:
     expression: >-
-      $count($distinct(lines.line)) < $count(lines)
+      $count($keys(lines{$string(line): true})) < $count(lines)
         ? $error("the change " & header.changeNumber & " has two L rows with the same line number")
         : header.changeNumber
   issueDate:

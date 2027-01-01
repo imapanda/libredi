@@ -218,6 +218,12 @@ Pitfalls:
 - **`$sum` and arithmetic go through floating point.** `$sum(...)` of quantities gives the number
   `10`, and `0.1 + 0.2` is not `0.3`. Copy amounts from the message; compute totals only where a
   rounding error cannot reach an invoice, or check them in a fixture.
+- **Looking for the rows of each line among all the rows is quadratic**: `$root.taxes[line = $n]` in
+  a `forEach` of 2,000 lines reads 2,000 rows 2,000 times, and a document has one second. Group
+  them once, in the `forEach` itself, which then gives each line with its rows:
+  `($byLine := taxes{$string(line): [$]}; lines.{"row": $, "taxes": $lookup($byLine, $string(line))})`.
+  Keep `function` out of an expression that groups: with one, more than a few hundred groups fail
+  with `TOO_DEEP` ([#724](https://github.com/imapanda/libredi/issues/724)).
 - **A comparison is between text.** `e1.c2 = 10` is false when `c2` is `"10"`: write
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
 - **A date that does not exist fails the document.** `$toMillis` refuses `"20300231"` read with

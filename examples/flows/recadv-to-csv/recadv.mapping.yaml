@@ -45,7 +45,7 @@ fields:
       $lookup($lookups.documentFunctions, BGM.e3) ?? $error("unknown message function " & BGM.e3)
   documentNumber:
     expression: >-
-      $count($distinct(SG16.SG22.LIN.e1)) < $count(SG16.SG22.LIN)
+      $count($keys(SG16.SG22.LIN{e1: true})) < $count(SG16.SG22.LIN)
         ? $error("a line of " & BGM.e2 & " is given more than once, on several levels: not supported")
         : BGM.e2
   issueDate:
@@ -80,31 +80,49 @@ fields:
       value:
         expression: e1.c2
   lines:
-    forEach: SG16.SG22
+    forEach: >-
+      (
+        $levels := $merge(SG16.{CPS.e1: $});
+        $numbers := function($gin) { $gin[e1 = "BJ"].[e2, e3, e4, e5, e6].c1 };
+        $units := function($level) {(
+          $own := $numbers($level.SG17.SG18.SG20.GIN);
+          $exists($own) ? $own : $level.CPS.e2 ? $units($lookup($levels, $level.CPS.e2))
+        )};
+        SG16.(
+          $ofLevel := $units($);
+          SG22.(
+            $sscc := $numbers(SG26.GIN) ?? $ofLevel;
+            {"line": $, "sscc": $exists($sscc) ? [$sscc]}
+          )
+        )
+      )
+    note: >-
+      A line, with the SSCC given with it, else those of the packages of its level (CPS), else those
+      of the level that holds it. One GIN gives up to five numbers.
     fields:
       lineNumber:
-        expression: $number(LIN.e1)
+        expression: $number(line.LIN.e1)
       product:
         fields:
-          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'PIA.e2[c2 = "SA"].c1' }
+          gtin: { expression: 'line.LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'line.PIA.e2[c2 = "SA"].c1' }
       despatchedQuantity:
         fields:
-          value: { expression: 'QTY.e1[c1 = "12"].c2' }
-          unit: { expression: 'QTY.e1[c1 = "12"].c3' }
+          value: { expression: 'line.QTY.e1[c1 = "12"].c2' }
+          unit: { expression: 'line.QTY.e1[c1 = "12"].c3' }
       receivedQuantity:
         fields:
           value:
             expression: >-
-              QTY.e1[c1 = "48"].c2
-              ?? $error("line " & LIN.e1 & " has no quantity received (QTY 48)")
-          unit: { expression: 'QTY.e1[c1 = "48"].c3' }
+              line.QTY.e1[c1 = "48"].c2
+              ?? $error("line " & line.LIN.e1 & " has no quantity received (QTY 48)")
+          unit: { expression: 'line.QTY.e1[c1 = "48"].c3' }
       acceptedQuantity:
         fields:
-          value: { expression: 'QTY.e1[c1 = "194"].c2' }
-          unit: { expression: 'QTY.e1[c1 = "194"].c3' }
+          value: { expression: 'line.QTY.e1[c1 = "194"].c2' }
+          unit: { expression: 'line.QTY.e1[c1 = "194"].c3' }
       discrepancies:
-        forEach: '($unit := QTY.e1[c1 = "48"].c3; QVR.{"variance": $, "unit": $unit})'
+        forEach: '($unit := line.QTY.e1[c1 = "48"].c3; line.QVR.{"variance": $, "unit": $unit})'
         note: >-
           QVR gives no unit: its quantity is in the unit of the quantity received. The reason is
           the discrepancy code when there is one, which must then be known, else what the quantity
@@ -125,22 +143,9 @@ fields:
               value: { expression: variance.e1.c1 }
               unit: { expression: 'variance.e1.c1 ? unit' }
       sscc:
-        expression: >-
-          (
-            $line := LIN.e1;
-            $numbers := function($gin) { $gin[e1 = "BJ"].[e2, e3, e4, e5, e6].c1 };
-            $ofLevel := function($level) {(
-              $own := $numbers($level.SG17.SG18.SG20.GIN);
-              $exists($own) ? $own : $level.CPS.e2 ? $ofLevel($root.SG16[CPS.e1 = $level.CPS.e2])
-            )};
-            $units := $numbers(SG26.GIN) ?? $ofLevel($root.SG16[$line in SG22.LIN.e1]);
-            $exists($units) ? [$units]
-          )
-        note: >-
-          The SSCC given with the line, else those of the packages of its level (CPS), else those
-          of the level that holds it. One GIN gives up to five numbers.
+        expression: sscc
       batchNumber:
-        expression: 'SG26.GIN[e1 = "BX"].e2.c1'
+        expression: 'line.SG26.GIN[e1 = "BX"].e2.c1'
 fixtures:
   - name: a line accepted in part, and a line that is short
     input:
