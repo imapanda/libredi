@@ -1,9 +1,12 @@
 import {
+  type Acknowledged,
   acknowledge,
   buildInterchange,
+  type CorrelationProblem,
   checkParties,
   correlate,
   DocumentError,
+  type InterchangeAcknowledgement,
   type InterchangeSummary,
   ParseError,
   parseMessages,
@@ -37,9 +40,12 @@ import {
   deliverJobs,
   deliveryNameProblem,
   MESSAGES_QUEUE,
+  perMessage,
   pipelineJobs,
 } from "./jobs.ts";
 import {
+  type AcknowledgementReceived,
+  type AcknowledgementSent,
   type Archive,
   type DocumentRecord,
   type Flow,
@@ -57,15 +63,35 @@ import {
 } from "./ports.ts";
 
 /**
+ * The name of what goes to a partner (#608): `<reference>.edi` for an interchange and
+ * `<reference>.contrl.edi` for a CONTRL. References are numbered per partner and environment, so
+ * the name says what they do not: `.test` in the test environment, whose endpoint may be the
+ * folder of production's, and the id of the message (`per-message`) where the files of other
+ * partners go too.
+ */
+export function partnerFileName(
+  reference: string,
+  kind: "interchange" | "contrl",
+  message: Pick<StoredMessage, "id" | "environment">,
+  fileNames?: "per-message",
+): string {
+  const base = fileNames === "per-message" ? perMessage(reference, message.id) : reference;
+  const test = isTest(message) ? ".test" : "";
+  return `${base}${test}${kind === "contrl" ? ".contrl" : ""}.edi`;
+}
+
+/**
+ * Whether what a message sends is a test (UNB 0035): all of the test environment is, and nothing
+ * of production, whatever the flow's settings say (#604). Flows reach production by promotion,
+ * with the settings they had in test.
+ */
+const isTest = (message: Pick<StoredMessage, "environment">): boolean =>
+  message.environment !== "production";
+
+/**
  * The message a job is about. Every job of the pipeline is (its job types keep the default
  * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
  */
-/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
-export function perMessage(name: string, id: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
-}
-
 function messageIdOf(job: Job): string {
   if (job.messageId === undefined) {
     throw new PermanentError(`${job.type} is about a message, and this one names none`);
@@ -124,6 +150,69 @@ export interface PipelineDependencies {
  */
 export const MOST_MESSAGES_PER_FILE = 10_000;
 
+/**
+ * The most interchanges of a file that the worker answers, each with a CONTRL of its own: a number
+ * of the partner's counter, a file in the archive and a delivery. Like the limit above, it keeps the
+ * job within its time, on a slow archive too; a file that asks for more is refused before any is
+ * written.
+ */
+export const MOST_ACKNOWLEDGEMENTS_PER_FILE = 500;
+
+/**
+ * The codes of a file that failed at `received` and whose sender got no CONTRL, though it may have
+ * asked for one: refused before it was answered, or not read at all. A replay of it answers, once.
+ * After any other outcome the partner has its answer (#606).
+ */
+const UNANSWERED: ReadonlySet<string> = new Set([
+  "FLOW_NOT_CONFIGURED",
+  "PROCESSING_STOPPED",
+  "SENDER_AMBIGUOUS",
+  "SENDER_NOT_PARTNER",
+  "TOO_MANY_ACKNOWLEDGEMENTS",
+  "TOO_MANY_MESSAGES",
+]);
+
+/**
+ * Most distinct senders (UNB, identification and qualifier) of one file. A file comes from one
+ * partner, which sends under one identifier, or a few: past this it is not one partner's, and it is
+ * refused with `TOO_MANY_SENDERS` before the database is asked about any of them.
+ */
+export const MOST_SENDERS_PER_FILE = 50;
+
+/**
+ * The reference of a message (UNH 0062) as its document records it: an..14. The validation takes a
+ * longer one, which the database refuses: such a document is recorded without it.
+ */
+function documentReference(reference: string | undefined): { reference?: string } {
+  const valid = reference !== undefined && reference.length >= 1 && reference.length <= 14;
+  return valid ? { reference } : {};
+}
+
+/** At most 20 characters of a value of a file, to quote it in an error among other words. */
+const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
+
+/**
+ * The error of a file that holds acknowledgements and other messages (#651). A file is one message
+ * of the lifecycle, which ends acknowledged, as a CONTRL does, or delivered, as an order: reading
+ * one kind would leave the other behind without a word. Undefined for a file of one kind.
+ */
+function mixed(start: Survey): { code: string; message: string } | undefined {
+  if (start.contrl === null || start.business === null) return undefined;
+  const where =
+    start.contrl === start.business
+      ? `interchange ${start.contrl + 1} of the file holds both`
+      : `interchange ${start.contrl + 1} of the file is an acknowledgement (CONTRL) and interchange ${start.business + 1} is not`;
+  return {
+    code: "CONTRL_MIXED",
+    message: `The file holds acknowledgements and other messages: ${where}. None of it is processed: no acknowledgement is applied, and its other messages are rejected. Ask the partner to send its acknowledgements in files of their own, and to send both again.`,
+  };
+}
+
+/** Whether an interchange holds only CONTRL messages, which no CONTRL answers. */
+const isAcknowledgement = (interchange: InterchangeSummary): boolean =>
+  interchange.messages.length > 0 &&
+  interchange.messages.every((message) => message.identifier[0] === "CONTRL");
+
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
 
@@ -138,8 +227,24 @@ const versionsOf = (flow: Flow): string[] =>
 const mappedWith = (job: Job): readonly string[] | undefined =>
   job.payload["mappingVersionIds"] as string[] | undefined;
 
+const TOO_MANY_SENDERS = `The interchanges of the file name more than ${MOST_SENDERS_PER_FILE} senders (UNB), the most one partner may send under in one file: it is not processed, and gets no acknowledgement. Ask the partner to send each of its senders' interchanges in files of their own.`;
+
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
 const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
+
+/** Why an answer of a CONTRL matches nothing that was sent, in plain words. */
+const UNMATCHED: Readonly<Record<CorrelationProblem, string>> = {
+  UNKNOWN_INTERCHANGE:
+    "no interchange sent to this partner has this reference (or retention removed it since)",
+  PARTIES_DIFFER: "the interchange of this reference was sent between other parties",
+  DUPLICATE_ACKNOWLEDGEMENT: "the CONTRL answers it twice",
+  // Of a matched interchange: the messages of what was sent are not kept, so these never come.
+  UNKNOWN_MESSAGE: "it names a message the interchange did not have",
+  MESSAGE_NOT_ACKNOWLEDGED: "it does not name each message of the interchange",
+};
+
+/** The code of a message whose interchange the partner rejected, by CONTRL. */
+const CONTRL_REJECTED = "CONTRL_REJECTED";
 
 const encoder = new TextEncoder();
 const json = (value: unknown) => encoder.encode(JSON.stringify(value));
@@ -150,48 +255,53 @@ const parsed = async (archive: Archive, sha256: string): Promise<unknown> =>
 const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
   error instanceof TokenizeError || error instanceof ParseError;
 
-/**
- * How many interchanges, groups and messages a file holds (its UNB, UNG and UNH), counted as they
- * are read (the memory of one message, or of the segments between two, at a time), up to `most`:
- * past it, the rest is not read. A file that cannot be read to its end counts what came before
- * the damage; its validation says what is wrong.
- */
-function countMessages(bytes: Uint8Array, most: number): number {
-  let count = 0;
-  try {
-    for (const item of parseMessages(bytes).items()) {
-      if (item.kind === "message") {
-        count += 1;
-      } else {
-        for (const segment of item.segments) {
-          if (segment.tag === "UNB" || segment.tag === "UNG") count += 1;
-        }
-      }
-      if (count >= most) break;
-    }
-  } catch (error) {
-    if (!cannotBeRead(error)) throw error;
-  }
-  return count;
+/** The start of a file, read up to the most parts the worker processes in one. */
+interface Survey {
+  /** It holds more interchanges, groups and messages than that: it is read no further. */
+  readonly tooMany: boolean;
+  /** The first interchange that holds a CONTRL, from 0; null when none was read. */
+  readonly contrl: number | null;
+  /** The first interchange that holds a message of another type; null when none was read. */
+  readonly business: number | null;
+  /** The sender (UNB) of each interchange read that names one, those without messages too. */
+  readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
 
 /**
- * The sender (UNB) of each interchange of a file that names one, read as it comes, for a file too
- * large to summarise: those without messages too. A file that cannot be read to its end gives the
- * senders before the damage.
+ * Reads the start of a file, its interchanges, groups and messages counted together (UNB, UNG and
+ * UNH), in the memory of one message, or of the segments between two, at a time. Past `most` of
+ * them the rest is not read, so that the cost of a file to refuse does not grow with its size. A
+ * file that cannot be read to its end gives what came before the damage; its validation says what
+ * is wrong.
  */
-function* sendersOf(bytes: Uint8Array): Generator<{ index: number; sender: string[] }> {
+function survey(bytes: Uint8Array, most: number): Survey {
+  let parts = 0;
+  let contrl: number | null = null;
+  let business: number | null = null;
   let last = -1;
+  const senders: { index: number; sender: string[] }[] = [];
   try {
     for (const item of parseMessages(bytes).items()) {
       const { index, unb } = item.interchange;
-      if (index === last || unb === null) continue;
-      last = index;
-      yield { index, sender: [unb.text(2, 1) ?? "", unb.text(2, 2) ?? ""] };
+      if (index !== last && unb !== null) {
+        last = index;
+        senders.push({ index, sender: [unb.text(2, 1) ?? "", unb.text(2, 2) ?? ""] });
+      }
+      if (item.kind === "message") {
+        parts += 1;
+        if (item.unh.text(2, 1) === "CONTRL") contrl ??= index;
+        else business ??= index;
+      } else {
+        for (const segment of item.segments) {
+          if (segment.tag === "UNB" || segment.tag === "UNG") parts += 1;
+        }
+      }
+      if (parts > most) return { tooMany: true, contrl, business, senders };
     }
   } catch (error) {
     if (!cannotBeRead(error)) throw error;
   }
+  return { tooMany: false, contrl, business, senders };
 }
 
 /**
@@ -213,25 +323,61 @@ function contrlSenders(bytes: Uint8Array): PartnerIdentifier[] {
   return senders;
 }
 
+/**
+ * Whether a sender could be an identifier of a partner at all: of a length one can have, without a
+ * control character, which the database may not even take in a query. An identifier recorded without
+ * a qualifier takes any, but not that.
+ */
+const couldIdentify = ({ value, qualifier }: PartnerIdentifier): boolean =>
+  value.length <= 35 && qualifier.length <= 35 && !/\p{Cc}/u.test(`${value}${qualifier}`);
+
+/** Whether a sender is one of a partner's identifiers, where one without a qualifier takes any. */
+const isOneOf = (sender: PartnerIdentifier, identifiers: readonly PartnerIdentifier[]): boolean =>
+  couldIdentify(sender) &&
+  identifiers.some(
+    (known) =>
+      known.value === sender.value &&
+      (known.qualifier === "" || known.qualifier === sender.qualifier),
+  );
+
+/** The distinct senders of a file, in the order it names them, up to MOST_SENDERS_PER_FILE. */
+class DistinctSenders {
+  readonly #seen = new Map<string, { sender: PartnerIdentifier; index: number }>();
+
+  /** Adds the sender of the interchange `index`: false past the most, and then it is not added. */
+  add(sender: PartnerIdentifier, index: number): boolean {
+    const key = JSON.stringify([sender.value, sender.qualifier]);
+    if (this.#seen.has(key)) return true;
+    if (this.#seen.size === MOST_SENDERS_PER_FILE) return false;
+    this.#seen.set(key, { sender, index });
+    return true;
+  }
+
+  /**
+   * The first interchange whose sender more than one partner of the environment could own, asked in
+   * one query for the whole file.
+   */
+  async ambiguous(
+    store: MessageStore,
+    client: SqlClient,
+    environment: string,
+  ): Promise<number | undefined> {
+    const seen = [...this.#seen.values()];
+    if (seen.length === 0) return undefined;
+    const partners = await store.senderPartners(
+      client,
+      environment,
+      seen.map(({ sender }) => sender),
+    );
+    return seen.find((_, i) => (partners[i] ?? 0) > 1)?.index;
+  }
+}
+
 /** A sender as the console shows it: `value:qualifier`, or `(missing)`. */
 const senderText = (sender: PartnerIdentifier): string =>
   sender.value === ""
     ? "(missing)"
     : `${sender.value}${sender.qualifier === "" ? "" : `:${sender.qualifier}`}`;
-
-/**
- * Whether a file holds CONTRL messages: its first message is one, read alone. A file whose first
- * message cannot be read is not.
- */
-function isContrl(bytes: Uint8Array): boolean {
-  try {
-    for (const message of parseMessages(bytes)) return message.unh.text(2, 1) === "CONTRL";
-    return false;
-  } catch (error) {
-    if (!cannotBeRead(error)) throw error;
-    return false;
-  }
-}
 
 /**
  * Issues an error keeps, for the console to point at them. api.messages.error holds at most 16384
@@ -452,18 +598,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
-    if (isContrl(bytes)) {
-      if (countMessages(bytes, mostMessages + 1) > mostMessages) {
-        return tooManyMessages(client, message);
-      }
-      return receiveContrl(job, client);
+    // A file that holds other messages too is not one (#651): it goes the way of those, and fails.
+    const start = survey(bytes, mostMessages);
+    if (start.contrl !== null && start.business === null) {
+      if (start.tooMany) return tooManyMessages(client, message);
+      return receiveContrl(job, client, start);
     }
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
     // acknowledgement would answer for a sender the file did not come from.
-    const checked = await checkEdifact(job, client, message, flow, bytes);
+    const checked = await checkEdifact(job, client, message, flow, bytes, start);
     if (checked === "refused") return;
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed. A file is processed whole or not
@@ -483,7 +629,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     message: StoredMessage,
     interchanges: Iterable<{ readonly index: number; readonly sender: readonly string[] | null }>,
-  ): Promise<{ code: "SENDER_NOT_PARTNER" | "SENDER_AMBIGUOUS"; message: string } | null> {
+  ): Promise<{
+    code: "SENDER_NOT_PARTNER" | "SENDER_AMBIGUOUS" | "TOO_MANY_SENDERS";
+    message: string;
+  } | null> {
     const notPartner = (message: string) => ({ code: "SENDER_NOT_PARTNER" as const, message });
     if (message.partner === undefined) {
       return notPartner(
@@ -496,38 +645,34 @@ export function createPipeline(dependencies: PipelineDependencies) {
         "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed. Add to the partner the identifier its interchanges give as sender (UNB).",
       );
     }
-    const counted = new Map<string, number>();
+    const senders = new DistinctSenders();
+    let stranger: number | undefined;
     for (const interchange of interchanges) {
       if (interchange.sender === null) continue;
-      const [id, qualifier = ""] = interchange.sender;
-      if (
-        id === undefined ||
-        !identifiers.some(
-          (identifier) =>
-            identifier.value === id &&
-            (identifier.qualifier === "" || identifier.qualifier === qualifier),
-        )
-      ) {
-        return notPartner(
-          `The sender of interchange ${interchange.index + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`,
-        );
+      const [value = "", qualifier = ""] = interchange.sender;
+      if (!isOneOf({ value, qualifier }, identifiers)) {
+        stranger = interchange.index;
+        break;
       }
-      // One partner only may own a sender: an identifier recorded without a qualifier takes any,
-      // so that, with identifiers recorded before the api refused it (#485), two partners could
-      // each pass for the other. Neither is named: the operator has both.
-      const key = JSON.stringify([id, qualifier]);
-      const owners =
-        counted.get(key) ??
-        (await store.senderPartners(client, message.environment, id, qualifier));
-      counted.set(key, owners);
-      if (owners > 1) {
-        return {
-          code: "SENDER_AMBIGUOUS",
-          message: `The sender of interchange ${interchange.index + 1} of the file (UNB) is one that more than one partner of the environment could own: the file is not processed, and gets no acknowledgement. Give each partner identifiers of its own, each with its qualifier where two partners share a value.`,
-        };
+      if (!senders.add({ value, qualifier }, interchange.index)) {
+        return { code: "TOO_MANY_SENDERS", message: TOO_MANY_SENDERS };
       }
     }
-    return null;
+    // One partner only may own a sender: an identifier recorded without a qualifier takes any,
+    // so that, with identifiers recorded before the api refused it (#485), two partners could
+    // each pass for the other. Neither is named: the operator has both. Asked once, of the senders
+    // before the first stranger: the file is refused for the first at fault.
+    const ambiguous = await senders.ambiguous(store, client, message.environment);
+    if (ambiguous !== undefined) {
+      return {
+        code: "SENDER_AMBIGUOUS",
+        message: `The sender of interchange ${ambiguous + 1} of the file (UNB) is one that more than one partner of the environment could own: the file is not processed, and gets no acknowledgement. Give each partner identifiers of its own, each with its qualifier where two partners share a value.`,
+      };
+    }
+    if (stranger === undefined) return null;
+    return notPartner(
+      `The sender of interchange ${stranger + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`,
+    );
   }
 
   /**
@@ -535,6 +680,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * validation with the registries of the flow, numbered, archived and sent to the flow's
    * acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed, and
    * every interchange of it is rejected, with the messages at fault.
+   *
+   * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
+   * partner, which sent it once, had its CONTRL. A replay answers only when no message of the file
+   * did, such as one refused for its sender before the partner had its identifier.
    */
   async function answer(
     job: Job,
@@ -555,14 +704,22 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
     // First without numbers: only the interchanges that will be answered take one.
+    const answers = (given: Pick<Acknowledged, "summary" | "contrl">) =>
+      given.contrl !== null && !isAcknowledgement(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
       rejected,
       refusedMessage,
       refusedInterchange,
-    }).interchanges.filter((interchange) => interchange.contrl !== null);
+    }).interchanges.filter(answers);
     if (asked.length === 0) return;
+    if (message.replayOf !== undefined) {
+      const earlier = await store.earlierReadings(client, message.id);
+      if (earlier.some(({ errorCode }) => errorCode === undefined || !UNANSWERED.has(errorCode))) {
+        return;
+      }
+    }
     if (dependencies.references === undefined)
       throw new PermanentError("the worker has no numbering of interchanges");
     const references: string[] = [];
@@ -571,24 +728,35 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     let given = 0;
     const answered = acknowledge(bytes, {
-      reference: () => references[given++] as string,
+      reference: (interchange) =>
+        isAcknowledgement(interchange) ? "PROVISIONAL" : (references[given++] as string),
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
+      test: isTest(message),
       rejected,
       refusedMessage,
       refusedInterchange,
     });
-    let sent = 0;
-    for (const interchange of answered.interchanges) {
-      if (interchange.contrl === null) continue;
-      const reference = references[sent++] as string;
-      const output: OutputFile = {
-        name: `${reference}.contrl.edi`,
-        sha256: await archive.put(interchange.contrl),
-        size: interchange.contrl.length,
+    const sent: AcknowledgementSent[] = [];
+    for (const { summary, contrl, outcome } of answered.interchanges) {
+      if (contrl === null || !answers({ summary, contrl })) continue;
+      const reference = references[sent.length] as string;
+      const output = {
+        name: partnerFileName(reference, "contrl", message, flow.acknowledgements.fileNames),
+        sha256: await archive.put(contrl),
+        size: contrl.length,
       };
       await deliver(client, job, flow.acknowledgements.endpoint, output, "application/EDIFACT");
+      sent.push({
+        ...output,
+        position: summary.index + 1,
+        interchange: summary.reference ?? "",
+        outcome,
+        reference,
+      });
     }
+    // With their delivery jobs: what became of each is known, and retention removes the files.
+    await store.recordAcknowledgementsSent(client, message.id, sent);
   }
 
   /**
@@ -693,11 +861,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
     bytes: Uint8Array,
+    start: Survey,
   ): Promise<"refused" | "failed" | "validated" | { readonly repeated: ReadonlySet<number> }> {
-    // A file of too many messages is not validated, which keeps a record of each: its senders are
-    // checked message by message, then it fails, without an acknowledgement.
-    if (countMessages(bytes, mostMessages + 1) > mostMessages) {
-      const refusal = await notFromPartner(client, message, sendersOf(bytes));
+    // A file of too many messages is not validated, which keeps a record of each: the senders read
+    // before the count was passed are checked, then it fails, without an acknowledgement.
+    if (start.tooMany) {
+      const refusal = await notFromPartner(client, message, start.senders);
       if (refusal === null) {
         await tooManyMessages(client, message);
       } else {
@@ -715,6 +884,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       await moved(client, message.id, "received", "failed", { component, error: refusal });
       return "refused";
     }
+    const asked = report.interchanges.filter((interchange) => interchange.acknowledgementRequest);
+    if (flow.acknowledgements !== undefined && asked.length > MOST_ACKNOWLEDGEMENTS_PER_FILE) {
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: {
+          code: "TOO_MANY_ACKNOWLEDGEMENTS",
+          message: `${asked.length} interchanges of the file ask for an acknowledgement, and the worker writes at most ${MOST_ACKNOWLEDGEMENTS_PER_FILE} for one file: it is not processed, and gets none. Ask the partner to send its interchanges in several files.`,
+        },
+      });
+      return "refused";
+    }
     const errors = report.issues.filter((issue) => issue.severity === "error");
     const unreadable = errors.filter(
       (issue) => issue.layer === "tokenizer" || issue.layer === "envelope",
@@ -724,6 +904,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(unreadable, unreadable.length),
       });
+      return "failed";
+    }
+    const mixture = mixed(start);
+    if (mixture !== undefined) {
+      await moved(client, message.id, "received", "parsed", { component });
+      await moved(client, message.id, "parsed", "failed", { component, error: mixture });
       return "failed";
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
@@ -751,13 +937,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     try {
       for (const unit of parseMessages(bytes)) {
         const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
-        const found = `${id[0]} ${id[1]}.${id[2]} (${id[3]})`;
-        if (found !== expected) {
+        if (`${id[0]} ${id[1]}.${id[2]} (${id[3]})` !== expected) {
+          const [type = "", version = "", release = "", agency = ""] = id.map(quoted);
+          const found = `${type} ${version}.${release} (${agency})`;
           await moved(client, message.id, "parsed", "failed", {
             component,
             error: {
               code: "UNEXPECTED_MESSAGE",
-              message: `Message ${unit.unh.text(1) ?? "?"} is ${found}; the flow reads ${expected}.`,
+              message: `Message ${quoted(unit.unh.text(1) ?? "?")} is ${found}; the flow reads ${expected}.`,
             },
           });
           return "failed";
@@ -768,7 +955,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         records.push({
           sha256,
           size: tree.length,
-          ...(unit.unh.text(1) ? { reference: unit.unh.text(1) as string } : {}),
+          ...documentReference(unit.unh.text(1)),
           ...(id[0] ? { messageType: id[0] } : {}),
           ...(id[1] && id[2] ? { messageVersion: `${id[1]}.${id[2]}` } : {}),
         });
@@ -931,7 +1118,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const write = (reference: string) =>
       serializeData(
         buildInterchange(
-          { ...flow.envelope, reference, preparedAt: at },
+          { ...flow.envelope, test: isTest(message), reference, preparedAt: at },
           documents.map((document, i) => ({
             ...flow.message,
             reference: String(i + 1),
@@ -976,13 +1163,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const reference = await dependencies.references.allocate(client, flow, message.environment);
     const bytes = write(reference);
     const output: OutputFile = {
-      name: `${reference}.edi`,
+      name: partnerFileName(reference, "interchange", message, flow.fileNames),
       sha256: await archive.put(bytes),
       size: bytes.length,
     };
     if (!(await store.setOutputs(client, message.id, [output], mappedWith(job)))) return;
     // What the partner's CONTRL will name: the reference, the parties and the messages.
-    await store.setSent(client, message.id, {
+    const sent: SentInterchange = {
       reference,
       sender: flow.envelope.sender.id,
       recipient: flow.envelope.recipient.id,
@@ -993,7 +1180,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ? {}
         : { recipientQualifier: flow.envelope.recipient.qualifier }),
       messages: documents.map((_, i) => String(i + 1)),
-    });
+    };
+    const { acknowledgementRequest = false } = flow.envelope;
+    await store.setSent(client, message.id, sent, acknowledgementRequest);
     await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
   }
 
@@ -1046,25 +1235,101 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /**
-   * A CONTRL from a partner: matched with the interchanges sent and delivered to that partner
-   * (by reference and parties), once its sender is known to be one of the partner's identifiers. An accepted one moves its message to `acknowledged`; a rejected
-   * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
-   * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
-   * `failed` when it names nothing that was sent.
+   * Applies what a partner says of an interchange to the message that sent it. The partner has the
+   * interchange, since it answers it: a message whose delivery result is still to come, or that
+   * failed because the connectors could not tell it had arrived, is `delivered` first (#607). The
+   * result that comes later finds its file marked, and changes nothing.
+   *
+   * An answer given twice changes nothing either. Undefined, or why the answer cannot be applied:
+   * it is the contrary of the one the message has. A person then decides, with the partner: the files of two answers can arrive in another order than they were written.
    */
-  async function receiveContrl(job: Job, client: SqlClient): Promise<void> {
+  async function applyAnswer(
+    client: SqlClient,
+    sent: StoredMessage,
+    acknowledgement: InterchangeAcknowledgement,
+  ): Promise<string | undefined> {
+    const { outcome } = acknowledgement;
+    const refused = outcome === "rejected" || outcome === "partially_rejected";
+    if (sent.state === "acknowledged") {
+      return refused ? "acknowledged already, and this CONTRL rejects it" : undefined;
+    }
+    if (sent.state === "failed" && sent.errorCode === CONTRL_REJECTED) {
+      return outcome === "accepted" ? "rejected already, and this CONTRL accepts it" : undefined;
+    }
+    if (sent.state === "mapped" || sent.state === "failed") {
+      const { outputs = [] } = (await store.get(client, sent.id)) ?? {};
+      for (const output of outputs) await store.markDelivered(client, sent.id, output.sha256);
+      await moved(client, sent.id, sent.state, "delivered", { component });
+    }
+    if (outcome === "accepted") {
+      await moved(client, sent.id, "delivered", "acknowledged", { component });
+    } else if (refused) {
+      await moved(client, sent.id, "delivered", "failed", {
+        component,
+        error: { code: CONTRL_REJECTED, message: refusal(acknowledgement) },
+      });
+    }
+    return undefined;
+  }
+
+  /**
+   * A CONTRL from a partner: matched with the interchanges sent to that partner (by reference and
+   * parties), once its sender is known to be one of the partner's identifiers. An accepted one
+   * moves its message to `acknowledged`; a rejected one, wholly or in part, to `failed` with the
+   * partner's reasons in plain words; one that only says it was received, no further than
+   * `delivered`. The CONTRL itself is `acknowledged` once read, or `failed` when it names nothing
+   * that was sent, or says the contrary of an earlier one.
+   */
+  async function receiveContrl(job: Job, client: SqlClient, read?: Survey): Promise<void> {
     const contrlMessage = await store.get(client, messageIdOf(job));
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
     const bytes = await archive.get(contrlMessage.fileSha256);
+    const start = read ?? survey(bytes, mostMessages);
+    if (start.tooMany) return tooManyMessages(client, contrlMessage);
+    const mixture = mixed(start);
+    if (mixture !== undefined) {
+      await moved(client, contrlMessage.id, "received", "failed", { component, error: mixture });
+      return;
+    }
+    // Read whole or not at all, as any file (#651): cut in the middle, it may still name an
+    // interchange it accepts, and no longer the message of it that it rejects.
+    const damage = validate(bytes).issues.filter(
+      (issue) =>
+        issue.severity === "error" && (issue.layer === "tokenizer" || issue.layer === "envelope"),
+    );
+    if (damage.length > 0) {
+      await moved(client, contrlMessage.id, "received", "failed", {
+        component,
+        error: validationError(damage, damage.length),
+      });
+      return;
+    }
     const reading = readContrl(bytes);
-    if (reading.acknowledgements.length === 0) {
+    if (start.contrl === null) {
       await moved(client, contrlMessage.id, "received", "failed", {
         component,
         error: {
           code: "NOT_A_CONTRL",
           message: "The file holds no CONTRL acknowledgement that can be read.",
+        },
+      });
+      return;
+    }
+    // Applied whole or not at all: what is not understood could be a rejection.
+    const unclear = reading.acknowledgements.filter(({ outcome }) => outcome === "unknown");
+    if (unclear.length > 0 || !reading.complete) {
+      const which = unclear.slice(0, 5).map(({ reference }) => quoted(reference));
+      await moved(client, contrlMessage.id, "received", "failed", {
+        component,
+        error: {
+          code: "CONTRL_NOT_UNDERSTOOD",
+          message: `The CONTRL cannot be understood: ${
+            unclear.length === 0
+              ? "a part of it names no interchange it answers (UCI)"
+              : `the action it gives for interchange ${which.join(", ")}${unclear.length > 5 ? "..." : ""}, or for a message of it, is not accepted (7), rejected (4) or received (8)`
+          }. Nothing of it is applied. Ask the partner what its answer is.`,
         },
       });
       return;
@@ -1087,14 +1352,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     const identifiers = await store.partnerIdentifiers(client, partner);
     const senders = contrlSenders(bytes);
-    const strangers = senders.filter(
-      (sender) =>
-        !identifiers.some(
-          (known) =>
-            known.value === sender.value &&
-            (known.qualifier === "" || known.qualifier === sender.qualifier),
-        ),
-    );
+    const strangers = senders.filter((sender) => !isOneOf(sender, identifiers));
     if (senders.length === 0 || strangers.length > 0) {
       const named = [...new Set(strangers.map(senderText))].join(", ") || "(missing)";
       await moved(client, contrlMessage.id, "parsed", "failed", {
@@ -1110,56 +1368,60 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return;
     }
-    // One partner only may own the sender, as for an inbound file (SENDER_AMBIGUOUS).
-    for (const sender of new Map(senders.map((s) => [JSON.stringify(s), s])).values()) {
-      const owners = await store.senderPartners(
-        client,
-        contrlMessage.environment,
-        sender.value,
-        sender.qualifier,
-      );
-      if (owners > 1) {
-        await moved(client, contrlMessage.id, "parsed", "failed", {
-          component,
-          error: {
-            code: "CONTRL_SENDER_AMBIGUOUS",
-            message:
-              "The sender of the CONTRL (UNB) is one that more than one partner of the environment could own: it is not read. Give each partner identifiers of its own, each with its qualifier where two partners share a value, then replay the CONTRL.",
-          },
-        });
-        return;
-      }
+    // No more of them than an inbound file, and one partner only may own each (SENDER_AMBIGUOUS).
+    const distinct = new DistinctSenders();
+    if (!senders.every((sender, i) => distinct.add(sender, i))) {
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: { code: "TOO_MANY_SENDERS", message: TOO_MANY_SENDERS },
+      });
+      return;
+    }
+    if ((await distinct.ambiguous(store, client, contrlMessage.environment)) !== undefined) {
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_SENDER_AMBIGUOUS",
+          message:
+            "The sender of the CONTRL (UNB) is one that more than one partner of the environment could own: it is not read. Give each partner identifiers of its own, each with its qualifier where two partners share a value, then replay the CONTRL.",
+        },
+      });
+      return;
     }
     // Only the interchanges the CONTRL names (#426): the cost does not grow with the history.
     const awaiting = await store.sentTo(
       client,
       contrlMessage.environment,
       partner,
-      reading.acknowledgements.map((acknowledgement) => acknowledgement.reference),
+      // Nothing was sent under a reference with a control character, which no query may take.
+      reading.acknowledgements
+        .map((acknowledgement) => acknowledgement.reference)
+        .filter((reference) => !/\p{Cc}/u.test(reference)),
     );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
     const problems: string[] = [];
+    const answers: AcknowledgementReceived[] = [];
     for (const correlation of correlations) {
       const { acknowledgement } = correlation;
       if (correlation.sent === null) {
-        problems.push(
-          `interchange ${acknowledgement.reference}: ${correlation.problems.join(", ") || "not sent"}`,
-        );
+        const why = correlation.problems.map((problem) => UNMATCHED[problem]).join(", ");
+        problems.push(`interchange ${acknowledgement.reference}: ${why}`);
         continue;
       }
       const sent = bySent.get(correlation.sent) as StoredMessage;
-      if (acknowledgement.outcome === "accepted") {
-        await moved(client, sent.id, "delivered", "acknowledged", { component });
-      } else if (
-        acknowledgement.outcome === "rejected" ||
-        acknowledgement.outcome === "partially_rejected"
-      ) {
-        await moved(client, sent.id, "delivered", "failed", {
-          component,
-          error: { code: "CONTRL_REJECTED", message: refusal(acknowledgement) },
-        });
+      const problem = await applyAnswer(client, sent, acknowledgement);
+      if (problem !== undefined) {
+        problems.push(`interchange ${acknowledgement.reference}: ${problem}`);
       }
+      const { outcome } = acknowledgement;
+      // One that is not understood failed the whole CONTRL, above.
+      if (outcome !== "unknown") {
+        answers.push({ messageId: sent.id, outcome, applied: problem === undefined });
+      }
+    }
+    if (answers.length > 0) {
+      await store.recordAcknowledgementsReceived(client, contrlMessage.id, answers);
     }
     if (problems.length > 0) {
       await moved(client, contrlMessage.id, "parsed", "failed", {
@@ -1167,7 +1429,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         error: {
           code: "CONTRL_NOT_MATCHED",
           message:
-            `The CONTRL names what was not sent and delivered: ${problems.join("; ")}.`.slice(
+            `The CONTRL answers what was not sent, or was answered already: ${problems.join("; ")}.`.slice(
               0,
               2000,
             ),
@@ -1203,8 +1465,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
  *   A message already `failed` whose delivery was resent by hand from the dead-letter queue moves
  *   `failed` → `delivered` the same way (ADR 12; the database writes it in the audit log);
  * - failed: `mapped` → `failed` with the connectors' error;
- * - a result for a file that is not an output of the message (the CONTRL sent back), or for a
- *   message already past `mapped`, changes no state; a result given twice is applied once.
+ * - a result for the CONTRL sent back is kept with the record of that CONTRL, and changes no state;
+ * - a result for a file the message does not have, or for a message already past `mapped`, changes
+ *   no state; a result given twice is applied once.
  */
 /** What became of the delivery of an alert (#315): to log it, or to try the alert again. */
 export type AlertResult = (
@@ -1244,16 +1507,21 @@ export function createEventHandler(
       error?: { code: string; message: string };
     };
     const at = new Date(result.at);
+    const error = result.error ?? {
+      code: "DELIVERY_FAILED",
+      message: "The connectors could not deliver the file.",
+    };
+    if (!message.outputs?.some((file) => file.sha256 === result.archiveSha256)) {
+      // The CONTRL sent back: the message goes on without it, and its record says what became of it.
+      await store.acknowledgementResult(client, message.id, {
+        sha256: result.archiveSha256,
+        at,
+        ...(result.outcome === "failed" ? { error } : {}),
+      });
+      return;
+    }
     if (result.outcome === "failed") {
-      if (
-        message.state !== "mapped" ||
-        !message.outputs?.some((file) => file.sha256 === result.archiveSha256)
-      )
-        return;
-      const error = result.error ?? {
-        code: "DELIVERY_FAILED",
-        message: "The connectors could not deliver the file.",
-      };
+      if (message.state !== "mapped") return;
       await store.record(client, message.id, move("mapped", "failed", { component, at, error }));
       return;
     }

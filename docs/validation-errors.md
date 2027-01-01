@@ -500,6 +500,57 @@ What to do: In *Partners*, find the partners with an identifier of that value: g
 qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
 the message.
 
+### `CONTRL_MIXED`
+
+**The file holds acknowledgements (CONTRL) and other messages.** Severity: error.
+
+A file is processed as one message, which ends `acknowledged` when it is a CONTRL, or goes on to
+the ERP when it is an order. Networks and partners' stations sometimes put both in one file. The
+worker then processes neither, in whatever order they come: it applies no acknowledgement, so the
+interchanges you sent still wait for theirs, and it rejects the other interchanges, with a CONTRL
+when they ask for one, so that the partner knows they were not taken. Nothing is lost without a
+word, and nothing is processed in part.
+
+Message: The file holds acknowledgements and other messages: interchange 1 of the file is an
+acknowledgement (CONTRL) and interchange 2 is not. None of it is processed: no acknowledgement is
+applied, and its other messages are rejected. Ask the partner to send its acknowledgements in files
+of their own, and to send both again.
+
+What to do: Ask the partner, or its network, to send the acknowledgements in files of their own, and
+to send both again. A replay fails the same way.
+
+### `CONTRL_NOT_UNDERSTOOD`
+
+**The partner's acknowledgement (CONTRL) does not say what it answers.** Severity: error.
+
+An acknowledgement gives an action (0083) for each interchange it answers, and for the messages of
+it: 7 accepted, 4 rejected, 8 received. The worker applies none of a CONTRL that gives another one,
+or none, or that says something of no interchange (a UCM before any UCI): it could be a rejection.
+The interchanges you sent still wait for their acknowledgement.
+
+Message: The CONTRL cannot be understood: the action it gives for interchange IC000900, or for a
+message of it, is not accepted (7), rejected (4) or received (8). Nothing of it is applied. Ask the
+partner what its answer is.
+
+What to do: Read the CONTRL (`libredi inspect`), and ask the partner whether it accepted the
+interchange and to send a CONTRL that says so.
+
+### `TOO_MANY_SENDERS`
+
+**The interchanges of the file name more senders than one partner has.** Severity: error.
+
+A file comes from one partner, which sends under one identifier, or a few. The worker takes at most
+50 distinct senders (UNB, identification and qualifier) in a file, a CONTRL or any other, and
+refuses a file of more before it asks which partners own them. It sends no acknowledgement (CONTRL)
+for the file.
+
+Message: The interchanges of the file name more than 50 senders (UNB), the most one partner may send
+under in one file: it is not processed, and gets no acknowledgement. Ask the partner to send each of
+its senders' interchanges in files of their own.
+
+What to do: Look at the senders of the file (`libredi inspect`). A file that gathers the
+interchanges of several companies has to come as one file for each, through the endpoint of each.
+
 ### `TOO_MANY_MESSAGES`
 
 **The file holds more messages than the worker processes in one file.** Severity: error.
@@ -507,8 +558,8 @@ the message.
 The worker processes at most 10,000 interchanges, groups and messages together in a file: each
 message is a document that the jobs of the file map, render and record within their time limit,
 and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
-and refuses a file with more before it checks or summarises it; the senders of its interchanges
-are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement (CONTRL) for the
+and refuses a file with more before it checks or summarises it; the senders of the interchanges
+it read until then are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement (CONTRL) for the
 file. The size of a file of fewer does not matter, up to what the intake takes.
 
 Message: The file holds more than 10000 interchanges, groups and messages together, the most the
@@ -517,6 +568,24 @@ send them in several files.
 
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.
+
+### `TOO_MANY_ACKNOWLEDGEMENTS`
+
+**The interchanges of the file ask for more acknowledgements than the worker writes for one file.**
+Severity: error.
+
+Each interchange that asks for an acknowledgement (UNB 0031 is 1) gets a CONTRL of its own: a number
+of the partner's counter, a file in the archive and a delivery. The worker writes at most 500 for one
+file, and only when its flow sends them. It refuses a file that asks for more once the senders of its
+interchanges are checked (`SENDER_NOT_PARTNER`), before it writes any, so the partner gets no
+acknowledgement. An interchange that does not ask does not count.
+
+Message: 620 interchanges of the file ask for an acknowledgement, and the worker writes at most 500
+for one file: it is not processed, and gets none. Ask the partner to send its interchanges in several
+files.
+
+What to do: Ask the partner to send its interchanges in several files, then tell the partner that
+this one was not processed.
 
 ### `INTERCHANGE_RECEIVED_ALREADY`
 
