@@ -337,11 +337,15 @@ directory.
 - Every image is scanned for vulnerabilities in CI and every week (`scripts/scan-image.sh`,
   see [CI and release](ci-cd.md)); a new service adds its image to that script.
 - `HEALTHCHECK` runs `main.js healthcheck` (or `connectors healthcheck`), which probes the
-  local `/healthz`. Distroless has no `curl` or shell, so the binary checks itself.
+  local `/readyz`: healthy means that it can do its work. Distroless has no `curl` or shell, so the
+  binary checks itself.
 - `org.opencontainers.image.source` points to the repository, so that GitHub Container
   Registry links an image to it. `images.yml` publishes every image on `main` and on release
   tags, signed and attested ([CI/CD](ci-cd.md#publishing)).
-- Services stop cleanly on `SIGTERM`: no new connections, requests in flight finish, exit 0.
+- Services stop cleanly on `SIGTERM`, within the `stop_grace_period`, and wait for what they need as
+  they start ([stopping and starting](operations.md#stopping-and-starting)): `runService` of the
+  service kit does both for a TypeScript service, given `start`, `onShutdown`, `onClose` and
+  `readiness`; `cmd/connectors/main.go` does for the connectors.
 
 One image and one CI job per service, and no service importing another service's code, are
 decision 1 of [ADR 10](adr/0010-service-boundaries-and-communication.md): code shared between

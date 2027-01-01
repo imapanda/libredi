@@ -78,7 +78,10 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       );
       request.log.debug(errorDetails(error), "request refused: a dependency is unavailable");
       reply.header("retry-after", String(retryAfterSeconds()));
-      return sendProblem(request, reply, 503, { detail });
+      return sendProblem(request, reply, 503, {
+        code: dependency === "database" ? "DATABASE_UNAVAILABLE" : "ARCHIVE_UNAVAILABLE",
+        detail,
+      });
     }
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {

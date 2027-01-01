@@ -344,10 +344,12 @@ docker compose logs --since 1h api                  # the last hour of one servi
 docker compose logs -f worker connectors            # follow several
 ```
 
-- **`healthz`** says the process answers; **`readyz`** says it can work (its database ran a
-  statement for it within 2 seconds). The proxy routes only `/api`, `/mcp` and the console: the
-  other services are checked by Compose itself, which runs each one's health check
-  (`docker compose ps`).
+- **`healthz`** says the process answers; **`readyz`** says it can work: it has started, it is not
+  stopping, and what it needs answers (the api, the worker and the connectors: a statement on their
+  own connections to the database; the translator: its archive folder). Every service has both, and
+  the health check of its container asks the second: a service that `docker compose ps` calls healthy
+  can do its work. The proxy routes only `/api`, `/mcp` and the console: the others are seen through
+  `docker compose ps`.
 - **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
   every request. Errors are at `level: "error"`. To find the lines of one request or message:
 
@@ -367,6 +369,36 @@ docker compose logs -f worker connectors            # follow several
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
   gives the whole path of a message.
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
+
+## Stopping and starting
+
+On `main` since #PRNUMBER. Restarting a service, or the whole stack, loses nothing and does nothing
+twice. `docker compose restart worker`, `docker compose up -d` after a change, `docker compose stop`
+and a reboot all send `SIGTERM`, and each service then:
+
+1. says it is not ready, accepts no connection and takes no more work;
+2. ends what it has in hand, for 12 seconds at most: the requests it is answering, a file it is
+   receiving, the jobs it has begun. The jobs it had read and not begun go back to their queue;
+3. hands back what is not over: a job is undone and goes back at once, for another replica or for the
+   next start, without counting as an attempt (the connectors count one); a request gets a 503 with
+   the code `INTERRUPTED`. **A delivery whose file has left** (the request of a webhook, the end of a
+   mail, the rename on a server) has 4 seconds more to hear from its destination, so that it is not
+   sent again for nothing;
+4. closes its connections and exits with 0, within 18 seconds. Docker kills a service after 20
+   (`stop_grace_period`): what it had in hand then comes back when its lease ends, a minute at most.
+
+An exit code other than 0 is a failure, never a slow stop: `docker compose ps -a` shows it, and the
+last lines of the log say why.
+
+**Starting**, the api, the worker and the connectors wait for their database rather than being
+restarted in a loop: `waiting for the database to start` in the log, every 30 seconds, for 5 minutes.
+A wrong password is said at once. The order in which the containers start does not matter.
+
+**Without an interruption**: with two replicas of a service
+(`docker compose up -d --scale api=2 --scale worker=2`), restart them one at a time
+(`docker restart -t 20 libredi-api-1`, wait until `docker compose ps` says it is healthy, then the
+second): the proxy sends the requests to the one that answers. With one replica, requests wait or
+fail for the few seconds of its restart; files wait where they are, and are taken after it.
 
 ## Dashboards and alerts
 
