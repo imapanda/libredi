@@ -85,7 +85,21 @@ flows:
       - { records: line=LINE, reason: the provider numbers lines from 0 }
     ignore:
       - { column: header.CREATED, reason: the time of creation differs by nature }
+  - name: retail-acknowledgements
+    edifact: [CONTRL]                   # EDIFACT messages of these types, instead of ERP files
+    ours: libredi/retail-out
+    theirs: provider/retail-out         # the copy of what the provider sent the partner
+    mayBeEmpty: the partner sends about two orders a week
 ```
+
+**EDIFACT messages** (criterion 6: the CONTRLs; and the despatch advices, invoices and order
+responses for the partners) are compared with
+[`libredi compare-edifact`](../packages/cli/README.md#libredi-compare-edifact), message by message
+and element by element. What may differ between two tools, such as the control references and the
+time an interchange was written, is taken as equal by rules that each have a name; the summary says
+how often each was used, and the report of the flow has every pair of values. A rule is turned on or
+off with its reason (`rules`), and a place left out with its own (`ignore`). Several flows may read
+the same folders, one per type of message: the summary names the messages that no flow compares.
 
 Each morning, cron compares the day before, with the cron lines of
 [the pilot kit](pilot.md#every-day) (nothing mailed, what it prints kept in `reports/cron.log`).
@@ -107,8 +121,15 @@ Each morning, cron compares the day before, with the cron lines of
   none; a day without any file on either side (a public holiday, or nothing delivered) proves
   nothing: it neither counts nor ends the run, and its summary says to check that both sides
   delivered.
-- **The exit status** is 0 when every flow is identical, 1 when one differs, 3 when the pilot file
-  cannot be read or a flow could not be compared (its folders are missing, its flow is not valid):
+- **A flow without a file on either side** is never identical (#669). When it had some on an earlier
+  day, and other flows have files this working day, the day is *not confirmed*, which ends the run
+  of clean days: two feeds that stopped look so. Look at both sides, say what you found in the
+  pilot file, and compare the day again: `quiet: [{ date: 2030-10-15, reason: … }]` for that day,
+  or `mayBeEmpty: <reason>` for a flow that often has none. A flow that never had a file is named
+  each day, as its folders may be wrong.
+- **The exit status** is 0 when every flow is identical, or has no file as expected, 1 when one
+  differs or has no file without a reason, 3 when the pilot file cannot be read or a flow could not
+  be compared (its folders are missing, its flow is not valid):
   `summary.json` says why; 4 when the reports cannot be written, or another run compares the same
   day (it holds `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The
   command prints the summary of the day: counts and rules only, so the reason, which can name a
@@ -132,7 +153,7 @@ category below, the decision, and who decided.
 | --- | --- | --- |
 | **Libredi is wrong** | A mapping, a format or the engine gives a wrong value | Fixed in Libredi, with a regression fixture made of **fictitious** data that shows the case; the day is compared again after the fix |
 | **The provider is wrong** | The provider's value is the wrong one (a rounding, a truncated name) | Explained and accepted, with the evidence (the EDIFACT value); the business is told if it matters |
-| **A convention** | Both values are right, written differently (a code list, an empty column against a zero) | Either Libredi follows the provider's convention, or an `--ignore` or `--sort` rule is written with its reason |
+| **A convention** | Both values are right, written differently (a code list, an empty column against a zero) | Either Libredi follows the provider's convention, or a rule is written in the pilot file with its reason |
 | **Timing** | The two sides did not process the same messages that day (a late file) | The day is compared again once both sides have the message; not a difference if it then matches |
 | **Not understood** | None of the above, yet | Stays open: the pilot cannot end while one is open |
 

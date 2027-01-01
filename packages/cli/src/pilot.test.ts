@@ -12,7 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type DaySummary, dayOf, pilotCommand } from "./pilot.ts";
+import { pilotCommand } from "./pilot.ts";
+import type { DaySummary } from "./pilot-day.ts";
+import { dayOf } from "./pilot-days.ts";
 
 /*
  * `libredi pilot day` (#161): the daily comparison of the shadow pilot, on fictitious files made
@@ -122,7 +124,12 @@ describe("libredi pilot day", () => {
           result: "different",
           files: { ours: 3, theirs: 2 },
           summary: { identical: 1, different: 1, onlyOurs: 1, onlyTheirs: 0, unreadable: 0 },
-          rules: { ignore: [{ value: "header.DELIVERY_DATE" }] },
+          rules: [
+            {
+              rule: "ignore header.DELIVERY_DATE",
+              reason: "the provider writes the date it was asked for",
+            },
+          ],
         },
       ],
     });
@@ -204,7 +211,7 @@ describe("libredi pilot day", () => {
       () => new Date("2030-10-16T05:30:00Z"),
     );
     expect(status).toBe(0);
-    expect((await summaryOf("2030-10-15")).result).toBe("identical");
+    expect((await summaryOf("2030-10-15")).result).toBe("empty");
     expect(dayOf(new Date("2030-10-15T22:30:00Z"), "Europe/Paris")).toBe("2030-10-16");
   });
 
@@ -222,7 +229,7 @@ describe("libredi pilot day", () => {
     expect(await pilotCommand(["day", "pilot.yaml", "--date", "2030-10-15"], context())).toBe(3);
     const summary = await summaryOf("2030-10-15");
     expect(summary.result).toBe("failed");
-    expect(summary.flows.map((flow) => flow.result)).toEqual(["identical", "failed"]);
+    expect(summary.flows.map((flow) => flow.result)).toEqual(["empty", "failed"]);
     expect(summary.flows[1]?.error).toContain("cannot gather the files of the day");
     // The reason, which can name a file, stays out of the summary that cron mails.
     const text = await readFile(join(root, "reports/2030-10-15/summary.md"), "utf8");
@@ -373,5 +380,188 @@ describe("libredi pilot day, from the review of 2027-01-01", () => {
       expect(await pilotCommand(day, context()), message).toBe(3);
       expect(err.join(""), message).toContain(message);
     }
+  });
+});
+
+describe("libredi pilot day, a flow without files", () => {
+  /** The pilot of above, and a second flow of the same format. */
+  const TWO = `${PILOT}  - name: confirmations
+    flow: ${JSON.stringify(FLOW)}
+    ours: libredi/confirmations
+    theirs: provider/confirmations
+    pairBy: header.ORDER_NO
+`;
+  const pilot = (more = "") => writeFile(join(root, "pilot.yaml"), `${TWO}${more}`);
+  /** Compares a day on which these flows have a file, the same on both sides. */
+  async function day(date: string, ...flows: string[]) {
+    for (const flow of ["orders", "confirmations"]) {
+      for (const side of ["libredi", "provider"]) {
+        const folder = join(root, side, flow);
+        await mkdir(folder, { recursive: true });
+        if (!flows.includes(flow)) continue;
+        await put(join(folder, date, "a.csv"), await order(`PO-${date}`), `${date}T10:00:00Z`);
+      }
+    }
+    out.length = 0;
+    const status = await pilotCommand(["day", "pilot.yaml", "--date", date], context());
+    expect(err.join("")).toBe("");
+    return { status, summary: await summaryOf(date), text: out.join("") };
+  }
+  const emptyOf = (summary: DaySummary) =>
+    summary.flows.find((flow) => flow.name === "confirmations")?.empty;
+
+  it("is not a clean day when it had files before, until a person says why (#669)", async () => {
+    await pilot();
+    expect((await day("2030-10-14", "orders", "confirmations")).status).toBe(0);
+    const stopped = await day("2030-10-15", "orders");
+    expect(stopped.status).toBe(1);
+    expect(stopped.summary).toMatchObject({ result: "unconfirmed", cleanWorkingDays: 0 });
+    expect(stopped.summary.flows.map((flow) => flow.result)).toEqual(["identical", "empty"]);
+    expect(emptyOf(stopped.summary)).toEqual({ why: "unconfirmed" });
+    expect(stopped.text.split("\n").slice(2, 5).join("\n")).toContain(
+      "**No file on either side, where there were some before: confirmations.**",
+    );
+    // The next clean day does not count it, until the pilot file says what was found.
+    const next = await day("2030-10-16", "orders", "confirmations");
+    expect(next.summary.cleanWorkingDays).toBe(1);
+    await pilot("    quiet: [{ date: 2030-10-15, reason: the supplier was closed }]\n");
+    const said = await day("2030-10-15", "orders");
+    expect([said.status, said.summary.cleanWorkingDays]).toEqual([0, 2]);
+    expect(said.text).toContain("as expected: confirmations (the supplier was closed).");
+    // That day only.
+    expect((await day("2030-10-17", "orders")).summary.result).toBe("unconfirmed");
+  });
+
+  it("is a clean day when the flow may be empty, or on a day that is not worked", async () => {
+    await pilot("    mayBeEmpty: one confirmation a week\n");
+    await day("2030-10-17", "orders", "confirmations");
+    const friday = await day("2030-10-18", "orders");
+    expect([friday.status, friday.summary.cleanWorkingDays]).toEqual([0, 2]);
+    expect(emptyOf(friday.summary)).toEqual({ why: "expected", reason: "one confirmation a week" });
+    await pilot();
+    const saturday = await day("2030-10-19", "orders");
+    expect([saturday.status, saturday.summary.result]).toEqual([0, "identical"]);
+  });
+
+  it("is named on every day when it never had one: its folders may be wrong", async () => {
+    await pilot();
+    const first = await day("2030-10-15", "orders");
+    expect([first.status, emptyOf(first.summary)]).toEqual([0, { why: "never" }]);
+    expect(first.text).toContain("on any day so far: confirmations. Check the folders");
+  });
+
+  it("does not count a day without any file at all, whatever its flows had before", async () => {
+    await pilot();
+    await day("2030-10-15", "orders", "confirmations");
+    const holiday = await day("2030-10-16");
+    expect([holiday.status, holiday.summary.result]).toEqual([0, "empty"]);
+    expect(holiday.summary.cleanWorkingDays).toBe(1);
+  });
+});
+
+describe("libredi pilot day, EDIFACT messages", () => {
+  const PILOT_EDIFACT = `reports: reports
+flows:
+  - name: invoices
+    edifact: [INVOIC]
+    ours: libredi/retail
+    theirs: provider/retail
+    rules:
+      - { rule: document-time, reason: the provider writes the hour of the invoice }
+      - { rule: batching, on: false, reason: the partner wants one invoice per interchange }
+    ignore:
+      - { place: UNB.7, reason: an application reference that the partner does not read }
+`;
+  const CONTRLS = `  - name: acknowledgements
+    edifact: [CONTRL]
+    ours: libredi/retail
+    theirs: provider/retail
+`;
+  const interchange = (reference: string, message: string) =>
+    `UNB+UNOA:3+9520000000035:14+9520000000011:14+301015:1000+${reference}'${message}UNZ+1+${reference}'`;
+  const invoice = (number: string, amount: string) =>
+    `UNH+1+INVOIC:D:96A:UN:EAN008'BGM+380+${number}+9'DTM+137:20301015:102'MOA+77:${amount}'UNT+5+1'`;
+  const contrl = (reference: string) =>
+    `UNH+1+CONTRL:D:3:UN'UCI+${reference}+9520000000011:14+9520000000035:14+8'UNT+3+1'`;
+  const write = (side: string, name: string, content: string) =>
+    put(join(root, side, "retail/2030-10-15", name), content, "2030-10-15T10:00:00Z");
+  const run = () => pilotCommand(["day", "pilot.yaml", "--date", "2030-10-15"], context());
+
+  beforeEach(async () => {
+    await writeFile(join(root, "pilot.yaml"), PILOT_EDIFACT + CONTRLS);
+    await write("libredi", "a.edi", interchange("IC1", invoice("INV-1", "162.36")));
+    await write("libredi", "b.edi", interchange("IC2", contrl("R-77")));
+    await write("provider", "1.edi", interchange("77001", invoice("INV-1", "162.360")));
+    await write("provider", "2.edi", interchange("77002", contrl("R-77")));
+  });
+
+  it("compares them by type, and says how often each rule took two values as equal", async () => {
+    expect([await run(), err.join("")]).toEqual([0, ""]);
+    const summary = await summaryOf("2030-10-15");
+    expect(summary.flows).toMatchObject([
+      {
+        name: "invoices",
+        result: "identical",
+        files: { ours: 2, theirs: 2 },
+        summary: { identical: 1 },
+        absorbed: { "interchange-reference": 1, numbers: 1 },
+      },
+      { name: "acknowledgements", result: "identical", summary: { identical: 1 } },
+    ]);
+    const text = out.join("");
+    expect(text).toContain("- invoices: interchange-reference 1, numbers 1\n");
+    expect(text).toContain(
+      "- invoices: document-time on, because the provider writes the hour of the invoice\n",
+    );
+    expect(text).toContain("- invoices: batching off, because the partner wants one invoice");
+    expect(text).toContain("- invoices: ignore UNB.7, because an application reference");
+    const report = JSON.parse(
+      await readFile(join(root, "reports/2030-10-15/invoices.json"), "utf8"),
+    );
+    expect(report.rules.find((rule: { rule: string }) => rule.rule === "batching").on).toBe(false);
+  });
+
+  it("finds an amount that differs, without writing it in the summary", async () => {
+    await write("provider", "1.edi", interchange("77001", invoice("INV-1", "126.36")));
+    expect(await run()).toBe(1);
+    expect((await summaryOf("2030-10-15")).flows.map((flow) => flow.result)).toEqual([
+      "different",
+      "identical",
+    ]);
+    expect(out.join("")).not.toMatch(/126|162|INV-1/);
+  });
+
+  it("names the messages that no flow compares", async () => {
+    await writeFile(join(root, "pilot.yaml"), PILOT_EDIFACT);
+    expect(await run()).toBe(0);
+    expect((await summaryOf("2030-10-15")).flows[0]?.uncompared).toEqual({ CONTRL: 2 });
+    expect(out.join("")).toContain(
+      "Messages that no flow compares: CONTRL 2 in the folders of invoices.",
+    );
+  });
+
+  it.each([
+    ["edifact: [INVOIC]", "edifact: INVOIC", "flows[0].edifact is a list of message types"],
+    ["edifact: [INVOIC]", "edifact: [INVOIC]\n    flow: flow.yaml", "one of them"],
+    ["rule: document-time", "rule: dates", "no rule is named dates"],
+    ["on: false", "on: no thanks", "flows[0].rules[1].on is true or false"],
+    ["place: UNB.7", "place: unb", "flows[0].ignore[0].place: unb is not a segment"],
+    ["place: UNB.7", "column: UNB.7", "flows[0].ignore[0] has no column"],
+    ["    rules:", "    rule:", "flows[0] has no rule: its keys are"],
+    ["reports: reports", "reports: reports\nflow: x", "the pilot file has no flow"],
+    [
+      "    ignore:",
+      "    sort: [{ records: a=b, reason: c }]\n    ignore:",
+      "has the rule qualified-order",
+    ],
+    [
+      "    ignore:",
+      "    quiet: [{ date: 2030-02-31, reason: closed }]\n    ignore:",
+      "flows[0].quiet[0].date is a day",
+    ],
+  ])("refuses a pilot file with %s written %s", async (from, to, message) => {
+    await writeFile(join(root, "pilot.yaml"), PILOT_EDIFACT.replace(from, to));
+    expect(await run()).toBe(3);
+    expect(err.join("")).toContain(message);
   });
 });

@@ -49,7 +49,7 @@ export const RULES = {
   },
   "qualified-order": {
     on: false,
-    text: "the order of DTM, RFF, MOA, QTY, PIA and MEA segments that follow each other directly, by qualifier; two of the same qualifier, or one under another segment, are a difference",
+    text: "the order of DTM, RFF, MOA, QTY, PIA and MEA segments that follow each other directly, by qualifier; two of the same qualifier, one under another segment, or another one just before a segment that says more about it, are a difference",
   },
 } as const satisfies Record<string, Rule>;
 
@@ -82,6 +82,14 @@ export const ORDERED_BY_QUALIFIER: ReadonlySet<string> = new Set(
   "DTM RFF MOA QTY PIA MEA".split(" "),
 );
 
+/**
+ * Segments that start something of their own after such a run. Any other one may say more about the
+ * last segment of the run (the DTM after an RFF is the date of that reference), which then counts.
+ */
+export const STARTS_ANOTHER: ReadonlySet<string> = new Set(
+  "NAD LIN CPS UNS UNT TAX PRI PAC ALC PAT RFF MOA CNT".split(" "),
+);
+
 /** The places that hold a number, as TAG.element.component. */
 export const NUMBERS: ReadonlySet<string> = new Set([
   "QTY.1.2",
@@ -109,7 +117,9 @@ const isDate = (text: string) => {
   if (!match) return false;
   const year = Number(match[1]) + (match[1]?.length === 2 ? 2000 : 0);
   const [month, day] = [Number(match[2]), Number(match[3])];
-  return month >= 1 && month <= 12 && day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return (
+    month >= 1 && month <= 12 && day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate()
+  );
 };
 const isTime = (text: string) => /^([01][0-9]|2[0-3])[0-5][0-9]$/.test(text);
 

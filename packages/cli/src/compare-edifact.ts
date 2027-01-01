@@ -4,7 +4,6 @@ import { parseArgs } from "node:util";
 import { type Message, parseInterchanges, validate } from "@libredi/edifact";
 import { type CliContext, EXIT } from "./context.ts";
 import {
-  type Absorbed,
   compareMessages,
   type EdifactDifference,
   type EdifactOptions,
@@ -80,8 +79,8 @@ ${ruleLines(false)}
 
 Exit status:
   0  the messages are the same, but for what the rules take as equal
-  1  they differ, one side only has a message, a file is not EDIFACT, or nothing was compared
-     (without --allow-empty)
+  1  they differ, one side only has a message, a file is not EDIFACT, or, without --allow-empty,
+      nothing was compared
   2  the command line is wrong
   3  a file or a folder cannot be read
   4  something else went wrong
@@ -89,12 +88,18 @@ Exit status:
 
 class UsageError extends Error {}
 
-interface Arguments {
+/** What is compared, and how. */
+export interface Scope {
+  /** The types of messages compared; all of them when there is none. */
+  readonly types: readonly string[];
+  /** The place of the value that pairs the messages; the number of the document without one. */
+  readonly pairBy?: Target | undefined;
+  readonly options: EdifactOptions;
+}
+
+interface Arguments extends Scope {
   readonly ours: string;
   readonly theirs: string;
-  readonly types: readonly string[];
-  readonly pairBy: Target | undefined;
-  readonly options: EdifactOptions;
   readonly allowEmpty: boolean;
   readonly json: boolean;
   readonly limit: number;
@@ -183,7 +188,6 @@ interface Skipped {
 interface Side {
   readonly messages: Found[];
   readonly unreadable: Unreadable[];
-  readonly skipped: Skipped[];
   /** The messages of the types that were not asked for, by type. */
   readonly others: Record<string, number>;
 }
@@ -216,9 +220,9 @@ const ENVELOPE = /_(COUNT|REFERENCE)_MISMATCH$|^MISSING_|^UNEXPECTED_|^EMPTY_|^I
 /** The first value at a place of a message. */
 function valueAt(message: Message, target: Target): string | undefined {
   const segment = message.segments.find(
-    ({ tag, text }) =>
-      tag === target.tag &&
-      (target.qualifier === undefined || text.call(message, 1, 1) === target.qualifier),
+    (candidate) =>
+      candidate.tag === target.tag &&
+      (target.qualifier === undefined || candidate.text(1, 1) === target.qualifier),
   );
   return segment?.text(target.element as number, target.component ?? 1);
 }
@@ -227,11 +231,7 @@ const DOCUMENT_NUMBER = parseTarget("BGM.2.1");
 const ANSWERED_INTERCHANGE = parseTarget("UCI.1.1");
 
 /** The messages of a file, each with its interchange, or why it cannot be read. */
-function messagesOf(
-  bytes: Uint8Array,
-  file: string,
-  pairBy: Target | undefined,
-): Found[] | string {
+function messagesOf(bytes: Uint8Array, file: string, pairBy: Target | undefined): Found[] | string {
   const report = validate(bytes);
   const fatal = report.issues.find((issue) => issue.severity === "error");
   if (!report.complete) return fatal?.message ?? "cannot be read to its end";
@@ -276,23 +276,24 @@ function messagesOf(
   return found;
 }
 
-async function readSide(
-  path: string,
-  shown: string,
-  name: SideName,
-  args: Arguments,
-): Promise<Side> {
-  const { files, skipped } = await filesOf(path, shown, name);
-  const side: Side = { messages: [], unreadable: [], skipped, others: {} };
+/** A file of a side, by the name the report gives it. */
+export interface NamedFile {
+  readonly name: string;
+  readonly bytes: Uint8Array;
+}
+
+function sideOf(files: readonly NamedFile[], name: SideName, scope: Scope): Side {
+  const side: Side = { messages: [], unreadable: [], others: {} };
   for (const file of files) {
-    const found = messagesOf(await readFile(file.path), file.shown, args.pairBy);
+    const found = messagesOf(file.bytes, file.name, scope.pairBy);
     if (typeof found === "string") {
-      side.unreadable.push({ side: name, file: file.shown, message: found });
+      side.unreadable.push({ side: name, file: file.name, message: found });
       continue;
     }
     for (const message of found) {
-      if (args.types.length === 0 || args.types.includes(message.type)) side.messages.push(message);
-      else side.others[message.type] = (side.others[message.type] ?? 0) + 1;
+      if (scope.types.length === 0 || scope.types.includes(message.type)) {
+        side.messages.push(message);
+      } else side.others[message.type] = (side.others[message.type] ?? 0) + 1;
     }
   }
   return side;
@@ -364,7 +365,7 @@ function pairDocument(ours: Found[], theirs: Found[], options: EdifactOptions): 
   return entries;
 }
 
-function pairAll(ours: Side, theirs: Side, args: Arguments): Entry[] {
+function pairAll(ours: Side, theirs: Side, scope: Scope): Entry[] {
   const key = ({ type, document }: Found) => `${type} ${document}`;
   const numbered = (side: Side) => side.messages.filter((message) => message.document !== "");
   const entries: Entry[] = [];
@@ -374,12 +375,13 @@ function pairAll(ours: Side, theirs: Side, args: Arguments): Entry[] {
   ] as const) {
     for (const message of side.messages) {
       if (message.document !== "") continue;
-      const place = args.pairBy?.text ?? "BGM.2.1";
+      const place =
+        scope.pairBy ?? (message.type === "CONTRL" ? ANSWERED_INTERCHANGE : DOCUMENT_NUMBER);
       entries.push({
         type: message.type,
         document: "",
         [name]: message,
-        problem: `has no value at ${message.type === "CONTRL" && !args.pairBy ? "UCI.1.1" : place} to pair it by`,
+        problem: `has no value at ${place.text} to pair it by`,
       });
     }
   }
@@ -387,7 +389,7 @@ function pairAll(ours: Side, theirs: Side, args: Arguments): Entry[] {
   const right = groupBy(numbered(theirs), key);
   for (const document of [...new Set([...left.keys(), ...right.keys()])].sort()) {
     entries.push(
-      ...pairDocument(left.get(document) ?? [], right.get(document) ?? [], args.options),
+      ...pairDocument(left.get(document) ?? [], right.get(document) ?? [], scope.options),
     );
   }
   return entries;
@@ -431,7 +433,15 @@ const where = (found: Found | undefined) =>
     ? null
     : { file: found.file, message: found.message.unh.text(1, 1) ?? "", parties: found.parties };
 
-function jsonReport(entries: readonly Entry[], sides: readonly Side[], args: Arguments) {
+/** Compares the messages of two sets of files: the report of the command, as JSON. */
+export function compareInterchanges(
+  files: Readonly<Record<SideName, readonly NamedFile[]>>,
+  scope: Scope,
+  skipped: readonly Skipped[] = [],
+) {
+  const ours = sideOf(files.ours, "ours", scope);
+  const theirs = sideOf(files.theirs, "theirs", scope);
+  const entries = pairAll(ours, theirs, scope);
   const summary = { identical: 0, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 };
   const messages = entries.map((entry) => {
     const result = resultOf(entry);
@@ -447,23 +457,22 @@ function jsonReport(entries: readonly Entry[], sides: readonly Side[], args: Arg
       ...comparison,
     };
   });
-  const unreadable = sides.flatMap((side) => side.unreadable);
+  const unreadable = [...ours.unreadable, ...theirs.unreadable];
   summary.unreadable += unreadable.length;
-  const skipped = sides.flatMap((side) => side.skipped);
   const empty = messages.length + unreadable.length === 0;
   const same = summary.identical === messages.length && unreadable.length === 0;
   return {
     result: empty ? "empty" : same ? "identical" : "different",
     summary: { ...summary, skipped: skipped.length },
-    ...rulesOf(entries, args.options),
+    ...rulesOf(entries, scope.options),
     messages,
     unreadable,
     /** Messages of the types not asked for: not compared, and counted. */
-    otherTypes: { ours: sides[0]?.others ?? {}, theirs: sides[1]?.others ?? {} },
+    otherTypes: { ours: ours.others, theirs: theirs.others },
     skipped,
   };
 }
-type Report = ReturnType<typeof jsonReport>;
+export type EdifactReport = ReturnType<typeof compareInterchanges>;
 
 const quote = (value: string) => JSON.stringify(plain(value));
 
@@ -501,7 +510,7 @@ export function differenceText(difference: EdifactDifference): string {
   }
 }
 
-function* textReport(report: Report, limit: number): Generator<string> {
+function* textReport(report: EdifactReport, limit: number): Generator<string> {
   for (const message of report.messages) {
     const files = [message.ours?.file, message.theirs?.file]
       .filter((file) => file !== undefined)
@@ -511,10 +520,10 @@ function* textReport(report: Report, limit: number): Generator<string> {
     if (message.problem !== undefined) yield `${label}: ${plain(message.problem)}\n`;
     else if (message.result === "onlyOurs") yield `${label}: only in ours\n`;
     else if (message.result === "onlyTheirs") yield `${label}: only in theirs\n`;
-    else if ("differences" in message) {
-      const { differences } = message;
+    else {
+      const { differences = [], segments } = message;
       if (differences.length === 0) {
-        yield `${label}: identical (${message.segments.ours} segments)\n`;
+        yield `${label}: identical (${segments?.ours} segments)\n`;
         continue;
       }
       yield `${label}: ${differences.length} difference${differences.length === 1 ? "" : "s"}\n`;
@@ -528,14 +537,18 @@ function* textReport(report: Report, limit: number): Generator<string> {
   for (const { file, message } of report.unreadable) {
     yield `${plain(basename(file))}: cannot be read as EDIFACT: ${plain(message)}\n`;
   }
-  for (const { path, reason: why } of report.skipped) yield `${plain(path)}: not compared: ${why}\n`;
+  for (const { path, reason: why } of report.skipped)
+    yield `${plain(path)}: not compared: ${why}\n`;
   for (const [side, types] of Object.entries(report.otherTypes)) {
     const counts = Object.entries(types).map(([type, n]) => `${plain(type)} ${n}`);
     if (counts.length > 0) yield `Other messages of ${side}, not compared: ${counts.join(", ")}\n`;
   }
   const rule = ({ rule: name, applied }: { rule: string; applied: number }) =>
     `${name} (${applied})`;
-  yield `Rules on, and how often each took two values as equal: ${report.rules.filter(({ on }) => on).map(rule).join(", ")}.\n`;
+  yield `Rules on, and how often each took two values as equal: ${report.rules
+    .filter(({ on }) => on)
+    .map(rule)
+    .join(", ")}.\n`;
   const off = report.rules.filter(({ rule: name, on }) => !on && RULES[name].on);
   if (off.length > 0) yield `Turned off: ${off.map(({ rule: name }) => name).join(", ")}.\n`;
   if (report.ignore.length > 0) {
@@ -570,22 +583,24 @@ export async function compareEdifact(
     return EXIT.ok;
   }
   const cwd = context.cwd ?? process.cwd();
-  let sides: [Side, Side];
+  const files: Record<SideName, NamedFile[]> = { ours: [], theirs: [] };
+  const skipped: Skipped[] = [];
   try {
-    sides = [
-      await readSide(resolve(cwd, args.ours), args.ours, "ours", args),
-      await readSide(resolve(cwd, args.theirs), args.theirs, "theirs", args),
-    ];
+    for (const side of ["ours", "theirs"] as const) {
+      const listed = await filesOf(resolve(cwd, args[side]), args[side], side);
+      skipped.push(...listed.skipped);
+      for (const { path, shown } of listed.files) {
+        files[side].push({ name: shown, bytes: await readFile(path) });
+      }
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === undefined) throw error;
     context.stderr(`libredi: cannot read ${plain(reason(error))}\n`);
     return EXIT.unreadable;
   }
-  const report = jsonReport(pairAll(...sides, args), sides, args);
+  const report = compareInterchanges(files, args, skipped);
   if (args.json) await context.stdout(`${JSON.stringify(report, null, 2)}\n`);
   else for (const line of textReport(report, args.limit)) await context.stdout(line);
   if (report.result === "empty") return args.allowEmpty ? EXIT.ok : EXIT.invalid;
   return report.result === "identical" ? EXIT.ok : EXIT.invalid;
 }
-
-export type { Absorbed };

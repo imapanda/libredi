@@ -11,6 +11,7 @@ import {
   QUALIFIED,
   type RuleName,
   type Rules,
+  STARTS_ANOTHER,
 } from "./edifact-rules.ts";
 
 /*
@@ -189,7 +190,7 @@ function textOf(segment: Segment): { text: string; trailing: number } {
     let count = parts.length;
     while (count > 0 && parts[count - 1] === "") count--;
     // One part, empty, is a value that is not there: no separator was written for it.
-    trailing += Math.min(parts.length - count, parts.length - 1);
+    trailing += Math.min(parts.length - count, Math.max(0, parts.length - 1));
     return parts.slice(0, count).join(separator);
   };
   const elements = segment.elements.map(({ repetitions }) =>
@@ -249,7 +250,7 @@ function compared(
   }
   if (rules["document-time"] && tag === "DTM" && qualifier === "137" && element === 1) {
     if (component === 2 && isDay(raw, dateFormat)) {
-      return { value: raw.slice(0, 8), rule: "document-time" };
+      return { value: `${MARK}${raw.slice(0, 8)}`, rule: "document-time" };
     }
     if (component === 3 && isDayFormat(raw)) {
       return { value: `${MARK}day`, rule: "document-time" };
@@ -335,7 +336,8 @@ interface Run {
 /**
  * With the rule `qualified-order`: sorts the segments of one tag that follow each other directly by
  * their qualifier, keeping those of one qualifier in their order. Never across another segment: a
- * date moved to another line stays moved.
+ * date moved to another line stays moved. Nor is the last of them moved when the segment after may
+ * be about it, as the date of a reference.
  */
 function sortRuns(lines: Line[], on: boolean): { lines: Line[]; runs: Run[] } {
   const runs: Run[] = [];
@@ -350,10 +352,13 @@ function sortRuns(lines: Line[], on: boolean): { lines: Line[]; runs: Run[] } {
     if (run.length > 1 && ORDERED_BY_QUALIFIER.has(first.tag)) {
       const names = () => run.map((line) => line.qualifier ?? "").join(", ");
       const written = names();
+      const after = lines[end];
+      const last = after === undefined || STARTS_ANOTHER.has(after.tag) ? [] : [run.pop() as Line];
       run.sort((a, b) => {
         const [x, y] = [a.qualifier ?? "", b.qualifier ?? ""];
         return x < y ? -1 : x > y ? 1 : 0;
       });
+      run.push(...last);
       runs.push({ tag: first.tag, within: first.within, written, sorted: names() });
     }
     result.push(...run);
