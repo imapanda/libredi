@@ -43,7 +43,7 @@ export const SECRET_SHAPES: readonly { readonly name: string; readonly pattern: 
   },
   {
     name: "a password in an address",
-    pattern: /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/@:"'[\]]{0,256}:[^\s@"']{1,512}@/gi,
+    pattern: /(?:\b[a-z][a-z0-9+.-]{0,20}:)?\/\/[^\s/@:"'[\]]{0,256}:[^\s@"]{1,512}@/gi,
   },
   {
     name: "a user and a password",
@@ -98,7 +98,15 @@ export function opaqueRuns(text: string): string[] {
   return found;
 }
 
-const ADDRESS = /\b([a-z][a-z0-9+.-]{0,20}):\/\/([^\s"'<>\\)\]]{1,4000})/gi;
+const ADDRESS = /\b([a-z][a-z0-9+.-]{0,20}:\/\/)([^\s"'<>\\)\]]{1,4000})/gi;
+/** An address with its user and its password, which can hold what ends an address elsewhere. */
+const ADDRESS_OF_A_USER =
+  /((?:\b[a-z][a-z0-9+.-]{0,20}:)?\/\/)[^\s/@:"'[\]]{0,256}:[^\s@"]{1,512}@([^\s"'<>\\)\]]{1,4000})/gi;
+/** What shows nothing, or changes how the rest shows: a name or a secret could hide behind it. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+export function visible(text: string): string {
+  return text.replace(UNSEEN, (c) => (c === "\t" ? c : ""));
+}
 /** Ends that no file of Libredi has, so that `compose.yaml` and `check-stack.sh` stay. */
 const DOMAIN =
   "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){1,8}(?:com|net|org|eu|fr|de|uk|es|it|be|nl|ch|at|pl|pt|lu|ie|dk|se|fi|no|cz|ro|gr|us|ca|cn|jp|in|br|au|io|co|biz|info|cloud|online|tech|store|shop|group|test|invalid|example|local|lan|internal|corp|intra)";
@@ -141,7 +149,7 @@ export function publicAddresses(text: string): string[] {
   ];
 }
 
-/** An address with its host and its path replaced, unless it is one of Libredi's own. */
+/** An address after its scheme (`https://`) with its host and its path replaced, unless it is one of Libredi's own. */
 function address(known: Known, scheme: string, rest: string): string {
   const trailing = /[.,;:]+$/.exec(rest.slice(-8))?.[0] ?? "";
   const body = rest.slice(0, rest.length - trailing.length);
@@ -150,16 +158,19 @@ function address(known: Known, scheme: string, rest: string): string {
   const authority = body.slice(at + 1, end);
   const user = at < 0 ? "" : "[user]@";
   const [, host = authority, port = ""] = /^(.*?)(:\d+)?$/.exec(authority) ?? [];
-  if (user === "" && PUBLIC_REPOSITORIES.test(body)) return `${scheme}://${body}${trailing}`;
+  if (user === "" && PUBLIC_REPOSITORIES.test(body)) return `${scheme}${body}${trailing}`;
   // A name that was replaced already ([host-2]) stays.
   const shown = PUBLIC_HOSTS.test(host) || host.startsWith("[") ? host : known.alias("host", host);
-  return `${scheme}://${user}${shown}${port}${end === body.length ? "" : "/[path]"}${trailing}`;
+  return `${scheme}${user}${shown}${port}${end === body.length ? "" : "/[path]"}${trailing}`;
 }
 
 /** A line of free text without its secrets, the names and addresses of people, and any document. */
 function scrubLine(known: Known, line: string): string {
   if (line.length > LONGEST_LINE) return `[a line of ${line.length} characters, removed]`;
-  let out = known.replace(line);
+  let out = known.replace(visible(line));
+  out = out.replace(ADDRESS_OF_A_USER, (_, scheme: string, rest: string) =>
+    address(known, scheme, `user@${rest}`),
+  );
   for (const { pattern } of SECRET_SHAPES) {
     out = out.replace(pattern, (match) => {
       const kept = /^([a-z0-9_-]{1,200}["']?\s{0,3}[=:]\s{0,3})/i.exec(match)?.[1];
