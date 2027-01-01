@@ -9,9 +9,9 @@
 SET LOCAL ROLE libredi_owner;
 
 -- ready: the jobs that can be taken now. Exact below p_cap; from there on, `estimated` is true and
--- it is the larger of what was counted and of an estimate of the table, made as the planner does
--- (its size now, and the rows of a page when it was last looked at), or for one group what was
--- counted: at least that many.
+-- it is the larger of what was counted and of an estimate of the table, made as the planner does:
+-- its size now, and the rows of a page when it was last looked at, or 10 when it was all but empty
+-- then. For one group, it is what was counted: at least that many.
 -- oldest_seconds: how long the job ready the longest has waited since it was; 0 when none is ready.
 CREATE FUNCTION api.queue_state(p_queue text, p_cap integer DEFAULT 10000, p_group text DEFAULT NULL)
 RETURNS TABLE (ready bigint, estimated boolean, oldest_seconds double precision)
@@ -66,7 +66,7 @@ BEGIN
   END LOOP;
   IF estimated AND p_group IS NULL THEN
     ready := greatest(ready, (SELECT (pg_relation_size(q) / current_setting('block_size')::int
-        * CASE WHEN c.relpages > 0 AND c.reltuples > 0 THEN c.reltuples / c.relpages ELSE 10 END)::bigint
+        * CASE WHEN c.relpages >= 10 AND c.reltuples > 0 THEN c.reltuples / c.relpages ELSE 10 END)::bigint
       FROM pg_class c WHERE c.oid = q));
   END IF;
   oldest_seconds := greatest(0, coalesce(extract(epoch FROM clock_timestamp() - oldest), 0));
