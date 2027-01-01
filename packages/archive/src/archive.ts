@@ -116,6 +116,11 @@ export interface ListableArchive extends Archive {
   list(options?: ListOptions): AsyncIterable<ListedObject>;
   /** When an object was stored, as a listing says it; undefined when there is none. */
   storedAt(sha256: Sha256): Promise<Date | undefined>;
+  /**
+   * Writes the name of its owner in an archive that has none, for good, and gives the owner it has.
+   * Whatever removes what its database does not know asks first whether the archive is its own.
+   */
+  claim(owner: string): Promise<string>;
 }
 
 /**

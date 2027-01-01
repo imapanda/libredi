@@ -15,7 +15,7 @@ import type { SqlClient } from "@libredi/queue";
 export const ORPHAN_AGE_DAYS = 30;
 /** The parts of the archive, one for each hour of 30 days. */
 export const ORPHAN_PARTS = 720;
-/** How long a sweep looks: it holds a transaction. What is left of its part waits for a month. */
+/** How long a sweep looks: it holds a transaction. The next one goes on with what is left. */
 const BUDGET_MS = 60_000;
 /** Files asked about in one statement. */
 const BATCH = 500;
@@ -27,6 +27,10 @@ export interface Turn {
   readonly parts: number;
   /** The time of the database. */
   readonly now: Date;
+  /** The address after which to go on, when the sweep before had no time for the whole part. */
+  readonly after: string | undefined;
+  /** The id of the database, which the archive has to have too. */
+  readonly installation: string;
 }
 
 export interface Orphans {
@@ -52,17 +56,38 @@ export async function nextTurn(
   client: SqlClient,
   parts: number = ORPHAN_PARTS,
 ): Promise<Turn | undefined> {
-  const { rows } = await client.query<{ at_time: Date; part: number }>(
-    "SELECT at_time, part FROM api.worker_archive_watch($1)",
-    [parts],
-  );
+  const { rows } = await client.query<{
+    at_time: Date;
+    part: number;
+    resume_after: string | null;
+    installation: string;
+  }>("SELECT at_time, part, resume_after, installation FROM api.worker_archive_watch($1)", [parts]);
   const [watch] = rows;
-  return watch === undefined ? undefined : { part: watch.part, parts, now: watch.at_time };
+  if (watch === undefined) return undefined;
+  return {
+    part: watch.part,
+    parts,
+    now: watch.at_time,
+    after: watch.resume_after ?? undefined,
+    installation: watch.installation,
+  };
+}
+
+/** The archive is that of another database, which alone knows what its files are. */
+export class AnothersArchive extends Error {
+  override readonly name = "AnothersArchive";
+
+  constructor(owner: string, installation: string) {
+    super(
+      `the archive is that of the database ${owner.slice(0, 80)}, not of this one (${installation}): give each its own folder (docs/operations.md, "Retention")`,
+    );
+  }
 }
 
 /**
  * Looks for the files that nothing refers to in a part of the archive, and plans their removal with
- * `apply`. In the transaction of the sweep.
+ * `apply`. In the transaction of the sweep. Throws AnothersArchive for the archive of another
+ * database.
  */
 export async function findOrphans(
   client: SqlClient,
@@ -70,8 +95,11 @@ export async function findOrphans(
   turn: Turn,
   { environment, apply, budgetMs = BUDGET_MS }: OrphanOptions,
 ): Promise<Orphans> {
+  const owner = await archive.claim(turn.installation);
+  if (owner !== turn.installation) throw new AnothersArchive(owner, turn.installation);
   const found: Orphans = { whole: true, asked: 0, files: 0, bytes: 0 };
   const range = addressesOfPart(turn.part, turn.parts);
+  const after = turn.after ?? range.after;
   const old = turn.now.getTime() - ORPHAN_AGE_DAYS * 24 * 3_600_000;
   const end = performance.now() + budgetMs;
 
@@ -93,18 +121,21 @@ export async function findOrphans(
     for (const { sha256, size } of batch) if (files.has(sha256)) found.bytes += size;
     batch.length = 0;
   };
-  for await (const object of archive.list(
-    range.after === undefined ? {} : { after: range.after },
-  )) {
+  let last: string | undefined;
+  for await (const object of archive.list(after === undefined ? {} : { after })) {
     if (range.until !== undefined && object.sha256 > range.until) break;
-    if (performance.now() > end) {
+    if (last !== undefined && performance.now() > end) {
       found.whole = false;
       break;
     }
+    last = object.sha256;
     if (object.storedAt.getTime() >= old) continue;
     batch.push(object);
     if (batch.length === BATCH) await ask();
   }
   await ask();
+  if (!found.whole) {
+    await client.query("SELECT api.worker_archive_watch_stopped($1, $2)", [turn.part, last]);
+  }
   return found;
 }

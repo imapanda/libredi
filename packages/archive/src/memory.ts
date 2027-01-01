@@ -23,6 +23,7 @@ import {
 export class MemoryArchive implements RemovableArchive, ListableArchive {
   readonly #objects = new Map<Sha256, Uint8Array>();
   readonly #storedAt = new Map<Sha256, Date>();
+  #owner: string | undefined;
 
   async put(content: Content, options: PutOptions = {}): Promise<PutResult> {
     if (options.expectedSha256 !== undefined) checkAddress(options.expectedSha256);
@@ -72,6 +73,11 @@ export class MemoryArchive implements RemovableArchive, ListableArchive {
       if (sha256 <= after || !bytes) continue;
       yield { sha256, size: bytes.length, storedAt: this.#storedAt.get(sha256) ?? new Date(0) };
     }
+  }
+
+  async claim(owner: string): Promise<string> {
+    this.#owner ??= owner;
+    return this.#owner;
   }
 
   async storedAt(sha256: Sha256): Promise<Date | undefined> {

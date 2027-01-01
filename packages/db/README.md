@@ -417,11 +417,15 @@ there they go as any other: an hour later, asked about once more.
 
 - **A database that was restored has forgotten the files received since its backup**, which look the
   same and are the only trace of what was lost. `api.worker_archive_watch(parts)` notes each sweep in
-  `worker.archive_watch`, and gives the part to look at. When the last sweep is over 90 minutes old
-  (the worker was stopped, or the database comes from a backup), or was noted on another server or
-  timeline or in another table (a recovery, a dump restored), the time between the two goes to
-  `worker.archive_blind_times`, and no file stored then is ever removed here. Nor is any stored
-  before the first sweep.
+  `worker.archive_watch`, and gives the part to look at (and where to go on in it, when
+  `api.worker_archive_watch_stopped` noted that the sweep before had no time for the whole). When the
+  last sweep is over 90 minutes old (the worker was stopped, or the database comes from a backup),
+  or was noted on another server or timeline or in another table (a recovery, a dump restored), the
+  time between the two goes to `worker.archive_blind_times`, and no file stored then is ever removed
+  here. Nor is any stored before the first sweep.
+- **The archive has to be this database's.** `worker.archive_watch.installation` is a random id that
+  the first sweep writes in the archive; the worker removes nothing unknown from one that has
+  another.
 - **A delivery refers to its file too**: the text of an alert has no row. Files named by a job of
   `connectors_deliver` or by a letter of its dead-letter queue (`api.files_to_deliver()`) are not
   orphans, and `api.worker_archive_removals_due` keeps one that a delivery names again. It gives the

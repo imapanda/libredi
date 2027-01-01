@@ -12,12 +12,16 @@ SET LOCAL ROLE libredi_owner;
 
 -- When the last sweep looked at the archive, and the part that the next one looks at: one row, none
 -- before the first. `place` is where the database then was: another server, another timeline (a
--- recovery to a point in time) or another table (a dump restored) is another place.
+-- recovery to a point in time) or another table (a dump restored) is another place. `installation` is
+-- written in the archive too: the files of an archive are not for another database to judge.
 CREATE TABLE worker.archive_watch (
   only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+  installation uuid NOT NULL DEFAULT gen_random_uuid(),
   last_sweep timestamptz NOT NULL,
   place text NOT NULL,
-  next_part integer NOT NULL
+  next_part integer NOT NULL,
+  -- The last address looked at, when the time of a sweep was up before the end of that part.
+  resume_after text
 );
 -- The times this database cannot answer for: it was not there, or was restored from before.
 CREATE TABLE worker.archive_blind_times (
@@ -26,7 +30,7 @@ CREATE TABLE worker.archive_blind_times (
   noted_at timestamptz NOT NULL DEFAULT now(),
   CHECK (from_time < to_time)
 );
--- Written by the function below only (the default privileges of the schema, 0001, are wider).
+-- Written by the functions below only (the default privileges of the schema, 0001, are wider).
 REVOKE ALL ON worker.archive_watch, worker.archive_blind_times FROM libredi_worker;
 
 -- Notes a sweep: gives the time of the database, and which of `p_parts` parts of the archive to look
@@ -36,7 +40,7 @@ REVOKE ALL ON worker.archive_watch, worker.archive_blind_times FROM libredi_work
 -- since: the worker was stopped, or the database comes from a backup. An hour more on each side, for
 -- the clocks and for what was stored before the last sweep and recorded after it.
 CREATE FUNCTION api.worker_archive_watch(p_parts integer)
-RETURNS TABLE (at_time timestamptz, part integer)
+RETURNS TABLE (at_time timestamptz, part integer, resume_after text, installation uuid)
 LANGUAGE plpgsql VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -62,12 +66,25 @@ BEGIN
   INSERT INTO worker.archive_watch AS w (last_sweep, place, next_part)
   VALUES (now(), here, this_part + 1)
   ON CONFLICT (only_row) DO UPDATE SET last_sweep = EXCLUDED.last_sweep, place = EXCLUDED.place,
-    next_part = EXCLUDED.next_part;
-  RETURN QUERY SELECT now(), this_part + 1;
+    next_part = EXCLUDED.next_part, resume_after = NULL;
+  RETURN QUERY SELECT now(), this_part + 1, last.resume_after, w.installation
+    FROM worker.archive_watch w;
 END
 $$;
 REVOKE ALL ON FUNCTION api.worker_archive_watch(integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.worker_archive_watch(integer) TO libredi_worker;
+
+-- A sweep whose time was up in part `p_part`, after `p_after`: the next one goes on from there.
+CREATE FUNCTION api.worker_archive_watch_stopped(p_part integer, p_after text) RETURNS void
+LANGUAGE sql VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  UPDATE worker.archive_watch SET next_part = p_part - 1, resume_after = p_after
+  WHERE p_part >= 1 AND p_after ~ '^[0-9a-f]{64}$'
+$$;
+REVOKE ALL ON FUNCTION api.worker_archive_watch_stopped(integer, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.worker_archive_watch_stopped(integer, text) TO libredi_worker;
 
 -- The files that a delivery still to be made, or given up (its dead letter can be sent again), names:
 -- the text of an alert has no row. Read whole, once for a batch of files.
@@ -139,6 +156,7 @@ GRANT EXECUTE ON FUNCTION api.worker_archive_orphans(text, text[], timestamptz[]
 -- text of an alert may be that of another, sent again since its removal was planned. It also says when
 -- that was: a file that the archive stored again since is not for this plan to remove (a database that
 -- was restored has the plan, and not the message that came after it).
+-- lint: allow contract-step: made again below with one column more, which the previous worker ignores
 DROP FUNCTION api.worker_archive_removals_due(text, text, integer);
 CREATE FUNCTION api.worker_archive_removals_due(
   p_environment text, p_after text, p_limit integer

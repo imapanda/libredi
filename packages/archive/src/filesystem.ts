@@ -373,6 +373,41 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     });
   }
 
+  async claim(owner: string): Promise<string> {
+    const path = join(this.root, "owner");
+    return answering("read whose it is", null, async () => {
+      const temporary = join(this.#tmp, `${randomBytes(16).toString("hex")}.part`);
+      const file = await open(
+        temporary,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+        0o440,
+      );
+      try {
+        try {
+          await writeAll(file, new TextEncoder().encode(owner));
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+        // Whole or not at all, and never over another's, as an object.
+        await link(temporary, path).catch((error: unknown) => {
+          if (!isCode(error, "EEXIST")) throw error;
+        });
+        await flushFolder(this.root);
+      } finally {
+        await unlink(temporary).catch(() => undefined);
+      }
+      const { file: written, size } = await openFile(path);
+      try {
+        const buffer = new Uint8Array(Math.min(size, 1024));
+        const { bytesRead } = await written.read(buffer, 0, buffer.length, 0);
+        return new TextDecoder().decode(buffer.subarray(0, bytesRead));
+      } finally {
+        await written.close();
+      }
+    });
+  }
+
   async storedAt(sha256: Sha256): Promise<Date | undefined> {
     const path = this.pathOf(sha256);
     return answering("look for the object", sha256, async () => {

@@ -603,14 +603,21 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
           }
         },
         storedAt: async () => daysAgo(days),
+        claim: (owner: string) => archive.claim(owner),
       });
-    const run = async (from: MemoryArchive, apply: boolean, payload = {}, parts = 1) => {
+    const run = async (
+      from: MemoryArchive,
+      apply: boolean,
+      payload = {},
+      parts = 1,
+      budgetMs = 60_000,
+    ) => {
       logs.length = 0;
       const handler = createRetentionSweep({
         policy,
         apply,
         archive,
-        orphans: { archive: from, parts },
+        orphans: { archive: from, parts, budgetMs },
         log: (entry) => logs.push(entry),
       });
       const client = await worker.connect();
@@ -709,6 +716,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
             if (object.sha256 === before) yield { ...object, storedAt: daysAgo(55) };
           }
         },
+        claim: (owner: string) => archive.claim(owner),
       });
       await owner.query("UPDATE worker.archive_watch SET last_sweep = now() - interval '50 days'");
       await run(from, true); // the first sweep since: it notes a time it cannot answer for
@@ -731,14 +739,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(rowCount).toBe(1);
 
       // And a database that never swept answers for nothing that was there before it.
-      await owner.query("DELETE FROM worker.archive_watch");
+      const known = await owner.query("DELETE FROM worker.archive_watch RETURNING installation");
+      await owner.query("DELETE FROM worker.archive_blind_times");
+      const fresh = Object.assign(aged(40), { claim: async (id: string) => id }); // and a new archive
       const older = await stored("a file of before the upgrade");
-      await run(aged(40), true);
+      await run(fresh, true);
       expect(await planned(older)).toBe(false);
       const { rows } = await owner.query(
         "SELECT from_time::text AS from_time FROM worker.archive_blind_times ORDER BY from_time LIMIT 1",
       );
       expect(rows[0].from_time).toBe("-infinity");
+      await owner.query("UPDATE worker.archive_watch SET installation = $1", [
+        known.rows[0].installation,
+      ]);
     });
 
     it("stay when they were stored again since their removal was planned", async () => {
@@ -759,6 +772,56 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
           filesStoredAgain: expect.any(Number),
         }),
       );
+    });
+
+    it("stay when the archive cannot say when they were last stored", async () => {
+      const unsure = await stored("a file whose date cannot be read");
+      await run(aged(40), true);
+      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      const from = aged(40);
+      from.storedAt = async () => {
+        throw new ArchiveError("UNAVAILABLE", "EIO: i/o error");
+      };
+      await run(from, true);
+      expect(await archive.has(unsure)).toBe(true);
+      expect(await planned(unsure)).toBe(true); // and is asked about again, in an hour
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "warn",
+          filesFailed: expect.arrayContaining([{ sha256: unsure, error: "EIO: i/o error" }]),
+        }),
+      );
+      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await run(aged(40), true);
+      expect(await archive.has(unsure)).toBe(false);
+    });
+
+    it("are not for this database to remove in the archive of another", async () => {
+      const theirs = await stored("a file of another installation");
+      const from = aged(40);
+      from.claim = async () => "00000000-0000-4000-8000-000000000000";
+      await run(from, true);
+      expect(await planned(theirs)).toBe(false);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          error: expect.stringContaining("the archive is that of the database 00000000-0000-4000"),
+        }),
+      );
+    });
+
+    it("are looked for over several sweeps when one has not the time", async () => {
+      const files = [];
+      for (let i = 0; i < 12; i++) files.push(await stored(`a file of a slow disk ${i}`));
+      const from = aged(40);
+      const count = async () => (await Promise.all(files.map(planned))).filter(Boolean).length;
+      await run(from, true, {}, 1, 0); // no time: one object, and the address to go on from
+      const first = await count();
+      expect(first).toBeLessThan(12);
+      for (let sweep = 0; sweep < 200 && (await count()) < 12; sweep++) {
+        await run(from, true, {}, 1, 0);
+      }
+      expect(await count()).toBe(12);
     });
 
     it("are left to the sweep that is at it, when two start together", async () => {
@@ -847,6 +910,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         async *list() {
           throw new ArchiveError("UNAVAILABLE", "the volume is not there");
         },
+        claim: (owner: string) => archive.claim(owner),
       });
       const past = await message(400);
       await run(silent, true);

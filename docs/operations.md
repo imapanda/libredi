@@ -706,7 +706,7 @@ What a line says, and what to do:
 | `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
 | `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
 | `UNREADABLE` | The disk gave an error instead of the file | Look at the disk first, then as above |
-| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: [retention](#retention), once applied, removes it a month after it was stored |
+| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: [retention](#retention), once applied, removes it a month after it was last stored, except what was there before its first sweep, or that a restore made the database forget |
 | `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
 
 Files stored in the last day that nothing refers to, and those that retention is about to remove,
@@ -773,7 +773,7 @@ data is removed.
 | --- | --- | --- |
 | Messages, their transitions, interchanges, documents and outputs (`api.*`) | Their retention, from when they were received: production 6 years, 10 for invoices; test 90 days ([policy](../contracts/retention/README.md)). Longer while on legal hold, or while a later duplicate of them stays | The [retention](#retention) sweep of the worker, every hour, once `LIBREDI_RETENTION_APPLY=on`; until then it only reports them |
 | The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
-| Archive files | As long as a message refers to them; a month when none ever did, unless they were there before the first sweep | The retention sweep, an hour after the last message that referred to them went |
+| Archive files | As long as a message refers to them; a month when none ever did, except those of before the first sweep | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
@@ -859,19 +859,16 @@ What a sweep that applies does:
   log); they go an hour later, unless they are stored again by then. A dry run only counts them
   ([the check of the archive](#the-check-of-the-archive) lists them).
 
-  After a restore, the files received since the backup are of no message either. The database sees
-  that it missed sweeps or that it is in another place, and never removes what was stored in the
-  time between, nor, for the same reason, what was there before its first sweep: an installation
-  older than this has to say that its database was never restored, to have the files that were left
-  before removed too:
+  Some never go, because nobody can say what they are. After a restore, the files received since the
+  backup are of no message either: the database sees that it missed sweeps or that it is in another
+  place, and leaves what was stored in the time between. It leaves what was there before its first
+  sweep too.
 
-  ```bash
-  docker compose exec postgres psql -U libredi -d libredi -c "DELETE FROM worker.archive_blind_times WHERE from_time = '-infinity';"
-  ```
-
-  **One archive has one database.** A copy of the database (a staging installation, a restore beside
-  the one in use) whose worker applies retention on the same folder would remove, in time, the files
-  it does not know: give it a folder of its own.
+  **One archive has one database.** The first sweep writes the id of its database in the archive
+  (the file `owner`), and a database with another id removes nothing that it does not know:
+  `could not look for files that nothing refers to`, with both ids, is an error at each sweep until
+  each has its own folder. A copy of a database has its id, and is not told apart: give the folder
+  of the archive to one only.
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold

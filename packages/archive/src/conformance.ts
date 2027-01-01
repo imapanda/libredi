@@ -192,6 +192,17 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
       });
     });
 
+    it("belongs to the first who claims it, and says to whom", async () => {
+      await withArchive(async (archive) => {
+        const mine = archive as ListableArchive;
+        const claims = await Promise.all(["a", "b", "c"].map((owner) => mine.claim(owner)));
+        expect(new Set(claims).size).toBe(1);
+        expect(await mine.claim("d")).toBe(claims[0]);
+        // And it is none of its objects.
+        for await (const _ of mine.list({ stray: () => expect.unreachable() })) expect.unreachable();
+      });
+    });
+
     it("says clearly when an object is missing or an address is not one", async () => {
       await withArchive(async (archive) => {
         const missing = hex(encoder.encode("never stored"));

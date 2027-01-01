@@ -628,6 +628,24 @@ export class S3Archive implements RemovableArchive, ListableArchive {
     });
   }
 
+  async claim(owner: string): Promise<string> {
+    const target = { Bucket: this.#bucket, Key: `${this.#prefix}owner` };
+    const request = { ...target, ...bodyFor(new TextEncoder().encode(owner)) };
+    return answering("read whose it is", null, async () => {
+      try {
+        await this.#call((options) =>
+          this.#client.putObject({ ...request, IfNoneMatch: "*" }, options),
+        );
+      } catch (error) {
+        if (!isTaken(error)) throw error;
+      }
+      const { Body } = await this.#call((options) => this.#client.getObject(target, options));
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of bodyOf(Body)) chunks.push(chunk);
+      return Buffer.concat(chunks).toString("utf8");
+    });
+  }
+
   async storedAt(sha256: Sha256): Promise<Date | undefined> {
     return answering("look for the object", sha256, async () => {
       try {

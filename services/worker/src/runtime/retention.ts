@@ -127,13 +127,18 @@ export interface RetentionSweepOptions {
   readonly log: Log;
   /**
    * Where to look for files that nothing refers to (#826), a part of the archive at each scheduled
-   * sweep; none when absent. `parts` is for tests: how many sweeps go through the archive.
+   * sweep; none when absent. For tests: how many sweeps go through the archive, how long one looks.
    */
-  readonly orphans?: { readonly archive: ListableArchive; readonly parts?: number };
+  readonly orphans?: {
+    readonly archive: ListableArchive;
+    readonly parts?: number;
+    readonly budgetMs?: number;
+  };
   /** Messages and files a job removes at most (SWEEP_MESSAGES, SWEEP_FILES). */
   readonly perJob?: number;
 }
 
+const HOUR_MS = 3_600_000;
 /** The files of one batch: checked by the database, then removed at once. */
 const FILES_PER_BATCH = 100;
 
@@ -164,23 +169,29 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
   const lookForOrphans = async (
     client: SqlClient,
     environment: string,
-    { archive, parts }: NonNullable<RetentionSweepOptions["orphans"]>,
+    { archive, parts, budgetMs }: NonNullable<RetentionSweepOptions["orphans"]>,
   ): Promise<void> => {
-    const turn = await nextTurn(client, parts);
-    if (turn === undefined) return; // another sweep is at it: that of the other environment
+    // On its own, so that the turn stays noted when what follows is undone.
     await client.query("SAVEPOINT orphans");
+    let part: number | undefined;
     try {
+      const turn = await nextTurn(client, parts);
+      await client.query("RELEASE SAVEPOINT orphans");
+      if (turn === undefined) return; // another sweep is at it: that of the other environment
+      part = turn.part;
+      await client.query("SAVEPOINT orphans");
       const { whole, files, bytes } = await findOrphans(client, archive, turn, {
         environment,
         apply: options.apply,
+        ...(budgetMs === undefined ? {} : { budgetMs }),
       });
       await client.query("RELEASE SAVEPOINT orphans");
       if (!whole) {
         options.log({
-          level: "warn",
-          msg: "the time to look for files that nothing refers to was up: the rest of this part of the archive waits for a month",
+          level: "info",
+          msg: "the time to look for files that nothing refers to was up: the next sweep goes on with this part of the archive",
           environment,
-          part: turn.part,
+          part,
         });
       }
       if (files === 0) return;
@@ -190,7 +201,7 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
           ? "files that nothing refers to: their removal is planned"
           : "retention is a dry run: files that nothing refers to are kept until LIBREDI_RETENTION_APPLY=on",
         environment,
-        part: turn.part,
+        part,
         files,
         bytes,
         storedOverDaysAgo: ORPHAN_AGE_DAYS,
@@ -201,8 +212,8 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
         level: "error",
         msg: "could not look for files that nothing refers to in a part of the archive: it waits for a month",
         environment,
-        part: turn.part,
-        error: (error instanceof Error ? error.message : String(error)).slice(0, 200),
+        part,
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
       });
     }
   };
@@ -298,13 +309,22 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       read += batch.length;
       after = batch[batch.length - 1]?.file ?? after;
       const removable: string[] = [];
+      const undated: RetentionResult["failed"] = [];
       for (const { file, keep, planned_at } of batch) {
         if (keep) continue;
-        // Stored again since its removal was planned: by what has no row, or had one that the
-        // database has forgotten. The plan goes, the file stays.
-        const storedAt = await options.orphans?.archive.storedAt(file).catch(() => undefined);
-        if (storedAt !== undefined && storedAt > planned_at) storedAgain.push(file);
-        else removable.push(file);
+        // Stored again since its removal was planned, give or take an hour for the clocks: by what has
+        // no row, or had one that the database has forgotten. The plan goes, the file stays. When its
+        // date cannot be read, nothing says that it is not needed: the plan waits with the file.
+        try {
+          const storedAt = await options.orphans?.archive.storedAt(file);
+          const again = storedAt !== undefined && storedAt.getTime() > planned_at.getTime() - HOUR_MS;
+          (again ? storedAgain : removable).push(file);
+        } catch (error) {
+          undated.push({
+            sha256: file,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       const result = await applyRetention(
         {
@@ -319,8 +339,9 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       );
       files.removed += result.removed;
       files.missing += result.missing;
-      files.failed.push(...result.failed);
-      const failed = new Set(result.failed.map((failure) => failure.sha256));
+      const refused = [...undated, ...result.failed];
+      files.failed.push(...refused);
+      const failed = new Set(refused.map((failure) => failure.sha256));
       const done = removable.filter((file) => !failed.has(file));
       if (done.length > 0) {
         await client.query("DELETE FROM worker.archive_removals WHERE sha256 = ANY($1)", [done]);
