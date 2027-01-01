@@ -74,15 +74,17 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   /**
    * A lock of the transaction on the partners of an environment (an advisory lock, released at
    * COMMIT or ROLLBACK): a second registration waits, then reads what the first wrote. Outside a
-   * transaction it would end at once, so it is refused there.
+   * transaction it would end at once, so it is refused there, as an environment that does not
+   * exist is: nothing would be locked.
    */
   async lockPartners(environment: string): Promise<void> {
     const client = this.#current.getStore();
     if (client === undefined) throw new Error("the partners are locked inside a transaction only");
-    await client.query(
+    const result = await client.query(
       "SELECT pg_advisory_xact_lock(hashtext('api.partners'), e.id) FROM api.environments e WHERE e.key = $1",
       [environment],
     );
+    if (result.rowCount === 0) throw new EnvironmentMissing(environment);
   }
 
   async nextId(): Promise<string> {
