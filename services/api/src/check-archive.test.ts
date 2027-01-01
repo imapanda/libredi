@@ -288,8 +288,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
   it("tells what it found when it cannot go to its end", async () => {
     // A file is missing, then the volume goes: not sound, whatever the rest is.
     const { sha256 } = await store("a file that will be lost first");
-    const path = archive.pathOf(sha256);
-    await rename(path, `${path}.gone`);
+    await archive.remove(sha256);
     const out: string[] = [];
     const err: string[] = [];
     const stop = new AbortController();
@@ -305,7 +304,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
       },
       stop.signal,
     );
-    await rename(`${path}.gone`, path);
+    await archive.put(Buffer.from("a file that will be lost first"));
     expect(code).toBe(3);
     expect(out.map((line) => JSON.parse(line).kind)).toContain("missing");
     expect(err.join("\n")).toContain("Not checked to the end.");
