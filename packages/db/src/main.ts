@@ -83,7 +83,7 @@ try {
     });
     isMigrated = true;
     if (result.applied.length === 0) say("nothing to apply");
-    if (result.closed === true) say("only the roles of Libredi may connect to the database again");
+    if (result.closed === true) say("the database was open to every role of its server: closed");
     const environments = await ensureEnvironments(url);
     for (const key of environments.created) say(`environment ${key} created`);
     for (const key of environments.markedProduction) {

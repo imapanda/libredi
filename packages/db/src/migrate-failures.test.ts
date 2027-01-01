@@ -271,7 +271,7 @@ INSERT INTO worker.child VALUES (1);
       const worker = await service();
       try {
         await expect(migrate({ ...options(), attempts: 1 })).rejects.toThrow(
-          `services of the version before are still connected (worker), and may fail on the new schema. Nothing was changed: the database is still at migration ${FIRST_RELEASE}, and the version that ran on it can start again. Stop them (docker compose stop worker)`,
+          `services of the version before are still connected (worker), and may fail on the new schema. Nothing was changed: the database is still at migration ${FIRST_RELEASE}, and the version that ran on it can start again. Stop every service (docker compose stop api worker connectors)`,
         );
         expect(await state()).toEqual(before);
       } finally {

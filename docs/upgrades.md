@@ -47,10 +47,11 @@ service does there:
 | worker | The retention sweep of production is refused, every hour, when its policy is under 6 years (0029). Nothing is removed meanwhile. The steps of a message, its outputs, numbers and schedules work |
 
 Deliveries that fail for the length of an upgrade are not worth the minutes it would save on one
-machine. So `migrate` enforces the order: when migrations are missing, it refuses to start while the
-api, the worker or the connectors are connected to the database, and says which to stop. It also
-refuses a database that a newer release has migrated, so that an older version is not started on it
-by mistake (the `migrate` of 1.0.0-rc.1 only says so, and goes on).
+machine. So `migrate` guards the order: when migrations are missing, it refuses to start while the
+api, the worker or the connectors are connected to the database. An api with nothing to do holds no
+connection and is not seen, so stop all three yourself, as the steps below do. It also refuses a
+database that a newer release has migrated, so that an older version is not started on it by
+mistake (the `migrate` of 1.0.0-rc.1 only says so, and goes on).
 
 **Migration 0022** (the endpoints' secrets sealed to a public key) is not expand-then-contract:
 it recreates `connectors.endpoint_secret` with another shape and stores only values of the new
@@ -184,19 +185,23 @@ refuses to start, and says the time and what to set to accept it, in `.env` or f
 LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300 docker compose up --wait
 ```
 
-To know it before you stop anything, with the images of the new version in place and the old
-version running (it reads only):
+From a git checkout, you can know it before you stop anything, once the images of the new version are
+built (step 3) and while the old version runs. It only reads, and exits with 1 over the limit:
 
 ```bash
 docker compose run --rm --no-deps migrate node dist/migrate.js --plan
 ```
+
+`install.sh --upgrade` does not ask it beforehand: over the limit, its start fails with the services
+stopped and the database unchanged. Set the variable in `.env`, then run the same command again.
 
 | Migration | Holds | Measured |
 | --- | --- | --- |
 | 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
 
 The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
-it). Their own durations are in the output of `migrate`.
+it). Their own durations, which add to the time a table stays locked, are in the output of
+`migrate`.
 
 ## Rolling back
 

@@ -296,7 +296,7 @@ async function upgrade(
   if (services.length > 0) {
     const summary = `services of the version before are still connected (${services.join(", ")})`;
     throw new MigrationError(
-      `${summary}, and may fail on the new schema. ${unchanged} Stop them (docker compose stop ${services.join(" ")}), then run the migrations again`,
+      `${summary}, and may fail on the new schema. ${unchanged} Stop every service (docker compose stop api worker connectors), not these only: one that is idle holds no connection. Then run the migrations again`,
       { summary, isBusy: true },
     );
   }
@@ -393,7 +393,10 @@ async function upgrade(
 const isAnswer = (error: unknown): boolean =>
   /^(?=.*\d)(?!08|57P)[0-9A-Z]{5}$/.test(sqlStateOf(error));
 
-/** The services with a session on this database, by their login roles. */
+/**
+ * The services with a session on this database now, by their login roles. Those it names do run;
+ * one that it does not name may run too, without a connection while it has nothing to do.
+ */
 async function connectedServices(client: pg.Client): Promise<string[]> {
   const { rows } = await client.query<{ role: string }>(
     "SELECT DISTINCT usename::text AS role FROM pg_stat_activity WHERE datname = current_database()",

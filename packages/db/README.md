@@ -17,7 +17,7 @@ LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter
 ```ts
 import { migrate } from "@libredi/db";
 
-const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
+const { applied } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
 ```
 
 - **Plain SQL files** in [`migrations/`](migrations), named `NNNN_name.sql` and applied in the
@@ -31,7 +31,8 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
   place in a migration, nor has a `COMMIT`: the runner stops on it and says that the backup is
   needed. And a table that one migration locks stays locked until the end of the upgrade.)
 - **The services are stopped**: when migrations are missing, the runner refuses to start while the
-  api, the worker or the connectors are connected (by their login roles), and says which to stop.
+  api, the worker or the connectors are connected (by their login roles). It is a guard, not a
+  proof: an api with nothing to do holds no connection, so whoever upgrades stops all three.
   The code of one release is not made to run on the schema of another
   ([what breaks](../../docs/upgrades.md#why-the-services-stop)).
 - **Another session in the way**, a lock or a service that is stopping: the upgrade is tried again
@@ -41,9 +42,9 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
   hold the large tables. Over 60 seconds, it refuses to start and says how to accept it
   (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS`, or `maxWaitSeconds`). `migrate --plan` says what would be
   applied and the estimate, and changes nothing.
-- **Only the roles of Libredi connect to the database**: the runner checks it at each run
-  ([`src/access.ts`](src/access.ts)), since a dump does not hold that right and a restored database
-  is open to every role of its server.
+- **The database is closed to the other roles of its server**: the runner checks it at each run
+  ([`src/access.ts`](src/access.ts)), since a dump does not hold that and a restored database is open
+  to every role. A role that the operator grants `CONNECT` by name keeps it.
 - **No long wait for a lock**: a migration waits 5 seconds at most for each lock it takes, since
   every query of a table queues behind a migration that waits for it. The migration may set a limit
   of its own (`SET LOCAL lock_timeout`).
