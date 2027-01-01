@@ -131,6 +131,52 @@ each route that ran out of time (`"msg":"route timed out"`, with the route). A r
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.
 
+## What a partner may send
+
+On `main` since #398. Every file of a partner (its SFTP account, a server or a mailbox polled for
+it, `POST /messages` with its id) ends at the api's intake, which refuses one that would go over
+what that partner may send. Each partner has the same limits; a file of the ERP is not limited
+here. Every inbound file has a partner: the endpoint it came through names it, or the caller does
+([who may send a file as a partner](development.md#who-may-send-a-file-as-a-partner)).
+
+| Setting in `.env` | Default | Limit |
+| --- | --- | --- |
+| `LIBREDI_PARTNER_MAX_FILE_BYTES` | 50 MiB | Size of one file; 413, for good |
+| `LIBREDI_PARTNER_FILES_PER_MINUTE` | 120 | Files of a partner in the last minute, duplicates included; 429 |
+| `LIBREDI_PARTNER_FILES_PER_DAY` | 20000 | Files of a partner in the day (UTC), duplicates included; 429 |
+| `LIBREDI_PARTNER_BYTES_PER_DAY` | 10 GiB | Bytes a partner archived in the day (UTC), with the file's own, even a duplicate's; 429 |
+
+- **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
+  console's endpoint form, or the api), smaller or larger than the partner's default, up to what
+  its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
+  connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
+  configuration too: a larger file is then not even downloaded.
+- **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
+  next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
+  SFTP gateway's `in/` folder, and send it again later.
+- **413 is for good**: the connectors set the file aside, code `REFUSED`, until a person releases
+  it or it changes ([files that keep failing](connectors.md#files-that-keep-failing)); the SFTP
+  gateway's upload goes to `in/.rejected/`. Tell the partner, or raise the limit of the endpoint,
+  then have the file sent again. The bytes of a refused file may stay in the archive, referred to
+  by nothing.
+- **Where to see it**: the audit log (console, *Audit*; action `message.refused`, with the code and
+  the endpoint), and the api's log
+  (`docker compose logs api | grep "file refused: a limit of its partner"`), once per partner and
+  reason a minute, so that a partner at its limit does not fill them. The codes are
+  `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+  `PARTNER_DAILY_BYTES_REACHED`.
+- The counts come from the messages recorded, by the time the database recorded them (migration
+  0027), whatever time a connector gives, on an index of the partner's own. On the day of the
+  upgrade to it, the files recorded before the upgrade are not counted. The files of one
+  partner are recorded one at a time (a lock per partner, in the transaction that records the
+  file), so files that arrive at the same moment cannot all take the last place. A file that
+  waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.
+  While it waits it holds a connection to the database: a replica receives 4 files at once through
+  `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
+  file already in the archive is checked against its size and its partner's limits before the
+  archive is read. Limits of one partner other than the default wait for a column of their own,
+  and an alert when a limit is reached for a kind of its own.
+
 ## Health of the services and their logs
 
 On `main`.
@@ -213,7 +259,7 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
-| `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none) |
+| `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none). Only an interchange that asked for a CONTRL waits for one: set `acknowledgementRequest` in the envelope of the flows whose partners send them |
 
 **Set them up** in `alerts/alerts.json` of the configuration folder (`./config` by default), from
 [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
@@ -551,8 +597,22 @@ What a sweep that applies does:
   `validated`, `mapped`) never goes: it needs a person or the worker, and the alerts say so. A
   `failed` message that nobody handled, or a `delivered` one whose acknowledgement may still come,
   goes 30 days after its retention; an `acknowledged` one or a `duplicate` at its retention.
-- **The database refuses** a retention under a day, and under a year in an environment marked as
-  production (`is_production`), whatever the policy file says.
+- **The database refuses** a retention under the floor of its environment, whatever the policy
+  file says: the worker that applies it cannot go below what the database's owner set. Without a
+  floor, 6 years in an environment marked as production (`is_production`), a day elsewhere. To
+  keep production shorter, which the law of your country may allow, the owner sets the floor; the
+  worker says `the retention policy is shorter than the floor` at each sweep and removes no message
+  until then (the files already planned for removal still go):
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi -c "INSERT INTO api.retention_floors (environment_id, floor) SELECT id, interval '3 years' FROM api.environments WHERE key = 'production' ON CONFLICT (environment_id) DO UPDATE SET floor = EXCLUDED.floor;"
+  ```
+
+  Each change of a floor writes an entry in the audit log (`retention.floor-set`,
+  `retention.floor-removed`), with the database role and the floor before and after. An
+  installation of 1.0.0-rc.1 whose production policy is under 6 years (1.0.0-rc.1 refused only
+  under a year) keeps its messages after the upgrade until its owner sets that floor.
+
 - It writes one entry in the audit log (`retention.apply`, by the `worker`): how many messages
   and files, received from when to when, and the policy.
 - An archived file goes once no message refers to it: from the database at once, from the archive
@@ -566,8 +626,10 @@ What a sweep that applies does:
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
-  writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`), with the
-  database role that did it. Hold one, or every message of a partner, until the hold is lifted:
+  writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`): the person,
+  when the api sets it (`api.set_legal_hold`), or the database role of an operator's `UPDATE`; and
+  always the role of the session (`details.role`), which shows when the api spoke for a person.
+  Hold one, or every message of a partner, until the hold is lifted:
 
   ```bash
   docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id = (SELECT id FROM api.partners WHERE name = 'Sample Retail');"
