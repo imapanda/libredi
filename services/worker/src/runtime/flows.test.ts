@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -428,4 +429,42 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
     );
     expect(fields(rows[0].document)).not.toEqual(fields(record.mappings[0]?.document ?? {}));
   });
+});
+
+describe("the flows the worker and the console agree on (#734)", () => {
+  // The console says what a flow still needs by the same cases (services/web, features/flows).
+  const { cases } = JSON.parse(
+    readFileSync(
+      new URL("../../../../packages/contracts/src/flow-cases.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    cases: {
+      name: string;
+      example: string;
+      flow?: Partial<FlowRecord>;
+      settings?: Record<string, unknown>;
+      destination: string | null;
+      runs: boolean;
+    }[];
+  };
+  it.each(cases)(
+    "runs what the shared cases say, and refuses the rest: $name",
+    async (flowCase) => {
+      const base = await example(flowCase.example);
+      const settings = Object.fromEntries(
+        Object.entries({ ...base.settings, ...flowCase.settings }).filter(
+          ([, value]) => value !== null,
+        ),
+      );
+      const record = {
+        ...base,
+        ...flowCase.flow,
+        settings,
+        destinationEndpoint: flowCase.destination,
+      };
+      if (flowCase.runs) expect(() => flowOfRecord(record, [])).not.toThrow();
+      else refusal(record);
+    },
+  );
 });

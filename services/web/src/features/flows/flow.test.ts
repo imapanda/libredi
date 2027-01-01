@@ -5,6 +5,18 @@ import { parse } from "yaml";
 import { EXAMPLES } from "../first-run/examples.ts";
 import { type Flow, type FlowDraft, flowDraft, flowFields, flowSettings, needsOf } from "./flow.ts";
 
+interface FlowCase {
+  readonly name: string;
+  readonly example: "orders-to-csv" | "csv-to-desadv";
+  readonly flow?: Partial<Flow>;
+  readonly settings?: Readonly<Record<string, unknown>>;
+  readonly destination: string | null;
+  readonly runs: boolean;
+}
+const { cases: CASES } = JSON.parse(
+  readFileSync(join(process.cwd(), "../../packages/contracts/src/flow-cases.json"), "utf8"),
+) as { cases: FlowCase[] };
+
 const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
 /** The flow `libredi flow import` stores of an example, as the guide does (#523). */
 function imported(index: number): Flow {
@@ -148,78 +160,24 @@ describe("a flow and its form (#734)", () => {
     expect(need(outbound, { acknowledgement: "contrl" })).toEqual([]);
   });
 
-  it("agrees with the worker on each of these flows: refused when something is said, run when not", async () => {
-    // The worker's own check, by its path: the console does not depend on a service.
-    const worker = (await import(join(process.cwd(), "../worker/src/runtime/flows.ts"))) as {
-      flowOfRecord: (record: unknown, registries: readonly unknown[]) => unknown;
-    };
-    const runs = (flow: Flow, destinationEndpoint: string | null) => {
-      const record = {
-        ...flow,
-        isProduction: false,
-        destinationEndpoint,
-        mappings: flow.mappings.map(({ version }) => ({ version, name: "m", document: {} })),
-      };
-      try {
-        worker.flowOfRecord(record, []);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const format = (index: number) => imported(index).settings["format"];
-    const cases: [number, object, string | null][] = [
-      [0, {}, "erp-orders"],
-      [1, {}, "partner-in"],
-      [0, { settings: {} }, "erp-orders"],
-      [0, { mappings: [] }, "erp-orders"],
-      [0, { messageVersion: "96A" }, "erp-orders"],
-      [0, { messageVersion: "D96A" }, "erp-orders"],
-      [0, { destinationEndpointId: null }, null],
-      [0, {}, "ERP orders"],
-      [0, { acknowledgement: "contrl" }, "erp-orders"],
-      [
-        0,
-        {
-          acknowledgement: "contrl",
-          settings: { format: format(0), acknowledgements: { endpoint: "partner-in" } },
-        },
-        "erp-orders",
-      ],
-      [1, { settings: { format: format(1) } }, "partner-in"],
-      [1, { acknowledgement: "contrl" }, "partner-in"],
-      [
-        0,
-        {
-          acknowledgement: "contrl",
-          settings: { format: format(0), acknowledgements: { endpoint: "Partner in" } },
-        },
-        "erp-orders",
-      ],
-      [0, { settings: { format: format(0), parties: "the buyer" } }, "erp-orders"],
-      ...[
-        { syntax: {} },
-        { syntax: { identifier: "UNOC", version: "3" } },
-        { lineBreak: "cr" },
-        { lineBreak: "none" },
-        { recipient: {} },
-      ].map((change): [number, object, string] => [
-        1,
-        {
-          settings: {
-            format: format(1),
-            envelope: { ...(imported(1).settings["envelope"] as object), ...change },
-          },
-        },
-        "partner-in",
-      ]),
-    ];
-    for (const [index, change, endpoint] of cases) {
-      const flow = { ...imported(index), ...change };
-      const needs = needsOf(flow, () => endpoint ?? undefined);
-      expect(runs(flow, endpoint), JSON.stringify([change, endpoint, needs]).slice(0, 200)).toBe(
-        needs.length === 0,
+  // The worker's tests run the same flows through its own check (services/worker, flows.test.ts).
+  it.each(CASES)(
+    "agrees with the worker: $name",
+    ({ example, flow, settings: patch, destination, runs }) => {
+      const base = imported(example === "orders-to-csv" ? 0 : 1);
+      const settings = Object.fromEntries(
+        Object.entries({ ...base.settings, ...patch }).filter(([, value]) => value !== null),
       );
-    }
-  });
+      const needs = needsOf(
+        {
+          ...base,
+          ...flow,
+          settings: settings as Flow["settings"],
+          destinationEndpointId: destination === null ? null : "3",
+        },
+        () => destination ?? undefined,
+      );
+      expect(needs.length === 0, needs.join(", ")).toBe(runs);
+    },
+  );
 });
