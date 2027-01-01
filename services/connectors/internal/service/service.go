@@ -193,7 +193,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 
 type serviceMetrics struct {
 	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
-	disabled, unswept, intakeRefusals, mailsRefused                                                   *obs.Metric
+	disabled, unswept, intakeRefusals, mailsRefused, uploads, waiting, oldestWaiting                  *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -213,6 +213,9 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		intakeRefusals: r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment"),
 		mailsRefused:   r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
 		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
+		uploads:        r.Counter("libredi_sftp_gateway_uploads_total", "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, failed or crowded (the sweeper sends those two again)", "outcome"),
+		waiting:        r.Gauge("libredi_sftp_gateway_waiting_files", "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep"),
+		oldestWaiting:  r.Gauge("libredi_sftp_gateway_oldest_waiting_seconds", "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does"),
 		tooLarge:       r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined:    r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
 		disabled:       r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
@@ -302,6 +305,9 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+			Answered: func(o sftpgateway.Outcome) {
+				s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.uploads }, string(o))
+			},
 			Refused: func(user string, err error) {
 				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
 					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it waits there until the user is named, then the sweeper records it",
@@ -1079,24 +1085,36 @@ func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgatew
 	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {
-		interval = 5 * time.Minute
+		interval = time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
-			report, err := sweeper.Sweep(ctx)
-			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
-				for range n {
-					s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.swept }, outcome)
+			for {
+				report, err := sweeper.Sweep(ctx)
+				if s.metrics != nil {
+					for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
+						s.metrics.swept.Add(float64(n), outcome)
+					}
+					files, oldest := sweeper.Backlog()
+					s.metrics.unswept.Set(float64(report.Unswept))
+					s.metrics.waiting.Set(float64(files))
+					s.metrics.oldestWaiting.Set(oldest.Seconds())
+				}
+				// After an outage, the files that wait are more than one sweep takes: the next one starts at
+				// once, as long as each takes some.
+				if !report.More || ctx.Err() != nil {
+					return err
+				}
+				if err != nil {
+					obs.LogError(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
 				}
 			}
-			if s.metrics != nil {
-				s.metrics.unswept.Set(float64(report.Unswept))
-			}
-			return err
 		})
 		if errors.Is(err, lease.ErrHeld) && s.metrics != nil {
-			s.metrics.unswept.Set(0) // the replica that sweeps says it
+			s.metrics.unswept.Set(0) // the replica that sweeps says them
+			s.metrics.waiting.Set(0)
+			s.metrics.oldestWaiting.Set(0)
 		}
 		return nil, err
 	}

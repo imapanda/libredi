@@ -41,9 +41,23 @@ import (
 // intake and make SFTPGo count a recorded upload as failed (#421).
 const HookTimeout = 75 * time.Second
 
-// SlotWait is how long an upload waits for a slot: less than the 60 s SFTPGo waits for the
-// answer, so that it gets one (503) rather than a cut connection.
-const SlotWait = 50 * time.Second
+// SlotWait is how long an upload waits for a slot: half of the 60 s SFTPGo waits for the answer, so
+// that one that got its slot at the last moment still has time to be recorded, and one that did not
+// gets an answer (503) rather than a cut connection.
+const SlotWait = 30 * time.Second
+
+// fieldsTimeout is how long the hook waits for the user, the path and the time, which SFTPGo sends at
+// once, before the file.
+const fieldsTimeout = 10 * time.Second
+
+// How many uploads wait for a slot at most, of one user and of all. Each holds a connection and a few
+// tens of kilobytes here, and an open file in SFTPGo. One more is answered 503 at once, and its file
+// waits on the gateway's disk for the sweeper: nothing is lost, and the memory of a busy hour does not
+// depend on how many files the partners send.
+const (
+	waitingPerUser = 64
+	waitingInAll   = 512
+)
 
 // Upload is one file received by the SFTP gateway.
 type Upload struct {
@@ -80,15 +94,27 @@ type Hook struct {
 	Username string
 	Password []byte
 	MaxSize  int64 // largest file accepted, 50 MiB when zero (the intake's limit)
-	// MaxConcurrent bounds the uploads handled at once, 8 when zero: a request waits for a
-	// slot for SlotWait, less than SFTPGo waits for an answer. Each streams its file to the
-	// archive, so memory does not grow with the size of the uploads.
+	// MaxConcurrent bounds the uploads handled at once, 8 when zero. The others wait for a slot, for
+	// SlotWait at most, and the users take turns (turns). Each upload streams its file to the archive,
+	// so memory does not grow with the size of the uploads.
 	MaxConcurrent int
 	Now           func() time.Time // time.Now when nil
+	// Answered, when set, is told how each upload of a user ended.
+	Answered func(Outcome)
 
-	slotsOnce sync.Once
-	slots     chan struct{}
+	once  sync.Once
+	turns *turns
 }
+
+// Outcome is how the hook's call for an upload ended.
+type Outcome string
+
+const (
+	OutcomeRecorded Outcome = "recorded" // its message is there
+	OutcomeRefused  Outcome = "refused"  // for good: the intake, or a file over the limit
+	OutcomeFailed   Outcome = "failed"   // the archive or the intake did not take it: the sweeper sends it again
+	OutcomeCrowded  Outcome = "crowded"  // too many waited for a slot: the sweeper sends it
+)
 
 // Form fields the SFTPGo action sends (infra/sftpgo/upload-rule.json).
 const (
@@ -118,60 +144,74 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized)
 		return
 	}
-	h.slotsOnce.Do(func() {
-		n := h.MaxConcurrent
-		if n <= 0 {
-			n = 8
-		}
-		h.slots = make(chan struct{}, n)
-	})
-	// A slot, within SlotWait: a request that gets none is answered 503, and sent again by the sweeper.
-	wait := time.NewTimer(SlotWait)
-	defer wait.Stop()
-	select {
-	case h.slots <- struct{}{}:
-		defer func() { <-h.slots }()
-	case <-r.Context().Done():
-		problem(w, http.StatusServiceUnavailable)
-		return
-	case <-wait.C:
-		w.Header().Set("Retry-After", "60")
-		problem(w, http.StatusServiceUnavailable)
-		return
-	}
-	// The time to read the upload and answer starts with the slot, not with the request.
+	h.once.Do(func() { h.turns = newTurns(cmp(h.MaxConcurrent, 8), waitingPerUser, waitingInAll) })
+	// First the user, whose turn it is to get a slot; the file stays with SFTPGo meanwhile. Then the
+	// time to read the file and to answer starts with the slot, not with the request.
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(HookTimeout))
-	_ = rc.SetWriteDeadline(time.Now().Add(HookTimeout))
+	_ = rc.SetReadDeadline(time.Now().Add(fieldsTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(fieldsTimeout + SlotWait + HookTimeout))
+	served := false
+	defer func() {
+		if served {
+			h.turns.done()
+		}
+	}()
+	slot := func(user string) bool {
+		if served = h.turns.take(r.Context(), user, SlotWait) == nil; served {
+			_ = rc.SetReadDeadline(time.Now().Add(HookTimeout))
+			_ = rc.SetWriteDeadline(time.Now().Add(HookTimeout))
+		}
+		return served
+	}
 	limit := h.MaxSize
 	if limit <= 0 {
 		limit = 50 << 20
 	}
-	u, status := h.readUpload(r.Context(), http.MaxBytesReader(w, r.Body, limit+1<<20), r.Header.Get("Content-Type"), limit)
-	if status != 0 {
+	u, status := h.readUpload(r.Context(), http.MaxBytesReader(w, r.Body, limit+1<<20), r.Header.Get("Content-Type"), limit, slot)
+	switch {
+	case status == http.StatusTooManyRequests:
+		h.answered(OutcomeCrowded)
+		w.Header().Set("Retry-After", "60")
+		problem(w, http.StatusServiceUnavailable)
+		return
+	case status != 0:
+		if status == http.StatusRequestEntityTooLarge {
+			h.answered(OutcomeRefused)
+		} else if status == http.StatusServiceUnavailable {
+			h.answered(OutcomeFailed)
+		}
 		problem(w, status)
 		return
 	}
 	id, err := h.Intake.Receive(r.Context(), u)
 	switch {
 	case errors.Is(err, ErrRejected):
+		h.answered(OutcomeRefused)
 		if h.Refused != nil {
 			h.Refused(u.User, err)
 		}
 		problem(w, http.StatusUnprocessableEntity)
 		return
 	case err != nil:
+		h.answered(OutcomeFailed)
 		problem(w, http.StatusServiceUnavailable)
 		return
 	}
+	h.answered(OutcomeRecorded)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"messageId": id})
 }
 
-// readUpload parses the multipart form, and writes the file part to the archive as it comes,
-// through AtMost: the hook holds a few kilobytes of an upload, whatever its size. It returns a
-// non-zero HTTP status on failure.
-func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType string, limit int64) (Upload, int) {
+func (h *Hook) answered(o Outcome) {
+	if h.Answered != nil {
+		h.Answered(o)
+	}
+}
+
+// readUpload parses the multipart form, and, once slot gives the user its turn, writes the file part to
+// the archive as it comes, through AtMost: the hook holds a few kilobytes of an upload, whatever its
+// size. It returns a non-zero HTTP status on failure, 429 when there was no turn for the upload.
+func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType string, limit int64, slot func(user string) bool) (Upload, int) {
 	if !strings.HasPrefix(contentType, "multipart/form-data") {
 		return Upload{}, http.StatusUnsupportedMediaType
 	}
@@ -237,6 +277,9 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 			// which the rename rule then posts.
 			if !Recordable(u.Path) {
 				return Upload{}, http.StatusUnprocessableEntity
+			}
+			if !slot(u.User) {
+				return Upload{}, http.StatusTooManyRequests
 			}
 			ref, size, err := h.Archive.Put(ctx, archive.AtMost(part, limit))
 			switch {

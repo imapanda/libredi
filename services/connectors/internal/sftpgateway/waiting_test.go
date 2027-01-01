@@ -1,15 +1,21 @@
 package sftpgateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -407,13 +413,222 @@ func TestRefusalInReadsTheWholeAnswer(t *testing.T) {
 	}
 }
 
+// stuckAPI is an api whose calls end by a timeout, as when it hangs, for the users it names, or all.
+type stuckAPI struct {
+	recordingIntake
+	users map[string]bool
+	calls atomic.Int64
+}
+
+func (a *stuckAPI) Receive(ctx context.Context, u Upload) (string, error) {
+	if a.users == nil || a.users[u.User] {
+		a.calls.Add(1)
+		return "", retry.Later(errors.New("context deadline exceeded"))
+	}
+	return a.recordingIntake.Receive(ctx, u)
+}
+
+// manyUsers is a gateway with n users, each with files that wait.
+func manyUsers(t *testing.T, n int, files func(i int) int) (*fakeSFTPGo, *Sweeper, *bytes.Buffer) {
+	t.Helper()
+	tree := map[string]fakeFile{}
+	var users []string
+	for i := range n {
+		user := fmt.Sprintf("u%03d", i)
+		users = append(users, user)
+		for _, dir := range []string{"", InDir, WaitingDir, ProcessedDir} {
+			tree["/"+user+dir] = fakeFile{dir: true}
+		}
+		for f := range files(i) {
+			tree[fmt.Sprintf("/%s%s/%d-%s.edi", user, WaitingDir, 1797048895164265382+f, "orders")] =
+				fakeFile{body: fmt.Sprintf("UNB+%s+%d'", user, f), modified: now}
+		}
+	}
+	fake := &fakeSFTPGo{key: "id.secret", files: map[string]map[string]fakeFile{"libredi-sweeper": tree}}
+	var logs bytes.Buffer
+	return fake, &Sweeper{API: &API{URL: serve(t, fake.ServeHTTP), Key: []byte("id.secret"), Account: "libredi-sweeper"},
+		Users: users, Archive: &archive.Memory{}, Log: slog.New(slog.NewJSONHandler(&logs, nil)), Now: func() time.Time { return now }}, &logs
+}
+
+// When the intake hangs, every call ends by its timeout: the sweep does not go through 500 users for
+// that, a minute each. Once it answers again, every file is sent.
+func TestSweepStopsWhenTheIntakeFailsForEveryUser(t *testing.T) {
+	_, s, logs := manyUsers(t, 500, func(int) int { return 1 })
+	in := &stuckAPI{}
+	s.Intake = in
+	report, err := s.Sweep(t.Context())
+	if err == nil || in.calls.Load() > 3+4 {
+		t.Fatalf("%+v, %v after %d calls, want the sweep to stop after a few", report, err, in.calls.Load())
+	}
+	if n := strings.Count(logs.String(), "fails for every user"); n != 1 {
+		t.Errorf("said %d times, want once", n)
+	}
+	in.users = map[string]bool{}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 500}) {
+		t.Fatalf("once it answers: %+v, %v", report, err)
+	}
+}
+
+// A few users whose files always fail as if the intake hung do not keep the sweep from the others.
+func TestSweepGoesThroughTheOthersWhenAFewAlwaysFail(t *testing.T) {
+	_, s, _ := manyUsers(t, 50, func(int) int { return 1 })
+	in := &stuckAPI{users: map[string]bool{"u000": true, "u001": true, "u002": true, "u003": true, "u004": true}}
+	s.Intake = in
+	for range 3 {
+		_, _ = s.Sweep(t.Context())
+	}
+	if len(in.received) != 45 {
+		t.Fatalf("%d files of the 45 other users recorded", len(in.received))
+	}
+}
+
+// The files of a user with many go in turns with those of the others, in their own order: another's only
+// file does not wait for the thousand before it.
+func TestSweepGivesEachUserItsTurn(t *testing.T) {
+	_, s, _ := manyUsers(t, 10, func(i int) int {
+		if i == 0 {
+			return 1500
+		}
+		return 1
+	})
+	in := &recordingIntake{}
+	s.Intake, s.MaxFiles, s.Parallel = in, 1000, 2
+	report, err := s.Sweep(t.Context())
+	if err != nil || report != (SweepReport{Recorded: 1009, More: true}) {
+		t.Fatalf("report %+v, %v", report, err)
+	}
+	if files, _ := s.Backlog(); files != 500 {
+		t.Errorf("%d files left, want 500", files)
+	}
+	last, next := 0, 0
+	for i, u := range in.received {
+		if u.User != "u000" {
+			last = i
+			continue
+		}
+		if want := sha256Hex(fmt.Sprintf("UNB+u000+%d'", next)); string(u.Ref) != want {
+			t.Fatalf("file %d of u000 is not in its order", next)
+		}
+		next++
+	}
+	if last > 200 {
+		t.Errorf("the last of the other users' files is the %dth sent", last)
+	}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 500}) {
+		t.Fatalf("the second sweep: %+v, %v", report, err)
+	}
+	if files, oldest := s.Backlog(); files != 0 || oldest != 0 {
+		t.Errorf("backlog %d, %v at the end", files, oldest)
+	}
+}
+
+// The backlog counts what waits, whatever the reason: a quota, a file left alone.
+func TestSweepBacklog(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	quiet(fake)
+	hour := now.Add(-time.Hour).UnixNano()
+	waiting(fake, fmt.Sprintf("%d-a.edi", hour), "UNB+1'", now)
+	waiting(fake, fmt.Sprintf("%d-b.edi", hour+int64(time.Minute)), "UNB+2'", now)
+	in.wait = 2 * time.Hour
+	for range 2 {
+		if _, err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if files, oldest := s.Backlog(); files != 2 || oldest.Round(time.Second) != time.Hour {
+			t.Fatalf("at its quota: %d files, %v", files, oldest)
+		}
+	}
+	in.wait = 0
+	s.Now = func() time.Time { return now.Add(3 * time.Hour) }
+	fake.moveStatus = http.StatusInternalServerError
+	for range 5 {
+		_, _ = s.Sweep(t.Context())
+	}
+	if files, oldest := s.Backlog(); files != 2 || oldest.Round(time.Second) != 4*time.Hour {
+		t.Fatalf("left alone: %d files, %v", files, oldest)
+	}
+}
+
+// Of any number of files, the sweep holds MaxFiles and sends the oldest.
+func TestFirstOfKeepsTheOldest(t *testing.T) {
+	h := firstOf{max: 100}
+	order := rand.Perm(10_000)
+	for _, i := range order {
+		h.add(left{at: now.Add(time.Duration(i) * time.Second), upload: "a", tries: tries{failed: i % 2}})
+	}
+	files := h.sorted()
+	if len(files) != 100 || cap(h.files) > 256 || !h.more {
+		t.Fatalf("%d files, room for %d", len(files), cap(h.files))
+	}
+	for i, f := range files {
+		if want := now.Add(time.Duration(2*i) * time.Second); !f.at.Equal(want) || f.failed != 0 {
+			t.Fatalf("file %d is of %v, failed %d times; want %v, 0", i, f.at, f.failed, want)
+		}
+	}
+}
+
+// A folder of files over what one listing used to hold (16 MiB) is swept like another, and the odd ones
+// take a bounded number of lines in the log.
+func TestSweepOfAFolderOfAnySize(t *testing.T) {
+	const n = 100_000
+	listing := func(w io.Writer) {
+		_, _ = io.WriteString(w, "[")
+		for i := range n {
+			if i > 0 {
+				_, _ = io.WriteString(w, ",")
+			}
+			name := fmt.Sprintf("%d-orders-of-the-day-%s.edi", 1797048895164265382+n-i, strings.Repeat("x", 60))
+			if i%100 == 0 {
+				name = fmt.Sprintf("%d-orders-%d.tmp", 1797048895164265382+n-i, i)
+			}
+			_, _ = fmt.Fprintf(w, `{"name":%q,"size":5,"mode":420,"last_modified":"2026-12-01T00:00:00Z"}`, name)
+		}
+		_, _ = io.WriteString(w, "]")
+	}
+	var mu sync.Mutex
+	opened := []string{}
+	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		file := r.URL.Query().Get("path")
+		switch {
+		case r.Method == http.MethodPost:
+		case strings.HasSuffix(r.URL.Path, "/files"):
+			mu.Lock()
+			opened = append(opened, path.Base(file))
+			mu.Unlock()
+			_, _ = io.WriteString(w, "UNB+'")
+		case file == "/busy"+WaitingDir:
+			listing(w)
+		default:
+			_, _ = io.WriteString(w, `[{"name":".waiting","mode":2147484141},{"name":".processed","mode":2147484141}]`)
+		}
+	})
+	var logs bytes.Buffer
+	in := &ledger{}
+	s := &Sweeper{API: &API{URL: url, Key: []byte("id.key"), Account: "a"}, Users: []string{"busy"}, MaxFiles: 50,
+		Intake: in, Archive: &archive.Memory{}, Log: slog.New(slog.NewJSONHandler(&logs, nil)), Now: func() time.Time { return now }}
+	for range 2 {
+		if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 50, More: true}) {
+			t.Fatalf("report %+v, %v", report, err)
+		}
+	}
+	if !slices.IsSorted(opened[:50]) || !strings.HasPrefix(opened[0], "1797048895164265383-") {
+		t.Errorf("the first sent are %v...", opened[:2])
+	}
+	if lines := strings.Count(logs.String(), "has kept a temporary name"); lines != maxReported {
+		t.Errorf("%d lines for 1,000 odd files over two sweeps, want %d", lines, maxReported)
+	}
+	if n := strings.Count(logs.String(), `"others":950`); n != 1 {
+		t.Errorf("the others are counted %d times, want once", n)
+	}
+}
+
 // A user's name is one folder of the account's home: a name that is a path reaches nothing.
 func TestAPIWithAnAccountRefusesANameThatIsAPath(t *testing.T) {
 	called := false
 	url := serve(t, func(w http.ResponseWriter, _ *http.Request) { called = true })
 	api := &API{URL: url, Key: []byte("id.key"), Account: "libredi-sweeper"}
 	for _, user := range []string{"", ".", "..", "../globex", "a/b", "a\\b", "a\x00"} {
-		if _, err := api.List(t.Context(), user, InDir); err == nil {
+		if _, err := listed(t.Context(), api, user, InDir); err == nil {
 			t.Errorf("user %q: no error", user)
 		}
 	}
@@ -520,4 +735,14 @@ func serve(t *testing.T, h http.HandlerFunc) string {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+// listed is a whole listing of a folder of user.
+func listed(ctx context.Context, a *API, user, dir string) ([]Entry, error) {
+	var entries []Entry
+	err := a.Walk(ctx, user, dir, func(e Entry) bool {
+		entries = append(entries, e)
+		return true
+	})
+	return entries, err
 }

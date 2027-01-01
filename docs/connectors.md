@@ -612,7 +612,10 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
+| `libredi_sftp_gateway_uploads_total` | counter | `outcome` (`recorded`, `refused`, `failed`, `crowded`): the calls of the hook ([many uploads at once](sftp-gateway.md#from-an-upload-to-a-libredi-message)) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
+| `libredi_sftp_gateway_waiting_files` | gauge | none: the files that wait to be sent again, at the last sweep |
+| `libredi_sftp_gateway_oldest_waiting_seconds` | gauge | none: the age of the oldest of them, 0 when none waits |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

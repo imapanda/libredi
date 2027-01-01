@@ -264,9 +264,16 @@ comes first ([architecture](architecture.md), "Archive first"):
    later). See [what a partner may send](operations.md#what-a-partner-may-send). SFTPGo can also
    stop a large upload before it ends: the `max_upload_file_size` filter of the user.
 
-The hook writes the uploaded file to the archive as it reads it, never holding it whole, and
-handles 8 uploads at once; the others wait for their turn as long as SFTPGo waits for them. A file
+The hook writes the uploaded file to the archive as it reads it, never holding it whole. A file
 over 50 MiB is refused (413) as soon as it passes the limit, and the archive keeps nothing of it.
+
+**Many uploads at once.** The hook handles 8 uploads at once; the others wait for a slot, for 30
+seconds at most, and the partners take turns: one that sends thousands of files does not make the
+one order of another wait behind them. At most 64 uploads of a user wait so, and 512 in all. One more
+is answered 503 at once, and its file waits in `in/.waiting/` for the sweeper: it is not lost, and
+the memory of the connectors does not grow with the number of files.
+`libredi_sftp_gateway_uploads_total` counts the calls by `outcome`: `recorded`, `refused` (for good),
+`failed` and `crowded` (both sent again by the sweeper).
 
 The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
@@ -307,7 +314,7 @@ is removed, whatever its name.
 SFTPGo calls the hook once per upload. When the call fails (the api or the connectors restarting,
 PostgreSQL unavailable, an api slower than SFTPGo's timeout), the file waits in `in/.waiting/`, while
 the partner believes it delivered. The **sweeper** of the connectors (`sftpGateway.sweep`, under a
-lease so that one replica sweeps) lists that folder for each user every `interval` (5 minutes by
+lease so that one replica sweeps) lists that folder for each user every `interval` (a minute by
 default), and sends each file through the steps of the hook, the oldest first: the archive, then the
 intake. The file is then moved to `in/.processed/`, as the rule would have moved it. An empty file,
 one over what its partner may send, or one over 50 MiB, goes to `in/.rejected/` for a person to look
@@ -324,7 +331,18 @@ message of the same user, path and content received since the file was written, 
 The sweeper relies on atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that stalls
 or breaks stays in `in/` cut short, and would be recorded as it is.
 
-- A sweep takes at most 100 files per user; the next one takes the others.
+- **After an outage**, the files of every partner wait at once. A sweep takes the 1,000 oldest files
+  of each user, 20 at a time, the users in turns and 4 of them at once: the api gets 4 calls at once
+  at most from the sweeper, whatever waits, and a partner with thousands of files does not hold back
+  the others. The files of one user go one after the other, in the order they came. When more are left,
+  the next sweep starts at once.
+- **When the intake, the archive or SFTPGo itself fails**, the sweep stops after the files of three
+  users in a row, and starts again at the next interval: it does not wait for a timeout on behalf of
+  every partner. The users it failed for go last the next time.
+- `libredi_sftp_gateway_waiting_files` is how many files wait, whatever the reason, and
+  `libredi_sftp_gateway_oldest_waiting_seconds` the age of the oldest: over a few minutes, orders that
+  partners believe delivered are not.
+- What a sweep reads does not grow with the files already taken: it never lists `in/.processed/`.
 - A file whose download is not the size listed is still being written, and is left.
 - A file recorded (or refused for good) that cannot be moved out of `in/` after three sweeps is
   left alone until the connectors restart, with a last `error` line: a person must look. Any
@@ -409,6 +427,19 @@ renamed at the end, for the partner to download. **Not built yet**: the connecto
 gateway's storage and have no endpoint of that kind. Until then, files go out to a partner's own
 server (an `sftp` or `ftp` endpoint that pushes), by mail or by webhook ([connectors](connectors.md)).
 
+### The gateway's disk
+
+The gateway keeps a copy of every file it took in `in/.processed/`, on the disk that PostgreSQL and
+the archive may share. They are copies: the archive holds each file, for as long as its message is
+kept. `scripts/sftp-gateway.sh rules --keep-processed 30` adds a rule that deletes, every night at 3
+(UTC), those taken more than 30 days ago (SFTPGo's own retention check); `--keep-processed 0` removes
+the rule. Nothing is deleted without it. The rule touches neither `in/.waiting/`, whose files are not
+recorded yet, nor `in/.rejected/`, which a person looks at. The rules give a file the time it was
+taken, so that one whose client keeps the times of its files is not deleted early.
+
+`scripts/check-go-live.sh` has a note when this rule is missing, or the quota of a user (below): a
+partner whose tool loops, or a stolen key, can then fill the disk of the whole machine.
+
 ## Partners kept apart
 
 Each partner's account sees its own home folder as `/`, and nothing above it. CI proves it at every
@@ -459,6 +490,11 @@ permissions, not `*`:
   or `delete` unless a partner needs it.
 - **Keys only**: `filters.denied_login_methods` denies `password`, `password-over-SSH` and
   `keyboard-interactive`, which asks for the same password.
+
+- **A limit to what it leaves on the disk** (#672). No file over 50 MiB, which the connectors do not
+  take (`filters.max_upload_file_size`): SFTPGo cuts the upload as it passes the limit, and removes
+  what came. With `--quota <GB>`, everything in its home folder holds in that size, `in/.processed/`
+  included; over it, its uploads are refused until something goes.
 
 `scripts/sftp-gateway.sh user <name> --key <file>` creates a user so, with its folders, and gives a
 user that exists these permissions and filters. `scripts/test-sftp-intake.sh` checks on SFTPGo what

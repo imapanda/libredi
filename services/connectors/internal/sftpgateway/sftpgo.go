@@ -187,21 +187,31 @@ func (a *API) call(ctx context.Context, op, user, method, path string, query url
 	return resp, nil
 }
 
-// List returns the entries of a folder of user.
-func (a *API) List(ctx context.Context, user, dir string) ([]Entry, error) {
+// Walk gives each the entries of a folder of user, in no order, until it returns false. They are read
+// as they come: a folder of a million files is never held whole.
+func (a *API) Walk(ctx context.Context, user, dir string, each func(Entry) bool) error {
 	resp, err := a.call(ctx, "list", user, http.MethodGet, "dirs", url.Values{"path": {dir}})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var entries []Entry
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxListing)).Decode(&entries); err != nil {
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, fmt.Errorf("sftpgo: list: the listing is larger than %d MiB: too many files to sweep", maxListing>>20)
-		}
-		return nil, fmt.Errorf("sftpgo: list: %w", err)
+	entries := json.NewDecoder(resp.Body)
+	if start, err := entries.Token(); err != nil || start != json.Delim('[') {
+		return fmt.Errorf("sftpgo: list: not a list of entries: %w", errors.Join(err, resp.Request.Context().Err()))
 	}
-	return entries, nil
+	for entries.More() {
+		var e Entry
+		if err := entries.Decode(&e); err != nil {
+			return fmt.Errorf("sftpgo: list: %w", err)
+		}
+		if !each(e) {
+			return nil
+		}
+	}
+	if _, err := entries.Token(); err != nil { // the "]", without which the list is cut short
+		return fmt.Errorf("sftpgo: list: %w", err)
+	}
+	return nil
 }
 
 // Open returns the content of a file of user, to read as it comes and close.
@@ -212,9 +222,6 @@ func (a *API) Open(ctx context.Context, user, file string) (io.ReadCloser, error
 	}
 	return resp.Body, nil
 }
-
-// maxListing bounds the JSON of one listing: about 100 000 files.
-const maxListing = 16 << 20
 
 // Mkdir creates a folder of user and its parents.
 func (a *API) Mkdir(ctx context.Context, user, dir string) error {

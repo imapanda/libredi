@@ -161,6 +161,32 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(first.out + again.out).not.toContain("hook-password");
   });
 
+  it("deletes the old files of in/.processed when asked, for every user but the sweeper", async () => {
+    await run("rules");
+    expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
+    const set = await run("rules", "--keep-processed", "30");
+    expect(set.err).toBe("");
+    expect(set.out).toContain("deleted 30 days after Libredi took them");
+    expect(objects.get("eventactions/libredi-clean-processed")).toMatchObject({
+      type: 8,
+      options: { retention_config: { folders: [{ path: "/in/.processed", retention: 720 }] } },
+    });
+    expect(objects.get("eventrules/libredi-clean-processed")).toMatchObject({
+      status: 1,
+      trigger: 3,
+      conditions: { options: { names: [{ pattern: "libredi-sweeper", inverse_match: true }] } },
+      actions: [{ name: "libredi-clean-processed" }],
+    });
+    await run("rules"); // it stays when nothing is said of it
+    expect(objects.has("eventrules/libredi-clean-processed")).toBe(true);
+    await run("rules", "--keep-processed", "0");
+    expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
+    expect(objects.has("eventactions/libredi-clean-processed")).toBe(false);
+    for (const days of ["-1", "30d", "030", "1000000"]) {
+      expect((await run("rules", "--keep-processed", days)).status, days).toBe(1);
+    }
+  });
+
   it("makes the sweeper's account and its key, kept by a second run, in a file of its owner only", async () => {
     const first = await run("sweeper");
     expect(first.err).toBe("");
@@ -290,6 +316,7 @@ describe("scripts/sftp-gateway.sh", () => {
         allow_api_key_auth: false,
         denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"],
         allowed_ip: ["198.51.100.10/32"],
+        max_upload_file_size: 50 * 1024 * 1024,
       },
     });
     expect(created.out).toContain(
@@ -327,6 +354,14 @@ describe("scripts/sftp-gateway.sh", () => {
       },
     });
     expect(calls).toContain("PUT users/retail");
+
+    const quota = await run("user", "retail", "--quota", "5");
+    expect(quota.out).toContain("5 GB at most");
+    expect(objects.get("users/retail")).toMatchObject({
+      quota_size: 5 * 1024 ** 3,
+      filters: { max_upload_file_size: 9 },
+    });
+    expect((await run("user", "retail", "--quota", "0")).status).toBe(1);
 
     // A leaked key: the user disabled, then given another one, its sessions closed each time.
     expect((await run("user", "retail", "--disable")).out).toContain("updated: disabled, 1 public");

@@ -2,10 +2,12 @@
 # Sets up the SFTP gateway (SFTPGo) for Libredi through its REST API (docs/install.md, "First partner
 # over SFTP"; docs/sftp-gateway.md). Each command can be run again: it updates what is there.
 #
-#   scripts/sftp-gateway.sh rules [--hook <URL>]
+#   scripts/sftp-gateway.sh rules [--hook <URL>] [--keep-processed <days>]
 #       The event rules of infra/sftpgo/upload-rule.json, which hand each file uploaded into an in/
 #       folder to the connectors, with the password of config/secrets/sftpgo-hook-password. --hook is
-#       the connectors' hook as the gateway reaches it, when it is not Compose's.
+#       the connectors' hook as the gateway reaches it, when it is not Compose's. --keep-processed
+#       adds a rule that deletes, every night, the files of in/.processed taken more days ago: copies
+#       of what the archive holds, which otherwise stay for ever. With 0, the rule goes.
 #   scripts/sftp-gateway.sh sweeper [--new-key]
 #       The account of the connectors' sweeper, libredi-sweeper, which sends again the files whose
 #       call failed: it reaches the in/ folders only, with an API key only. Its key goes to
@@ -13,11 +15,12 @@
 #       key is made when the file holds none, or one that is not the account's, and with --new-key: the
 #       key that was there, and every other key of the account, are then deleted from the gateway.
 #   scripts/sftp-gateway.sh user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>]
-#       [--disable | --enable]
+#       [--quota <GB>] [--disable | --enable]
 #       The user of a partner, or of the ERP: it logs in with the public keys of the file (one a
 #       line), from the addresses given, with at most n sessions at once (2); it puts files in in/ and
-#       renames them there, overwrites none, and takes files from out/. A user that exists keeps what
-#       is not given. Disabled, or given other keys, its open sessions are closed. While the sweeper has
+#       renames them there, overwrites none, and takes files from out/. No file is over the 50 MiB that
+#       the connectors take, and all of its files, those of in/.processed included, hold in the quota.
+#       A user that exists keeps what is not given. Disabled, or given other keys, its open sessions are closed. While the sweeper has
 #       no account in connectors.json, it acts as the user, which keeps what that takes.
 #
 # Run it on the machine of the installation, with the gateway's REST API on 127.0.0.1:8090 (or at
@@ -29,7 +32,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 usage() {
-  echo "Usage: scripts/sftp-gateway.sh rules [--hook <URL>] | sweeper [--new-key] | user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>] [--disable | --enable]" >&2
+  echo "Usage: scripts/sftp-gateway.sh rules [--hook <URL>] [--keep-processed <days>] | sweeper [--new-key] | user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>] [--quota <GB>] [--disable | --enable]" >&2
   exit 2
 }
 fail() { echo "sftp-gateway: $*" >&2; exit 1; }
@@ -115,13 +118,15 @@ put() {
 }
 
 rules() {
-  hook=""
+  hook="" keep=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --hook) [ $# -ge 2 ] || usage; hook=$2; shift 2 ;;
+      --keep-processed) [ $# -ge 2 ] || usage; keep=$2; shift 2 ;;
       *) usage ;;
     esac
   done
+  case "$keep" in *[!0-9]* | 0?* | ??????*) fail "--keep-processed is a number of days, or 0 to keep them all" ;; esac
   file=infra/sftpgo/upload-rule.json
   [ -s "$secrets/sftpgo-hook-password" ] || fail "no $secrets/sftpgo-hook-password: make it first (docs/install.md#first-partner-over-sftp, step 4)"
   login
@@ -138,6 +143,26 @@ rules() {
     done <"$work/names"
   done
   rm -f "$work/body"
+  cleaning=libredi-clean-processed
+  if [ "$keep" = 0 ]; then
+    for object in "eventrules/$cleaning" "eventactions/$cleaning"; do
+      ! exists "$object" || must DELETE "$object" "delete $object"
+    done
+    echo "The files of in/.processed stay for ever."
+  elif [ -n "$keep" ]; then
+    jq -n --arg name "$cleaning" --argjson days "$keep" '{name: $name, type: 8,
+      description: "Delete the files of in/.processed that Libredi took more than \($days) days ago",
+      options: {retention_config: {folders: [{path: "/in/.processed", retention: ($days * 24)}]}}}' >"$work/body"
+    put eventactions "$cleaning"
+    # Every user but the account of the sweeper, at 3 in the morning.
+    jq -n --arg name "$cleaning" --arg account "$account" '{name: $name, status: 1, trigger: 3,
+      description: "Every night, delete the old files of in/.processed: copies of what the archive holds",
+      conditions: {schedules: [{hour: "3", day_of_week: "*", day_of_month: "*", month: "*"}],
+        options: {names: [{pattern: $account, inverse_match: true}]}},
+      actions: [{name: $name, order: 1}]}' >"$work/body"
+    put eventrules "$cleaning"
+    echo "The files of in/.processed are deleted $keep days after Libredi took them."
+  fi
   echo "The rules $(jq -r '[.event_rules[].name] | join(" and ")' "$file") are set."
 }
 
@@ -210,7 +235,7 @@ user() {
     "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) fail "a user's name has letters, digits, dots, dashes and underscores only, and starts with a letter or a digit" ;;
     "$account") fail "$account is the sweeper's account" ;;
   esac
-  keys="" sessions="" state=""
+  keys="" sessions="" state="" quota=""
   : >"$work/addresses"
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -222,11 +247,13 @@ user() {
       --key) keys=$2 ;;
       --address) printf '%s\n' "$2" >>"$work/addresses" ;;
       --sessions) sessions=$2 ;;
+      --quota) quota=$2 ;;
       *) usage ;;
     esac
     shift 2
   done
   case "$sessions" in *[!0-9]* | 0*) fail "--sessions is a number, 1 or more" ;; esac
+  case "$quota" in *[!0-9]* | 0* | ??????*) fail "--quota is a number of gigabytes, 1 or more" ;; esac
   if [ -n "$keys" ]; then
     grep -v '^[[:space:]]*$' "$keys" >"$work/keys" 2>/dev/null || fail "no public key in $keys"
     ! grep -q 'PRIVATE KEY' "$work/keys" || fail "$keys is a private key: give the public one (.pub)"
@@ -249,7 +276,7 @@ user() {
   # Keys only, and no API key: the sweeper has its own account. No overwrite: a file waiting in in/ is
   # never replaced (#661). No folder of its own in in/, where nothing would look; and the folders of
   # the rules (in/.processed, in/.waiting, in/.rejected) to read only.
-  jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" --arg state "$state" --arg acts "$acts" '
+  jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" --arg state "$state" --arg acts "$acts" --arg quota "$quota" '
     def lines: split("\n") | map(select(. != ""));
     .permissions = {"/": ["list"], "/in": ["list", "upload", "rename_files"], "/in/*": ["list"], "/out": ["list", "download"]}
     | .filters = (.filters // {}) + {allow_api_key_auth: false,
@@ -259,6 +286,8 @@ user() {
         | .filters.denied_login_methods -= ["password"] end
     | if ($keys | lines) != [] then .public_keys = ($keys | lines) else . end
     | if ($addresses | lines) != [] then .filters.allowed_ip = ($addresses | lines) else . end
+    | if $quota != "" then .quota_size = ($quota | tonumber * 1073741824) else . end
+    | if (.filters.max_upload_file_size // 0) == 0 then .filters.max_upload_file_size = 52428800 else . end
     | if $state != "" then .status = ($state | tonumber) else . end
     | if $sessions != "" then .max_sessions = ($sessions | tonumber)
       elif (.max_sessions // 0) == 0 then .max_sessions = 2 else . end' "$work/user" >"$work/body"
@@ -272,7 +301,7 @@ user() {
   ${SFTPGO_EXEC:-docker compose exec -T sftp-gateway} mkdir -p \
     "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
     fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
-  echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end)"' "$work/body")."
+  echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end), \(if (.quota_size // 0) == 0 then "no quota" else "\(.quota_size / 1073741824 | . * 10 | round / 10) GB at most" end)"' "$work/body")."
   [ -z "$acts" ] ||
     echo "Without sftpGateway.sweep.account in connectors.json, the sweeper still acts as $name, which keeps what that takes: give the sweeper its account (docs/sftp-gateway.md#the-sweepers-account), then run this again."
 }

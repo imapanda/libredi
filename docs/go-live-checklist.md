@@ -178,6 +178,8 @@ database, read-only):
   nothing looks for files there.
 - **The rules** of the gateway are in SFTPGo's database, which an upgrade does not change: when they
   are not those of this version, it is a problem, and `scripts/sftp-gateway.sh rules` updates them.
+- **The disk** (notes): a user without a quota, or that may send files of any size, and files of
+  `in/.processed/` that nothing deletes ([the gateway's disk](sftp-gateway.md#the-gateways-disk)).
 - **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file whose call of the
   upload hook failed; without it, such a file waits unseen, while the partner believes it delivered.
   Missing is a problem, as are its API key missing from `config/secrets/`, its
