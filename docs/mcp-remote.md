@@ -112,10 +112,10 @@ The arguments in bold are required; `environment` is `test` by default for the t
   `idempotency_key`, `validate_sample` and `run_mapping` give the first result again for 24 hours
   (per replica of the api), and `send_test_file` the message already recorded; without one, the same
   file sent again is recorded as a duplicate, and not processed.
-- **A draft says where it comes from.** `create_mapping_version` refuses a version where a field that
-  reads the input, and that the assistant added or changed, has no `confidence` or no `specRef` with a
-  source and a location. A field of `low` confidence blocks the promotion until a person raises it:
-  through this server, it stays low.
+- **A draft says where it comes from.** `create_mapping_version` refuses a version where a field
+  that reads the input, and that the assistant added or changed, has no `confidence` or no
+  `specRef` with a source and a location. A field of `low` confidence blocks the promotion until a
+  person raises it: through this server, it stays low.
 - **A flow's settings are checked by name and shape**: the ERP format and the envelope, as
   [contracts/flow](../contracts/flow/README.md#in-the-database) has them.
 - **Sizes**: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the
