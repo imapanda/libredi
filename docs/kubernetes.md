@@ -263,8 +263,9 @@ To turn it on:
    authority of the server's certificate, set `queueScaling.sslMode: require`: encrypted, the server
    not checked, for a login that reads only counts.
 4. Set `enabled`, and a `maxReplicas` the connections allow. Then look at
-   `kubectl get scaledobject`: until `READY` is `True`, nothing scales, and a new installation has one
-   replica.
+   `kubectl get scaledobject`: until `READY` is `True`, nothing scales. The number of replicas is then
+   the autoscaler's: a service has one replica until it says otherwise, in a new installation and for
+   a moment in one that turns it on. Turn it on at a quiet hour.
 
 KEDA counts every 30 seconds, by the index of each queue, and stops at what the most replicas would
 ask for: a queue of a million jobs costs no more to look at than a short one. Workers that keep up

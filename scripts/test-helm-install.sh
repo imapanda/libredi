@@ -193,13 +193,15 @@ until web "$base/healthz" >/dev/null 2>&1; do
   sleep 1
 done
 web "$base/" | grep -qi '<html' || fail "no console"
-web "$base/api/readyz" | jq --exit-status '.status == "ok"' >/dev/null || fail "the api is not ready"
+web "$base/api/readyz" | jq --exit-status '.status == "ready"' >/dev/null || fail "the api is not ready"
 web "$base/mcp/healthz" >/dev/null || fail "no MCP server"
 [ "$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Host: other.example.org' "$base/api/healthz")" = 421 ] ||
   fail "the proxy answers to a host that is not in proxy.hosts"
+partner=$(sql --username libredi --dbname libredi --command \
+  "INSERT INTO api.partners (environment_id, name) SELECT id, 'Test partner' FROM api.environments WHERE key = 'test' RETURNING id")
 post() {
   printf "UNB+UNOC:3+1:14+2:14+300101:1200+%s'" "$1" |
-    web --request POST "$base/api/messages?environment=test&direction=inbound&fileName=$1.edi" \
+    web --request POST "$base/api/messages?environment=test&partnerId=$partner&fileName=$1.edi" \
       --header "Authorization: Bearer $admin" --header 'Content-Type: application/octet-stream' --data-binary @-
 }
 message=$(post first | jq --raw-output .id)
@@ -249,10 +251,9 @@ YAML
 apply
 api_image=$(edi get deployment libredi-api --output jsonpath='{.spec.template.spec.containers[0].image}')
 k --namespace ingress run caller --image "$api_image" --restart Never --command -- node -e '
-  let ok = 0, bad = 0, stop = false;
-  process.on("SIGTERM", () => { stop = true; });
-  setTimeout(() => { stop = true; }, 110_000);
+  let ok = 0, bad = 0;
   const http = require("node:http");
+  const { existsSync } = require("node:fs");
   const ask = () => new Promise((done) => {
     const r = http.get("http://libredi-proxy.edi/api/readyz", { headers: { host: "edi.example.org" }, timeout: 15_000, agent: false },
       (a) => { a.resume(); a.on("end", () => done(a.statusCode)); });
@@ -260,7 +261,7 @@ k --namespace ingress run caller --image "$api_image" --restart Never --command 
     r.on("error", (e) => done(e.message));
   });
   (async () => {
-    while (!stop) {
+    while (!existsSync("/tmp/stop")) {
       const answer = await ask();
       if (answer === 200) ok += 1; else { bad += 1; console.log("answer", answer); }
       await new Promise((r) => setTimeout(r, 100));
@@ -270,7 +271,8 @@ k --namespace ingress run caller --image "$api_image" --restart Never --command 
 k --namespace ingress wait pod/caller --for=condition=Ready --timeout=60s >/dev/null
 sleep 5
 apply --set api.env.LOG_LEVEL=warn --set proxy.env.LIBREDI_PROXY_RATE_EVENTS=1000
-k --namespace ingress wait pod/caller --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s >/dev/null
+k --namespace ingress exec caller -- touch /tmp/stop
+k --namespace ingress wait pod/caller --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null
 k --namespace ingress logs caller | tail -n 5
 k --namespace ingress logs caller | tail -n 1 | jq --exit-status '.ok > 100 and .bad == 0' >/dev/null ||
   fail "requests failed during the upgrade"
