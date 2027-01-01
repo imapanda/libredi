@@ -148,6 +148,22 @@ write_metrics() {
   chmod 0644 "$temporary"
   mv "$temporary" "$metrics/libredi_probe.prom"
 }
+# LibrediProbeFailing tells of a probe that failed: its message waits for nobody. Its alert is
+# acknowledged, or LibrediMessagesFailed would stay on in the environment of the probe once the
+# chain is well again (#668). Only when the in-app alerts of that environment tell of failed
+# messages: there is no alert to acknowledge otherwise.
+acknowledge() {
+  curl --silent --fail --max-time 30 --config "$work/auth" --output "$work/alerts" \
+    "$api/environments/$environment/alerts?limit=500" || return 0
+  incident=$(tr -d '\n' <"$work/alerts" |
+    grep -o "\"incident\": *\"[0-9a-f]\{64\}\", *\"kind\": *\"failed\", *\"messageId\": *\"$id\"" |
+    head -n 1 | grep -o '[0-9a-f]\{64\}' | head -n 1)
+  [ -n "$incident" ] || return 0
+  curl --silent --show-error --fail --max-time 30 --config "$work/auth" --output /dev/null \
+    --header "Content-Type: application/json" --data '{"note":"scripts/probe.sh"}' \
+    "$api/environments/$environment/alerts/$incident/acknowledge" ||
+    echo "probe: the alert of message $id could not be acknowledged: LibrediMessagesFailed counts it" >&2
+}
 failed() {
   write_metrics 0
   echo "probe: $*" >&2
@@ -178,6 +194,7 @@ while :; do
   case "$state" in
     delivered | acknowledged) break ;;
     failed | duplicate)
+      [ "$state" != failed ] || acknowledge
       failed "message $id is $state: its explanation is in the console, with its code and position"
       ;;
   esac

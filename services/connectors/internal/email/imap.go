@@ -139,6 +139,8 @@ type Poller struct {
 	// TooLarge, when set, is told of a message or an attachment over its limit: the message
 	// goes to the error mailbox, where a person sees it, instead of being tried again.
 	TooLarge func(what string, size int64)
+	// Polled, when set, is told by Run of each poll that ended without an error.
+	Polled   func()
 	Leases   lease.Leaser
 	Owner    string
 	password string
@@ -650,6 +652,9 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 	failedLogins := 0
 	for {
 		_, err := p.PollOnce(ctx)
+		if err == nil && p.Polled != nil {
+			p.Polled()
+		}
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			if onError != nil {
 				onError(err)

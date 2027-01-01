@@ -76,6 +76,9 @@ type Client struct {
 	api         *api.Client
 	environment string
 	now         func() time.Time
+	// Answered, when set, is told of the status of each answer of the api, whatever it says, and
+	// of the environment of the file it is about. Set it before the client is used.
+	Answered func(environment string, status int)
 }
 
 // New returns a Client. It fails when the URL is not one.
@@ -129,6 +132,9 @@ func (c *Client) Record(ctx context.Context, f File) (string, error) {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if c.Answered != nil {
+		c.Answered(environment, resp.StatusCode)
+	}
 	answer, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}

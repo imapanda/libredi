@@ -1,0 +1,143 @@
+package service
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/email"
+	"github.com/imapanda/libredi/services/connectors/internal/intake"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
+)
+
+// gatewayEndpoint names the sweeps of the SFTP gateway in the metrics and the logs: no endpoint of
+// the configuration, but watched as one. A gateway that is down, or whose api refuses the
+// connectors, fails them.
+const gatewayEndpoint = "sftp-gateway"
+
+// quarantineCodes are the codes a file is set aside under (remote.Poller, dropfolder.Watcher).
+var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE"}
+
+// serviceMetrics are the metrics of the service (docs/observability.md, docs/health-dashboards.md).
+// The labels endpoint and environment are the names of the configuration, a set that is known at
+// start; a name may be used in both environments, so an endpoint is always told with its own.
+type serviceMetrics struct {
+	depth, oldest, swept, tokenRefused *obs.Metric
+
+	received, delivered, deliveryErrors                                   *obs.Metric
+	pollErrors, polled, interval, tooLarge, quarantined, refused, stopped *obs.Metric
+	certDays, untrusted                                                   *obs.Metric
+}
+
+func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
+	if r == nil {
+		return nil
+	}
+	// A metric by endpoint holds every endpoint of the configuration, however many there are: the
+	// bound of a metric is against labels made of input, which these are not.
+	most := max(obs.MostSeries, 2*(endpoints+1)*len(quarantineCodes))
+	byEndpoint := func(m *obs.Metric) *obs.Metric { return m.AtMost(most) }
+	return &serviceMetrics{
+		depth:        r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now", "queue"),
+		oldest:       r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready", "queue"),
+		swept:        r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again)", "outcome"),
+		tokenRefused: r.Gauge("libredi_connector_intake_token_refused", "1 while the api refuses the token of the connectors for an environment: no file of it is recorded", "environment"),
+
+		received:       byEndpoint(r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint", "environment")),
+		delivered:      byEndpoint(r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint", "environment")),
+		deliveryErrors: byEndpoint(r.Counter("libredi_connector_delivery_errors_total", "Attempts to deliver a file to an endpoint that failed", "endpoint", "environment")),
+		pollErrors:     byEndpoint(r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint", "environment")),
+		polled:         byEndpoint(r.Gauge("libredi_connector_last_poll_timestamp_seconds", "When an endpoint was last polled without an error; when the connectors started, until its first such poll", "endpoint", "environment")),
+		interval:       byEndpoint(r.Gauge("libredi_connector_poll_interval_seconds", "How often an endpoint is polled, as configured", "endpoint", "environment")),
+		tooLarge:       byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint", "environment")),
+		quarantined:    byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), or failed too many polls in a row (FAILED)", "endpoint", "environment", "code")),
+		refused:        byEndpoint(r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by the code of the refusal", "endpoint", "environment", "code")),
+		stopped:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix", "endpoint", "environment")),
+		certDays:       byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment")),
+		untrusted:      byEndpoint(r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment")),
+	}
+}
+
+// endpoint are the metrics of one endpoint in its environment. They count nothing without a registry.
+func (s *Service) endpoint(environment, name string) endpointMetrics {
+	return endpointMetrics{s: s, name: name, environment: environment}
+}
+
+type endpointMetrics struct {
+	s                 *Service
+	name, environment string
+}
+
+func (e endpointMetrics) inc(c func(*serviceMetrics) *obs.Metric, labels ...string) {
+	if m := e.s.metrics; m != nil {
+		c(m).Inc(append([]string{e.name, e.environment}, labels...)...)
+	}
+}
+
+// source starts the series of an endpoint that is polled, its counters at zero: Prometheus sees
+// only the increase of a counter it has read before, and would miss the first error.
+func (e endpointMetrics) source(interval time.Duration) {
+	m := e.s.metrics
+	if m == nil {
+		return
+	}
+	for _, c := range []*obs.Metric{m.received, m.pollErrors, m.tooLarge} {
+		c.Add(0, e.name, e.environment)
+	}
+	for _, code := range quarantineCodes {
+		m.quarantined.Add(0, e.name, e.environment, code)
+	}
+	m.interval.Set(interval.Seconds(), e.name, e.environment)
+	e.polledNow()
+}
+
+// mailbox starts the series of an endpoint that is a mailbox, beside those of source.
+func (e endpointMetrics) mailbox() {
+	if m := e.s.metrics; m != nil {
+		for _, code := range []string{email.RefusedSender, email.RefusedAuthentication} {
+			m.refused.Add(0, e.name, e.environment, code)
+		}
+	}
+}
+
+// destination starts the series of an endpoint that files are delivered to.
+func (e endpointMetrics) destination() {
+	if m := e.s.metrics; m != nil {
+		m.delivered.Add(0, e.name, e.environment)
+		m.deliveryErrors.Add(0, e.name, e.environment)
+	}
+}
+
+// polledNow says that a poll ended without an error: the endpoint is reached, and read.
+func (e endpointMetrics) polledNow() {
+	if m := e.s.metrics; m != nil {
+		m.polled.Set(float64(e.s.clock().Unix()), e.name, e.environment)
+		m.stopped.Set(0, e.name, e.environment)
+	}
+}
+
+// off says that the endpoint is not served until a person fixes it.
+func (e endpointMetrics) off() {
+	if m := e.s.metrics; m != nil {
+		m.stopped.Set(1, e.name, e.environment)
+	}
+}
+
+// watchToken keeps the gauge of the connectors' own token as the api answers: refused on 401 (a
+// token that expired or was revoked) and 403 (one without the role or the environment), taken on any
+// answer about the file itself. An api that fails (5xx), or that asks to wait, says nothing of it.
+func (m *serviceMetrics) watchToken(in *intake.Client, environments []string) {
+	if m == nil || in == nil {
+		return
+	}
+	for _, environment := range environments {
+		m.tokenRefused.Set(0, environment)
+	}
+	in.Answered = func(environment string, status int) {
+		switch {
+		case status == http.StatusUnauthorized, status == http.StatusForbidden:
+			m.tokenRefused.Set(1, environment)
+		case status < http.StatusInternalServerError && status != http.StatusTooManyRequests:
+			m.tokenRefused.Set(0, environment)
+		}
+	}
+}

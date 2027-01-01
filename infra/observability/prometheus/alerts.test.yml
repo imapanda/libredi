@@ -228,8 +228,8 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical, endpoint: old-mailbox, environment: production }
             exp_annotations:
-              summary: "The endpoint old-mailbox of production is disabled"
-              description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+              summary: "The endpoint old-mailbox of production is off: no file goes through it"
+              description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
   - name: failed messages and late acknowledgements alert once, whatever the number of api replicas
@@ -245,9 +245,9 @@ tests:
         values: '86000+60x40'
       - series: 'libredi_acknowledgement_oldest_wait_seconds{environment="test",instance="api-1"}'
         values: '0x40'
-      - series: 'libredi_message_oldest_in_progress_seconds{environment="test",instance="api-1"}'
+      - series: 'libredi_message_oldest_in_progress_seconds{environment="test",state="mapped",instance="api-1"}'
         values: '3000+60x40'
-      - series: 'libredi_message_oldest_in_progress_seconds{environment="production",instance="api-1"}'
+      - series: 'libredi_message_oldest_in_progress_seconds{environment="production",state="mapped",instance="api-1"}'
         values: '0x40'
       - series: 'libredi_message_figures_timestamp_seconds{instance="api-1"}'
         values: '0+60x10 600x30'
@@ -262,7 +262,7 @@ tests:
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessagesfailed"
               summary: "2 failed messages in production"
-              description: "Failed messages wait for a person: read their explanation in the console, fix, and replay."
+              description: "They wait for a person: read their explanation in the console, fix and replay them, or acknowledge their alert when nothing is left to do."
       - eval_time: 10m
         alertname: LibrediAcknowledgementsOverdue
         exp_alerts: []
@@ -280,10 +280,10 @@ tests:
       - eval_time: 20m
         alertname: LibrediMessagesStuck
         exp_alerts:
-          - exp_labels: { severity: warning, environment: test }
+          - exp_labels: { severity: warning, environment: test, state: mapped }
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessagesstuck"
-              summary: "A message of test has been in a step of processing for more than an hour"
+              summary: "A message of test has been mapped for more than an hour"
               description: "Nothing moves it on: LibrediServiceDown or LibrediQueueStuck say which service, and its history in the console shows the step."
       - eval_time: 14m
         alertname: LibrediMessageFiguresStale
@@ -406,15 +406,21 @@ tests:
         exp_alerts: []
 
   - name: free space falling steadily is seen three days ahead, but not on the backups
-    interval: 10m
+    interval: 1m
     input_series:
-      # 100 GiB free, losing 1 GiB every 10 minutes: empty in about 17 hours.
+      # 100 GiB free of 250, losing 1 GiB every 10 minutes: empty in about 17 hours.
       - series: 'libredi_storage_free_bytes{volume="archive"}'
-        values: '107374182400-1073741824x30'
+        values: '107374182400-107374182x150'
+      - series: 'libredi_storage_used_bytes{volume="archive"}'
+        values: '161061273600+107374182x150'
       - series: 'libredi_storage_free_bytes{volume="backups"}'
-        values: '107374182400-1073741824x30'
+        values: '107374182400-107374182x150'
+      - series: 'libredi_storage_used_bytes{volume="backups"}'
+        values: '161061273600+107374182x150'
       - series: 'libredi_storage_free_bytes{volume="database"}'
-        values: '107374182400x30'
+        values: '107374182400x150'
+      - series: 'libredi_storage_used_bytes{volume="database"}'
+        values: '161061273600x150'
     alert_rule_test:
       - eval_time: 2h
         alertname: LibrediStorageFillsWithinThreeDays
@@ -423,7 +429,7 @@ tests:
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistoragefillswithinthreedays"
               summary: "The archive volume will be full within three days at this pace"
-              description: "Free space has fallen steadily for six hours. Find what grows (a partner sending more, retention not purging) before it is full. See docs/operations.md#storage."
+              description: "Free space falls steadily, over the last six hours and over the last day. Find what grows (a partner sending more, retention not purging) before it is full. See docs/operations.md#storage."
 
   - name: the check of the storage stopped
     interval: 1m
@@ -530,7 +536,7 @@ tests:
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediqueuestuck"
               summary: "Queue messages is not drained"
-              description: "Its oldest job has waited more than 10 minutes: no worker reads it, or the workers cannot keep up."
+              description: "A job has been ready for more than 10 minutes and nobody took it: no replica reads the queue, or they cannot keep up."
       - eval_time: 10m
         alertname: LibrediDeadLetters
         exp_alerts:
@@ -655,3 +661,410 @@ tests:
               summary: "Interchanges received already in test, files in the last hour: 2"
               description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediinterchangesreceivedagain"
+
+  - name: a replica that hangs is told while another works, and a service with none is down instead
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi", service="worker", instance="10.0.0.5:9464"}'
+        values: '1x30'
+      - series: 'up{job="libredi", service="worker", instance="10.0.0.6:9464"}'
+        values: '1x5 0x25'
+      - series: 'up{job="libredi", service="translator", instance="10.0.0.7:9464"}'
+        values: '1x5 0x25'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LibrediReplicaNotAnswering
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LibrediReplicaNotAnswering
+        exp_alerts:
+          - exp_labels: { severity: warning, service: worker }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredireplicanotanswering"
+              summary: "1 replicas of worker do not answer"
+              description: "Another replica of worker does, and carries the work alone. docker compose ps worker, then the logs of the one that hangs."
+
+  - name: a service that crashes every five minutes is told, though it answers between two crashes
+    interval: 1m
+    input_series:
+      # One replica of the worker, up to 4 minutes at a time; the other one, and the api, run.
+      - series: 'process_uptime_seconds{job="libredi", service="worker", instance="10.0.0.5:9464"}'
+        values: '0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4 0+60x4'
+      - series: 'process_uptime_seconds{job="libredi", service="worker", instance="10.0.0.6:9464"}'
+        values: '90000+60x70'
+      - series: 'process_uptime_seconds{job="libredi", service="api", instance="10.0.0.7:9464"}'
+        values: '90000+60x70'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LibrediServiceRestarting
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LibrediServiceRestarting
+        exp_alerts:
+          - exp_labels: { severity: warning, service: worker }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservicerestarting"
+              summary: "worker keeps restarting: 6 starts in 30 minutes"
+              description: "It stops by itself and Docker starts it again. The last lines of its logs before each start say why, or docker inspect says OOMKilled."
+
+  - name: errors are told under load, and the health checks that succeed do not hide them
+    interval: 1m
+    input_series:
+      # The translator fails one request in ten; its health check passes every 10 seconds.
+      - series: 'libredi_http_requests_total{job="libredi", service="translator", instance="10.0.0.5:9464", method="POST", route="/run", status="200"}'
+        values: '0+9x40'
+      - series: 'libredi_http_requests_total{job="libredi", service="translator", instance="10.0.0.5:9464", method="POST", route="/run", status="500"}'
+        values: '0+1x40'
+      - series: 'libredi_http_requests_total{job="libredi", service="translator", instance="10.0.0.5:9464", method="GET", route="/healthz", status="200"}'
+        values: '0+600x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LibrediServerErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, service: translator }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservererrors"
+              summary: "translator answers more than 5 % of requests with an error"
+              description: "Read the logs of the service: every request carries its request id."
+
+  - name: an intake that fails every file is told in quiet hours too, when one comes every 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'libredi_http_requests_total{job="libredi", service="api", instance="10.0.0.5:9464", method="POST", route="other", status="500"}'
+        values: '0x14 1x14 2x14 3x14 4x14 5x14'
+      - series: 'libredi_http_requests_total{job="libredi", service="api", instance="10.0.0.5:9464", method="GET", route="/healthz", status="200"}'
+        values: '0+6x90'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: LibrediServerErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, service: api }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservererrors"
+              summary: "api answers more than 5 % of requests with an error"
+              description: "Read the logs of the service: every request carries its request id."
+
+  - name: a token that expires within two weeks is told, once, and no longer once it is rotated
+    interval: 1m
+    input_series:
+      # It expires on the 15th day; rotated after 36 hours, the next one expires much later.
+      - series: 'libredi_api_token_next_expiry_timestamp_seconds{job="libredi", service="api", instance="10.0.0.5:9464"}'
+        values: '1296000x2159 9000000x300'
+      - series: 'libredi_api_token_next_expiry_timestamp_seconds{job="libredi", service="api", instance="10.0.0.6:9464"}'
+        values: '1296000x2159 9000000x300'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: LibrediApiTokenExpiring
+        exp_alerts: []
+      - eval_time: 30h
+        alertname: LibrediApiTokenExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediapitokenexpiring"
+              summary: "An API token expires in 13d 18h 0m 0s"
+              description: "Whatever uses it stops that day: the connectors' intake, the ERP, the probe. The console lists the tokens with their dates: rotate it, or revoke it if nothing uses it."
+      - eval_time: 37h
+        alertname: LibrediApiTokenExpiring
+        exp_alerts: []
+
+  - name: no token that expires is no alert
+    interval: 1h
+    input_series:
+      - series: 'libredi_api_token_next_expiry_timestamp_seconds{job="libredi", service="api", instance="10.0.0.5:9464"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: LibrediApiTokenExpiring
+        exp_alerts: []
+
+  - name: an endpoint whose every poll fails is told, by its own interval, and one that is off is told as off
+    interval: 1m
+    input_series:
+      # Polled every minute by two replicas in turn, until the partner's server goes down at 10.
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="partner-a", environment="production", instance="10.0.0.5:9464"}'
+        values: '0+120x5 600x170'
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="partner-a", environment="production", instance="10.0.0.6:9464"}'
+        values: '0+100x5 500x170'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="partner-a", environment="production", instance="10.0.0.5:9464"}'
+        values: '60x180'
+      # The same name in test works.
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="partner-a", environment="test", instance="10.0.0.5:9464"}'
+        values: '0+60x180'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="partner-a", environment="test", instance="10.0.0.5:9464"}'
+        values: '60x180'
+      # Polled once an hour: an hour without a poll is its normal pace.
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="hourly", environment="production", instance="10.0.0.5:9464"}'
+        values: '0x59 3600x120'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="hourly", environment="production", instance="10.0.0.5:9464"}'
+        values: '3600x180'
+      # Its polling stopped on a refused login: LibrediEndpointDisabled says so, and only it.
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
+        values: '0x180'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
+        values: '60x180'
+      - series: 'libredi_connector_endpoint_disabled{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
+        values: '0x4 1x175'
+      # The sweeps of the gateway fail from the start: it is down.
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="sftp-gateway", environment="production", instance="10.0.0.5:9464"}'
+        values: '0x180'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="sftp-gateway", environment="production", instance="10.0.0.5:9464"}'
+        values: '300x180'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LibrediEndpointNotPolled
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: LibrediEndpointNotPolled
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointnotpolled"
+              summary: "Every poll of endpoint partner-a (production) has failed for 1h 10m 0s"
+              description: "What its partner sends does not come in. The connectors' log gives the error of each poll (poll failed): a server down, a refused login, a folder that is gone, or files that fail one after the other."
+      - eval_time: 30m
+        alertname: LibrediEndpointDisabled
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: partner-b, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
+              summary: "The endpoint partner-b of production is off: no file goes through it"
+              description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
+      - eval_time: 30m
+        alertname: LibrediSftpGatewayFailing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LibrediSftpGatewayFailing
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayfailing"
+              summary: "The SFTP gateway has not been swept without an error for 40m 0s"
+              description: "It is down, so partners cannot send, or it refuses the connectors, or the api does not record what it holds. docker compose ps sftp-gateway, then the connectors' log (scan failed)."
+
+  - name: a destination that refuses every file for an hour is told, one that takes a file again is not
+    interval: 1m
+    input_series:
+      # Tried again every five minutes, from the tenth minute on.
+      - series: 'libredi_connector_delivery_errors_total{endpoint="partner-a", environment="production", instance="10.0.0.5:9464"}'
+        values: '0x9 1x4 2x4 3x4 4x4 5x4 6x4 7x4 8x4 9x4 10x4 11x4 12x4 13x4 14x4 15x4'
+      - series: 'libredi_connector_files_delivered_total{endpoint="partner-a", environment="production", instance="10.0.0.5:9464"}'
+        values: '12x85'
+      - series: 'libredi_connector_delivery_errors_total{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
+        values: '0x9 1x4 2x4 3x4 4x4 5x4 6x4 7x4 8x4 9x4 9x35'
+      - series: 'libredi_connector_files_delivered_total{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
+        values: '12x54 13x30'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: LibrediDeliveriesFailing
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: LibrediDeliveriesFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredideliveriesfailing"
+              summary: "Nothing can be delivered to endpoint partner-a (production)"
+              description: "Every delivery has failed for about an hour: its server is down, refuses the login or the file. The deliveries are tried again, then their messages fail."
+
+  - name: files set aside are told for an hour, whatever set them aside
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_files_quarantined_total{endpoint="partner-a", environment="production", code="REFUSED", instance="10.0.0.5:9464"}'
+        values: '0x9 1x110'
+      - series: 'libredi_connector_files_quarantined_total{endpoint="partner-b", environment="production", code="FAILED", instance="10.0.0.5:9464"}'
+        values: '0x120'
+      - series: 'libredi_connector_files_too_large_total{endpoint="partner-c", environment="test", instance="10.0.0.5:9464"}'
+        values: '0x9 1x110'
+      - series: 'libredi_sftp_gateway_swept_total{outcome="rejected", instance="10.0.0.5:9464"}'
+        values: '0x9 1x110'
+      - series: 'libredi_sftp_gateway_swept_total{outcome="recorded", instance="10.0.0.5:9464"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LibrediFilesSetAside
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredifilessetaside"
+              summary: "Files of endpoint partner-a were set aside in the last hour"
+              description: "They are not messages and the console does not show them: too large, refused by the intake, or failed several polls in a row. The connectors' log names the reason (set aside)."
+          - exp_labels: { severity: warning, endpoint: partner-c, environment: test }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredifilessetaside"
+              summary: "Files of endpoint partner-c were set aside in the last hour"
+              description: "They are not messages and the console does not show them: too large, refused by the intake, or failed several polls in a row. The connectors' log names the reason (set aside)."
+          - exp_labels: { severity: warning, endpoint: sftp-gateway }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredifilessetaside"
+              summary: "Files of endpoint sftp-gateway were set aside in the last hour"
+              description: "They are not messages and the console does not show them: too large, refused by the intake, or failed several polls in a row. The connectors' log names the reason (set aside)."
+      - eval_time: 80m
+        alertname: LibrediFilesSetAside
+        exp_alerts: []
+
+  - name: a mail in the name of a partner that is not authenticated is told, those of strangers are not
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_mails_refused_total{endpoint="mailbox", environment="production", code="SENDER_NOT_AUTHENTICATED", instance="10.0.0.5:9464"}'
+        values: '0x9 1x30'
+      - series: 'libredi_connector_mails_refused_total{endpoint="other", environment="production", code="SENDER_NOT_AUTHENTICATED", instance="10.0.0.5:9464"}'
+        values: '0x40'
+      - series: 'libredi_connector_mails_refused_total{endpoint="other", environment="production", code="SENDER_NOT_ALLOWED", instance="10.0.0.5:9464"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LibrediMailsRefused
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: mailbox, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimailsrefused"
+              summary: "Mails that say they are from a partner were refused at mailbox (production)"
+              description: "The receiving mail server found no valid DMARC or DKIM for their sender. They are in the error mailbox: a person tells the partner from someone else."
+
+  - name: a token of the connectors that the api refuses is critical, in its environment
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_intake_token_refused{environment="production", instance="10.0.0.5:9464"}'
+        values: '0x9 1x30'
+      - series: 'libredi_connector_intake_token_refused{environment="test", instance="10.0.0.5:9464"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LibrediIntakeTokenRefused
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LibrediIntakeTokenRefused
+        exp_alerts:
+          - exp_labels: { severity: critical, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintaketokenrefused"
+              summary: "The api refuses the connectors' token in production: no file is recorded"
+              description: "The token expired, was revoked, or has not the role or the environment. Make a new one, set it, and restart the connectors."
+
+  - name: a certificate that did not renew is told ten days ahead, whichever replica checked last
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_certificate_days_left{endpoint="partner-a", environment="production", instance="10.0.0.5:9464"}'
+        values: '11x299 10x719 9x900'
+      - series: 'libredi_connector_certificate_days_left{endpoint="partner-a", environment="production", instance="10.0.0.6:9464"}'
+        values: '11x719 10x719 9x480'
+      # Renewed: the other replica, which checked last before that, still has the old figure.
+      - series: 'libredi_connector_certificate_days_left{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
+        values: '9x1919'
+      - series: 'libredi_connector_certificate_days_left{endpoint="partner-b", environment="production", instance="10.0.0.6:9464"}'
+        values: '89x1919'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: LibrediCertificateExpiring
+        exp_alerts: []
+      - eval_time: 26h
+        alertname: LibrediCertificateExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredicertificateexpiring"
+              summary: "The certificate of endpoint partner-a (production) expires in 9 days"
+              description: "Once expired, every transfer with it is refused. Most renew by themselves well before: this one did not. Tell the partner."
+
+  - name: rules that cannot be evaluated are told, by their group
+    interval: 1m
+    input_series:
+      - series: 'prometheus_rule_evaluation_failures_total{job="prometheus", instance="localhost:9090", rule_group="/etc/prometheus/alerts.yml;libredi"}'
+        values: '0x9 1+1x40'
+      - series: 'prometheus_rule_evaluation_failures_total{job="prometheus", instance="localhost:9090", rule_group="/etc/prometheus/alerts.yml;libredi-probe"}'
+        values: '0x50'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LibrediRulesFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, rule_group: "/etc/prometheus/alerts.yml;libredi" }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredirulesfailing"
+              summary: "Prometheus cannot evaluate rules of /etc/prometheus/alerts.yml;libredi"
+              description: "The alerts of that group may be blind. docker compose logs prometheus (Evaluating rule failed) names the rule and why."
+
+  - name: PostgreSQL down, then no longer checked, and node_exporter down
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x29 0x30'
+      - series: 'libredi_postgres_up{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x4 0x24'
+      - series: 'libredi_postgres_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0+60x9 600x19'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LibrediPostgresDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LibrediPostgresDown
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresdown"
+              summary: "PostgreSQL does not answer"
+              description: "scripts/check-postgres.sh cannot query it: every service stops working. docker compose ps postgres, then its logs."
+      - eval_time: 10m
+        alertname: LibrediPostgresNotChecked
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LibrediPostgresNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresnotchecked"
+              summary: "scripts/check-postgres.sh has not run for more than 5 minutes"
+              description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: PostgreSQL and the queues are not watched."
+      - eval_time: 32m
+        alertname: LibrediHostMetricsDown
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LibrediHostMetricsDown
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "node-exporter:9100", job: libredi-host }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredihostmetricsdown"
+              summary: "Prometheus cannot reach node_exporter on node-exporter:9100"
+              description: "Storage and backups are not watched while it is down."
+
+  - name: an idle transaction, a slot nobody reads and many deadlocks are told, a deadlock or two are not
+    interval: 1m
+    input_series:
+      - series: 'libredi_postgres_longest_idle_in_transaction_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0+60x40'
+      - series: 'libredi_postgres_replication_slots_inactive{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x40'
+      - series: 'libredi_postgres_deadlocks_total{job="libredi-host", instance="node-exporter:9100", database="libredi"}'
+        values: '3x9 5x9 5+1x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LibrediPostgresIdleInTransaction
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LibrediPostgresIdleInTransaction
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresidleintransaction"
+              summary: "A session has been idle in a transaction for 15m 0s"
+              description: "A client opened a transaction and stopped: it holds its locks. See docs/operations.md#postgresql."
+      - eval_time: 20m
+        alertname: LibrediPostgresReplicationSlotInactive
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresreplicationslotinactive"
+              summary: "1 inactive replication slots keep every WAL file"
+              description: "Libredi uses no replication: drop the slots no replica uses before the WAL fills the disk. See docs/operations.md#postgresql."
+      - eval_time: 15m
+        alertname: LibrediPostgresDeadlocks
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: LibrediPostgresDeadlocks
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresdeadlocks"
+              summary: "PostgreSQL broke 17 deadlocks in the last hour"
+              description: "Each rolled a transaction back (its job is tried again). Read the PostgreSQL log for the statements. See docs/operations.md#postgresql."

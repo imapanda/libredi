@@ -178,12 +178,19 @@ EOF
     problem "cannot read the queues (pgmq), or no answer within ${limit} s"
   fi
 
-  # 4. The messages that need a person, by environment: a failed one that was replayed does not,
-  # its replay carries it on.
+  # 4. The messages that need a person, by environment, as libredi_messages_failed_unhandled counts
+  # them (PgMessageFigures of services/api): a failed one that was replayed does not, its replay
+  # carries it on; nor one whose alert was acknowledged, or older than the alerts look back.
   section "Messages"
   if figures=$(psql "SELECT e.key,
-      count(m.id) FILTER (WHERE m.state = 'failed'
-        AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)),
+      count(m.id) FILTER (WHERE m.state = 'failed' AND m.received_at >= now() - interval '9 days'
+        AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+        AND NOT EXISTS (SELECT FROM api.alert_acknowledgements a
+          WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
+            'failed' || chr(10) || m.id || chr(10) || to_char(
+              coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+                m.received_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+            'UTF8')), 'hex'))),
       count(m.id) FILTER (WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
         AND m.updated_at < now() - interval '1 hour')
     FROM api.environments e LEFT JOIN api.messages m ON m.environment_id = e.id

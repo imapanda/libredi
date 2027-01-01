@@ -7,9 +7,9 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
 | File | Shows |
 | --- | --- |
 | [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) | A scrape configuration for the Compose stack: every replica of each service, labelled `service`; and node_exporter on the machine (job `libredi-host`) |
-| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors, failed messages, a message stuck in a step for an hour, an acknowledgement awaited for more than a day, message figures no longer counted, a stopped service, in-app alerts that stopped or failed, Alertmanager failing to send, and the watchdog of the dead man's switch. Storage filling up and backups missing or not checked ([backup alerts](backup.md#alerts)) |
+| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | The services, the queues and jobs, the messages, the endpoints, the in-app alerts, Alertmanager and Prometheus themselves, storage, backups and PostgreSQL: [what tells you what](monitoring.md#what-tells-you-what) lists them by problem |
 | [`alertmanager.example.yml`](../infra/observability/alertmanager/alertmanager.example.yml) | The receivers of Alertmanager, copied to the configuration folder by `scripts/init-env.sh` ([monitoring](monitoring.md)) |
-| [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on services, messages, jobs, in-app alerts, Alertmanager, storage and backups (`promtool test rules`) |
+| [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml), [`normal-days.test.yml`](../infra/observability/prometheus/normal-days.test.yml) | Unit tests of the alerts (`promtool test rules`): each fires on the failure it is for, and none on three normal days |
 | [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
 | [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Messages (failed, in progress, the oldest in a step, acknowledgements awaited and the oldest of them), queues (depth, oldest job, wait, outcome and duration of jobs), alerts (in-app alerts sent and failed, the last sweep, sends that did not leave, Alertmanager's included), the synthetic probe (since it last went through, and how long it took) and, once exposed, translation and transports |
 | [`libredi-host.json`](../infra/observability/grafana/libredi-host.json) | Storage (volumes, files, disks of the machine), backups (age of the last one and of its check), PostgreSQL (connections, longest transaction, transaction ids, WAL, replication slots, sizes, deadlocks) and the jobs of every pgmq queue |
@@ -42,7 +42,7 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 | `libredi_http_requests_in_flight` | | Requests in flight |
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `nodejs_eventloop_lag_seconds` | | CPU, memory, heap, event loop lag |
 | `libredi_queue_depth` | `queue` | Depth |
-| `libredi_queue_oldest_message_age_seconds` | `queue` | Oldest job waiting; alert when a queue is not drained |
+| `libredi_queue_oldest_message_age_seconds` | `queue` | How long the job ready the longest has waited to be taken; alert when a queue is not drained |
 | `libredi_jobs_total` | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) | Jobs by outcome; alerts on failing and dead-lettered jobs |
 | `libredi_job_wait_seconds`, `libredi_job_duration_seconds` | `queue`, `type` | Wait in the queue, duration of jobs |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | | Spans sent and lost |
@@ -65,16 +65,30 @@ by environment, never their `sum`.
 | Metric | Labels | Panels |
 | --- | --- | --- |
 | `libredi_messages_in_state` | `environment`, `state` | In progress, and every state |
-| `libredi_messages_failed_unhandled` | `environment` | Failed and not replayed: waiting for a person; alert on them |
-| `libredi_message_oldest_in_progress_seconds` | `environment` | Alert when a message stays in a step (received to mapped) for an hour |
+| `libredi_messages_failed_unhandled` | `environment` | Failed in the last 9 days, not replayed, and whose alert nobody acknowledged: waiting for a person; alert on them |
+| `libredi_message_oldest_in_progress_seconds` | `environment`, `state` | Alert when a message stays in a step (received, parsed, validated or mapped) for an hour |
 | `libredi_acknowledgements_awaited` | `environment` | Delivered outbound messages that wait for a CONTRL |
 | `libredi_acknowledgement_oldest_wait_seconds` | `environment` | Oldest acknowledgement awaited; alert past a day |
 | `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting, or never counted since its start |
+| `libredi_api_token_next_expiry_timestamp_seconds` | | When the next API token in force expires, among those made for more than 30 days; 0 when none does. Alert 14 days before |
 
 These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
-worker or the connectors, which send the in-app alerts, are down. Without `METRICS_PORT` on the api,
-none of them is counted, and the alerts that read them stay silent.
+worker or the connectors, which send the in-app alerts, are down. One difference remains: the figures
+of acknowledgements also count the interchanges that asked for no CONTRL (#653). Without
+`METRICS_PORT` on the api, none of them is counted, and the alerts that read them stay silent.
+
+From the connectors, by `endpoint` and `environment` (a name may be used in both); the whole list is
+in [connectors](connectors.md#observability):
+
+| Metric | Labels | Alerts |
+| --- | --- | --- |
+| `libredi_connector_last_poll_timestamp_seconds`, `libredi_connector_poll_interval_seconds` | `endpoint`, `environment` | An endpoint, or the SFTP gateway, without a poll that works |
+| `libredi_connector_delivery_errors_total`, `libredi_connector_files_delivered_total` | `endpoint`, `environment` | A destination that takes nothing |
+| `libredi_connector_files_quarantined_total`, `libredi_connector_files_too_large_total`, `libredi_sftp_gateway_swept_total` | `endpoint`, `environment`, `code`; `outcome` | Files set aside |
+| `libredi_connector_mails_refused_total` | `endpoint`, `environment`, `code` | Mails in the name of a partner that are not authenticated |
+| `libredi_connector_endpoint_disabled`, `libredi_connector_endpoint_untrusted`, `libredi_connector_certificate_days_left` | `endpoint`, `environment` | An endpoint that is off, refused, or whose certificate expires soon |
+| `libredi_connector_intake_token_refused` | `environment` | The api refuses the connectors' token |
 
 From the worker, about the in-app alerts it sends (#457):
 
@@ -85,7 +99,9 @@ From the worker, about the in-app alerts it sends (#457):
 | `libredi_alert_deliveries_failed_total` | | Alerts that did not leave; alert on any |
 
 And from Alertmanager itself, scraped by the job `alertmanager`: `alertmanager_notifications_failed_total`
-(`integration`), for the panel of sends that did not leave and `LibrediAlertmanagerNotifyFailing`.
+(`integration`), for the panel of sends that did not leave and `LibrediAlertmanagerNotifyFailing`;
+from Prometheus itself, by the job `prometheus`: `prometheus_rule_evaluation_failures_total`, for
+`LibrediRulesFailing`.
 
 Each count reads the whole of `api.messages` (no index has `state`, on purpose): cheap at the
 pilot's volumes, every minute and per replica of the api; watch its time past a few million
@@ -108,7 +124,8 @@ The same rules as for the metrics of `service-kit`: no partner, message, file or
 ## Checks
 
 `scripts/check-observability.sh` runs `promtool check rules` on `alerts.yml`, `promtool test rules`
-on `alerts.test.yml`, `promtool check config` on `prometheus.yml`, and `promtool check rules` on
+on `alerts.test.yml` (each alert fires on what it is for) and on `normal-days.test.yml` (none fires
+on three normal days), `promtool check config` on `prometheus.yml`, and `promtool check rules` on
 the queries of the Grafana dashboards, which it writes as recording rules of a file of its own:
 the syntax, the PromQL of every alert and every panel, the templates of the annotations, and
 when the alerts fire. With `amtool`, it checks the example configuration of Alertmanager and its

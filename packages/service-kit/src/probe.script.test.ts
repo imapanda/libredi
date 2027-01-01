@@ -39,6 +39,8 @@ writeFileSync(
 echo "$*" >>"$CALLS"
 out=""
 data=""
+last=""
+for argument in "$@"; do last=$argument; done
 while [ $# -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift 2 ;;
@@ -53,6 +55,10 @@ if [ -n "$data" ]; then
   printf '%s' "\${STUB_INTAKE:-201}"
   exit 0
 fi
+case "$last" in
+  */alerts\\?limit=500) printf '%s' "\${STUB_ALERTS:-}" >"$out"; exit 0 ;;
+  */acknowledge) exit "\${STUB_ACKNOWLEDGE:-0}" ;;
+esac
 n=$(wc -l <"$CALLS")
 state=$(echo "$STUB_STATES" | tr ' ' '\\n' | sed -n "$((n - 1))p")
 [ -n "$state" ] || state=$(echo "$STUB_STATES" | tr ' ' '\\n' | tail -n 1)
@@ -147,6 +153,33 @@ describe("scripts/probe.sh", () => {
     // The first run is the first one's, whatever comes after.
     expect(figures()).toContain(`libredi_probe_first_run_timestamp_seconds ${first}`);
     expect(figures()).not.toContain("libredi_probe_duration_seconds");
+  });
+
+  it("acknowledges the alert of its message that failed, and of that message only (#668)", () => {
+    const incident = (char: string) => char.repeat(64);
+    const alerts = JSON.stringify({
+      items: [
+        { incident: incident("a"), kind: "failed", messageId: ID.replace(/1$/, "2"), state: "failed" },
+        { incident: incident("b"), kind: "failed", messageId: ID, state: "failed" },
+      ],
+    });
+    const env = { STUB_STATES: "parsed failed", STUB_ALERTS: alerts };
+    const run = probe(["--partner", "7"], env);
+    expect(run.status).toBe(1);
+    const acknowledged = run.calls.filter((call) => call.endsWith("/acknowledge"));
+    expect(acknowledged).toHaveLength(1);
+    expect(acknowledged[0]).toContain(`/environments/test/alerts/${incident("b")}/acknowledge`);
+    expect(run.err).not.toContain("acknowledged");
+    // Refused: said, and the failure of the probe still is what it exits with.
+    const refused = probe(["--partner", "7"], { ...env, STUB_ACKNOWLEDGE: "22" });
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("could not be acknowledged");
+    expect(refused.err).toContain(`message ${ID} is failed`);
+    // No alert of it (the alerts on failed messages are off there): nothing to acknowledge.
+    const off = probe(["--partner", "7"], { ...env, STUB_ALERTS: '{"items":[]}' });
+    expect(off.status).toBe(1);
+    expect(off.calls.some((call) => call.endsWith("/acknowledge"))).toBe(false);
+    expect(off.err).not.toContain("acknowledged");
   });
 
   it("gives up when the message is still in a step after the time allowed", () => {

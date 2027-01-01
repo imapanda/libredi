@@ -2,7 +2,11 @@ import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
-import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
+import {
+  type AcknowledgementStore,
+  ALERT_WINDOW_DAYS,
+  type AlertMessageSource,
+} from "../alerts/incidents.ts";
 import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
@@ -43,6 +47,7 @@ import {
 import type {
   AwaitedAcknowledgements,
   FailedUnhandled,
+  InProgress,
   MessageFigures,
   MessageFiguresSource,
   StateCount as StateFigure,
@@ -850,13 +855,17 @@ const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
  * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
  * environment are in each state, how long the oldest in a step of processing has been there, and
  * the delivered outbound messages that wait for a CONTRL, as
- * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; and the
- * failed messages that no message replays, which wait for a person.
+ * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; the failed
+ * messages that wait for a person (#668), which are those of the last ALERT_WINDOW_DAYS that no
+ * message replays and whose alert nobody acknowledged: a failure that a person took on, or that the
+ * partner corrected with another file, stops alerting once its alert is acknowledged; and when the
+ * next API token expires.
  *
  * One statement, so one snapshot and one pass over api.messages: no index has `state`
  * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
  * api. The time of a message's last transition is looked up only for the messages it is needed
- * for (in a step, or waiting for an acknowledgement), by the index of api.transitions.
+ * for (in a step, waiting for an acknowledgement, or failed lately), by the index of
+ * api.transitions.
  */
 export class PgMessageFigures implements MessageFiguresSource {
   readonly #pool: pg.Pool;
@@ -881,9 +890,19 @@ export class PgMessageFigures implements MessageFiguresSource {
           m.state = 'delivered' AND m.direction = 'outbound'
             AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting,
           -- A failed message that was replayed waits for nobody: its replay carries it on. By the
-          -- index on replay_of, for the failed messages only.
-          m.state = 'failed'
-            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id) AS unhandled
+          -- index on replay_of, for the failed messages only. Nor does one whose alert a person
+          -- acknowledged: the incident is incidentId of @libredi/alerts, whose times are in
+          -- milliseconds.
+          m.state = 'failed' AND m.received_at >= now() - make_interval(days => $2)
+            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+            AND NOT EXISTS (
+              SELECT FROM api.alert_acknowledgements a
+              WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
+                'failed' || chr(10) || m.id || chr(10) || to_char(
+                  coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+                    m.received_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'UTF8')), 'hex')
+            ) AS unhandled
         FROM api.messages m
       ), per AS (
         -- since: when the message entered its state, its last transition or its receipt.
@@ -902,21 +921,18 @@ export class PgMessageFigures implements MessageFiguresSource {
       FROM api.environments e
       CROSS JOIN api.message_states s
       LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state`,
-      [IN_PROGRESS],
+      [IN_PROGRESS, ALERT_WINDOW_DAYS],
     );
     const states: StateFigure[] = [];
-    const inProgress = new Map<string, number>();
+    const inProgress: InProgress[] = [];
     const acknowledgements: AwaitedAcknowledgements[] = [];
     const failedUnhandled: FailedUnhandled[] = [];
     for (const row of rows) {
       const oldestSeconds = Math.max(0, Number(row.oldest_seconds));
       states.push({ environment: row.environment, state: row.state, count: Number(row.count) });
       if (IN_PROGRESS.includes(row.state)) {
-        // The oldest of the steps; every environment is told, 0 when none of its messages is.
-        inProgress.set(
-          row.environment,
-          Math.max(inProgress.get(row.environment) ?? 0, oldestSeconds),
-        );
+        // Every environment and step is told, 0 when no message is in it.
+        inProgress.push({ environment: row.environment, state: row.state, oldestSeconds });
       }
       if (row.state === "failed") {
         failedUnhandled.push({ environment: row.environment, count: Number(row.unhandled) });
@@ -932,12 +948,23 @@ export class PgMessageFigures implements MessageFiguresSource {
     return {
       states,
       failedUnhandled,
-      inProgress: [...inProgress].map(([environment, oldestSeconds]) => ({
-        environment,
-        oldestSeconds,
-      })),
+      inProgress,
       acknowledgements,
+      nextTokenExpiry: await this.#nextTokenExpiry(),
     };
+  }
+
+  /**
+   * The expiry of the token in force that expires first. Not the tokens made for 30 days or less,
+   * whose end was the intention, nor the bootstrap token of .env, which lasts a day.
+   */
+  async #nextTokenExpiry(): Promise<Date | undefined> {
+    const { rows } = await this.#pool.query<{ next: Date | null }>(
+      `SELECT min(t.expires_at) AS next FROM api.tokens t
+        WHERE t.revoked_at IS NULL AND NOT t.bootstrap AND t.expires_at > now()
+          AND t.expires_at - t.created_at > interval '30 days'`,
+    );
+    return rows[0]?.next ?? undefined;
   }
 }
 

@@ -467,6 +467,27 @@ func (c *Config) EndpointEnvironment(e Endpoint) string {
 	return ""
 }
 
+// Environments are the environments the intake records files in: its own, those of the endpoints
+// that are polled, and those of the SFTP gateway's users. Sorted, each once.
+func (c *Config) Environments() []string {
+	var all []string
+	if c.Intake != nil {
+		all = append(all, c.Intake.Environment)
+	}
+	for _, e := range c.Endpoints {
+		if e.Poll != nil {
+			all = append(all, c.EndpointEnvironment(e))
+		}
+	}
+	if g := c.SFTPGateway; g != nil {
+		for _, environment := range g.Environments {
+			all = append(all, environment)
+		}
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
 // GatewayEnvironment is the environment of an SFTPGo user's uploads.
 func (c *Config) GatewayEnvironment(user string) string {
 	if g := c.SFTPGateway; g != nil && g.Environments[user] != "" {

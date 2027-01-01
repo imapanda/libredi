@@ -72,6 +72,8 @@ type Poller struct {
 	// is one, left in place otherwise, and never taken again until released or changed.
 	Quarantine    *quarantine.Policy
 	QuarantineDir string
+	// Polled, when set, is told by Run of each poll that ended without an error.
+	Polled func()
 
 	Leases      lease.Leaser
 	Owner       string        // this replica's identity, for the lease
@@ -357,6 +359,9 @@ func checkUnchanged(s Session, remotePath string, listed Entry) error {
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
 	for {
 		_, err := p.PollOnce(ctx)
+		if err == nil && p.Polled != nil {
+			p.Polled()
+		}
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			if onError != nil {
 				onError(err)
