@@ -238,11 +238,16 @@ tls_handshake() {
 }
 tls_handshake -tls1_3 || fail "the proxy refuses TLS 1.3"
 tls_handshake -tls1_2 || fail "the proxy refuses TLS 1.2"
-for version in tls1 tls1_1; do
-  ! tls_handshake "-$version" -cipher 'ALL:@SECLEVEL=0' || fail "the proxy takes $version"
-done
-! tls_handshake -tls1_2 -cipher 'ALL:!ECDHE+AESGCM:!ECDHE+CHACHA20:@SECLEVEL=0' ||
-  fail "the proxy takes a weak cipher suite: $(grep 'Cipher is' "$work/handshake")"
+# tls_refused <s_client options...>: the proxy itself says no, with an alert: a handshake that fails
+# for another reason (an OpenSSL without these versions, a proxy that is down) proves nothing.
+tls_refused() {
+  ! tls_handshake "$@" || fail "the proxy takes $*: $(grep 'Cipher is' "$work/handshake")"
+  grep -Eq 'alert (protocol version|handshake failure)' "$work/handshake" ||
+    fail "the handshake with $* failed without an alert of the proxy: $(head -n 5 "$work/handshake")"
+}
+tls_refused -tls1 -cipher 'ALL:@SECLEVEL=0'
+tls_refused -tls1_1 -cipher 'ALL:@SECLEVEL=0'
+tls_refused -tls1_2 -cipher 'ALL:!ECDHE+AESGCM:!ECDHE+CHACHA20:@SECLEVEL=0'
 
 # Plain HTTP is sent to HTTPS, for the domain; a request for another host gets no answer, over
 # either, and none of these answers names the server.
@@ -257,6 +262,17 @@ curl --silent --head --max-time 5 --output "$work/redirect" --header 'Host: edi.
 [ "$(status --insecure --resolve "edi.example.org:$tls_port:127.0.0.1" \
   --header 'Host: other.example' "https://edi.example.org:$tls_port/")" = 421 ] ||
   fail "the tls profile answers another host over HTTPS"
+# Those leave their lines in the access log too, cut short when the client makes them long.
+long=$(head -c 3000 /dev/zero | tr '\0' a)
+[ "$(status --header 'Host: other.example' "http://127.0.0.1:$http_port/$long?q=check-proxy-query")" = 421 ] ||
+  fail "the tls profile answers another host with a long path"
+docker logs "$name-tls" >"$work/log-tls" 2>&1
+jq -R -e -s 'split("\n") | map(fromjson? // empty) | map(select(.logger == "http.log.access"))
+  | (map(select(.status == 308 and .request.uri == "/messages")) | length == 1)
+    and (map(select(.status == 421 and .request.host == "other.example")) | length == 3)
+    and (map(.request.uri | length) | max == 512)' "$work/log-tls" >/dev/null ||
+  fail "the access log of the tls profile lacks a redirect or a refusal, or has a long path whole"
+! grep -q -e check-proxy-query -e environment=test "$work/log-tls" || fail "the tls profile logs a query"
 
 tls_headers localhost
 [ "$(head -n 1 "$work/tls" | cut -d ' ' -f 2)" = 200 ] || fail "the tls profile failed for localhost"

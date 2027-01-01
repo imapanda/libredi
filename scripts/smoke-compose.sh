@@ -305,7 +305,8 @@ with_token() {
 }
 [ "$(with_token "$LIBREDI_ADMIN_TOKEN" "$base/api/tokens")" = 200 ] ||
   fail "the api refuses the bootstrap admin token"
-[ "$(with_token "${LIBREDI_ADMIN_TOKEN%?????}wrong" "$base/api/tokens")" = 401 ] ||
+wrong_token="${LIBREDI_ADMIN_TOKEN%?????}wrong"
+[ "$(with_token "$wrong_token" "$base/api/tokens")" = 401 ] ||
   fail "the api takes a wrong token"
 with_token "$LIBREDI_ADMIN_TOKEN" "$base/mcp/" >/dev/null
 
@@ -352,8 +353,8 @@ chmod -R u+w "$saved" && rm -r "$saved"
 # file, never its command line; the file is checked to hold them all, or the check proves nothing.
 printf '%s\n' "$POSTGRES_PASSWORD" "$LIBREDI_API_DB_PASSWORD" "$LIBREDI_WORKER_DB_PASSWORD" \
   "$LIBREDI_CONNECTORS_DB_PASSWORD" "$SFTPGO_DB_PASSWORD" "$token_secret" "$CONNECTORS_API_SECRET" \
-  "$seal_key" >"$run/secrets"
-[ "$(grep -c '^.\{16,\}$' "$run/secrets")" = 8 ] || fail "a secret of the run is empty or short"
+  "$seal_key" "${token_secret%?????}wrong" >"$run/secrets"
+[ "$(grep -c '^.\{16,\}$' "$run/secrets")" = 9 ] || fail "a secret of the run is empty or short"
 docker compose logs --no-color >"$run/logs" 2>&1
 for service in postgres migrate api worker translator connectors mcp web proxy sftp-gateway; do
   grep -q "^$service-" "$run/logs" || fail "no log of $service to check"

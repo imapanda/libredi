@@ -35,6 +35,7 @@ const readByServices = names(sources, /"([A-Z][A-Z0-9_]{3,})"/g);
 /** Settings of a service that an operator does not give through .env, and why. */
 const ELSEWHERE: Readonly<Record<string, string>> = {
   METRICS_PORT: "set by compose.monitoring.yaml, for Prometheus",
+  LOG_LEVEL: "given as LIBREDI_LOG_LEVEL: a shell, or an old .env, may hold a LOG_LEVEL",
   CONNECTORS_CONFIG: "a path in the container, set by compose.yaml",
   LIBREDI_DATABASE_URL: "made by compose.yaml from the password of each service",
   LIBREDI_MASTER_KEYS: "of an earlier version: a connection test names it only to refuse it",
@@ -66,7 +67,11 @@ describe("the settings of .env", () => {
   it("take the default of the service when they are empty", () => {
     // `NAME=` in .env is an empty value, which a service may refuse or read as 0.
     const compose = read("compose.yaml");
-    for (const name of ["LIBREDI_WORKER_CONCURRENCY", "LIBREDI_WORKER_NOTIFY", "LOG_LEVEL"]) {
+    for (const name of [
+      "LIBREDI_WORKER_CONCURRENCY",
+      "LIBREDI_WORKER_NOTIFY",
+      "LIBREDI_LOG_LEVEL",
+    ]) {
       expect(compose).toMatch(new RegExp(`\\$\\{${name}:-[a-z0-9]+\\}`));
       expect(compose).not.toMatch(new RegExp(`\\$\\{${name}(:-)?\\}`));
     }

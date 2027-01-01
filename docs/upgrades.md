@@ -53,7 +53,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, four changes ask something of an upgrade:
+Since 1.0.0-rc.1, five changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -65,12 +65,22 @@ Since 1.0.0-rc.1, four changes ask something of an upgrade:
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
-- **Networks** (#612): the networks of `compose.yaml` changed. `docker compose up` creates the new
-  ones, and those whose options changed again, for which it restarts their containers, PostgreSQL
-  included: nothing more than the restart of any upgrade. The api, the MCP server and the console
-  are on internal networks only: a `compose.override.yaml` that publishes a port of theirs, or sends
-  them to a host outside, must give them a network that can ([networks](operations.md#networks)),
-  and one that names the network `edge` for them must name `app`.
+- **Networks** (#612): the networks of `compose.yaml` are new ones, with new names, which
+  `docker compose up` creates while it replaces the containers. Look at your `compose.override.yaml`
+  before the upgrade:
+  - one that names `edge`, `db` or `work` stops every `docker compose` command, since they are gone:
+    `app` is where the proxies, the api, the MCP server and the console meet, `data` where
+    PostgreSQL is, `translate` the translator's;
+  - one that publishes a port of the api, the MCP server or the console, or sends them to a host
+    outside, must give them a network that can, and so must a service of your own that was on `edge`
+    to reach the Internet (a tunnel, for example): [networks](operations.md#networks) has the
+    examples.
+
+  The old networks (`libredi_edge`, `libredi_db`, `libredi_work`) stay, with nothing on them:
+  `docker network rm` removes them once the new version runs.
+- **SFTPGo's web admin is off** (#611). In 1.0.0-rc.1, the port that the install guide publishes for
+  the REST API served it too. The API stays ([the administrator](sftp-gateway.md#the-administrator));
+  check that every administrator of the gateway is yours.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 

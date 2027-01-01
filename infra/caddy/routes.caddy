@@ -44,7 +44,9 @@
 	}
 }
 
-(libredi) {
+# What every site of both proxies does with a request, whatever it answers: writes it in the access
+# log, counts it against its client, and sends its own errors as the api does.
+(every-request) {
 	# The access log: every request, refused ones included, but the health checks below. What it
 	# keeps of each is in the global options of both Caddyfiles.
 	log
@@ -84,6 +86,10 @@
 		header Content-Type "application/problem+json; charset=utf-8"
 		respond `{"type":"about:blank","title":"{err.status_text}","status":{err.status_code},"detail":"{problem_detail}"}` {err.status_code}
 	}
+}
+
+(libredi) {
+	import every-request
 
 	encode zstd gzip
 

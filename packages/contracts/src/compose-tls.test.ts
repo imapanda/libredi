@@ -217,19 +217,34 @@ describe("the Caddyfiles", () => {
     for (const field of ["request>headers", "resp_headers", "request>tls"]) {
       expect(plainLog).toMatch(new RegExp(`^\\t\\t\\t${field} delete$`, "m"));
     }
-    expect(plainLog).toMatch(/^\t\t\trequest>uri regexp `\\\?\.\*\$` ""$/m);
+    expect(plainLog).toContain('\t\t\trequest>uri regexp `^([^?]{0,512}).*$` "$1"\n');
+    expect(plainLog).toContain('\t\t\trequest>host regexp `^(.{0,253}).*$` "$1"\n');
     expect(`${plainFile}${tlsFile}${routes}`).not.toContain("log_credentials");
-    // The access log of both sites, which the health checks do not fill.
-    expect(routes).toMatch(/^\(libredi\) \{\n(\t#.*\n)*\tlog$/m);
+    // Every site of both proxies logs, and limits: a scan that is refused or redirected leaves its
+    // lines, and counts. The health checks do not fill the log.
+    expect(routes).toMatch(/^\(every-request\) \{\n(\t#.*\n)*\tlog$/m);
+    expect(routes).toMatch(/^\(libredi\) \{\n\timport every-request$/m);
+    const sites = [
+      ...`${plainFile}\n${tlsFile}`.matchAll(/^(\S.*) \{\n((?:\t.*\n|\n)*)\}/gm),
+    ].filter(([, name]) => name !== "http://127.0.0.1:8081");
+    expect(sites.map(([, name]) => name).sort()).toEqual([
+      ":80",
+      "http://, https://",
+      "http://{$LIBREDI_DOMAIN:localhost}",
+      "{$LIBREDI_DOMAIN:localhost}",
+    ]);
+    for (const [, name, body] of sites) {
+      expect(body, name).toMatch(/^\timport (libredi|every-request)$/m);
+    }
     expect(routes).toMatch(/handle \/healthz \{\n\t\t\tlog_skip$/m);
   });
 
   it("send HTTP to HTTPS for the domain only, and answer no other name on either port", () => {
     expect(tlsFile).toMatch(
-      /^http:\/\/\{\$LIBREDI_DOMAIN:localhost\} \{\n\timport security-headers\n\tredir https:\/\/\{\$LIBREDI_DOMAIN:localhost\}\{uri\} 308\n\}$/m,
+      /^http:\/\/\{\$LIBREDI_DOMAIN:localhost\} \{\n\timport every-request\n\timport security-headers\n\tredir https:\/\/\{\$LIBREDI_DOMAIN:localhost\}\{uri\} 308\n\}$/m,
     );
     expect(tlsFile).toMatch(
-      /^http:\/\/, https:\/\/ \{\n\timport security-headers\n\trespond "Unknown host" 421\n\}$/m,
+      /^http:\/\/, https:\/\/ \{\n\timport every-request\n\timport security-headers\n\trespond "Unknown host" 421\n\}$/m,
     );
   });
 

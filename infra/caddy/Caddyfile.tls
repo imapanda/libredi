@@ -8,11 +8,13 @@
 	order rate_limit before basic_auth
 	# What the proxy writes about a request, in its access log (routes.caddy) and in its errors: who
 	# (the client's address), when, the method, the path, the status, the size and the time. Never
-	# the headers (a token, a cookie) nor the query of an address (what someone searched for).
+	# the headers (a token, a cookie) nor the query of an address (what someone searched for), and no
+	# more than the start of a name or a path that a client makes long to fill the log.
 	log {
 		format filter {
 			request>headers delete
-			request>uri regexp `\?.*$` ""
+			request>uri regexp `^([^?]{0,512}).*$` "$1"
+			request>host regexp `^(.{0,253}).*$` "$1"
 			request>tls delete
 			resp_headers delete
 			wrap json
@@ -46,10 +48,12 @@ import routes.caddy
 # request names another host): 421, as the plain proxy says. Caddy's own redirect would send any
 # name to itself.
 http://{$LIBREDI_DOMAIN:localhost} {
+	import every-request
 	import security-headers
 	redir https://{$LIBREDI_DOMAIN:localhost}{uri} 308
 }
 http://, https:// {
+	import every-request
 	import security-headers
 	respond "Unknown host" 421
 }

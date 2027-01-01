@@ -158,7 +158,8 @@ openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # mus
 
 **The access log.** Both proxies write a JSON line for each request (`docker compose logs proxy-tls`,
 `"logger":"http.log.access"`): the address of the client (`client_ip`), the time, the method, the
-path, the status, the size and the duration. Never its headers, so no token, and never the query of
+path (its first 512 characters), the status, the size and the duration; the requests it refuses or
+sends to HTTPS too. Never its headers, so no token, and never the query of
 its address, which can hold what someone searched for; the health checks are left out. It answers
 what the [audit log](security-operations.md#when-something-leaks) does not: who read, and who tried.
 For example, the addresses whose requests were refused (401, 403, 429), and how many:
@@ -238,14 +239,14 @@ connection to the Internet: the connectors, and the proxy of the `tls` profile.
 
 | Network | On it | Out to the Internet |
 | --- | --- | --- |
-| `edge` | `proxy`, for its port on `127.0.0.1` | No |
+| `edge-http` | `proxy`, for its port on `127.0.0.1` | No |
 | `edge-tls` | `proxy-tls`, for the ports 80 and 443 | Yes, for the certificates of Let's Encrypt |
 | `edge-sftp` | `sftp-gateway`, for its port | No |
 | `egress` | `connectors`: partners' servers, mail relays, webhooks, the alerts | Yes, checked ([connectors](connectors.md)) |
 | `app` | `proxy`, `proxy-tls`, `api`, `mcp`, `web` | Internal |
-| `db` | `postgres`, `migrate`, `api`, `worker`, `connectors` | Internal |
+| `data` | `postgres`, `migrate`, `api`, `worker`, `connectors` | Internal |
 | `sftp` | `sftp-gateway`, `postgres`, `connectors` | Internal |
-| `work` | `worker`, `translator` | Internal |
+| `translate` | `worker`, `translator` | Internal |
 
 [`compose.monitoring.yaml`](monitoring.md) adds `monitoring` and `metrics-mcp`, internal, and
 `alerting`, from which Alertmanager alone goes out.
@@ -254,13 +255,13 @@ connection to the Internet: the connectors, and the proxy of the `tls` profile.
   them (Docker's `isolated` gateway mode): their containers reach no service of the machine, and a
   process of the machine reaches PostgreSQL through `docker compose exec` only. Docker publishes no
   port on them, and says nothing of a `ports:` that it ignores.
-- **`edge` and `edge-sftp`** publish a port, so they are not internal, but they do not masquerade the
-  addresses of their containers: a connection opened from one leaves the machine with a private
-  source address, and no answer comes back from the Internet. That holds on a cloud network and on a
-  machine with a public address; behind a router that rewrites any source address (the NAT of some
-  hypervisors), add a rule that drops what those networks open (Docker's `DOCKER-USER` chain). Their
-  services resolve no outside name (`dns: 127.0.0.1`). They do reach the services that the machine
-  listens with on all its addresses (its SSH port, say).
+- **`edge-http` and `edge-sftp`** publish a port, so they are not internal, but they do not
+  masquerade the addresses of their containers: a connection opened from one leaves the machine with
+  a private source address, and no answer comes back from the Internet. That holds on a cloud
+  network and on a machine with a public address; behind a router that rewrites any source address
+  (the NAT of some hypervisors), add a rule that drops what those networks open (Docker's
+  `DOCKER-USER` chain). Their services resolve no outside name (`dns: 127.0.0.1`). They do reach the
+  services that the machine listens with on all its addresses (its SSH port, say).
 - **To give a service another way**, add a network in `compose.override.yaml`. A port of the
   api for a tool on the machine, and a collector of traces outside it:
 
@@ -355,10 +356,10 @@ docker compose logs -f worker connectors            # follow several
 
 - **Logs are customer data** ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): they name
   partners and messages. An error is logged by its name, code and position; its text, which can
-  quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
-  10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
-  the messages.
-  `LOG_LEVEL=debug` in `.env` adds the text of errors: turn it on to find a bug, and off after.
+  quote the file, is in the console. Compose keeps at most five files of 20 MB per container; ship
+  them elsewhere only to a place kept as safely, and no longer than the messages.
+  `LIBREDI_LOG_LEVEL=debug` in `.env`, then `docker compose up --detach --wait`, adds the text of
+  errors: turn it on to find a bug, and off after. It takes `debug`, `info`, `warn` or `error`.
 
 - Since #277, every line of every service that handles a message carries its
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
@@ -784,7 +785,7 @@ data is removed.
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
-| Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
+| Logs of the containers | 100 MB per container: 5 files of 20 MB | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
 

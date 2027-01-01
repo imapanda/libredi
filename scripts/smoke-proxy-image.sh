@@ -33,7 +33,7 @@ for _ in $(seq 1 20); do
   if [ "$(docker inspect --format '{{.State.Running}}' "$container")" != true ]; then
     break
   fi
-  if docker exec "$container" wget --quiet --spider http://127.0.0.1/healthz 2>/dev/null; then
+  if docker exec "$container" wget --quiet --spider http://127.0.0.1:8081/healthz 2>/dev/null; then
     ready=yes
     break
   fi

@@ -109,80 +109,77 @@ curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: applicati
   -d '{"name":"alice","role":"admin"}' http://127.0.0.1:8080/api/tokens
 ```
 
-Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last
-active admin token cannot be revoked. A token also has environments, `test` only unless
-`environments` asks for `production` or both: a route of another environment (in its path, query
-or body) answers 403, a message of another environment is not found, and a promotion needs an
-admin token with production. A token cannot give an environment it does not have, the bootstrap
-token has both, and it is revoked only once an admin token with both exists. The last admin token
-of an environment cannot be revoked. An admin sees and revokes only the tokens whose every
-environment it has, and the audit log shows a token the entries of its environments (and those
-without one). An environment a token does not list, known or not, is refused: the rule fails
-closed. To bootstrap again (the token expired, or every admin token
-was lost), run `scripts/new-admin-token.sh` and restart the api.
-The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
-memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
-are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then. The schema already has the column:
-`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
-bootstrap token and the tokens created before it.
-`POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of that
-partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
-per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
-the bytes, records the message, then answers 201; a retry with the same `Idempotency-Key` answers
-200 with the same message, and
-a file received again is recorded as a `duplicate` of the original. A connector that has written
-the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
-`archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
-records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
-is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
-DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
-records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
-Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
-`/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
-changed by an admin, each in the environments of the token. Partners belong to one environment, so
-an admin of test never sees nor changes the identifiers that attribute production's files. A
-mapping version is checked against `contracts/mapping` and compiled when it is added, and never
-changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
-fixtures of every mapping of the flow and copies it to `production` (its endpoints and partner found
-there by name, the partner copied there when production has none of that name), or answers 422 with
-the report when a fixture fails or a field has low confidence. Fixtures run in the translator, over
-its REST interface, when `TRANSLATOR_URL` is set (such as `http://translator:8080`), and the api
-then runs no mapping itself: it puts the input of each fixture in the archive of `ARCHIVE_DIR`,
-which it must share with the translator, calls `POST /v1/mappings/run` with the mapping and the
-reference of the input, reads the output back from the archive and compares it with the expected
-document. A mapping that fails there (a runaway expression is stopped by the translator) fails its
-fixture, as before. A translator that does not answer (after three tries, `TRANSLATOR_TIMEOUT_MS`,
-10 s, each), is busy, or does not see the same archive makes the promotion, and its check, answer
-**503 with the reason** and promote nothing: it is never a pass and never a silent fall back.
-Without `TRANSLATOR_URL`, fixtures run in the worker threads of `@libredi/mapping/pool` (one worker,
-1 s per fixture, 128 MiB), so a mapping that loops or fills its heap fails its fixture and the api
-keeps answering. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the
-`work` network and share an archive volume with the translator. All of it is in memory until the M3
-schema lands.
-`POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
-1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
-the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
-(both optional, checked at start-up), in a worker thread limited to 5 seconds and 384 MiB per
-sample, 10 samples a minute per token. `POST /environments/test/mappings/{id}/versions/{version}/run`
-runs a mapping version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the
-translator does not run single inputs yet, and this route answers 503), 10 runs a minute per token,
-and leaves one place of the pool to the fixtures of a promotion (503 beyond). Both refuse production
-(409), store nothing, and leave the outcome, not the content, in the audit log.
-`POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
+Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last active
+admin token cannot be revoked. A token also has environments, `test` only unless `environments` asks
+for `production` or both: a route of another environment (in its path, query or body) answers 403, a
+message of another environment is not found, and a promotion needs an admin token with production. A
+token cannot give an environment it does not have, the bootstrap token has both, and it is revoked
+only once an admin token with both exists. The last admin token of an environment cannot be revoked.
+An admin sees and revokes only the tokens whose every environment it has, and the audit log shows a
+token the entries of its environments (and those without one). An environment a token does not list,
+known or not, is refused: the rule fails closed. To bootstrap again (the token expired, or every
+admin token was lost), run `scripts/new-admin-token.sh` and restart the api. The secret is in that
+response only: the service stores a SHA-256 hash of it. Tokens live in memory until the PostgreSQL
+repository lands with the M3 schema, so tokens created through the API are lost when the api
+restarts, and the bootstrap token of `.env` is registered again, for a new 24 hours: only the
+PostgreSQL repository will remember that it was used up. Each replica also has its own tokens: run
+one api replica until then. The schema already has the column: `api.tokens.environments` (migration
+0010, #411), never empty, `test` by default, both for the bootstrap token and the tokens created
+before it. `POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of
+that partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
+per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives the
+bytes, records the message, then answers 201; a retry with the same `Idempotency-Key` answers 200
+with the same message, and a file received again is recorded as a `duplicate` of the original. A
+connector that has written the file to the archive itself posts a reference instead (`POST
+/api/messages/archived`, JSON with `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api
+checks the archive holds it, then records it the same way. Its `endpointId` gives the direction: a
+file from an endpoint of a partner is inbound, from an endpoint of the ERP (no partner) outbound,
+such as a shipping CSV that becomes a DESADV; without an endpoint, inbound, of the partner it names.
+Archive, duplicate keys and records are in memory until `@libredi/archive`, `@libredi/duplicates`
+and the M3 schema plug in. Configuration (`/environments/{environment}/partners`,
+`/environments/{environment}/endpoints`, `/mappings` and their versions,
+`/environments/{environment}/flows`) is read by any token and changed by an admin, each in the
+environments of the token. Partners belong to one environment, so an admin of test never sees nor
+changes the identifiers that attribute production's files. A mapping version is checked against
+`contracts/mapping` and compiled when it is added, and never changes. Flows are edited in `test`
+only: `POST /environments/test/flows/{id}/promotion` runs the fixtures of every mapping of the flow
+and copies it to `production` (its endpoints and partner found there by name, the partner copied
+there when production has none of that name), or answers 422 with the report when a fixture fails or
+a field has low confidence. Fixtures run in the translator, over its REST interface, when
+`TRANSLATOR_URL` is set (such as `http://translator:8080`), and the api then runs no mapping itself:
+it puts the input of each fixture in the archive of `ARCHIVE_DIR`, which it must share with the
+translator, calls `POST /v1/mappings/run` with the mapping and the reference of the input, reads the
+output back from the archive and compares it with the expected document. A mapping that fails there
+(a runaway expression is stopped by the translator) fails its fixture, as before. A translator that
+does not answer (after three tries, `TRANSLATOR_TIMEOUT_MS`, 10 s, each), is busy, or does not see
+the same archive makes the promotion, and its check, answer **503 with the reason** and promote
+nothing: it is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures run in
+the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a mapping
+that loops or fills its heap fails its fixture and the api keeps answering. `compose.yaml` does not
+set `TRANSLATOR_URL` yet: the api would have to join the `translate` network and share an archive
+volume with the translator. All of it is in memory until the M3 schema lands. `POST
+/environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64, 1 MiB at
+most) with `@libredi/edifact`: its envelopes, and its messages against the registries of the folder
+`LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR` (both optional,
+checked at start-up), in a worker thread limited to 5 seconds and 384 MiB per sample, 10 samples a
+minute per token. `POST /environments/test/mappings/{id}/versions/{version}/run` runs a mapping
+version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the translator
+does not run single inputs yet, and this route answers 503), 10 runs a minute per token, and leaves
+one place of the pool to the fixtures of a promotion (503 beyond). Both refuse production (409),
+store nothing, and leave the outcome, not the content, in the audit log. `POST
+/environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
 endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
 diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api
 reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) with the shared
 service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
-`CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
-`GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
-and direction (files received and duplicates, bytes archived, and later messages delivered and
-failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
-only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+`CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503. `GET
+/usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment and
+direction (files received and duplicates, bytes archived, and later messages delivered and failed
+and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters only,
+in memory until the M3 schema has a table. The `mcp` service is the remote MCP server: read-only
+tools over the api, behind an API token ([Remote MCP server](mcp-remote.md)). The other services are
+stubs that answer `GET /healthz` only. Business logic comes with the milestones of the
+[roadmap](roadmap.md).
 
 ### Who may send a file as a partner
 
