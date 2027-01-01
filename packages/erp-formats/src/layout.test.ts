@@ -237,6 +237,10 @@ describe("format configurations", () => {
         csv([lineFile([{ name: "A", field: "a" }])], { separator: "'", quote: "'" }),
         "/quote must differ from the separator",
       ],
+      [
+        csv([lineFile([{ name: "A", field: "a" }])], { quote: "-" }),
+        "/quote starts a formula in front of every quoted value: use another, or formulaGuard: none",
+      ],
     ];
     for (const [config, expected] of cases)
       expect(problems(loadCsvFormat, config)).toContain(expected);
