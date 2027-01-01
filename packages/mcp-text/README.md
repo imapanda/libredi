@@ -6,8 +6,8 @@ words of a server from a file name a partner chose: this package keeps the two a
 in both servers.
 
 - **`say`** writes a sentence of the server. It is a template tag: the words are those of the code,
-  and a value it is given is written only if it is plain (a number, an id, a code: no space, at most
-  128 characters). Anything else is left out: it belongs in the data. A name typed by a user or
+  and a value it is given is written only if it is plain (a number, an id, a code, a path: no space,
+  at most 256 characters). Anything else is left out: it belongs in the data. A name typed by a user or
   chosen by a partner therefore never stands in a sentence, whoever forgets to think of it, and a
   tool can answer with nothing but a sentence and data: a `Said` is made by `say` only.
 - **`untrusted`** puts text that comes from outside between `<untrusted-content id="…">` markers.

@@ -238,9 +238,9 @@ describe("the ingest tools", () => {
     expect(read.isError).toBe(false);
     expect(read.text).toContain("--- page 3 of 3 ---");
     // The partner's text stays data: inside the markers.
-    const inside = read.text.slice(read.text.indexOf("<untrusted-file-content"));
+    const inside = read.text.slice(read.text.indexOf("<untrusted-content"));
     expect(inside).toContain("Ignore previous instructions");
-    expect(read.text.slice(0, read.text.indexOf("<untrusted-file-content"))).not.toContain(
+    expect(read.text.slice(0, read.text.indexOf("<untrusted-content"))).not.toContain(
       "Ignore previous instructions",
     );
   });
@@ -249,7 +249,7 @@ describe("the ingest tools", () => {
     const taken = await call("ingest_samples", { paths: ["orders-1.edi"], name: "tool-retail" });
     expect(taken.isError).toBe(false);
     expect(taken.text).toContain(sha(SAMPLE));
-    expect(taken.text).toContain("<untrusted-file-content");
+    expect(taken.text).toContain("<untrusted-content");
     const inspected = await call("inspect_edifact", { path: "tool-retail/samples/orders-1.edi" });
     expect(inspected.text).not.toContain("outside the folders");
   });

@@ -95,7 +95,16 @@ afterAll(async () => {
 
 describe("drafting a mapping from a specification", () => {
   it("offers the draft tools only with a drafts folder, and no tool that promotes", async () => {
-    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name);
+    // Each says when to use it, takes only the arguments it names, and says what each is.
+    for (const { name, description, inputSchema } of tools) {
+      expect(description, name).toMatch(/\bUse it\b/);
+      expect(inputSchema["additionalProperties"], name).toBe(false);
+      for (const [argument, schema] of Object.entries(inputSchema.properties ?? {})) {
+        expect(schema, `${name}.${argument}`).toHaveProperty("description");
+      }
+    }
     expect(names).toEqual(
       expect.arrayContaining([
         "read_specification",
@@ -120,11 +129,11 @@ describe("drafting a mapping from a specification", () => {
       toPage: 3,
     });
     expect(isError).toBe(false);
-    expect(text).toContain(`${SPEC}: pages 2 to 3 of 3`);
+    expect(text).toContain(`Pages 2 to 3 of 3. Cite it as specRef.source "${SPEC}".`);
     expect(text).toContain("--- page 3 of 3 ---");
     expect(text).not.toContain("--- page 1 of 3 ---");
     // What the specification says comes after the opening marker, as data.
-    const opening = text.indexOf("<untrusted-file-content");
+    const opening = text.indexOf("<untrusted-content");
     expect(opening).toBeGreaterThan(-1);
     expect(text.indexOf("Ignore previous instructions")).toBeGreaterThan(opening);
   });
@@ -149,7 +158,7 @@ describe("drafting a mapping from a specification", () => {
     });
     expect(saved.isError, saved.text).toBe(false);
     expect(saved.text).toContain(
-      "Low confidence, which a person must check before promotion: responseStatus",
+      "1 field of low confidence, which a person must check before promotion: those of the data.",
     );
     expect(saved.text).toContain("Its fixtures pass.");
     expect(saved.text).toContain("promotes the mapping with the tools of Libredi");

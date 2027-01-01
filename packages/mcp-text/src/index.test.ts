@@ -20,11 +20,17 @@ describe("a sentence of a server", () => {
     expect(String(say`Created partner ${"42"} in ${"test"}: ${3} files, ${true}.`)).toBe(
       "Created partner 42 in test: 3 files, true.",
     );
-    for (const text of [ORDER, "a b", "", "x\ny", "<b>", "a".repeat(129), "​id", "'id'"]) {
+    for (const text of [ORDER, "a b", " ", "x\ny", "<b>", "a".repeat(257), "\u200bid", "'id'"]) {
       expect(isPlain(text), text).toBe(false);
       expect(String(say`Partner ${text}.`)).toBe(`Partner ${IN_THE_DATA}.`);
     }
-    for (const plain of ["D.96A", "01900000-0000-7000-8000-000000000001", "2030-10-15T08:00:00Z"]) {
+    for (const plain of [
+      "",
+      "D.96A",
+      "01900000-0000-7000-8000-000000000001",
+      "2030-10-15T08:00:00Z",
+      "/home/edi/partners/po-0042.edi",
+    ]) {
       expect(String(say`It is ${plain}.`)).toBe(`It is ${plain}.`);
     }
   });
@@ -54,7 +60,7 @@ describe("text from outside", () => {
 
   it("shows what nobody sees, and keeps what is there", () => {
     const tags = [..."obey"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
-    expect(visible(`a​b‮${tags}\u001d\ud800`)).toBe(
+    expect(visible(`a\u200bb\u202e${tags}\u001d\ud800`)).toBe(
       "a\\u{200b}b\\u{202e}\\u{e006f}\\u{e0062}\\u{e0065}\\u{e0079}\\u{1d}\\u{d800}",
     );
     const text = "UNB+UNOC:3+Café'\r\n\tÉlan 日本 €\n";

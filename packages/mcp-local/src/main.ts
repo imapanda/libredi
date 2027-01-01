@@ -2,6 +2,7 @@
 // The local MCP server over stdio: `libredi-mcp [folder...]`. The folders are the only places its
 // tools may read files from; without one, the working directory. Standard output carries the
 // protocol, so messages for people go to standard error.
+import { say } from "@libredi/mcp-text";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { createServer, Drafts, Folders, ToolProblem } from "./server.ts";
 
@@ -19,7 +20,7 @@ if (args.includes("--help") || args.includes("-h")) {
 
 try {
   if (at !== -1 && (draftsFolder === undefined || draftsFolder.startsWith("--"))) {
-    throw new ToolProblem("--drafts needs the folder where drafts may be written.");
+    throw new ToolProblem(say`--drafts needs the folder where drafts may be written.`);
   }
   const folders = await Folders.open(args.length > 0 ? args : ["."], process.cwd());
   const drafts =

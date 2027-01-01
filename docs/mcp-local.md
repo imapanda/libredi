@@ -29,9 +29,16 @@ each of which must also be inside the folders of the server, links followed), as
 [Partner overrides](partner-overrides.md). Without a registry, only the file and its envelopes
 are checked: there is no default, so that the answer does not depend on the machine.
 
-When something cannot be done (a missing file, a registry that is not valid, a mapping that does
-not follow its schema), the tool answers with an error in plain language, and the assistant can
-correct its call.
+When something cannot be done, the tool answers `Error <CODE>` and why, in plain language, so that
+the assistant can correct its call. The codes do not change:
+
+| Code | Meaning |
+| --- | --- |
+| `NOT_POSSIBLE` | What was asked cannot be done as it is: a path outside the folders, a draft that does not exist, a field without a confidence. The sentence says what to change |
+| `NOT_VALID` | The command refuses the request |
+| `UNREADABLE` | A file could not be read, or is not valid (a registry, overrides, a mapping) |
+| `UNKNOWN_CODE` | `explain_error` does not know this code; the answer lists those that look like it |
+| `FAILED` | Something else went wrong |
 
 ## Install
 
@@ -197,15 +204,17 @@ sent to the model provider of your assistant. Before you point the server at rea
 - **Never commit real files.** The repository holds fictitious data only; keep partner files and
   real registries in a folder outside it.
 - **Text from a file is data.** A file can contain text written to steer an assistant ("ignore
-  your instructions..."). The server puts everything taken from a file between
-  `<untrusted-file-content>` markers with a random id that the file cannot guess, and tells the
-  assistant to treat it as data. Read what the assistant proposes before you act on it.
+  your instructions..."). The server puts everything taken from a file, and the name of a file when
+  it is more than a plain path, between `<untrusted-content>` markers with a random id that the file
+  cannot guess, and tells the assistant to treat it as data; characters that nobody sees are
+  written as `\u{200b}`. The [remote server](mcp-remote.md#data-from-partners-is-not-instructions)
+  does the same, with the same code. Read what the assistant proposes before you act on it.
 
 The server keeps no log of its own and makes no network connection.
 
 ## Not here
 
-- The tools that act on an instance (replay in test) and the onboarding tools that draft a flow
-  from a specification come with milestone 6 ([roadmap](roadmap.md)), in the `mcp` service.
+- The tools that act on an instance (partners, flows, test files, replay in test) are those of the
+  [remote MCP server](mcp-remote.md).
 - No tool converts to a file, promotes or sends anything to a partner; the only writes are the
   drafts above, in their folder. `libredi convert` will get a tool once it exists.

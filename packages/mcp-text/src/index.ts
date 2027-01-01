@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 
-/** What may stand in a sentence besides its words: an id, a code, a date, a path, a digest. */
-const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
+/**
+ * What may stand in a sentence besides its words: an id, a code, a date, a path without a space, a
+ * digest; and nothing at all.
+ */
+const PLAIN = /^(?:[A-Za-z0-9._~/][A-Za-z0-9._~:@/+-]{0,255})?$/;
 
 /** Whether a value may stand in a sentence: nobody could read it as words of the server. */
 export const isPlain = (value: string): boolean => PLAIN.test(value);
