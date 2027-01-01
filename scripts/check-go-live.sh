@@ -409,6 +409,8 @@ SQL
       query >"$work/api-endpoints" || known=""
     outbound=$(echo "SELECT count(*) FROM api.flows f JOIN api.environments e ON e.id = f.environment_id WHERE e.key = 'production' AND f.enabled AND f.direction = 'outbound'" | query) || known=""
     [ -n "$known" ] || problem "cannot read the partners and the endpoints (api.partners, api.endpoints): where their files go is not checked"
+  else
+    note "the database does not answer: where the files go is not compared with its partners and flows"
   fi
   # `<ok, note or problem>|<text>` for each thing found.
   jq -r --rawfile partners "$work/partners" --rawfile endpoints "$work/api-endpoints" --arg known "$known" --arg outbound "${outbound:-0}" '
@@ -419,16 +421,20 @@ SQL
     | (reduce $partner[] as $p ({}; .[$p.id] = $p)) as $byId
     | (reduce rows($endpoints; 2) as $e ({}; .[$e[0] + "/" + $e[2]] = $e[1])) as $owner
     | (.sftpGateway // {}) as $gateway
+    | (($gateway.endpoints // {}) | keys) as $accepted
+    | ((($gateway.partners // {}) | keys) + (($gateway.environments // {}) | keys) + ($gateway.sweep.users // []) | unique) as $named
     # Every source of files: where it records them, and whose they are (none: the ERP).
     | ([ (.endpoints // [])[] | select(.poll != null) | (.environment // $default) as $env
         | {label: .name, env: $env, partner: ((.partner // $owner[$env + "/" + .name] // "") | tostring)} ]
-      + [ ((($gateway.partners // {}) | keys) + (($gateway.endpoints // {}) | keys) + (($gateway.environments // {}) | keys)
-            + ($gateway.sweep.users // []) | unique)[] as $user | ($gateway.environments[$user] // $default) as $env
+      # Once `endpoints` names a user, the connectors refuse the others.
+      + [ (if $accepted != [] then $accepted else $named end)[] as $user | ($gateway.environments[$user] // $default) as $env
         | {label: "\($user) (SFTP)", env: $env,
             partner: (($gateway.partners[$user] // $owner[$env + "/" + ($gateway.endpoints[$user] // "sftp-gateway")] // "") | tostring)} ])
       as $source
     | if ($source | length) == 0 then "note|no endpoint polls and the gateway has no user: the connectors take nothing in"
       else
+        (select($accepted != []) | ($named - $accepted)[]
+          | "problem|\(.) (SFTP) is not in sftpGateway.endpoints, which names others: the connectors refuse its files"),
         ($source | group_by(.env)[] | "\(if .[0].env == "production" then "ok" else "note" end)|files taken in and recorded in \(.[0].env): \(names)"),
         if $known == "" then empty else
           # A partner of one environment, and its files in the other: the api refuses each of them.
@@ -444,7 +450,8 @@ SQL
           (select(($outbound | tonumber? // 0) > 0 and ([$source[] | select(.env == "production" and (.partner == "" ))] | length) == 0)
             | "note|flows to partners are enabled in production, and no endpoint or SFTP user takes in the files of the ERP there: does the ERP send them through the api?")
         end
-      end' "$connectors" 2>"$work/jq" | clean >"$work/sources" || true
+      end' "$connectors" >"$work/found" 2>"$work/jq" || : >"$work/found"
+  clean <"$work/found" >"$work/sources"
   if [ ! -s "$work/sources" ]; then
     problem "cannot work out where the files go from $connectors: $(tail -n 1 "$work/jq" | clean | cut -c1-160)"
   fi

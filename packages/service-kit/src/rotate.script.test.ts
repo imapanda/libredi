@@ -60,12 +60,13 @@ id_of() { first=\${1%%,*}; echo "\${first%%:*}"; }
 case "$*" in
   "compose config --services") printf '%s\\n' postgres migrate api worker connectors proxy $STUB_GATEWAY ;;
   "compose config") echo "name: libredi" ;;
-  "compose config --images sftp-gateway") echo drakkan/sftpgo:v2 ;;
+  "compose ps --all --quiet sftp-gateway") echo id-sftp-gateway ;;
+  "inspect --format {{.Image}} id-sftp-gateway") echo sha256:gateway ;;
   "compose config --images postgres") echo ghcr.io/imapanda/libredi-postgres:1 ;;
   "compose ps --quiet worker") printf 'id-worker-1\\nid-worker-2\\n' ;;
   "compose ps --quiet "*) echo "id-\${*##* }" ;;
-  "compose port proxy 80") echo 127.0.0.1:18080 ;;
-  "compose port sftp-gateway 2022") echo 0.0.0.0:2022 ;;
+  "compose port proxy 80") echo "\${STUB_API_PORT-127.0.0.1:18080}" ;;
+  "compose port sftp-gateway 2022") echo "\${STUB_SFTP_PORT-0.0.0.0:2022}" ;;
   "ps --quiet --filter "*) [ -z "\${STUB_STRAY_GATEWAY:-}" ] || echo id-stray ;;
   "volume ls "*) echo libredi_sftpgo-keys ;;
   *" pg_isready "*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
@@ -111,6 +112,7 @@ case "$*" in
     [ -z "\${STUB_REWRAP_FAILS:-}" ] || { echo '{"level":"error","msg":"some secrets could not be rewrapped"}'; exit 1; }
     sed "s/.*/$(id_of "$(env_of LIBREDI_SEAL_PRIVATE_KEYS)")/" "$WORLD/sealed" >"$WORLD/sealed.new"; mv "$WORLD/sealed.new" "$WORLD/sealed" ;;
   "compose exec -T connectors /connectors check-endpoints")
+    [ -z "\${STUB_NO_CHECK:-}" ] || { printf 'fail\\tconfiguration\\tthe folder /drop does not exist\\tnext\\n'; exit 2; }
     id=$(cut -d_ -f2 "$WORLD/running/token")
     if jq -e --arg id "$id" 'any(.[]; .id == $id and .revokedAt == null)' "$WORLD/tokens.json" >/dev/null && [ -z "\${STUB_REFUSED:-}" ]; then
       printf 'pass\\tintake/test\\tthe api takes it\\t\\n'
@@ -121,6 +123,7 @@ case "$*" in
     file=\${*#*--volume }; file=\${file%%:*}
     ! grep -v '^#' "$file" | grep -qv '^age1[a-z0-9]*$' || { echo 'age: error: malformed recipient' >&2; exit 1; } ;;
   "run --rm --interactive "*"--entrypoint sh "*)
+    [ -z "\${STUB_NO_VOLUME:-}" ] || { echo "Error response from daemon: no such image" >&2; exit 125; }
     for program; do :; done
     cd "$WORLD/keys"
     KEYS='id_rsa id_ecdsa id_ed25519'; export KEYS
@@ -158,7 +161,9 @@ case "$method \${url#http://127.0.0.1:18080/api}" in
     cp "$data" "$WORLD/asked.json"
     jq --arg id "$id" --slurpfile asked "$data" '. + [$asked[0] + {id: $id, createdAt: "2030-01-01T00:00:00.000Z", expiresAt: "2031-01-01T00:00:00.000Z", revokedAt: null}]' "$tokens" >"$tokens.new"
     mv "$tokens.new" "$tokens"
-    printf '{"token":{"id":"%s"},"secret":"libredi_%s_%s"}' "$id" "$id" NewSecretOfTheConnectorsNewSecretOfTheConne >"$output"; printf 201 ;;
+    printf '{"token":{"id":"%s"},"secret":"libredi_%s_%s"}' "$id" "$id" NewSecretOfTheConnectorsNewSecretOfTheConne >"$output"
+    [ -z "\${STUB_ODD_ANSWER:-}" ] || echo '{"token":{}}' >"$output"
+    printf 201 ;;
   "DELETE /tokens/"*)
     jq --arg id "\${url##*/}" 'map(if .id == $id then .revokedAt = "now" else . end)' "$tokens" >"$tokens.new"; mv "$tokens.new" "$tokens"; printf 204 ;;
   *) printf 404 ;;
@@ -167,7 +172,8 @@ esac
 );
 stub(
   "ssh-keyscan",
-  `for key in id_rsa id_ecdsa id_ed25519; do sed 's/^/[127.0.0.1]:2022 /' "$WORLD/presented/$key.pub"; done`,
+  `[ -z "\${STUB_WRONG_KEYS:-}" ] || { cat "$WORLD/wrong.pub" | sed 's/^/[127.0.0.1]:2022 /'; exit; }
+for key in id_rsa id_ecdsa id_ed25519; do sed 's/^/[127.0.0.1]:2022 /' "$WORLD/presented/$key.pub"; done`,
 );
 
 const KEYS = ["id_rsa", "id_ecdsa", "id_ed25519"] as const;
@@ -423,6 +429,30 @@ describe("scripts/rotate.sh database-passwords", () => {
     changed();
   });
 
+  it("starts again from nothing on a file that a power cut left without its end", () => {
+    mkdirSync(join(install, ".rotation/work.stale"), { recursive: true });
+    writeFileSync(join(install, ".rotation/work.stale/secret"), "x");
+    writeFileSync(
+      join(install, ".rotation/database-passwords"),
+      "POSTGRES_PASSWORD=abc\nLIBREDI_A",
+    );
+    const run = rotate(["database-passwords"]);
+    expect(run.status, run.err).toBe(0);
+    expect(run.out).not.toContain("Going on");
+    changed();
+  });
+
+  it("never sets an empty password", () => {
+    const before = [read(install, ".env"), read(world, "roles")];
+    stub("od", "exit 1\n");
+    const run = rotate(["database-passwords"]);
+    rmSync(join(bin, "od"));
+    expect(run.status).toBe(1);
+    expect(run.err).toContain("cannot make a secret");
+    expect([read(install, ".env"), read(world, "roles")]).toEqual(before);
+    nothingLeft();
+  });
+
   it("refuses to start when it could not finish", () => {
     for (const [env, said] of [
       [{ STUB_DB_DOWN: "1" }, "PostgreSQL does not answer"],
@@ -508,6 +538,21 @@ describe("scripts/rotate.sh connectors-token", () => {
     expect(tokens().find((t) => t["id"] === "00000000000000aa")?.["revokedAt"]).toBeNull();
   });
 
+  it("leaves the token in use when it cannot read the new one, or what the connectors say", () => {
+    const odd = rotate(["connectors-token"], { STUB_ODD_ANSWER: "1" });
+    expect(odd.status).toBe(1);
+    expect(odd.err).toContain("the one in use stays");
+    expect(read(install, "config/secrets/intake-token")).toBe(OLD_TOKEN);
+    nothingLeft();
+    expect(rotate(["connectors-token"], { STUB_API_PORT: "" }).err).toContain(
+      "the api has no port on this machine",
+    );
+    const silent = rotate(["connectors-token"], { STUB_NO_CHECK: "1" });
+    expect(silent.status).toBe(1);
+    expect(silent.err).toContain("the folder /drop does not exist");
+    expect(tokens().find((t) => t["id"] === "00000000000000aa")?.["revokedAt"]).toBeNull();
+  });
+
   it("says what it needs", () => {
     rmSync(join(install, "first-admin-token"));
     expect(rotate(["connectors-token"]).err).toContain("give one with --token-file");
@@ -549,7 +594,10 @@ describe("scripts/rotate.sh sealing-keys", () => {
 
     expect(rotate(["sealing-keys", "--finish", "--old-keys-kept"]).status).toBe(0);
     expect(ids(setting("LIBREDI_SEAL_PRIVATE_KEYS"))).toEqual([id]);
+    // Stopped after it wrote .env, it starts the services again all the same.
+    writeFileSync(join(world, "argv"), "");
     expect(rotate(["sealing-keys", "--finish", "--old-keys-kept"]).out).toContain("Nothing to do");
+    expect(read(world, "argv")).toContain("compose up --detach --wait");
 
     // A second one on the same day has an id of its own.
     expect(rotate(["sealing-keys"]).status).toBe(0);
@@ -677,7 +725,12 @@ describe("scripts/rotate.sh sftp-host-keys", () => {
     const next = read(install, "config/sftp-host-keys.next");
     expect(next.match(/SHA256:/g)).toHaveLength(3);
     expect(prepared.out).toContain(next.split("\n")[0] as string);
-    expect(rotate(["sftp-host-keys", "--prepare"]).err).toContain("prepared already");
+    // Again, as after a run that was stopped: the same ones, with what to send to the partners.
+    rmSync(join(install, "config/sftp-host-keys.next"));
+    const again = rotate(["sftp-host-keys", "--prepare"]);
+    expect(again.status, again.err).toBe(0);
+    expect(again.out).toContain("prepared already");
+    expect(read(install, "config/sftp-host-keys.next")).toBe(next);
 
     const switched = rotate(["sftp-host-keys", "--switch"]);
     expect(switched.status, switched.err).toBe(0);
@@ -721,7 +774,72 @@ describe("scripts/rotate.sh sftp-host-keys", () => {
     killedAtEachStep(snapshot(), ["sftp-host-keys", "--back"], whole([original, fresh]), () => {
       expect(keysIn(join(world, "presented"))).toEqual(original);
       expect(keysIn(join(world, "keys/previous"))).toEqual(fresh);
+      nothingLeft();
     });
+  });
+
+  it("returns to the old keys from a switch stopped anywhere, itself stopped anywhere", () => {
+    expect(rotate(["sftp-host-keys", "--prepare"]).status).toBe(0);
+    const fresh = keysIn(join(world, "keys/next"));
+    const prepared = snapshot();
+    const original = keysIn(ORIGINAL_KEYS);
+    const { steps } = rotate(["sftp-host-keys", "--switch"]);
+    for (let step = 1; step <= steps; step++) {
+      prepared();
+      rotate(["sftp-host-keys", "--switch"], { STOP_AT: String(step) });
+      const back = rotate(["sftp-host-keys", "--back"]);
+      // Before the first key was replaced there is nothing to return from, and it says so.
+      if (back.status !== 0) expect(back.err, `step ${step}`).toContain("--cancel them first");
+      else nothingLeft();
+      expect(keysIn(join(world, "presented")), `step ${step}`).toEqual(original);
+      expect(keysIn(join(world, "keys")), `step ${step}`).toEqual(original);
+    }
+    prepared();
+    const failed = rotate(["sftp-host-keys", "--switch"], { STUB_SFTP_PORT: "" });
+    expect(failed.err).toContain("no port on this machine to check");
+    expect(failed.err).toContain("(or --back, which undoes it)");
+    killedAtEachStep(
+      snapshot(),
+      ["sftp-host-keys", "--back"],
+      () => {
+        expect([original, fresh]).toContainEqual(keysIn(join(world, "presented")));
+      },
+      () => {
+        expect(keysIn(join(world, "presented"))).toEqual(original);
+        expect(keysIn(join(world, "keys"))).toEqual(original);
+        expect(keysIn(join(world, "keys/next"))).toEqual(fresh);
+        nothingLeft();
+      },
+    );
+    const later = rotate(["sftp-host-keys", "--switch"]);
+    expect(later.status, later.err).toBe(0);
+    expect(keysIn(join(world, "presented"))).toEqual(fresh);
+  });
+
+  it("never does the opposite of what it is asked", () => {
+    rotate(["sftp-host-keys", "--prepare"]);
+    rotate(["sftp-host-keys", "--switch"]);
+    expect(rotate(["sftp-host-keys", "--back"], { STUB_SFTP_PORT: "" }).status).toBe(1);
+    for (const action of ["--switch", "--prepare", "--cancel"]) {
+      const run = rotate(["sftp-host-keys", action]);
+      expect(run.status).toBe(1);
+      expect(run.err).toContain("--back goes on with it");
+    }
+    expect(rotate(["sftp-host-keys", "--back"]).status).toBe(0);
+    expect(keysIn(join(world, "presented"))).toEqual(keysIn(ORIGINAL_KEYS));
+  });
+
+  it("says what it could not read or check, and not that there are no keys", () => {
+    for (const action of ["--prepare", "--switch", "--back"]) {
+      const run = rotate(["sftp-host-keys", action], { STUB_NO_VOLUME: "1" });
+      expect(run.status).toBe(1);
+      expect(run.err).toContain("host keys: Error response from daemon: no such image");
+    }
+    rotate(["sftp-host-keys", "--prepare"]);
+    copyFileSync(join(ORIGINAL_KEYS, "id_rsa.pub"), join(world, "wrong.pub"));
+    const wrong = rotate(["sftp-host-keys", "--switch"], { STUB_WRONG_KEYS: "1" });
+    expect(wrong.status).toBe(1);
+    expect(wrong.err).toContain("does not present the keys put in place");
   });
 });
 
@@ -750,6 +868,7 @@ describe("scripts/rotate.sh", () => {
     const help = rotate(["--help"]);
     expect(help.status).toBe(0);
     expect(help.out).toContain("scripts/rotate.sh sealing-keys --finish --old-keys-kept");
+    expect(help.out).not.toContain("shellcheck");
   });
 
   it("runs one rotation at a time", () => {

@@ -452,6 +452,21 @@ describe("scripts/check-go-live.sh", () => {
     );
   });
 
+  it("finds a user of the gateway that the connectors refuse, as others are named", () => {
+    const out = sources({
+      intake: { environment: "production" },
+      sftpGateway: {
+        endpoints: { retail: "sftp-retail" },
+        partners: { retail: "7", wholesale: "8" },
+        sweep: { users: ["retail"] },
+      },
+    });
+    expect(problems(out)).toEqual([
+      "wholesale (SFTP) is not in sftpGateway.endpoints, which names others: the connectors refuse its files (environment of the endpoint, or sftpGateway.environments, in ./config/connectors/connectors.json)",
+    ]);
+    expect(out).toContain("ok       files taken in and recorded in production: retail (SFTP)\n");
+  });
+
   it("says when it cannot compare, instead of passing", () => {
     expect(problems(sources(CONNECTORS, { STUB_PARTNERS_FAIL: "1" }))).toEqual([
       "cannot read the partners and the endpoints (api.partners, api.endpoints): where their files go is not checked",

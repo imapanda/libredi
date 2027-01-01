@@ -215,8 +215,10 @@ fi
 # A rotation of scripts/rotate.sh that did not end: the next run of the same command finishes it.
 if [ -d .rotation ]; then
   unfinished=$(find .rotation -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | tr '\n' ' ')
+  # The one that has options says which it ran with.
+  command=$(sed -n 's/^COMMAND=//p' ".rotation/${unfinished%% *}" 2>/dev/null | head -n 1)
   [ -z "$unfinished" ] || report warn rotation "stopped before its end: ${unfinished% }" \
-    "run scripts/rotate.sh ${unfinished%% *} again: it goes on from there (docs/security-operations.md#rotations)"
+    "run scripts/rotate.sh ${command:-${unfinished%% *}} again: it goes on from there (docs/security-operations.md#rotations)"
 fi
 
 # One line for each container:

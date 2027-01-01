@@ -66,16 +66,21 @@ cd /srv/libredi
 scripts/rotate.sh database-passwords
 ```
 
-`scripts/rotate.sh` changes one secret at a time, in an order that leaves the installation working at
-each step. It can be stopped anywhere, a lost connection or a reboot included: what is under way is
-kept in `.rotation/`, readable by you only, and **the same command run again goes on from there**.
-`scripts/diagnose.sh` warns when one did not end. It checks the new secret before the old one goes,
-prints no secret, and puts none on a command line. Run it as the owner of `.env`.
+`scripts/rotate.sh` changes one secret at a time, and ends by checking that the new one works. It can
+be stopped anywhere, a lost connection or a reboot included: what is under way is kept in
+`.rotation/`, readable by you only, and **the same command run again goes on from there**.
+`scripts/diagnose.sh` warns when one did not end. It prints no secret, and puts none on a command
+line. Run it as the owner of `.env`.
+
+One moment cannot be stopped without harm. PostgreSQL has one password for each role, so between its
+new passwords and the restart of the services, some seconds later, these open no new connection.
+Neither Ctrl-C nor a closed terminal stops `database-passwords` there; if the machine itself does, run
+it again at once.
 
 | Command | What it does | Meanwhile |
 | --- | --- | --- |
 | `database-passwords` | New passwords for the owner, the api, the worker, the connectors and the SFTP gateway: in `.env`, then in PostgreSQL in one transaction, then the services start again, and each role logs in | The services restart: about half a minute without service. Files wait at the partners', or in the gateway's `in/` folders |
-| `service-secret` | A new `CONNECTORS_API_SECRET`, and the api and the connectors start again together | The same, for those two |
+| `service-secret` | A new `CONNECTORS_API_SECRET`, with which the api and the connectors start again | Both restart |
 | `connectors-token` | A new api token like the one in use (name, role, environments, duration), given to the connectors; once the api takes it from them, the old one is revoked | The connectors restart. It needs `jq`, and an admin token in a file (`--token-file`, `first-admin-token` by default) |
 | `sealing-keys` | A new key pair before the one in use, every stored secret sealed again to it | The api and the connectors restart. Both keys open what is stored until `--finish` |
 | `sealing-keys --finish --old-keys-kept` | Removes the old private keys from `.env`, once no stored secret needs them | The connectors restart |
@@ -121,7 +126,7 @@ programs refuse to connect until they take the new one. So it is done on a date 
    before they have the new fingerprint.
 3. **Switch**, on that date: `scripts/rotate.sh sftp-host-keys --switch`. It records the new
    fingerprints in `config/sftp-host-keys`, which `scripts/diagnose.sh` compares with what the gateway
-   presents.
+   presents. If it does not end, the same command goes on with it, and `--back` undoes it.
 4. **Watch who does not come back**: for a week, the partners whose last file is older than usual
    (the console, *Messages*, by partner). `--back` returns to the keys before the switch, for a partner
    that cannot change in time and is worth it.

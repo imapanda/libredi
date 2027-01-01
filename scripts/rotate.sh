@@ -24,8 +24,8 @@
 #   scripts/rotate.sh sftp-host-keys --prepare | --switch | --cancel | --back
 #       new host keys for the SFTP gateway. --prepare makes them and prints their fingerprints, which
 #       you send to every partner with a date; the gateway still presents the old ones. --switch, on
-#       that date, presents the new ones. --back returns to those before the last switch, --cancel
-#       forgets the prepared ones.
+#       that date, presents the new ones. --back returns to those before the last switch, or undoes
+#       one that did not end. --cancel forgets the prepared ones.
 #
 # --token-file  an admin token of the api, in a file: default first-admin-token
 #
@@ -88,7 +88,7 @@ while [ $# -gt 0 ]; do
       action=${1#--}
       shift
       ;;
-    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;/^# shellcheck/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) wrong "unknown argument $1" ;;
   esac
 done
@@ -97,6 +97,7 @@ done
 [ -z "$token_file" ] || [ "$what" = connectors-token ] || wrong "--token-file is for connectors-token"
 [ -z "$recipients$add$remove$backups" ] || [ "$what" = backup-key ] || wrong "--recipients, --add, --remove and --backups are for backup-key"
 [ -z "$finish$kept" ] || [ "$what" = sealing-keys ] || wrong "--finish and --old-keys-kept are for sealing-keys"
+[ -z "$kept" ] || [ -n "$finish" ] || wrong "--old-keys-kept goes with --finish"
 [ -z "$action" ] || [ "$what" = sftp-host-keys ] || wrong "--$action is for sftp-host-keys"
 [ "$what" != sftp-host-keys ] || [ -n "$action" ] || wrong "sftp-host-keys needs --prepare, --switch, --cancel or --back"
 if [ "$what" = backup-key ]; then
@@ -122,41 +123,82 @@ fi
 cd "$repo"
 umask 077
 tab=$(printf '\t')
-for tool in docker awk sed od flock; do
+for tool in docker awk sed od flock timeout; do
   command -v "$tool" >/dev/null 2>&1 || { echo "rotate: $tool is needed" >&2; exit 2; }
 done
 step() { echo "==> $*"; }
 fail() {
   echo "rotate: $*" >&2
-  [ ! -e ".rotation/$what" ] || echo "rotate: nothing is lost: once that is fixed, run the same command again, and it goes on from there" >&2
+  [ ! -e ".rotation/$what" ] || echo "rotate: nothing is lost: once that is fixed, run the same command again, and it goes on from there$([ "$action" != switch ] || echo " (or --back, which undoes it)")" >&2
   exit 1
 }
 [ -f .env ] || fail "there is no .env in $repo: is it an installation?"
 [ -w .env ] || fail "you cannot write .env: run this as its owner, $(stat -c %U .env)"
+# What root writes here stays the owner's of .env, who runs Compose and the backups.
+owned() { [ "$(id -u)" != 0 ] || chown "$(stat -c %u:%g "$1")" "$2"; }
 mkdir -p .rotation
 chmod 700 .rotation
-# One rotation at a time: two would write .env over each other. The lock goes with the process.
+owned .env .rotation
+# One writer of .env at a time (scripts/new-admin-token.sh takes this lock too): two would write it over
+# each other. The lock goes with the process.
 exec 9>.rotation/lock
-flock -n 9 || fail "another rotation is running"
-work=$(mktemp -d)
+flock -n 9 || fail "another rotation is running, or scripts/new-admin-token.sh"
+owned .env .rotation/lock
+# In this folder, and not in /tmp: it holds secrets, and a run that was killed leaves it, for the next
+# one to remove.
+rm -rf .rotation/work.* 2>/dev/null || true
+work=$(mktemp -d "$PWD/.rotation/work.XXXXXX") || fail "cannot write in .rotation: is the disk full?"
 trap 'rm -rf "$work"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+on_signals() {
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+on_signals
 
 # --- What every rotation uses ------------------------------------------------------------------------
 
-compose() { docker compose "$@"; }
-random() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+# Nothing waits for ever, on a Docker that hangs or a registry that does not answer. --foreground, where
+# timeout has it: Ctrl-C then reaches the command too.
+foreground=""
+! timeout --foreground 5 true 2>/dev/null || foreground=--foreground
+within() {
+  limit=$1
+  shift
+  timeout $foreground -k 10 "$limit" "$@"
+}
+compose() { within 300 docker compose "$@"; }
+# What a command that failed says: the line of its output that has the cause, or the last one.
+why() {
+  cause=$(grep -m 1 -o "$1" "$2" || true)
+  [ -n "$cause" ] || cause=$(tail -n 1 "$2")
+  printf '%s' "${cause:-no answer in time}" | cut -c1-200
+}
+# A new secret of this many random bytes, in $value: never an empty one, which would be a password too.
+new_value() {
+  value=$(head -c "$1" /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n') || value=""
+  [ "${#value}" = $(($1 * 2)) ] || fail "cannot make a secret: is /dev/urandom readable?"
+}
 # A setting of .env: the last line that sets it, without quotes or a carriage return.
 setting() {
   sed -n "s/^$1=//p" .env | tail -n 1 | tr -d '\r' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"
 }
 # The value of NAME=value in the file of a rotation under way.
 pending() { sed -n "s/^$1=//p" ".rotation/$what" | head -n 1; }
-# Writes its input as the state of this rotation: whole, or not at all.
+# Writes its input as the state of this rotation: whole and on the disk, or not at all. Its last line
+# says so.
 begin() {
-  cat >".rotation/$what.new"
+  if ! { cat && echo "# whole"; } >".rotation/$what.new" || ! on_disk ".rotation/$what.new"; then
+    fail "cannot write in .rotation: is the disk full?"
+  fi
+  owned .env ".rotation/$what.new"
   mv ".rotation/$what.new" ".rotation/$what"
+}
+on_disk() { sync "$1" 2>/dev/null || sync; }
+# Whether this rotation did not end. A file that a power cut left without its end was not used yet.
+under_way() {
+  [ -f ".rotation/$what" ] || return 1
+  [ "$(tail -n 1 ".rotation/$what")" = "# whole" ] || { rm -f ".rotation/$what"; return 1; }
 }
 end() { rm -f ".rotation/$what"; }
 # Sets in .env every NAME=value of a file, in one step: a reader of .env sees all of the old values or
@@ -177,6 +219,8 @@ put_settings() {
     END { for (i = 1; i <= n; i++) if (!(order[i] in done)) print value[order[i]] }' .env >.env.new ||
     { rm -f .env.new; fail "cannot write .env.new: is the disk full?"; }
   chmod 600 .env.new
+  owned .env .env.new
+  on_disk .env.new
   mv .env.new .env
 }
 # A variable of this shell wins over .env in Compose: the new value would not be the one used.
@@ -197,10 +241,17 @@ up() {
     replicas=$(compose ps --quiet "$service" 2>/dev/null | grep -c . || true)
     [ "$replicas" -le 1 ] || set -- "$@" --scale "$service=$replicas"
   done
-  compose up --detach --wait --wait-timeout 300 "$@" >"$work/up" 2>&1 || {
+  within 900 docker compose up --detach --wait --wait-timeout 300 "$@" >"$work/up" 2>&1 || {
     tail -n 5 "$work/up" >&2
     fail "the services did not all start again: docker compose ps, and docker compose logs of the one that is not healthy"
   }
+}
+# Where a port of a service is published, as this machine reaches it: fails when it is not.
+published() {
+  at=$(compose port "$1" "$2" 2>/dev/null | head -n 1)
+  case "${at##*:}" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  case "${at%:*}" in 0.0.0.0) at=127.0.0.1:${at##*:} ;; "[::]" | "::") at="[::1]:${at##*:}" ;; esac
+  printf '%s' "$at"
 }
 need_postgres() {
   compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 ||
@@ -217,7 +268,7 @@ psql() {
 # Whether a role logs in over the network with a password, which goes through the environment.
 logs_in() {
   id=$(compose ps --quiet postgres | head -n 1)
-  PGPASSWORD=$2 docker exec --env PGPASSWORD --env PGCONNECT_TIMEOUT=5 "$id" psql --host=postgres \
+  PGPASSWORD=$2 within 30 docker exec --env PGPASSWORD --env PGCONNECT_TIMEOUT=5 "$id" psql --host=postgres \
     --username="$1" --dbname="$3" --no-password --quiet --command="SELECT 1" >/dev/null 2>&1
 }
 database_passwords() {
@@ -228,26 +279,34 @@ database_passwords() {
   not_in_shell "$@"
   # A gateway started with --profile, and not by .env, would keep the old password.
   if [ "$gateway" != 0 ] && ! runs sftp-gateway &&
-    [ -n "$(docker ps --quiet --filter "label=com.docker.compose.service=sftp-gateway" --filter "label=com.docker.compose.project=$(project)")" ]; then
+    [ -n "$(within 30 docker ps --quiet --filter "label=com.docker.compose.service=sftp-gateway" --filter "label=com.docker.compose.project=$(project)")" ]; then
     fail "the SFTP gateway runs, and .env does not name its profile: set COMPOSE_PROFILES in .env first (docs/sftp-gateway.md#running-it-with-compose)"
   fi
-  if [ ! -f .rotation/database-passwords ]; then
-    for name in "$@"; do printf '%s=%s\n' "$name" "$(random 24)"; done | begin
+  if ! under_way; then
+    for name in "$@"; do
+      new_value 24
+      printf '%s=%s\n' "$name" "$value"
+    done >"$work/new"
+    begin <"$work/new"
   else
     step "Going on with the change that did not end"
   fi
-  # .env first. Stopped here, the running services still log in, and after a reboot too: their
-  # containers keep the settings they were made with. Only `docker compose up` needs the rest.
+  # .env first. Stopped before PostgreSQL has the new ones, the running services still log in, and
+  # after a reboot too: their containers keep the settings they were made with.
   step "Writing the new passwords to .env"
   put_settings .rotation/database-passwords
+  # From here until the services start again, they keep their connections and cannot open new ones:
+  # PostgreSQL has one password for a role. So neither Ctrl-C nor a closed terminal stops this part,
+  # and after a machine that stopped in it, the same command, or `docker compose up`, is needed.
   # All the roles in one transaction: none, or all of them. Nothing of it in the log of PostgreSQL,
   # which writes the statement of an error.
-  step "Changing them in PostgreSQL"
+  step "Changing them in PostgreSQL, and starting the services again with them: let this end"
+  trap '' HUP INT
   {
     echo "SET log_statement = 'none'; SET log_min_error_statement = 'panic'; SET log_min_duration_statement = -1;"
     echo "SET password_encryption = 'scram-sha-256';"
     echo "BEGIN;"
-    while IFS='=' read -r name value; do
+    while IFS='=' read -r name password; do
       case "$name" in
         POSTGRES_PASSWORD) role=libredi ;;
         LIBREDI_API_DB_PASSWORD) role=libredi_api_login ;;
@@ -257,12 +316,12 @@ database_passwords() {
         *) continue ;;
       esac
       # Letters and digits only, made above.
-      printf "ALTER ROLE %s PASSWORD '%s';\n" "$role" "$value"
+      printf "ALTER ROLE %s PASSWORD '%s';\n" "$role" "$password"
     done <.rotation/database-passwords
     echo "COMMIT;"
-  } | psql >/dev/null 2>"$work/error" || fail "PostgreSQL refused the new passwords: $(grep -m 1 -o 'ERROR:.*' "$work/error" | cut -c1-200)"
-  step "Starting the services again with them"
+  } | psql >/dev/null 2>"$work/error" || fail "PostgreSQL refused the new passwords: $(why 'ERROR:.*' "$work/error")"
   up
+  on_signals
   step "Checking that each role logs in"
   logs_in libredi "$(pending POSTGRES_PASSWORD)" libredi || fail "the owner (POSTGRES_PASSWORD) cannot log in"
   for service in API WORKER CONNECTORS; do
@@ -280,8 +339,9 @@ project() { compose config 2>/dev/null | sed -n 's/^name: *//p' | head -n 1; }
 
 service_secret() {
   not_in_shell CONNECTORS_API_SECRET
-  if [ ! -f .rotation/service-secret ]; then
-    printf 'CONNECTORS_API_SECRET=%s\n' "$(random 32)" | begin
+  if ! under_way; then
+    new_value 32
+    printf 'CONNECTORS_API_SECRET=%s\n' "$value" | begin
   else
     step "Going on with the change that did not end"
   fi
@@ -320,7 +380,8 @@ connectors_token() {
   [ -f "$file" ] && [ -w "$file" ] && [ -w "$(dirname "$file")" ] || fail "cannot write $file"
   token_file=${token_file:-first-admin-token}
   [ -r "$token_file" ] || fail "no admin token in $token_file: give one with --token-file"
-  api="http://$(compose port proxy 80 2>/dev/null | head -n 1 | sed 's/^0\.0\.0\.0:/127.0.0.1:/')/api"
+  at=$(published proxy 80) || fail "the api has no port on this machine: docker compose port proxy 80"
+  api="http://$at/api"
   host=$(setting LIBREDI_HOSTS)
   host=${host%% *}
   # bearer <file>: the options of curl with the token of a file, never on a command line.
@@ -340,7 +401,7 @@ connectors_token() {
   [ "$status" = 200 ] || fail "the api answers $status to the token of $token_file"
   [ "$(jq -r .role "$work/answer")" = admin ] || fail "the token of $token_file is not an admin's"
 
-  if [ ! -f .rotation/connectors-token ]; then
+  if ! under_way; then
     old=$(tr -d '\r\n' <"$file" | cut -d_ -f2)
     step "Making a new token like the one in use ($old)"
     status=$(ask GET /tokens "$work/admin")
@@ -356,7 +417,11 @@ connectors_token() {
     # Kept before anything uses it. Stopped just before this line, a token that nobody knows is left,
     # which the list of the console shows unused: the one in use still works, and the next run
     # makes another.
-    jq -r --arg old "$old" '"OLD=\($old)\nNEW=\(.token.id)\nSECRET=\(.secret)"' "$work/answer" | begin
+    jq -er --arg old "$old" 'select((.token.id | type) == "string"
+        and (.secret | type == "string" and test("^libredi_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$")))
+      | "OLD=\($old)\nNEW=\(.token.id)\nSECRET=\(.secret)"' "$work/answer" >"$work/new" 2>/dev/null ||
+      fail "the answer of the api to the new token cannot be read: the one in use stays"
+    begin <"$work/new"
   else
     step "Going on with the change that did not end"
   fi
@@ -364,14 +429,16 @@ connectors_token() {
   step "Giving it to the connectors"
   pending SECRET | tr -d '\n' >"$file.new"
   chmod "$(stat -c %a "$file")" "$file.new"
-  [ "$(id -u)" != 0 ] || chown "$(stat -c %u:%g "$file")" "$file.new"
+  owned "$file" "$file.new"
+  on_disk "$file.new"
   mv "$file.new" "$file"
   # They read their files when they start.
   compose restart connectors >/dev/null 2>&1 || fail "the connectors did not restart: docker compose logs connectors"
   up
   step "Checking that the api takes it from them"
   compose exec -T connectors /connectors check-endpoints >"$work/checked" 2>/dev/null || true
-  grep -q "^[a-z]*${tab}intake/" "$work/checked" || fail "the connectors did not say whether the api takes their token"
+  grep -q "^[a-z]*${tab}intake/" "$work/checked" ||
+    fail "the connectors did not say whether the api takes their token: $(tail -n 1 "$work/checked" | cut -f 2,3 | cut -c1-200)"
   ! grep -q "^fail${tab}intake/" "$work/checked" ||
     fail "the api does not take the files of the connectors: $(grep -m 1 "^fail${tab}intake/" "$work/checked" | cut -f 2,3)"
   # Only now: until here, either token records files.
@@ -398,7 +465,12 @@ sealing_keys() {
     current=${keys%%,*}
     id=${current%%:*}
     case "$id" in '' | *[!a-z0-9-]*) fail "the id of the first sealing key of .env cannot be used" ;; esac
-    [ "$current" != "$keys" ] || { echo "Nothing to do: .env holds one sealing key, $id."; return 0; }
+    if [ "$current" = "$keys" ]; then
+      # A run stopped after it wrote .env left the connectors with the old keys.
+      up
+      echo "Nothing to do: .env holds one sealing key, $id."
+      return 0
+    fi
     left=$(sealed_otherwise "$id") || fail "cannot read the stored secrets"
     [ "$left" = 0 ] || fail "$left stored secrets are sealed to another key than $id: run scripts/rotate.sh sealing-keys again, or store them again (docs/operations.md#the-sealing-keys-of-the-secrets)"
     old=$(printf '%s' "${keys#*,}" | tr ',' '\n' | cut -d: -f1 | tr '\n' ' ')
@@ -412,8 +484,7 @@ sealing_keys() {
     echo "Done: .env holds one sealing key, $id."
     return 0
   fi
-  [ -z "$kept" ] || wrong "--old-keys-kept goes with --finish"
-  if [ ! -f .rotation/sealing-keys ]; then
+  if ! under_way; then
     id=$(date -u +%Y-%m-%d)
     n=1
     while printf ',%s' "$keys" | grep -q ",$id:"; do
@@ -421,7 +492,9 @@ sealing_keys() {
       id=$(date -u +%Y-%m-%d)-$n
     done
     step "Making a new key pair, $id"
-    LIBREDI_SEAL_PRIVATE_KEYS="$id:$(head -c 32 /dev/urandom | base64 | tr -d '\n'),$keys"
+    value=$(head -c 32 /dev/urandom 2>/dev/null | base64 | tr -d '\n') || value=""
+    [ "${#value}" = 44 ] || fail "cannot make a key: is /dev/urandom readable, and is base64 installed?"
+    LIBREDI_SEAL_PRIVATE_KEYS="$id:$value,$keys"
     export LIBREDI_SEAL_PRIVATE_KEYS
     # Its public key, as the connectors themselves read it: the value goes through the environment.
     public=$(compose run --rm --no-deps -T connectors seal-public-key 2>/dev/null |
@@ -443,8 +516,8 @@ sealing_keys() {
   step "Sealing the stored secrets again, to $id"
   tries=0
   while :; do
-    compose run --rm -T connectors rewrap-secrets >"$work/rewrap" 2>&1 ||
-      fail "some stored secrets could not be sealed again: $(grep -m 1 -o '"msg":.*' "$work/rewrap" | cut -c1-300). Store them again (docs/operations.md#the-sealing-keys-of-the-secrets)"
+    within 1800 docker compose run --rm -T connectors rewrap-secrets >"$work/rewrap" 2>&1 ||
+      fail "some stored secrets could not be sealed again: $(why '"msg":.*' "$work/rewrap"). Store them again (docs/operations.md#the-sealing-keys-of-the-secrets)"
     left=$(sealed_otherwise "$id") || fail "cannot read the stored secrets"
     [ "$left" != 0 ] || break
     # An admin stored one meanwhile, through an api that still had the old key.
@@ -467,8 +540,9 @@ public_keys() { grep -v -E '^[[:space:]]*(#|$)' "$1" | tr -d '\r' | sed -e 's/^[
 # Writes the recipients file from $work/recipients, after a trial: a line that age does not take would
 # fail the backup of the night. Its comments stay.
 write_recipients() {
-  image=$(compose config --images postgres 2>/dev/null | grep postgres | head -n 1)
-  echo trial | docker run --rm --interactive --network none --read-only --cap-drop ALL \
+  image=$(compose config --images postgres 2>/dev/null | head -n 1)
+  [ -n "$image" ] || fail "cannot tell the image of PostgreSQL, which holds age: docker compose config --images postgres"
+  echo trial | within 300 docker run --rm --interactive --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
     --volume "$work/recipients:/run/libredi/recipients:ro" --entrypoint age "$image" \
     --encrypt --recipients-file /run/libredi/recipients >/dev/null 2>"$work/error" ||
@@ -477,7 +551,8 @@ write_recipients() {
     fail "you cannot write $recipients: run this as its owner, $(stat -c %U "$recipients")"
   cp "$work/recipients" "$recipients.new"
   chmod "$(stat -c %a "$recipients")" "$recipients.new"
-  [ "$(id -u)" != 0 ] || chown "$(stat -c %u:%g "$recipients")" "$recipients.new"
+  owned "$recipients" "$recipients.new"
+  on_disk "$recipients.new"
   mv "$recipients.new" "$recipients"
 }
 backup_key() {
@@ -521,41 +596,65 @@ backup_key() {
 
 # In the volume of the gateway: next/, the keys prepared, and previous/, those before the last switch.
 # next/ holds the file `switching` from the moment the keys in use are kept, and `back` when it is
-# made by --back. It goes at the end, in one step: as long as it is there, the switch goes on. The
-# running gateway holds its keys in memory: what changes here counts when it restarts.
+# made by --back. It goes at the end, in one step: as long as it is there, the switch goes on, or is
+# undone from previous/. The running gateway holds its keys in memory: what changes here counts when it
+# restarts. .rotation/sftp-host-keys says what is under way, and goes after next/.
 host_keys='id_rsa id_ecdsa id_ed25519'
 # A command in a container of the gateway's image, as its user, with its volume and no network.
 in_volume() {
-  docker run --rm --interactive --network none --read-only --cap-drop ALL \
+  within 120 docker run --rm --interactive --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --volume "$volume:/keys" --workdir /keys \
     --env "KEYS=$host_keys" --entrypoint sh "$image" -euc "$1"
 }
-fingerprints() { ssh-keygen -lf "$1" | grep -o 'SHA256:[A-Za-z0-9+/]*' | sort -u; }
+# The fingerprints of the public keys of a folder of the volume.
+fingerprints() {
+  in_volume "for key in \$KEYS; do cat \"$1/\$key.pub\"; done" >"$work/public" || fail "cannot read the public keys in the volume of the gateway"
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >"$work/one.pub"
+    ssh-keygen -lf "$work/one.pub" || fail "a public key in the volume of the gateway cannot be read"
+  done <"$work/public"
+}
+sha256() { grep -o 'SHA256:[A-Za-z0-9+/]*' "$1" | sort -u; }
 sftp_host_keys() {
   for tool in ssh-keygen ssh-keyscan; do command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed: install openssh-client"; done
   runs sftp-gateway || fail "this stack has no SFTP gateway (COMPOSE_PROFILES of .env)"
   config=$(setting LIBREDI_CONFIG_PATH)
   config=${config:-./config}
-  image=$(compose config --images sftp-gateway 2>/dev/null | grep sftpgo | head -n 1)
-  volume=$(docker volume ls --quiet --filter "label=com.docker.compose.project=$(project)" --filter "label=com.docker.compose.volume=sftpgo-keys")
-  [ -n "$volume" ] || fail "the gateway has no volume of host keys: start it once"
-  state=$(in_volume 'for name in next previous next/switching next/back gone; do [ ! -e "$name" ] || echo "${name#next/}"; done; for key in $KEYS; do [ -s "$key" ] || echo missing; done' | sort -u | tr '\n' ' ') ||
-    fail "cannot read the volume of the gateway's host keys"
-  # A switch stopped on its last step: all is in place, and only the folder it emptied is left.
-  case "$state" in
-    *gone*)
-      in_volume 'rm -rf gone' || fail "cannot write in the volume of the gateway"
-      case "$action:$state" in
-        switch:*next* | back:*next* | prepare:* | cancel:*) ;;
-        *) echo "Done already: the gateway presents the host keys of $config/sftp-host-keys."; return 0 ;;
-      esac
+  container=$(compose ps --all --quiet sftp-gateway 2>/dev/null | head -n 1)
+  [ -n "$container" ] || fail "the gateway has no container yet: start it once (docker compose up --detach --wait)"
+  image=$(within 30 docker inspect --format '{{.Image}}' "$container" 2>/dev/null) && [ -n "$image" ] || fail "cannot read the image of the gateway: docker inspect $container"
+  volume=$(within 30 docker volume ls --quiet --filter "label=com.docker.compose.project=$(project)" --filter "label=com.docker.compose.volume=sftpgo-keys") || volume=""
+  [ "$(printf '%s\n' "$volume" | grep -c .)" = 1 ] || fail "the gateway does not have one volume of host keys (sftpgo-keys): start it once"
+  # Into a file first: in a pipe, a container that did not run would read as a volume without keys.
+  in_volume 'for name in next previous next/switching next/back gone; do [ ! -e "$name" ] || echo "${name#next/}"; done; for key in $KEYS; do [ -s "$key" ] && [ -s "$key.pub" ] || echo missing; done' >"$work/state" 2>"$work/error" ||
+    fail "cannot read the volume of the gateway's host keys: $(why 'Error.*' "$work/error")"
+  state=$(sort -u "$work/state" | tr '\n' ' ')
+  # Stopped on its last steps: all is in place, and only what it leaves is to be removed.
+  case "$state" in *gone*) in_volume 'rm -rf gone' || fail "cannot write in the volume of the gateway" ;; esac
+  finished=""
+  if under_way; then
+    case "$(pending DOING):$state" in
+      switch:*next* | back:*next* | undo:*switching*) ;;
+      switch:* | back:* | undo:*) finished=$(pending COMMAND); end ;;
+    esac
+  fi
+  if [ "$finished" = "sftp-host-keys --$action" ]; then
+    echo "Done already: the gateway presents the host keys of $config/sftp-host-keys."
+    return 0
+  fi
+  from=next
+  case "$action:$state" in
+    switch:*back* | prepare:*back* | cancel:*back*)
+      fail "a return to the keys before did not end: scripts/rotate.sh sftp-host-keys --back goes on with it" ;;
+    prepare:*switching* | cancel:*switching*)
+      fail "a switch did not end: scripts/rotate.sh sftp-host-keys --switch goes on with it, and --back undoes it" ;;
+    prepare:*next*)
+      echo "New keys are prepared already, and --cancel forgets them. Nothing was made."
+      say_prepared
+      return 0
       ;;
-  esac
-  case "$action" in
-    prepare)
-      case "$state" in *switching*) fail "a switch did not end: scripts/rotate.sh sftp-host-keys --switch goes on with it" ;; esac
-      case "$state" in *next*) fail "new keys are prepared already ($config/sftp-host-keys.next): --switch to them, or --cancel them" ;; esac
-      case "$state" in *missing*) fail "the gateway does not have its three host keys yet: start it once, and wait until it is healthy" ;; esac
+    prepare:*missing*) fail "the gateway does not have its three host keys yet: start it once, and wait until it is healthy" ;;
+    prepare:*)
       step "Making new host keys"
       mkdir "$work/next"
       ssh-keygen -q -t rsa -b 3072 -N '' -C '' -f "$work/next/id_rsa"
@@ -564,72 +663,87 @@ sftp_host_keys() {
       # Whole or not at all: the folder gets its name once every key is in it.
       tar -C "$work/next" -cf - . | in_volume 'rm -rf next.new; mkdir next.new; tar -C next.new -xf -; for key in $KEYS; do [ -s "next.new/$key" ]; chmod 600 "next.new/$key"; done; mv next.new next' ||
         fail "cannot write the new keys in the volume of the gateway"
-      for key in $host_keys; do ssh-keygen -lf "$work/next/$key.pub"; done >"$config/sftp-host-keys.next"
-      echo "Done: the gateway still presents its old keys. The fingerprints of the new ones, also in $config/sftp-host-keys.next:"
-      sed 's/^/  /' "$config/sftp-host-keys.next"
-      echo "Next: send them to every partner with the date of the change, by another way than SFTP"
-      echo "(docs/security-operations.md#new-host-keys-for-the-sftp-gateway has the text), then, on that date:"
-      echo "  scripts/rotate.sh sftp-host-keys --switch"
+      say_prepared
       return 0
       ;;
-    cancel)
-      case "$state" in *switching*) fail "a switch did not end: scripts/rotate.sh sftp-host-keys --switch goes on with it" ;; esac
+    cancel:*)
       in_volume 'rm -rf next next.new' || fail "cannot write in the volume of the gateway"
       rm -f "$config/sftp-host-keys.next"
+      end
       echo "Done: no new host keys are prepared. Tell the partners you wrote to."
       return 0
       ;;
-    back)
-      case "$state" in
-        *switching* | *back*) ;;
-        *next*) fail "new keys are prepared: --cancel them first" ;;
-        *previous*) in_volume 'rm -rf next.new; cp -a previous next.new; : >next.new/back; mv next.new next' || fail "cannot write in the volume of the gateway" ;;
-        *) fail "there are no keys before these" ;;
-      esac
+    switch:*next*) doing=switch ;;
+    switch:*) fail "no new keys are prepared: --prepare makes them" ;;
+    back:*back*) doing=back ;;
+    back:*previous*switching*)
+      doing=undo
+      from=previous
       ;;
-    switch) case "$state" in *next*) ;; *) fail "no new keys are prepared: --prepare makes them" ;; esac ;;
+    back:*next*) fail "new keys are prepared, and the gateway still presents those before them: --cancel them first" ;;
+    back:*previous*)
+      doing=back
+      in_volume 'rm -rf next.new; cp -a previous next.new; : >next.new/back; mv next.new next' || fail "cannot write in the volume of the gateway"
+      ;;
+    *) fail "there are no keys before these" ;;
   esac
+  printf 'COMMAND=sftp-host-keys --%s\nDOING=%s\n' "$action" "$doing" | begin
   # The keys in use are kept once, before the first of them is replaced: a second run, after one that
   # stopped half-way, would otherwise keep a mix of both.
   step "Putting the keys in place"
-  in_volume '
+  in_volume "from=$from"'
     if [ ! -e next/switching ]; then
       rm -rf previous.new; mkdir previous.new
-      for key in $KEYS; do cp -p "$key" previous.new/; [ ! -e "$key.pub" ] || cp -p "$key.pub" previous.new/; done
+      for key in $KEYS; do cp -p "$key" "$key.pub" previous.new/; done
       rm -rf previous; mv previous.new previous
       : >next/switching
     fi
     for key in $KEYS; do
       for file in "$key" "$key.pub"; do
-        [ -e "next/$file" ] || continue
-        cp -p "next/$file" "$file.new"; mv -f "$file.new" "$file"
+        cp -p "$from/$file" "$file.new"; mv -f "$file.new" "$file"
       done
-    done' || fail "cannot write in the volume of the gateway"
-  in_volume 'for key in $KEYS; do cat "next/$key.pub"; done' >"$work/presented.pub" || fail "cannot read the new public keys"
-  while IFS= read -r line; do
-    printf '%s\n' "$line" >"$work/one.pub"
-    ssh-keygen -lf "$work/one.pub"
-  done <"$work/presented.pub" >"$work/expected"
+    done
+    sync' || fail "cannot write in the volume of the gateway"
+  fingerprints "$from" >"$work/expected"
   step "Starting the gateway again"
   compose restart sftp-gateway >/dev/null 2>&1 || fail "the gateway did not restart: docker compose logs sftp-gateway"
   up
-  at=$(compose port sftp-gateway 2022 2>/dev/null | head -n 1)
-  port=${at##*:}
+  at=$(published sftp-gateway 2022) ||
+    fail "the gateway has the keys, and no port on this machine to check that it presents them: docker compose port sftp-gateway 2022"
   address=${at%:*}
-  case "$address" in 0.0.0.0) address=127.0.0.1 ;; "[::]" | "::") address=::1 ;; esac
-  ssh-keyscan -T 10 -p "$port" "$address" 2>/dev/null >"$work/scan" || true
-  ssh-keygen -lf "$work/scan" 2>/dev/null | grep -o 'SHA256:[A-Za-z0-9+/]*' | sort -u >"$work/shown" || true
-  grep -o 'SHA256:[A-Za-z0-9+/]*' "$work/expected" | sort -u >"$work/wanted"
-  [ -z "$(grep -vxF -f "$work/shown" "$work/wanted" || true)" ] && [ -s "$work/shown" ] ||
-    fail "the gateway does not present the keys put in place, on port $port"
+  address=${address#\[}
+  ssh-keyscan -T 10 -p "${at##*:}" "${address%]}" 2>/dev/null >"$work/scan" || true
+  ssh-keygen -lf "$work/scan" >"$work/shown" 2>/dev/null || true
+  sha256 "$work/shown" >"$work/shown.sums" || true
+  [ -s "$work/shown.sums" ] || fail "the gateway does not answer on $at: docker compose logs sftp-gateway"
+  [ -z "$(sha256 "$work/expected" | grep -vxF -f "$work/shown.sums" || true)" ] ||
+    fail "the gateway answers on $at, and does not present the keys put in place: docker compose logs sftp-gateway"
   cp "$work/expected" "$config/sftp-host-keys.new"
   mv "$config/sftp-host-keys.new" "$config/sftp-host-keys"
+  if [ "$doing" = undo ]; then
+    in_volume 'rm -f next/switching' || fail "cannot write in the volume of the gateway"
+    end
+    echo "Done: the gateway presents the host keys it had before the switch, recorded in $config/sftp-host-keys:"
+    sed 's/^/  /' "$config/sftp-host-keys"
+    echo "The new ones stay prepared: --switch to them another day, or --cancel them."
+    return 0
+  fi
   rm -f "$config/sftp-host-keys.next"
   in_volume 'rm -rf gone; mv next gone; rm -rf gone' || fail "cannot write in the volume of the gateway"
+  end
   echo "Done: the gateway presents these host keys, recorded in $config/sftp-host-keys:"
   sed 's/^/  /' "$config/sftp-host-keys"
   echo "A partner that pinned the others is refused by its own program until it takes these. The keys"
   echo "before them are kept: scripts/rotate.sh sftp-host-keys --back returns to them."
+}
+say_prepared() {
+  fingerprints next >"$work/prepared"
+  cp "$work/prepared" "$config/sftp-host-keys.next"
+  echo "The gateway still presents its old keys. The fingerprints of the new ones, also in $config/sftp-host-keys.next:"
+  sed 's/^/  /' "$config/sftp-host-keys.next"
+  echo "Next: send them to every partner with the date of the change, by another way than SFTP"
+  echo "(docs/security-operations.md#new-host-keys-for-the-sftp-gateway has the text), then, on that date:"
+  echo "  scripts/rotate.sh sftp-host-keys --switch"
 }
 
 case "$what" in

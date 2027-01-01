@@ -539,6 +539,25 @@ describe("scripts/diagnose.sh", () => {
     expect(of(diagnose().out, "migrations")[0]).toMatch(/^fail migrations: the folder .* is empty/);
   });
 
+  it("names the rotation that did not end, and the command that goes on with it", () => {
+    mkdirSync(join(install, ".rotation/work.left"), { recursive: true });
+    writeFileSync(join(install, ".rotation/lock"), "");
+    expect(of(diagnose().out, "rotation")).toEqual([]);
+    writeFileSync(join(install, ".rotation/service-secret"), "CONNECTORS_API_SECRET=x\n# whole\n");
+    expect(of(diagnose().out, "rotation")[0]).toMatch(
+      /^warn rotation: stopped before its end: service-secret -> run scripts\/rotate\.sh service-secret again/,
+    );
+    rmSync(join(install, ".rotation/service-secret"));
+    writeFileSync(
+      join(install, ".rotation/sftp-host-keys"),
+      "COMMAND=sftp-host-keys --switch\nDOING=switch\n# whole\n",
+    );
+    expect(of(diagnose().out, "rotation")[0]).toContain(
+      "run scripts/rotate.sh sftp-host-keys --switch again",
+    );
+    rmSync(join(install, ".rotation"), { recursive: true });
+  });
+
   it("names the databases that a restore left behind, with their size", () => {
     write("databases", ["libredi_before_20270102031500|9 GB", "sftpgo_restoring|12 MB"]);
     const run = diagnose();

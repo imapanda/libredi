@@ -45,6 +45,15 @@ esac
 # user. Every line that sets it is replaced, so that none of them wins over the new one; without one,
 # it is added at the end.
 umask 077
+# One writer of .env at a time, with scripts/rotate.sh: the later of two would put back what the other
+# had just replaced. The lock goes with the process.
+if command -v flock >/dev/null 2>&1; then
+  mkdir -p .rotation
+  chmod 700 .rotation 2>/dev/null || true
+  exec 9>.rotation/lock
+  flock -n 9 || fail "scripts/rotate.sh is changing .env: wait until it ends, then run this again"
+  [ "$(id -u)" != 0 ] || chown "$(stat -c %u:%g .env)" .rotation .rotation/lock
+fi
 trap 'rm -f .env.new' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM

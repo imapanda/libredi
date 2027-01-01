@@ -67,7 +67,7 @@ describe.each(SCRIPTS)("scripts/%s", (name) => {
     const help = run(name, ["--help"]);
     expect(help).toMatchObject({ status: 0, err: "" });
     expect(help.out).toContain(`scripts/${name}`);
-    expect(help.out).not.toMatch(/^#|set -eu/m);
+    expect(help.out).not.toMatch(/^#|set -eu|shellcheck/m);
     expect(help.out.trim().split("\n").length).toBeGreaterThan(5);
     expect(existsSync(called)).toBe(false);
   });
@@ -127,6 +127,23 @@ describe("scripts/new-admin-token.sh", () => {
     const [token] = tokens();
     expect(token).toBeDefined();
     expect(out + err + readFileSync(called, "utf8")).not.toContain(token);
+  });
+
+  it("waits for a rotation that is writing .env", () => {
+    writeFileSync(join(install, ".env"), "LIBREDI_ADMIN_TOKEN=old\n");
+    mkdirSync(join(install, ".rotation"));
+    copyFileSync(
+      join(root, "scripts/new-admin-token.sh"),
+      join(install, "scripts/new-admin-token.sh"),
+    );
+    const held = spawnSync(
+      "flock",
+      [join(install, ".rotation/lock"), "sh", join(install, "scripts/new-admin-token.sh")],
+      { encoding: "utf8" },
+    );
+    expect(held.status).toBe(1);
+    expect(held.stderr).toContain("scripts/rotate.sh is changing .env");
+    expect(env()).toBe("LIBREDI_ADMIN_TOKEN=old\n");
   });
 
   it("leaves .env as it was when it cannot write, and says why", () => {
