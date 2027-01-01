@@ -33,7 +33,8 @@ export const SIZE_SAMPLES: readonly Sample[] = [
     rule: "table-rewrite",
     name: "a column whose default differs by row",
     refused: "ALTER TABLE api.messages ADD COLUMN token uuid DEFAULT gen_random_uuid()",
-    accepted: "ALTER TABLE api.messages ADD COLUMN seen_at timestamptz NOT NULL DEFAULT now()",
+    accepted: `ALTER TABLE api.messages ADD COLUMN seen_at timestamptz NOT NULL DEFAULT now();
+      ALTER TABLE api.messages ADD COLUMN marks jsonb NOT NULL DEFAULT json_build_object()`,
   },
   {
     rule: "table-rewrite",
@@ -108,6 +109,18 @@ export const SIZE_SAMPLES: readonly Sample[] = [
       INSERT INTO api.names SELECT file_name FROM api.messages`,
     accepted: `CREATE TABLE api.names (name text);
       INSERT INTO api.names VALUES ('a')`,
+  },
+  {
+    rule: "large-data-change",
+    name: "a row that counts the messages when it is there already",
+    refused: `INSERT INTO api.message_states VALUES ('received', false) ON CONFLICT (state)
+      DO UPDATE SET final = (SELECT count(*) > 0 FROM api.messages)`,
+  },
+  {
+    rule: "large-data-change",
+    name: "a row that gives back a count of the messages",
+    refused: `INSERT INTO api.message_states VALUES ('draft', false)
+      RETURNING (SELECT count(*) FROM api.messages)`,
   },
   {
     rule: "large-data-change",
@@ -297,7 +310,13 @@ export const OTHER_SAMPLES: readonly Sample[] = [
     rule: "unchecked-sql",
     name: "a change of a large table without a rule",
     refused: "ALTER TABLE api.messages ATTACH PARTITION api.y DEFAULT",
-    accepted: "ALTER TABLE api.messages ALTER COLUMN file_name SET STATISTICS 500",
+    accepted: `ALTER TABLE api.messages ALTER COLUMN file_name SET STATISTICS 500;
+      ALTER TABLE api.messages ENABLE ROW LEVEL SECURITY`,
+  },
+  {
+    rule: "unchecked-sql",
+    name: "a block in another language",
+    refused: "DO LANGUAGE plpython3u $$ plpy.execute('DELETE FROM api.messages') $$",
   },
   {
     rule: "unchecked-sql",

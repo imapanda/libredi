@@ -5,8 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MIGRATIONS, migrate, readMigrations } from "../migrate.ts";
 import { measuredCosts } from "../migration-cost.ts";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from "../testing.ts";
+import { lintMigrations } from "./lint.ts";
 import { type Observation, observe } from "./observe.ts";
-import { type Finding, lintMigrations } from "./rules.ts";
+import type { Finding } from "./rules.ts";
 import { SIZE_SAMPLES } from "./samples.ts";
 import { BOUNDED_TABLES, FIRST_RELEASE } from "./tables.ts";
 
