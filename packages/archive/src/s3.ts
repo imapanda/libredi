@@ -64,8 +64,13 @@ const isMissing = (error: unknown) => {
   return status(error) === 404 || name === "NoSuchKey" || name === "NotFound";
 };
 
-/** 412 when the key exists; 409 when another write of it is in progress (a conditional write races). */
-const isTaken = (error: unknown) => status(error) === 412 || status(error) === 409;
+/** A conditional write is refused with 412 when the key exists. */
+const isTaken = (error: unknown) => status(error) === 412;
+/** And with 409 while another write of the key is in progress: nobody knows yet how it ends. */
+const isContended = (error: unknown) => status(error) === 409;
+/** Tries of a write that other writes of the same key get in the way of, and the wait between them. */
+const CONTENDED_TRIES = 5;
+const CONTENDED_WAIT_MS = 100;
 
 /** The chunks of the body of a `getObject` answer: a Node.js stream, a web stream, or bytes. */
 async function* bodyOf(body: unknown): AsyncIterable<Uint8Array> {
@@ -143,18 +148,32 @@ export class S3Archive implements RemovableArchive {
       ContentLength: size,
       ChecksumSHA256: digest.toString("base64"),
     };
-    return answering("store the object", sha256, async () => {
+    const created = await answering("store the object", sha256, () => this.#store(sha256, request));
+    return { sha256, size, created };
+  }
+
+  /** Sends an object; false when it was there. */
+  async #store(sha256: Sha256, request: Parameters<S3Client["putObject"]>[0]): Promise<boolean> {
+    for (let attempt = 1; ; attempt++) {
       try {
         await this.#client.putObject({ ...request, IfNoneMatch: "*" });
-        return { sha256, size, created: true };
+        return true;
       } catch (error) {
-        if (!isTaken(error)) throw error;
+        if (!(isTaken(error) || (isContended(error) && attempt < CONTENDED_TRIES))) throw error;
+        if (isTaken(error)) {
+          const stored = await this.#check(sha256);
+          if (stored === "whole") return false;
+          // The good bytes just hashed replace the damaged ones: the only write over an object.
+          if (stored === "damaged") {
+            await this.#client.putObject(request);
+            return false;
+          }
+          // Removed since the store refused the write.
+          if (attempt >= CONTENDED_TRIES) throw error;
+        }
       }
-      // Already there: the same bytes, unless the stored copy is damaged, which the good bytes
-      // just hashed then replace.
-      if (!(await this.#intact(sha256))) await this.#client.putObject(request);
-      return { sha256, size, created: false };
-    });
+      await new Promise((resolve) => setTimeout(resolve, CONTENDED_WAIT_MS * attempt));
+    }
   }
 
   async get(sha256: Sha256): Promise<Uint8Array> {
@@ -193,15 +212,19 @@ export class S3Archive implements RemovableArchive {
         pending = chunk;
       }
     } finally {
-      await body.return?.();
-    }
-    // An answer cut before its end says nothing of the object, which a new call may read whole.
-    if (answer.ContentLength !== undefined && size < answer.ContentLength) {
-      const cause = `the answer stopped after ${size} of ${answer.ContentLength} bytes`;
-      throw unavailable("read the object", cause, sha256);
+      // Frees the connection of a reader that stops early; its failure hides nothing.
+      await body.return?.()?.catch(() => undefined);
     }
     const actual = hash.digest("hex");
-    if (actual !== sha256) throw corrupted(sha256, actual);
+    if (actual !== sha256) {
+      // An answer cut before its end says nothing of the object, which a new call may read whole.
+      const stored = answer.ContentLength ?? (await this.stat(sha256))?.size ?? 0;
+      if (size < stored) {
+        const cause = `the answer stopped after ${size} of ${stored} bytes`;
+        throw unavailable("read the object", cause, sha256);
+      }
+      throw corrupted(sha256, actual);
+    }
     if (pending) yield pending;
   }
 
@@ -236,16 +259,17 @@ export class S3Archive implements RemovableArchive {
     return there;
   }
 
-  /** False when the stored copy is damaged, or went meanwhile; an error says nothing of it. */
-  async #intact(sha256: Sha256): Promise<boolean> {
+  /** What the store holds at an address; an error of the store says nothing of it. */
+  async #check(sha256: Sha256): Promise<"whole" | "damaged" | "missing"> {
     try {
       for await (const _ of this.read(sha256)) {
         // Only the check at the end matters.
       }
-      return true;
+      return "whole";
     } catch (error) {
-      if (!(error instanceof ArchiveError) || error.code === "UNAVAILABLE") throw error;
-      return false;
+      if (error instanceof ArchiveError && error.code === "CORRUPTED") return "damaged";
+      if (error instanceof ArchiveError && error.code === "NOT_FOUND") return "missing";
+      throw error;
     }
   }
 }

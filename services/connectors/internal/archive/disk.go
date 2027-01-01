@@ -47,7 +47,7 @@ func (osDisk) Rename(from, to string) error          { return os.Rename(from, to
 func (osDisk) Remove(path string) error              { return os.Remove(path) }
 
 // SyncDir fails when the names may not be on the disk. Some file systems cannot flush a folder and
-// say so: they are taken as they are.
+// say so, with one of the errors that contracts/archive lists: they are taken as they are.
 func (osDisk) SyncDir(path string) error {
 	dir, err := os.Open(path)
 	if err != nil {

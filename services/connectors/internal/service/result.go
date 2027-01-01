@@ -66,7 +66,7 @@ func classify(err error) *resultError {
 	case errors.Is(err, archive.ErrNotFound), errors.Is(err, archive.ErrCorrupted):
 		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
 	case errors.Is(err, archive.ErrUnavailable):
-		return &resultError{"ARCHIVE_UNAVAILABLE", "The archive could not be read after several attempts."}
+		return &resultError{"ARCHIVE_UNAVAILABLE", "The archive did not answer after several attempts."}
 	case errors.Is(err, egress.ErrForbidden):
 		return &resultError{"DESTINATION_FORBIDDEN", "The destination is not allowed for outbound connections."}
 	case errors.Is(err, email.ErrNotText):

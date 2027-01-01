@@ -44,8 +44,8 @@ const isCode = (error: unknown, ...codes: string[]) =>
 
 /**
  * Flushes a folder's list of names to disk, so that a name in it survives a power cut. Some file
- * systems cannot flush a folder and say so: they are taken as they are. Any other error means that
- * the name may not be on the disk.
+ * systems cannot flush a folder and say so, with one of the errors that contracts/archive lists: they
+ * are taken as they are. Any other error means that the name may not be on the disk.
  */
 async function flushFolder(path: string): Promise<void> {
   const folder = await open(path, "r");
@@ -172,48 +172,57 @@ export class FilesystemArchive implements RemovableArchive {
 
   /** Gives a flushed temporary file its address; false when the object was there. */
   async #publish(temporary: string, sha256: Sha256): Promise<boolean> {
-    // Read back before it has an address: a disk that lost bytes without an error stores nothing.
+    // Read back before it has an address: bytes that changed in memory while they were written, or
+    // that the file system did not take though it said so, are never an object.
     const actual = await hashFile(temporary);
     if (actual !== sha256) {
       throw unavailable("keep the bytes", `they hash to ${actual} once written`, sha256);
     }
     const target = this.pathOf(sha256);
-    const folder = dirname(target);
-    await this.#prepareFolder(folder, sha256);
-    let created = true;
-    try {
-      await link(temporary, target);
-    } catch (error) {
-      if (!isCode(error, "EEXIST")) throw error;
-      created = false;
+    const created = await this.#link(temporary, target, sha256);
+    if (!created) {
       // Already there: the bytes are the same unless the stored copy is damaged, or cannot be
       // read, in which case the good copy just written replaces it.
       const stored = await hashFile(target).catch(() => undefined);
       if (stored !== sha256) await rename(temporary, target);
     }
     // For an object that was there too: whoever wrote it may have stopped before this.
-    await flushFolder(folder);
+    await flushFolder(dirname(target));
     return created;
   }
 
-  /** The folder of an object, there and on the disk with the names that lead to it. */
+  /** Gives a temporary file its name; false when there is an object already. */
+  async #link(temporary: string, target: string, sha256: Sha256): Promise<boolean> {
+    for (;;) {
+      const known = this.#flushed.has(sha256.slice(0, 4));
+      if (!known) await this.#prepareFolder(dirname(target), sha256);
+      try {
+        await link(temporary, target);
+        return true;
+      } catch (error) {
+        if (isCode(error, "EEXIST")) return false;
+        if (!known || !isCode(error, "ENOENT")) throw error;
+        this.#flushed.clear(); // the folder went, emptied by hand: made again
+      }
+    }
+  }
+
+  /**
+   * Makes the folder of an object, and flushes the names that lead to it. One that is already there
+   * may come from a process that stopped before flushing its name, or that is about to: each process
+   * flushes it, once.
+   */
   async #prepareFolder(folder: string, sha256: Sha256): Promise<void> {
     const [upper, lower] = [sha256.slice(0, 2), sha256.slice(0, 4)];
-    // A folder that is already there may come from a process that stopped before flushing its
-    // name, or that is about to: each process flushes it, once.
-    if ((await mkdir(folder, { recursive: true, mode: 0o750 })) !== undefined) {
-      this.#flushed.delete(upper);
-      this.#flushed.delete(lower);
-    }
-    if (!this.#flushed.has(upper)) {
+    const made = await mkdir(folder, { recursive: true, mode: 0o750 });
+    const madeUpper = made !== undefined && made !== folder;
+    if (madeUpper || !this.#flushed.has(upper)) {
       await flushFolder(this.root);
       await flushFolder(this.#objects);
       this.#flushed.add(upper);
     }
-    if (!this.#flushed.has(lower)) {
-      await flushFolder(dirname(folder));
-      this.#flushed.add(lower);
-    }
+    await flushFolder(dirname(folder));
+    this.#flushed.add(lower);
   }
 
   async get(sha256: Sha256): Promise<Uint8Array> {
@@ -257,7 +266,9 @@ export class FilesystemArchive implements RemovableArchive {
       if (actual !== sha256) throw corrupted(sha256, actual);
       if (pending) yield pending;
     } finally {
-      await reading(() => file.close());
+      // Nothing was written: a close that fails takes nothing from what was read and checked, and
+      // must not hide the error of a damaged object.
+      await file.close().catch(() => undefined);
     }
   }
 

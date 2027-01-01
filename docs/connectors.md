@@ -457,8 +457,8 @@ the `deliveryId` (the id of the `transport.deliver` job in its queue), the file 
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
 `FILE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`,
-`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or the partner's answer, which
-stays in the debug logs.
+`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or the
+partner's answer, which stays in the debug logs.
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys

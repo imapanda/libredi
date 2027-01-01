@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -294,12 +295,16 @@ func TestSFTPAuthenticationFailureIsPermanent(t *testing.T) {
 // failingArchive gives err the first times it is asked for a file, then the file.
 type failingArchive struct {
 	archive.Memory
-	err   error
-	times int
+	err    error
+	times  int
+	midway bool // the error comes after the first bytes
 }
 
 func (a *failingArchive) Get(ctx context.Context, ref archive.Ref) (io.ReadCloser, error) {
 	if a.times--; a.times >= 0 {
+		if a.midway {
+			return io.NopCloser(io.MultiReader(strings.NewReader("con"), iotest.ErrReader(a.err))), nil
+		}
 		return nil, a.err
 	}
 	return a.Memory.Get(ctx, ref)
@@ -316,7 +321,12 @@ func TestPushTriesAgainWhenTheArchiveDoesNotAnswerOnly(t *testing.T) {
 		t.Fatalf("an archive back at the third attempt: %+v, %v", d, err)
 	}
 
-	a.err, a.times = fmt.Errorf("%w: %s", archive.ErrNotFound, ref), 9
+	a.times, a.midway = 1, true
+	if d, err := p.Push(t.Context(), "midway.edi", ref); err != nil || d.Attempts != 2 || f.files["/in/midway.edi"] != "content" {
+		t.Fatalf("an archive that failed in the middle of the file: %+v, %v", d, err)
+	}
+
+	a.err, a.times, a.midway = fmt.Errorf("%w: %s", archive.ErrNotFound, ref), 9, false
 	if d, err := p.Push(t.Context(), "missing.edi", ref); !retry.IsPermanent(err) || d.Attempts != 1 {
 		t.Fatalf("a missing file: %+v, %v, want one permanent failure", d, err)
 	}

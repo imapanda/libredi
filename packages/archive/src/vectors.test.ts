@@ -104,8 +104,13 @@ describe("the vectors of contracts/archive, in a folder", () => {
       await expect(archive.get(address), address).rejects.toMatchObject(expected);
       await expect(archive.stat(address), address).rejects.toMatchObject(expected);
       await expect(archive.remove(address), address).rejects.toMatchObject(expected);
+      await expect(
+        archive.put(new Uint8Array(1), { expectedSha256: address }),
+        address,
+      ).rejects.toMatchObject(expected);
       expect(() => archive.pathOf(address), address).toThrow("is not an archive address");
     }
+    expect((await readdir(root, { recursive: true })).sort()).toEqual(["objects", "tmp"]);
   });
 });
 

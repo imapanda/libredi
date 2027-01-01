@@ -11,9 +11,12 @@ import (
 	"io/fs"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -320,6 +323,48 @@ func putOrder(ctx context.Context, d *crashDisk) error {
 	return err
 }
 
+// neighbour is a content whose object goes to the folder of crashOrder's.
+var neighbour = sync.OnceValue(func() []byte {
+	for i := 0; ; i++ {
+		if b := fmt.Appendf(nil, "neighbour %d", i); refOf(b)[:4] == refOf(crashOrder)[:4] {
+			return b
+		}
+	}
+})
+
+// A process flushes the folders above an object once: the second object of a folder is as safe as the
+// first.
+func TestTheSecondObjectOfAFolderThatStopsAtAnyStep(t *testing.T) {
+	for step := 1; ; step++ {
+		d := installedDisk()
+		a := &Filesystem{Root: crashRoot, disk: d}
+		if _, _, err := a.Put(t.Context(), bytes.NewReader(neighbour())); err != nil {
+			t.Fatal(err)
+		}
+		d.restart()
+		d.stopAt = step
+		_, _, err := a.Put(t.Context(), bytes.NewReader(crashOrder))
+		reached := len(d.steps) >= step
+		for seed := range uint64(20) {
+			random := rand.New(rand.NewPCG(seed, 0))
+			after := d.afterPowerCut(func() bool { return seed > 0 && random.IntN(2) == 0 })
+			if broken := partial(after); broken != "" {
+				t.Fatalf("step %d, seed %d: %s", step, seed, broken)
+			}
+			b := &Filesystem{Root: crashRoot, disk: after}
+			if _, lost := b.Stat(t.Context(), refOf(neighbour())); lost != nil {
+				t.Fatalf("step %d, seed %d: the first object: %v", step, seed, lost)
+			}
+			if _, lost := b.Stat(t.Context(), refOf(crashOrder)); err == nil && lost != nil {
+				t.Fatalf("step %d, seed %d: acknowledged, then lost: %v", step, seed, lost)
+			}
+		}
+		if !reached {
+			return
+		}
+	}
+}
+
 // Whatever step the process, the power or the disk stops at, an object is whole or absent, and there
 // once it was acknowledged.
 func TestAWriteThatStopsAtAnyStep(t *testing.T) {
@@ -460,5 +505,52 @@ func TestAnArchiveThatFailsIsNotAMissingOrDamagedObject(t *testing.T) {
 	}
 	if _, err := a.Stat(t.Context(), refOf(crashOrder)); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotFound) {
 		t.Fatalf("Stat without a volume: %v, want ErrUnavailable", err)
+	}
+	// Nothing is stored in the mount point, where the volume would hide it when it comes back.
+	if _, _, err := a.Put(t.Context(), bytes.NewReader(crashOrder)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Put without a volume: %v, want ErrUnavailable", err)
+	}
+	if left := a.disk.(*crashDisk).root.names; len(left) != 0 {
+		t.Fatalf("Put without a volume made %v", slices.Collect(maps.Keys(left)))
+	}
+}
+
+// Replicas and goroutines store the same bytes at once, on a real disk, with a damaged copy there or
+// not: each is told that they are stored, and they are.
+func TestManyWritersOfTheSameBytes(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		root := t.TempDir()
+		stored := filepath.Join(root, "objects", string(refOf(crashOrder)[:2]), string(refOf(crashOrder)[2:4]), string(refOf(crashOrder)))
+		if damaged {
+			lay(t, root, filepath.Join("objects", string(refOf(crashOrder)[:2]), string(refOf(crashOrder)[2:4]), string(refOf(crashOrder))), []byte("half"))
+		}
+		replicas := []*Filesystem{{Root: root}, {Root: root}, {Root: root}}
+		var wg sync.WaitGroup
+		for i := range 24 {
+			wg.Go(func() {
+				a := replicas[i%len(replicas)]
+				ref, _, err := a.Put(t.Context(), bytes.NewReader(crashOrder))
+				if err != nil || ref != refOf(crashOrder) {
+					t.Errorf("writer %d: %s, %v", i, ref, err)
+					return
+				}
+				r, err := a.Get(t.Context(), ref)
+				if err != nil {
+					t.Errorf("writer %d: %v", i, err)
+					return
+				}
+				defer func() { _ = r.Close() }()
+				if b, err := io.ReadAll(r); err != nil || !bytes.Equal(b, crashOrder) {
+					t.Errorf("writer %d reads %d bytes, %v", i, len(b), err)
+				}
+			})
+		}
+		wg.Wait()
+		if b, err := os.ReadFile(stored); err != nil || !bytes.Equal(b, crashOrder) {
+			t.Fatalf("damaged %v: the object holds %d bytes, %v", damaged, len(b), err)
+		}
+		if left, _ := os.ReadDir(filepath.Join(root, "tmp")); len(left) != 0 {
+			t.Fatalf("temporary files left: %v", left)
+		}
 	}
 }

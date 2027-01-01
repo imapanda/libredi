@@ -71,9 +71,6 @@ func TestFilesystemStoresOnceAndRepairsADamagedCopy(t *testing.T) {
 
 func TestFilesystemErrors(t *testing.T) {
 	a := &Filesystem{Root: t.TempDir(), MaxSize: 4}
-	if _, _, err := a.Put(t.Context(), strings.NewReader("1234")); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := a.Get(t.Context(), Ref(strings.Repeat("0", 64))); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing: %v", err)
 	}

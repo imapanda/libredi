@@ -71,7 +71,15 @@ describe("the S3 archive", () => {
       headObject: async () => ({}),
       getObject: async () => ({}),
     };
-    await expect(new S3Archive(empty, { bucket: "b" }).get(sha256)).rejects.toThrow("is damaged");
+    const none = new S3Archive(
+      { ...empty, headObject: async () => ({ ContentLength: 0 }) },
+      { bucket: "b" },
+    );
+    await expect(none.get(sha256)).rejects.toThrow("is damaged");
+    // A store that says nothing of the size: an answer without an end may be one that was cut.
+    await expect(new S3Archive(empty, { bucket: "b" }).get(sha256)).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
   });
 
   const order = new TextEncoder().encode("UNB+UNOA:3+SENDER+RECIPIENT'UNZ+0+1'".repeat(100));
@@ -129,6 +137,54 @@ describe("the S3 archive", () => {
     expect(await archive.get(sha256)).toEqual(order);
     fake.objects.set(archive.keyOf(sha256), order.slice(0, 1000));
     await expect(archive.get(sha256)).rejects.toMatchObject({ code: "CORRUPTED" });
+  });
+
+  it("tells an answer that was cut when the store does not announce its length", async () => {
+    const fake = new FakeS3();
+    const archive = new S3Archive(fake, { bucket: "archive" });
+    const { sha256 } = await archive.put(order);
+    const getObject = fake.getObject.bind(fake);
+    fake.getObject = async (input) => ({ Body: (await getObject(input)).Body });
+    fake.cutAfter = 1000;
+    await expect(archive.get(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    fake.cutAfter = Number.POSITIVE_INFINITY;
+    expect(await archive.get(sha256)).toEqual(order);
+    fake.objects.set(archive.keyOf(sha256), order.slice(0, 1000));
+    await expect(archive.get(sha256)).rejects.toMatchObject({ code: "CORRUPTED" });
+  });
+
+  it("waits for a write of the same key in progress, and never writes over what it stores", async () => {
+    // 409: another writer holds the key, and may still fail.
+    const fake = new FakeS3();
+    const archive = new S3Archive(fake, { bucket: "archive" });
+    const sha256 = sha256Of(order);
+    let refusals = 2;
+    fake.before = (call) => {
+      if (call.startsWith("putObject") && refusals-- > 0) {
+        throw s3Error("ConditionalRequestConflict", 409);
+      }
+    };
+    expect(await archive.put(order)).toMatchObject({ sha256, created: true });
+    const key = archive.keyOf(sha256);
+    expect(fake.calls).toEqual(Array(3).fill(`putObject ${key} if-none-match`));
+
+    // 412, then the object goes (retention): a conditional write again, not one over whatever is there.
+    fake.calls.length = 0;
+    let gone = false;
+    fake.before = (call) => {
+      if (call.startsWith("getObject") && !gone) gone = fake.objects.delete(key);
+    };
+    expect(await archive.put(order)).toMatchObject({ sha256, created: true });
+    expect(fake.calls.filter((call) => call === `putObject ${key}`)).toEqual([]);
+    expect(await archive.get(sha256)).toEqual(order);
+
+    // A key that stays contended: said, after a few tries.
+    fake.before = () => {
+      throw s3Error("ConditionalRequestConflict", 409);
+    };
+    fake.calls.length = 0;
+    await expect(archive.put(order)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(fake.calls).toHaveLength(5);
   });
 
   it("does not write again over an object it could not check", async () => {

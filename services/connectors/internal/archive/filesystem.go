@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 )
 
 // ErrUnavailable means the archive could not be read or written (a disk full, a volume that is
@@ -43,6 +44,7 @@ type Filesystem struct {
 	// flushed holds the folders of objects whose names this process has flushed to disk, by the 2
 	// or 4 characters they stand for (65,792 at most): each costs its flush once.
 	flushed sync.Map
+	opened  atomic.Bool
 }
 
 func (f *Filesystem) fs() disk {
@@ -53,6 +55,22 @@ func (f *Filesystem) fs() disk {
 }
 
 func (f *Filesystem) objects() string { return filepath.Join(f.Root, "objects") }
+func (f *Filesystem) tmp() string     { return filepath.Join(f.Root, "tmp") }
+
+// open makes the folders of a new archive, once. A volume that goes later is not an archive that is
+// new: nothing is made in its mount point, and every call fails with ErrUnavailable.
+func (f *Filesystem) open() error {
+	if f.opened.Load() {
+		return nil
+	}
+	for _, folder := range []string{f.objects(), f.tmp()} {
+		if err := f.fs().MkdirAll(folder); err != nil {
+			return fmt.Errorf("%w: %w", ErrUnavailable, err)
+		}
+	}
+	f.opened.Store(true)
+	return nil
+}
 
 func (f *Filesystem) pathOf(ref Ref) string {
 	return filepath.Join(f.objects(), string(ref[:2]), string(ref[2:4]), string(ref))
@@ -60,13 +78,12 @@ func (f *Filesystem) pathOf(ref Ref) string {
 
 // Put implements Archive.
 func (f *Filesystem) Put(ctx context.Context, r io.Reader) (Ref, int64, error) {
-	tmpDir := filepath.Join(f.Root, "tmp")
-	if err := f.fs().MkdirAll(tmpDir); err != nil {
-		return "", 0, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	if err := f.open(); err != nil {
+		return "", 0, err
 	}
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
-	temp := filepath.Join(tmpDir, hex.EncodeToString(nonce)+".part")
+	temp := filepath.Join(f.tmp(), hex.EncodeToString(nonce)+".part")
 	file, err := f.fs().Create(temp)
 	if err != nil {
 		return "", 0, fmt.Errorf("%w: %w", ErrUnavailable, err)
@@ -104,21 +121,19 @@ func (f *Filesystem) Put(ctx context.Context, r io.Reader) (Ref, int64, error) {
 
 // publish gives a flushed temporary file its address.
 func (f *Filesystem) publish(temp string, ref Ref) error {
-	// Read back before it has an address: a disk that lost bytes without an error stores nothing.
+	// Read back before it has an address: bytes that changed in memory while they were written, or
+	// that the file system did not take though it said so, are never an object.
 	if written, err := f.hashFile(temp); err != nil {
 		return fmt.Errorf("read back: %w", err)
 	} else if written != string(ref) {
-		return fmt.Errorf("the disk did not keep the bytes of %s: they hash to %s once written", ref, written)
+		return fmt.Errorf("the bytes of %s hash to %s once written", ref, written)
 	}
 	target := f.pathOf(ref)
-	folder := filepath.Dir(target)
-	if err := f.prepareFolder(folder, string(ref)); err != nil {
-		return err
+	created, err := f.link(temp, target, string(ref))
+	if err != nil {
+		return fmt.Errorf("publish: %w", err)
 	}
-	if err := f.fs().Link(temp, target); err != nil {
-		if !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("publish: %w", err)
-		}
+	if !created {
 		// Already there: the same bytes, unless the stored copy is damaged or cannot be read, in
 		// which case the good copy just written replaces it.
 		if stored, err := f.hashFile(target); err != nil || stored != string(ref) {
@@ -128,37 +143,54 @@ func (f *Filesystem) publish(temp string, ref Ref) error {
 		}
 	}
 	// For an object that was there too: whoever wrote it may have stopped before this.
-	return f.fs().SyncDir(folder)
+	return f.fs().SyncDir(filepath.Dir(target))
 }
 
-// prepareFolder makes the folder of an object, on the disk with the names that lead to it. One that
-// is already there may come from a process that stopped before flushing its name, or that is about
-// to: each process flushes it, once.
-func (f *Filesystem) prepareFolder(folder, ref string) error {
-	upper, lower := ref[:2], ref[:4]
-	if _, err := f.fs().Stat(folder); errors.Is(err, fs.ErrNotExist) {
-		if err := f.fs().MkdirAll(folder); err != nil {
-			return err
-		}
-		f.flushed.Delete(upper)
-		f.flushed.Delete(lower)
-	} else if err != nil {
-		return err
-	}
-	for _, step := range []struct {
-		name    string
-		holders []string // the folders that hold the names to flush
-	}{{upper, []string{f.Root, f.objects()}}, {lower, []string{filepath.Dir(folder)}}} {
-		if _, done := f.flushed.Load(step.name); done {
-			continue
-		}
-		for _, holder := range step.holders {
-			if err := f.fs().SyncDir(holder); err != nil {
-				return err
+// link gives temp the name target; false when there is an object already.
+func (f *Filesystem) link(temp, target, ref string) (bool, error) {
+	for {
+		_, known := f.flushed.Load(ref[:4])
+		if !known {
+			if err := f.prepareFolder(filepath.Dir(target), ref); err != nil {
+				return false, err
 			}
 		}
-		f.flushed.Store(step.name, struct{}{})
+		switch err := f.fs().Link(temp, target); {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, fs.ErrExist):
+			return false, nil
+		case !known || !errors.Is(err, fs.ErrNotExist):
+			return false, err
+		}
+		f.flushed.Clear() // the folder went, emptied by hand: made again
 	}
+}
+
+// prepareFolder makes the folder of an object, and flushes the names that lead to it. One that is
+// already there may come from a process that stopped before flushing its name, or that is about to:
+// each process flushes it, once.
+func (f *Filesystem) prepareFolder(folder, ref string) error {
+	upper := filepath.Dir(folder)
+	_, err := f.fs().Stat(upper)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	_, known := f.flushed.Load(ref[:2])
+	known = known && err == nil
+	if err := f.fs().MkdirAll(folder); err != nil {
+		return err
+	}
+	if !known {
+		if err := errors.Join(f.fs().SyncDir(f.Root), f.fs().SyncDir(f.objects())); err != nil {
+			return err
+		}
+		f.flushed.Store(ref[:2], struct{}{})
+	}
+	if err := f.fs().SyncDir(upper); err != nil {
+		return err
+	}
+	f.flushed.Store(ref[:4], struct{}{})
 	return nil
 }
 
@@ -168,6 +200,9 @@ func (f *Filesystem) prepareFolder(folder, ref string) error {
 func (f *Filesystem) Get(_ context.Context, ref Ref) (io.ReadCloser, error) {
 	if !ref.Valid() {
 		return nil, fmt.Errorf("%w %q", ErrInvalidRef, ref)
+	}
+	if err := f.open(); err != nil {
+		return nil, err
 	}
 	file, err := f.fs().Open(f.pathOf(ref))
 	if err != nil {
@@ -272,6 +307,9 @@ func (f *Filesystem) hashFile(path string) (string, error) {
 func (f *Filesystem) Stat(_ context.Context, ref Ref) (int64, error) {
 	if !ref.Valid() {
 		return 0, fmt.Errorf("%w %q", ErrInvalidRef, ref)
+	}
+	if err := f.open(); err != nil {
+		return 0, err
 	}
 	info, err := f.fs().Stat(f.pathOf(ref))
 	if err != nil {

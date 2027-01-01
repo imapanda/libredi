@@ -22,6 +22,13 @@ const ROOT = "/archive";
 const hex = (bytes: Uint8Array): Sha256 => createHash("sha256").update(bytes).digest("hex");
 const ORDER = Buffer.from("UNB+UNOA:3+SENDER+RECIPIENT'UNZ+0+1'".repeat(4));
 const OTHER = Buffer.from("another file");
+/** A content whose object goes to the folder of ORDER's. */
+const NEIGHBOUR = (() => {
+  for (let i = 0; ; i++) {
+    const bytes = Buffer.from(`neighbour ${i}`);
+    if (hex(bytes).slice(0, 4) === hex(ORDER).slice(0, 4)) return bytes;
+  }
+})();
 const NOTHING_KEPT: Fate = () => false;
 const ALL_KEPT: Fate = () => true;
 /** Every fate worth trying: the worst, the best, and thirty in between. */
@@ -85,6 +92,15 @@ const scenarios: Scenario[] = [
     name: "bytes that are already there",
     disk: () => existing(ORDER),
     run: async (stored) => put(await FilesystemArchive.open(ROOT), ORDER, stored),
+  },
+  {
+    name: "the second object of a folder, by the same process",
+    disk: installed,
+    run: async (stored) => {
+      const archive = await FilesystemArchive.open(ROOT);
+      await put(archive, NEIGHBOUR, stored);
+      await put(archive, ORDER, stored);
+    },
   },
   {
     name: "two writers of the same bytes at once",
@@ -201,7 +217,7 @@ describe.each(scenarios)("$name", (scenario) => {
 });
 
 describe("the filesystem archive on a disk that fails", () => {
-  it("stores nothing when the disk says it wrote bytes that it did not", async () => {
+  it("stores nothing when the file system says it took bytes that it did not", async () => {
     const disk = await existing(OTHER);
     mount(disk);
     const archive = await FilesystemArchive.open(ROOT);
@@ -216,6 +232,40 @@ describe("the filesystem archive on a disk that fails", () => {
     expect(partialObjects(disk)).toEqual([]);
     expect(await archive.has(hex(ORDER))).toBe(false);
     expect([...disk.files(`${ROOT}/tmp`)]).toEqual([]);
+  });
+
+  it("stores nothing when the bytes change in memory while they are written", async () => {
+    // A caller that reuses its buffer too early: what was hashed is not what was written.
+    const archive = await FilesystemArchive.open(ROOT);
+    const buffer = Buffer.from(ORDER);
+    mounted.disk.onStep = (step) => {
+      if (step.startsWith("write")) buffer.fill(0);
+    };
+    await expect(archive.put(buffer)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect([...mounted.disk.files(ROOT)]).toEqual([]);
+  });
+
+  it("stores in an archive that was emptied by hand as in a new one", async () => {
+    const archive = await FilesystemArchive.open(ROOT);
+    await archive.put(ORDER);
+    const disk = mount(await installed()); // the same place, without the folders it had flushed
+    await FilesystemArchive.open(ROOT);
+    await archive.put(ORDER);
+    mount(disk.afterPowerCut(NOTHING_KEPT));
+    expect(await (await FilesystemArchive.open(ROOT)).has(hex(ORDER))).toBe(true);
+  });
+
+  it("says that an object is damaged even when its file cannot be closed", async () => {
+    const disk = mount(await existing(ORDER));
+    const path = `${ROOT}/objects/${hex(ORDER).slice(0, 2)}/${hex(ORDER).slice(2, 4)}/${hex(ORDER)}`;
+    disk.damage(path, OTHER);
+    const archive = await FilesystemArchive.open(ROOT);
+    disk.restart();
+    await archive.get(hex(ORDER)).catch(() => undefined);
+    const close = disk.steps.findIndex((step) => step.startsWith("close")) + 1;
+    disk.restart();
+    disk.fault = { step: close, code: "EIO" };
+    await expect(archive.get(hex(ORDER))).rejects.toMatchObject({ code: "CORRUPTED" });
   });
 
   it("gives the error of the source as it is, not as one of the archive", async () => {
@@ -245,7 +295,7 @@ describe("the filesystem archive on a disk that fails", () => {
             stored = true;
           },
           (error: unknown) => {
-            if (!(error instanceof Stopped || error instanceof ArchiveError)) throw error;
+            if (!((error as ArchiveError).cause instanceof Stopped)) throw error;
           },
         );
       const reached = disk.steps.length >= step;
@@ -288,9 +338,12 @@ describe("the filesystem archive on a disk that fails", () => {
       () => archive.stat(hex(ORDER)),
       () => archive.has(hex(ORDER)),
       () => archive.remove(hex(ORDER)),
+      () => archive.put(ORDER),
     ]) {
       await expect(call()).rejects.toMatchObject({ code: "UNAVAILABLE" });
     }
+    // Nothing is stored in the mount point, where the volume would hide it when it comes back.
+    expect(mounted.disk.steps.filter((step) => step.startsWith("mkdir"))).toEqual([]);
   });
 
   it("cleans what stopped writes left, goes on past a file it cannot remove, and says so", async () => {

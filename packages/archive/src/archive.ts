@@ -67,8 +67,8 @@ export type Content = Uint8Array | AsyncIterable<Uint8Array>;
 export interface Archive {
   /**
    * Stores bytes and returns their address, once they would survive a power cut. Atomic: a reader
-   * sees the whole object or nothing, whenever a write is interrupted. Storing bytes already there
-   * does not write them again. An error thrown by `content` itself comes back as it is.
+   * sees the whole object or nothing, whenever a write is interrupted. An object already there stays
+   * as it is, unless it is damaged. An error thrown by `content` itself comes back as it is.
    */
   put(content: Content, options?: PutOptions): Promise<PutResult>;
   /** The bytes of an object, checked against their address: CORRUPTED when they do not match. */
@@ -164,6 +164,7 @@ export async function answering<T>(
 
 /** Joins chunks into one array. */
 export function concat(chunks: readonly Uint8Array[], size: number): Uint8Array {
+  if (chunks.length === 1 && chunks[0]) return chunks[0];
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {

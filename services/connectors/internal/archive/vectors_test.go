@@ -142,7 +142,7 @@ func TestVectorsLaidByAnotherServiceAreRead(t *testing.T) {
 			continue
 		}
 		r, _ = a.Get(t.Context(), o.SHA256)
-		if err := iotest.TestReader(r, want); err != nil && len(want) > 0 {
+		if err := iotest.TestReader(r, want); err != nil {
 			t.Fatalf("%s: %v", o.Name, err)
 		}
 		_ = r.Close()
@@ -202,5 +202,8 @@ func TestVectorsOfInvalidAddresses(t *testing.T) {
 		if _, err := a.Stat(t.Context(), ref); !errors.Is(err, ErrInvalidRef) {
 			t.Errorf("Stat(%q): %v", ref, err)
 		}
+	}
+	if made, _ := os.ReadDir(a.Root); len(made) != 0 {
+		t.Errorf("an invalid address made %v", made)
 	}
 }

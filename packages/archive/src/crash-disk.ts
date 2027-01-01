@@ -43,7 +43,7 @@ export function fates(seed: number): Fate {
 export type Fault =
   /** The step fails with this error, and the process goes on. */
   | { step: number; code: string }
-  /** A write that says it stored every byte, and stored half of them. */
+  /** A write that says it took every byte, and took half of them, as a network share may. */
   | { step: number; lies: true };
 
 export class CrashDisk {
@@ -54,6 +54,8 @@ export class CrashDisk {
   /** The step (from 1) at which the process stops, before it has any effect; half-way in a write. */
   stopAt: number | undefined;
   fault: Fault | undefined;
+  /** Called before each step takes effect. */
+  onStep: (name: string) => void = () => {};
   /** False for a file system that cannot flush a folder (EINVAL). */
   flushesFolders = true;
   /** The most bytes one write takes, as a pipe or a nearly full disk would. */
@@ -78,7 +80,8 @@ export class CrashDisk {
         // Bytes that were not flushed: none of them, a part, or all.
         const written = node.bytes.equals(node.flushed) || !kept() ? node.flushed : node.bytes;
         const part = written !== node.flushed && !kept();
-        file.bytes = part ? written.subarray(0, written.length >> 1) : written;
+        const least = Math.max(node.flushed.length, written.length >> 1);
+        file.bytes = part ? written.subarray(0, least) : written;
         file.flushed = file.bytes;
         nodes.set(node, file);
         return file;
@@ -234,6 +237,7 @@ export class CrashDisk {
   #step(name: string, path: string): void {
     if (this.#stopped) throw new Stopped();
     this.steps.push(name);
+    this.onStep(name);
     if (this.steps.length === this.stopAt) {
       this.#stopped = true;
       throw new Stopped();

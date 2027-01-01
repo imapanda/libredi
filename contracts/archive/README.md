@@ -16,7 +16,7 @@ always the same bytes.
 | Path | Holds |
 | --- | --- |
 | `objects/<first 2 characters>/<next 2>/<the 64 characters>` | One object, whole: a file of mode `0440`, or an object of the bucket under the prefix of the archive |
-| `tmp/<32 random hexadecimal characters>.part` | A write in progress, in a folder only. One that is over an hour old belongs to a process that stopped, and may be removed |
+| `tmp/<32 random hexadecimal characters>.part` | A write in progress, in a folder only. One that is over an hour old belongs to a process that stopped: the worker removes them, every hour |
 
 Nothing else is written there. A file of `objects/` whose name is not the SHA-256 of its bytes is
 damaged.
@@ -26,12 +26,14 @@ damaged.
 The order is the contract: whatever step a process, the system or the power stops at, an address
 either has its whole object or has none, and an object whose write was acknowledged is still there.
 
-The folder of the archive itself is made when Libredi is installed. Then, for each object:
+The folder of the archive itself is made when Libredi is installed. Each service makes `objects` and
+`tmp` in it once, when it starts or first needs them, and never again: once the volume is gone, nothing
+is stored in its mount point, where the volume would hide it when it comes back. Then, for each object:
 
 1. Write the bytes to a new file of `tmp/`, hashing them on the way.
 2. Flush the file to disk (`fsync`).
-3. Read it back. When it does not hash to what was written, the disk lost bytes without saying so:
-   remove it and fail.
+3. Read it back. When it does not hash to its address, the bytes changed in memory while they were
+   written, or the file system did not take them all though it said so: remove it and fail.
 4. Create the two folders of the object if they are missing, and flush the folders that hold their
    names (`objects/<2>`, `objects` and the root). A folder that is already there may come from a
    process that stopped before it flushed it, so each process flushes each one once.
@@ -41,8 +43,9 @@ The folder of the archive itself is made when Libredi is installed. Then, for ea
    may have stopped before doing so.
 7. Remove the name in `tmp/`, and answer.
 
-A file system that cannot flush a folder (`EINVAL`, `ENOTSUP`) is taken as it is. Every other error,
-of a flush as of a write, fails the write: the caller must not acknowledge the file.
+A file system that cannot flush a folder (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`) is taken as it
+is. Every other error, of a flush as of a write, fails the write: the caller must not acknowledge the
+file.
 
 Removing an object (retention only) flushes its folder too, so that it does not come back.
 

@@ -44,8 +44,8 @@ An error thrown by the stream given to `put` is the caller's own and comes back 
 
 `FilesystemArchive.open(root)` keeps each object in its own file,
 `objects/<first 2 hex>/<next 2 hex>/<64 hex>`, read-only (mode `0440`). The layout and the order of a
-write are a [contract](../../contracts/archive/README.md): the connectors implement it in Go on the
-same folder, and both are checked against the same test vectors.
+write are a [contract](../../contracts/archive/README.md): the connectors implement it in Go on
+the same folder, and both are checked against the same test vectors.
 
 - **Atomic and write-once.** A write goes to a temporary file in `tmp/`, hashed as it is written,
   flushed to disk and read back. It is then published with a hard link to its address. The link
@@ -56,9 +56,10 @@ same folder, and both are checked against the same test vectors.
   is every name that leads to it (its folder, and the folders above it the first time the process
   uses them), also when the object was already there, since whoever wrote it may have stopped
   half-way. A flush that fails fails the write. Only a file system that cannot flush a folder at all
-  (`EINVAL`) is taken as it is.
-- **Checked when written.** The file is read back before it has an address, so a disk that loses
-  bytes without an error stores nothing.
+  (the contract lists the errors that say so) is taken as it is.
+- **Checked when written.** The file is read back, as the system holds it, before it has an address:
+  bytes that a caller changed while they were written, or that a file system (a network share) did not
+  take though it said so, are never an object. What a disk loses later shows when the object is read.
 - **Repair.** When `put` finds that the stored copy of the same bytes is damaged, it replaces it
   with the good copy it has just written (an atomic rename) and returns `created: false`.
 - **Leftovers.** A process killed in the middle of a write leaves a `tmp/*.part` file. Call
@@ -96,6 +97,10 @@ const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libred
 - **Errors.** A missing key (404) is `NOT_FOUND`. Any other error of the store (no permission, a
   bucket that does not exist, a network failure) is `UNAVAILABLE`, and so is an answer that stops
   before the size the store announced: only bytes received whole can be `CORRUPTED`.
+- **Rights.** `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and `s3:DeleteObject` for retention.
+  Without `ListBucket`, S3 answers 403 for a key that does not exist, which reads as `UNAVAILABLE`.
+  A `HEAD` cannot tell a bucket that does not exist from a key that does not: `has` and `stat` then
+  say that there is no object; every other call fails.
 
 It passes the same conformance suite as the other backends twice:
 
@@ -107,7 +112,8 @@ It passes the same conformance suite as the other backends twice:
   skipped otherwise. CI runs it when this package or the script changes. versitygw was chosen
   because it honours `If-None-Match: *` (412, one winner among twelve concurrent writers) and
   `x-amz-checksum-sha256` as AWS does; S3Mock ignores the condition, and MinIO no longer
-  publishes images. The same script cuts the network in the middle of uploads and downloads.
+  publishes images. The test also cuts the network in the middle of uploads and
+  downloads.
 
 It has not run against an AWS account: no credentials in the tests.
 
