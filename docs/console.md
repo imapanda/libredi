@@ -169,7 +169,8 @@ Four tabs follow; the arrow keys, Home and End move between them.
   - each output written and each file delivered;
   - each replay, linked.
 - **File as received**, segment by segment, with the byte of the file where each starts, whatever
-  its character set, and *Download the file*. Only the first 2,000 segments are shown. **Problems** (#335) explains each problem in
+  its character set, and *Download the file*. Only the first 2,000 segments are shown.
+  **Problems** (#335) explains each problem in
   plain language: what is wrong, a link to its segment (the row is marked), what was expected
   and found, and what to do, from the catalogue of [validation errors](validation-errors.md):
   - once the worker has validated the file with the rules of its flow, the first ten problems it

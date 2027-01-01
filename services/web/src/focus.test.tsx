@@ -267,7 +267,9 @@ describe("numbers, dates and words, in French (#594)", () => {
     expect(step.textContent).toContain(
       `${fr["endpointTest.step.dns"]} : ${fr["endpointTest.stepPassed"]}`,
     );
-    expect(step.textContent).toMatch(/\(1 234 ms\)/);
+    const milliseconds = new Intl.NumberFormat("fr", { style: "unit", unit: "millisecond" });
+    expect(milliseconds.format(1_234)).toMatch(/^1\u202f234/);
+    expect(step.textContent).toContain(`(${milliseconds.format(1_234)})`);
   });
 
   it("writes the days of the usage as dates, in UTC", async () => {
