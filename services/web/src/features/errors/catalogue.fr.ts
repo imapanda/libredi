@@ -122,7 +122,7 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   INVALID_DATA_TYPE: {
     title: "Une valeur n’est pas du bon type",
-    hint: "Comparer la valeur au type de l’élément : un élément numérique contient des chiffres (avec un signe moins et la marque décimale de la chaîne UNA), un élément alphabétique des lettres.",
+    hint: "Comparer la valeur au type de l’élément : un élément numérique contient des chiffres, avec un signe moins devant et une marque décimale (celle de la chaîne UNA ; sans chaîne UNA, ou en version 4 de la syntaxe, un point ou une virgule), un élément alphabétique des lettres.",
   },
   MESSAGE_NOT_CHECKED: {
     title: "Un message n’a pas de définition et n’a donc pas été vérifié",
@@ -154,15 +154,19 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   REPETITION_NOT_ALLOWED: {
     title: "Un élément est répété en version 3 de la syntaxe",
-    hint: "Employer la version 4 de la syntaxe dans UNB, ou ne déclarer aucun séparateur de répétitions dans la chaîne UNA (une espace en septième position) et envoyer les valeurs dans des segments distincts.",
+    hint: "Employer la version 4 de la syntaxe dans UNB, ou ne déclarer aucun séparateur de répétitions dans la chaîne UNA (une espace juste avant le terminateur de segment) et envoyer les valeurs dans des segments distincts.",
   },
   ELEMENT_REPEATED_TOO_OFTEN: {
     title: "Un élément est répété plus souvent que permis",
     hint: "Retirer les répétitions en trop.",
   },
+  AMBIGUOUS_NUMBER: {
+    title: "Un nombre peut se lire de deux façons",
+    hint: "Demander à l’émetteur de ne jamais séparer les milliers, et de déclarer dans sa chaîne UNA la marque qu’il écrit devant les décimales. Ainsi, 1,500 vaut un et demi, ou mille cinq cents pour un émetteur qui sépare les milliers : rien n’est deviné.",
+  },
   VALUE_TOO_LONG: {
     title: "Une valeur est plus longue que son élément ne le permet",
-    hint: "Raccourcir la valeur à la longueur de l’élément de données, ou l’envoyer dans un élément plus long si le message en a un.",
+    hint: "Raccourcir la valeur à la longueur de l’élément de données. Dans un message, un élément plus long peut parfois la recevoir ; une référence ou un identifiant de l’enveloppe doit être plus court.",
   },
   VALUE_TOO_SHORT: {
     title: "Une valeur est plus courte que son élément ne l’exige",

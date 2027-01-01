@@ -712,6 +712,7 @@ describe("what the review of the CONTRL found", () => {
       MISSING_ENVELOPE_SEGMENT: "13",
       GROUPS_AND_MESSAGES_MIXED: "30",
       INVALID_DATA_TYPE: "37",
+      AMBIGUOUS_NUMBER: "12",
       VALUE_TOO_LONG: "39",
       VALUE_TOO_SHORT: "40",
       INVALID_CHARACTER: "21",

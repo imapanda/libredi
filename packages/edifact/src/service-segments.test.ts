@@ -76,53 +76,58 @@ function withValue(tag: Tag, element: number, component: number, value: string):
 }
 
 describe("the length of a value of an envelope segment", () => {
-  // [segment, element, component (0 for a simple data element), the most characters]
-  const places: [Tag, number, number, number][] = [
-    ["UNB", 2, 1, 35],
-    ["UNB", 2, 2, 4],
-    ["UNB", 2, 3, 35],
-    ["UNB", 3, 1, 35],
-    ["UNB", 3, 2, 4],
-    ["UNB", 3, 3, 35],
-    ["UNB", 5, 0, 14],
-    ["UNB", 6, 1, 14],
-    ["UNB", 7, 0, 14],
-    ["UNB", 10, 0, 35],
-    ["UNG", 1, 0, 6],
-    ["UNG", 2, 1, 35],
-    ["UNG", 2, 2, 4],
-    ["UNG", 3, 1, 35],
-    ["UNG", 5, 0, 14],
-    ["UNG", 6, 0, 3],
-    ["UNG", 7, 1, 3],
-    ["UNG", 7, 2, 3],
-    ["UNG", 7, 3, 6],
-    ["UNG", 8, 0, 14],
-    ["UNH", 1, 0, 14],
-    ["UNH", 2, 1, 6],
-    ["UNH", 2, 2, 3],
-    ["UNH", 2, 3, 3],
-    ["UNH", 2, 4, 3],
-    ["UNH", 2, 5, 6],
-    ["UNH", 3, 0, 35],
+  // [segment, element, component (0 for a simple data element), the most characters, severity]. An
+  // error for what names something, which another system would cut; a warning for the rest.
+  const places: [Tag, number, number, number, "error" | "warning"][] = [
+    ["UNB", 2, 1, 35, "error"],
+    ["UNB", 2, 2, 4, "error"],
+    ["UNB", 2, 3, 35, "warning"],
+    ["UNB", 3, 1, 35, "error"],
+    ["UNB", 3, 2, 4, "error"],
+    ["UNB", 3, 3, 35, "warning"],
+    ["UNB", 5, 0, 14, "error"],
+    ["UNB", 6, 1, 14, "warning"],
+    ["UNB", 7, 0, 14, "warning"],
+    ["UNB", 10, 0, 35, "warning"],
+    ["UNG", 1, 0, 6, "warning"],
+    ["UNG", 2, 1, 35, "error"],
+    ["UNG", 2, 2, 4, "error"],
+    ["UNG", 3, 1, 35, "error"],
+    ["UNG", 5, 0, 14, "error"],
+    ["UNG", 6, 0, 3, "warning"],
+    ["UNG", 7, 1, 3, "warning"],
+    ["UNG", 7, 2, 3, "warning"],
+    ["UNG", 7, 3, 6, "warning"],
+    ["UNG", 8, 0, 14, "warning"],
+    ["UNH", 1, 0, 14, "error"],
+    ["UNH", 2, 1, 6, "error"],
+    ["UNH", 2, 2, 3, "error"],
+    ["UNH", 2, 3, 3, "error"],
+    ["UNH", 2, 4, 3, "error"],
+    ["UNH", 2, 5, 6, "warning"],
+    ["UNH", 3, 0, 35, "warning"],
   ];
 
-  it.each(places)("%s element %i component %i: %i characters, and no more", (tag, e, c, max) => {
-    expect(codesOf(withValue(tag, e, c || 1, "X".repeat(max)))).toEqual([]);
-    const long = withValue(tag, e, c || 1, "X".repeat(max + 1));
-    const issues = issuesOf(long).filter((issue) => issue.position.tag === tag);
-    expect(issues).toMatchObject([
-      {
-        code: "VALUE_TOO_LONG",
-        severity: "error",
-        layer: "envelope",
-        position: { tag, element: e, component: c === 0 ? null : c, repetition: null },
-        offset: long.indexOf("X".repeat(max + 1)),
-        expected: `${max} characters`,
-        found: `${max + 1} characters`,
-      },
-    ]);
-  });
+  it.each(places)(
+    "%s element %i component %i: %i characters, and more is told (%s)",
+    (...place) => {
+      const [tag, e, c, max, severity] = place;
+      expect(codesOf(withValue(tag, e, c || 1, "X".repeat(max)))).toEqual([]);
+      // Where another segment repeats it, it is told once, where it is first.
+      const long = withValue(tag, e, c || 1, "X".repeat(max + 1));
+      expect(issuesOf(long)).toMatchObject([
+        {
+          code: "VALUE_TOO_LONG",
+          severity,
+          layer: "envelope",
+          position: { tag, element: e, component: c === 0 ? null : c, repetition: null },
+          offset: long.indexOf("X".repeat(max + 1)),
+          expected: `${max} characters`,
+          found: `${max + 1} characters`,
+        },
+      ]);
+    },
+  );
 
   it("counts characters, not bytes", () => {
     const utf8 = (reference: string) =>
@@ -138,7 +143,20 @@ describe("the length of a value of an envelope segment", () => {
       ).issues.map((issue) => issue.code);
     expect(utf8("É".repeat(14))).toEqual([]);
     expect(utf8("\u{1F600}".repeat(14))).toEqual([]);
-    expect(utf8("É".repeat(15))).toEqual(["VALUE_TOO_LONG", "VALUE_TOO_LONG"]);
+    expect(utf8("É".repeat(15))).toEqual(["VALUE_TOO_LONG"]);
+  });
+
+  it("is checked in the status of a transfer too, which UNH has for messages sent in parts", () => {
+    const unh = (status: string) => interchange({ UNH: `${SOUND.UNH}+CAR+${status}` });
+    expect(codesOf(unh("1:C"))).toEqual([]);
+    expect(codesOf(unh("12"))).toEqual([]);
+    expect(issuesOf(unh("123:C"))).toMatchObject([
+      { code: "VALUE_TOO_LONG", severity: "warning", position: { element: 4, component: 1 } },
+    ]);
+    expect(issuesOf(unh("X:1"))).toMatchObject([
+      { code: "INVALID_DATA_TYPE", severity: "warning", position: { element: 4, component: 1 } },
+      { code: "INVALID_DATA_TYPE", severity: "warning", position: { element: 4, component: 2 } },
+    ]);
   });
 
   it("is not that of a count, which is compared with what was counted", () => {
@@ -169,6 +187,8 @@ describe("a value where an envelope segment has no place for it", () => {
         offset: text.indexOf("XTRA"),
       },
     ]);
+    // Nor does an element with its separators and nothing between them.
+    expect(codesOf(interchange({ [tag]: put(SOUND[tag], elements + 1, 3, "") }))).toEqual([]);
     if (components > 1) {
       const last = interchange({ [tag]: put(SOUND[tag], elements, 1, "XTRA") });
       expect(codesOf(last)).toEqual([]);
@@ -217,8 +237,13 @@ describe("a data element of an envelope segment that is repeated", () => {
         layer: "envelope",
         position: { segment: 1, tag: "UNB", element: 2, component: null, repetition: 2 },
         offset: text("3", "301015").indexOf("CO:14"),
+        found: "3",
       },
     ]);
+    expect(issuesOf(text("2", "301015"))[0]).toMatchObject({
+      code: "REPETITION_NOT_ALLOWED",
+      message: expect.stringContaining("2"),
+    });
     expect(issuesOf(text("4", "20301015"))).toMatchObject([
       { code: "ELEMENT_REPEATED_TOO_OFTEN", position: { element: 2, repetition: 2 } },
     ]);
@@ -278,6 +303,13 @@ describe("the date and time of preparation", () => {
       expect(report.issues[0]?.message).toContain(found);
     },
   );
+
+  it("is not judged by a version that is not known", () => {
+    // `3A` is no version: the date could be of either.
+    for (const at of ["301015:0830", "20301015:0830"]) {
+      expect(codesOf(withDate("3A", at))).toEqual(["UNSUPPORTED_SYNTAX_VERSION"]);
+    }
+  });
 
   it("is flagged when it is not of digits, and checked in UNG too", () => {
     expect(issuesOf(withDate("3", "OCT15:AM"))).toMatchObject([
@@ -386,28 +418,48 @@ describe("groups", () => {
 describe("an interchange rejected for the data of its envelope", () => {
   it("is answered by a CONTRL that is valid itself, with what fits of a value that is too long", () => {
     const long = (n: number) => "L".repeat(n);
-    for (const [changed, uci, errors] of [
+    // Its end is a question mark: the first characters alone could be another reference, or name
+    // another partner.
+    for (const [changed, uci] of [
       [
         { UNB: put(SOUND.UNB, 5, 1, long(15)), UNZ: `UNZ+1+${long(15)}` },
-        `UCI+${long(14)}+SENDER:14+RECEIVER:14+4+39+UNB+6'`,
-        2,
+        `UCI+${long(13)}??+SENDER:14+RECEIVER:14+4+39+UNB+6'`,
+      ],
+      [
+        // The place of the character that needs a release character counts for one.
+        { UNB: put(SOUND.UNB, 5, 1, `A?+${long(13)}`), UNZ: `UNZ+1+A?+${long(13)}` },
+        `UCI+A?+${long(11)}??+SENDER:14+RECEIVER:14+4+39+UNB+6'`,
       ],
       [
         { UNB: put(SOUND.UNB, 2, 1, long(50)) },
-        `UCI+REF1+${long(35)}:14+RECEIVER:14+4+39+UNB+3:1'`,
-        1,
+        `UCI+REF1+${long(34)}??:14+RECEIVER:14+4+39+UNB+3:1'`,
       ],
+      // An error at a simple data element names no component, even for one that is too many.
+      [{ UNB: put(SOUND.UNB, 5, 2, "XTRA") }, "UCI+REF1+SENDER:14+RECEIVER:14+4+16+UNB+6'"],
     ] as const) {
       const [answer] = acknowledge(bytesOf(interchange(changed)), {
         reference: "C1",
         always: true,
       }).interchanges;
       expect(answer?.outcome).toBe("rejected");
-      expect(answer?.summary.errorCount).toBe(errors);
+      expect(answer?.summary.errorCount).toBe(1);
       const contrl = answer?.contrl as Uint8Array;
       expect(textOf(contrl)).toContain(uci);
       expect(validate(contrl).issues).toEqual([]);
     }
+  });
+
+  it("writes of a party that is accepted what its version has the place for", () => {
+    // A routing address of version 3 has 14 characters: one of 35 is only a warning here.
+    const unb = put(SOUND.UNB, 2, 3, "R".repeat(35));
+    const [answer] = acknowledge(bytesOf(interchange({ UNB: unb })), {
+      reference: "C1",
+      always: true,
+    }).interchanges;
+    expect(answer?.outcome).toBe("accepted");
+    const contrl = answer?.contrl as Uint8Array;
+    expect(textOf(contrl)).toContain(`UCI+REF1+SENDER:14:${"R".repeat(13)}??+RECEIVER:14+7'`);
+    expect(validate(contrl).issues).toEqual([]);
   });
 
   it("is, for a reference of a message, in the UCM of that message", () => {
@@ -416,7 +468,7 @@ describe("an interchange rejected for the data of its envelope", () => {
     const [answer] = acknowledge(bytesOf(text), { reference: "C1", always: true }).interchanges;
     expect(answer?.outcome).toBe("partially_rejected");
     const contrl = answer?.contrl as Uint8Array;
-    expect(textOf(contrl)).toContain(`UCM+${"M".repeat(14)}+ORDERS:D:96A:UN+4+39+UNH+2'`);
+    expect(textOf(contrl)).toContain(`UCM+${"M".repeat(13)}??+ORDERS:D:96A:UN+4+39+UNH+2'`);
     expect(validate(contrl).issues).toEqual([]);
   });
 });

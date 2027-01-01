@@ -86,6 +86,11 @@ describe("a number", () => {
     }
   });
 
+  it("is told with the marks it may have", () => {
+    expect(issueOf(file("ONE", COMMA))?.expected).toContain('with "," as');
+    expect(issueOf(file("ONE"))?.expected).toContain('with "." or "," as');
+  });
+
   it("is too long from the sixth digit, zeros included, wherever the mark is", () => {
     expect(read("123456", POINT)).toBe("VALUE_TOO_LONG");
     expect(read("000012", POINT)).toBe("VALUE_TOO_LONG");
@@ -133,10 +138,22 @@ describe("the decimal mark", () => {
     ] as const) {
       const bytes = file(written, una, version);
       expect(issueOf(bytes), `${written} ${una}`).toMatchObject({
-        code: "INVALID_DATA_TYPE",
+        code: "AMBIGUOUS_NUMBER",
+        severity: "error",
+        layer: "element",
         position: { segment: 3, tag: "QQQ", element: 1 },
         message: expect.stringContaining("could be"),
         hint: expect.stringContaining("UNA"),
+      });
+      // A partner's rules may let it through: then it is the text that was written, for the mapping
+      // to refuse or to convert, and not a number that Libredi chose.
+      const overrides = [
+        { directory: registry.directory, severity: { AMBIGUOUS_NUMBER: "off" } } as const,
+      ];
+      expect(validate(bytes, { registries: [registry], overrides }).issues).toEqual([]);
+      const [message] = [...parseMessages(bytes)];
+      expect(readMessage(message as never, [registry])).toMatchObject({
+        QQQ: { e1: [written.replace("?", "")] },
       });
     }
     // The declared mark, or the point without a UNA string, is not in doubt.

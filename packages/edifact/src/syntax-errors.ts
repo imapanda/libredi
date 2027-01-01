@@ -33,6 +33,7 @@ export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = 
   GROUPS_AND_MESSAGES_MIXED: "30",
   // A character of a type the data element does not take (a letter in a numeric one).
   INVALID_DATA_TYPE: "37",
+  AMBIGUOUS_NUMBER: "12",
   VALUE_TOO_LONG: "39",
   VALUE_TOO_SHORT: "40",
   INVALID_CHARACTER: "21",

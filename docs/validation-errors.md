@@ -486,13 +486,15 @@ cannot be left out.
 **A value is not of the right type.** Severity: error.
 
 A value does not match the data type of its element: letters where digits are expected, or digits
-where letters are expected. The counts of UNT, UNE and UNZ are checked without a registry: for
-them the issue has the layer `envelope`.
+where letters are expected. The envelope segments are checked without a registry, and for them the
+issue has the layer `envelope`: an error for the counts of UNT, UNE and UNZ, a warning for the
+flags and dates of UNB and UNG, which change nothing of the messages.
 
 Message: The LIN segment has ONE for line number (1082), but the value must be a number.
 
-What to do: Check the value against the type of the element: numeric elements hold digits (and a
-minus sign and the decimal mark of the UNA string), alphabetic elements hold letters.
+What to do: Check the value against the type of the element: numeric elements hold digits, with a
+minus sign in front and one decimal mark (the one of the UNA string; before syntax version 4
+without a UNA string, and in version 4, a point or a comma), alphabetic elements hold letters.
 
 #### `UNEXPECTED_ELEMENT`
 
@@ -527,7 +529,7 @@ of an earlier version.
 Message: The FTX segment repeats an element, which syntax version 3 does not allow.
 
 What to do: Use syntax version 4 in UNB, or declare no repetition separator in the UNA string (a
-space in its seventh position) and send the values in separate segments.
+space just before the segment terminator) and send the values in separate segments.
 
 #### `ELEMENT_REPEATED_TOO_OFTEN`
 
@@ -539,17 +541,33 @@ Message: The FTX segment repeats an element 4 times, and the definition allows a
 
 What to do: Remove the extra repetitions.
 
+#### `AMBIGUOUS_NUMBER`
+
+**A number could be two.** Severity: error.
+
+A number has a point or a comma that the UNA string does not declare, after one to three digits
+and before three: 1,500 is one and a half, or fifteen hundred for a sender that separates
+thousands, which ISO 9735 forbids. It is not guessed.
+
+Message: The QTY segment has 1,500 for quantity (6060), whose mark could be that of the decimals
+or a separator of thousands.
+
+What to do: Ask the sender never to separate thousands, and to declare the mark it writes before
+the decimals in its UNA string.
+
 #### `VALUE_TOO_LONG`
 
 **A value is longer than its element allows.** Severity: error.
 
-A value has more characters than the maximum length of its data element.
+A value has more characters than the maximum length of its data element. In the envelope segments,
+which are checked without a registry, it is an error for a value that names the interchange, a
+party, a group, the message or its type, and a warning for the others.
 
 Message: The BGM segment has 36 characters in document identifier (1004), where the element allows
 35 characters at most.
 
-What to do: Shorten the value to the length of the data element, or send it in a longer element if
-the message has one.
+What to do: Shorten the value to the length of the data element. In a message, a longer element
+may take it; a reference or an identifier of the envelope has to be a shorter one.
 
 #### `VALUE_TOO_SHORT`
 

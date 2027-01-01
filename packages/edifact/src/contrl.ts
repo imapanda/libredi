@@ -9,6 +9,7 @@ import {
   type SegmentData,
   serializeData,
 } from "./serialize.ts";
+import { isSimpleElement } from "./service-segments.ts";
 import type { ErrorNote, InterchangeSummary, MessageSummary } from "./summary.ts";
 import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE } from "./syntax-errors.ts";
 import type { Message, Segment } from "./tree.ts";
@@ -132,16 +133,6 @@ const SERVICE_TAGS: ReadonlySet<string> = new Set([
   "UNT",
 ]);
 
-/** The simple data elements of the service segments: an error there has no component. */
-const SIMPLE_ELEMENTS: Readonly<Record<string, readonly number[]>> = {
-  UNB: [5],
-  UNZ: [1, 2],
-  UNG: [1, 5, 6],
-  UNE: [1, 2],
-  UNH: [1],
-  UNT: [1, 2],
-};
-
 /** Whether a value can be written in these service characters: it needs no release character, or there is one. */
 function writable(value: string, separators: Separators): boolean {
   const { component, element, release, repetition, terminator } = separators;
@@ -192,7 +183,8 @@ function position(note: ErrorNote): ElementData | null {
   if (note.element === null) {
     return null;
   }
-  const simple = note.tag !== null && SIMPLE_ELEMENTS[note.tag]?.includes(note.element) === true;
+  // A simple data element of a service segment has no component to name, not even one too many.
+  const simple = note.tag !== null && isSimpleElement(note.tag, note.element);
   const element = String(note.element + 1);
   return note.component === null || simple ? [element] : [element, String(note.component)];
 }
@@ -253,15 +245,20 @@ function messageSegments(
 }
 
 const MAX_REFERENCE = 14;
-/** The most characters of the components of S002 and S003, and of the first four of S009. */
-const MOST_OF_PARTY = [35, 4, 35, 35];
+/** The most characters of the components of S002 and S003, in each version. */
+const MOST_OF_PARTY = { "3": [35, 4, 14], "4": [35, 4, 35, 35] } as const;
+/** ... and of the first four components of S009. */
 const MOST_OF_IDENTIFIER = [6, 3, 3, 3];
 
 /**
- * What fits of a value of the interchange answered. One that is longer is an error, which the CONTRL
- * tells; the CONTRL itself must not have it.
+ * What fits of a value of the interchange answered, which the CONTRL itself must not have longer
+ * than its place. "?" stands for the rest, as it does for a character that cannot be written: the
+ * first characters alone could be the name of another interchange, and reject that one.
  */
-const cut = (text: string, most = MAX_REFERENCE): string => [...text].slice(0, most).join("");
+function cut(text: string, most = MAX_REFERENCE): string {
+  const characters = [...text];
+  return characters.length > most ? `${characters.slice(0, most - 1).join("")}?` : text;
+}
 
 const two = (n: number): string => String(n).padStart(2, "0");
 
@@ -320,8 +317,9 @@ export function contrlData(
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
   const echo = echoer(set, summary.separators);
+  const lengths = MOST_OF_PARTY[version];
   const party = (parts: readonly string[]): string[] =>
-    parts.slice(0, MOST_OF_PARTY.length).map((part, i) => echo(cut(part, MOST_OF_PARTY[i])));
+    parts.slice(0, lengths.length).map((part, i) => echo(cut(part, lengths[i])));
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
   // was (a file not taken for a fault of another interchange, or of a message, rejects it as is).
