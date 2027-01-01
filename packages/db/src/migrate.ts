@@ -83,6 +83,9 @@ export async function readMigrations(directory = MIGRATIONS): Promise<Migration[
 export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   const migrations = await readMigrations(options.directory);
   const client = new pg.Client(options.connection);
+  // A connection that ends (PostgreSQL restarts) fails the statement under way, which says it;
+  // without a listener, its event would end the process first, with a stack trace.
+  client.on("error", () => undefined);
   await client.connect();
   try {
     // The wait for the lock is bounded; a session lock outlives the transactions below.
@@ -92,7 +95,10 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
     try {
       return await applyMissing(client, migrations, options);
     } finally {
-      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK.toString()]);
+      // On a connection that ended, the lock went with it: the cause is the error to tell.
+      await client
+        .query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK.toString()])
+        .catch(() => undefined);
     }
   } finally {
     await client.end();
@@ -155,7 +161,7 @@ async function applyMissing(
       applied.push(migration.version);
       options.onApplied?.(migration, durationMs);
     } catch (error) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => undefined); // nor here: it rolled back by itself
       const reason = error instanceof Error ? error.message : String(error);
       throw new MigrationError(
         `migration ${migration.version} (${migration.name}) failed: ${reason}`,
