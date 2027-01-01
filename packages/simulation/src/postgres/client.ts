@@ -21,7 +21,7 @@ async function interpret(
     (await pgmqStatement(tx, text, values)) ?? (await intakeStatement(tx, text, values));
   if (known === undefined) {
     throw new HarnessError(
-      `the simulated database does not know this statement: teach it in packages/simulation/src/postgres\n${text}`,
+      `the simulated database does not know this statement. Write it in packages/simulation/src/postgres (pgmq.ts for the queue, intake.ts for the api): see "Teach the model" in packages/simulation/README.md\n${text}`,
     );
   }
   return known;

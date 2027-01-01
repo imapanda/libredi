@@ -346,7 +346,9 @@ directory.
 
 One image and one CI job per service, and no service importing another service's code, are
 decision 1 of [ADR 10](adr/0010-service-boundaries-and-communication.md): code shared between
-services lives in `packages/*` and language-neutral interfaces in `contracts/`.
+services lives in `packages/*` and language-neutral interfaces in `contracts/`. One package reads
+the code of two services, and nothing of it ships: `packages/simulation`, which tests the worker and
+the intake together and would prove nothing on a copy of them.
 
 To add a service, copy `services/api` (or `services/connectors`), then:
 

@@ -629,7 +629,7 @@ export function apiCall(
   const run = API_FUNCTIONS[name];
   if (run === undefined) {
     throw new HarnessError(
-      `the simulated database has no function api.${name}: write it in packages/simulation/src/postgres/functions.ts, from its migration`,
+      `the simulated database has no function api.${name}. Write it in packages/simulation/src/postgres/functions.ts, from its migration: see "Teach the model" in packages/simulation/README.md`,
     );
   }
   return { name, run, alias: /\sAS\s(\w+)$/.exec(statement.trim())?.[1] ?? name };
