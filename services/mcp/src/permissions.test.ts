@@ -12,7 +12,7 @@ import {
   WITHOUT_TOOL,
 } from "./permissions.ts";
 import { OPERATIONS, type Operation } from "./testing.ts";
-import { result, Toolbox } from "./tool.ts";
+import { result, say, Toolbox } from "./tool.ts";
 import { createTools } from "./tools.ts";
 
 /*
@@ -176,7 +176,7 @@ describe("the permissions of the remote MCP tools (#149)", () => {
       title: "Undeclared",
       description: "A tool that is not in permissions.ts.",
       input: {},
-      run: async () => result("done"),
+      run: async () => result(say`done`),
     });
     const server = new McpServer({ name: "test", version: "0.0.0" });
     expect(() => undeclared.serve(server, () => api)).toThrow(/declares no API operation/);

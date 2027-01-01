@@ -124,7 +124,7 @@ export function registerMappingTools(tools: Toolbox): void {
     name: "list_mappings",
     title: "List mappings",
     description:
-      "Lists the mappings of the instance, a page at a time, with their ids, names and latest version number. Mappings are shared by the environments. Use it to find the id of a mapping, or whether one exists for a message, before creating one.",
+      "Lists the mappings of the instance, a page at a time, with their ids, names and latest version number. Mappings are shared by the environments. Use it to find the id of a mapping, or whether one exists for a message, before creating one. It does not say which flows run it: list_flows does.",
     input: {
       text: searched("Only those with this in their name.", "ORDERS"),
       ...pageInput,
@@ -144,7 +144,7 @@ export function registerMappingTools(tools: Toolbox): void {
     name: "list_mapping_versions",
     title: "List the versions of a mapping",
     description:
-      "Lists the versions of a mapping, newest first, a page at a time: number, status (`draft`, which runs in test only; `promoted`, frozen and run in production; `retired`, kept for replays), when each was created and promoted, and how many fields, fields of low confidence and fixtures it has. Use get_mapping_version for the document itself.",
+      "Lists the versions of a mapping, newest first, a page at a time: number, status (`draft`, which runs in test only; `promoted`, frozen and run in production; `retired`, kept for replays), when each was created and promoted, and how many fields, fields of low confidence and fixtures it has. Use it to choose the version a flow runs; it does not give the documents, get_mapping_version does.",
     input: { mappingId: itemId("The id of the mapping, from list_mappings."), ...pageInput },
     run: async (input, api) => {
       const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
@@ -165,7 +165,7 @@ export function registerMappingTools(tools: Toolbox): void {
   tools.read({
     name: "get_mapping_version",
     title: "Read a version of a mapping",
-    description: `Gives the document of one version of a mapping as JSON, ${TEXT_PART} characters at a time from \`start\`: its fields with their expressions, confidence and specification references, its lookup tables and its fixtures. Use it to understand what a flow does, to run it with run_mapping on the input of a fixture, or before drafting a new version.`,
+    description: `Gives the document of one version of a mapping as JSON, ${TEXT_PART} characters at a time from \`start\`: its fields with their expressions, confidence and specification references, its lookup tables and its fixtures. Use it to understand what a flow does, to run it with run_mapping on the input of a fixture, or before drafting a new version: a version is never changed, only followed by another.`,
     input: {
       mappingId: itemId("The id of the mapping, from list_mappings."),
       version: versionNumber,
@@ -187,7 +187,7 @@ export function registerMappingTools(tools: Toolbox): void {
     name: "create_mapping",
     title: "Create a mapping",
     description:
-      "Creates a mapping, a name for the versions to come: it has none yet, and nothing runs. Look with list_mappings first. A mapping that has this name already is given back. Then draft its first version with create_mapping_version.",
+      "Creates a mapping, a name for the versions to come: it has none yet, and nothing runs. Use it when list_mappings shows none for the message. A mapping that has this name already is given back. Then draft its first version with create_mapping_version.",
     input: {
       name: z
         .string()

@@ -101,7 +101,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "list_endpoints",
     title: "List endpoints",
     description:
-      "Lists the endpoints of one environment, a page at a time: where files come from and go to (SFTP, FTP, webhook, mailbox, folder), with their ids, names, kinds, partner (none for the ERP's) and whether they are enabled. Use it to find the id a flow or another tool needs; get_endpoint gives the settings.",
+      "Lists the endpoints of one environment, a page at a time: where files come from and go to (SFTP, FTP, webhook, mailbox, folder), with their ids, names, kinds, partner (none for the ERP's) and whether they are enabled. Use it to find the id a flow or another tool needs. It does not give the settings: get_endpoint does.",
     input: {
       environment,
       text: searched("Only those with this in their name.", "sftp"),
@@ -215,7 +215,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "update_endpoint",
     title: "Change an endpoint in test",
     description:
-      "Changes an endpoint of a test environment: its name, its settings, whether it is enabled. What is not given stays as it is; `settings`, when given, replaces all of them: read them with get_endpoint first and give them whole. An endpoint whose secrets are named by a variable or a file (`env`, `file`) has its settings changed by a person. Check it with test_endpoint afterwards.",
+      "Changes an endpoint of a test environment: its name, its settings, whether it is enabled. Use it when test_endpoint or a delivery fails for what the endpoint says. What is not given stays as it is; `settings`, when given, replaces all of them: read them with get_endpoint first and give them whole. An endpoint whose secrets are named by a variable or a file (`env`, `file`) has its settings changed by a person. Check it with test_endpoint afterwards.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the endpoint, from list_endpoints."),

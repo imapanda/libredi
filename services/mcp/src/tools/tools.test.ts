@@ -85,7 +85,9 @@ describe("partners and endpoints", () => {
     expect(again).toMatch(/^Partner (\S+) of test is already as asked: nothing was changed\./);
     expect(idIn(again)).toBe(idIn(created));
     const other = { name: "Sample Retail", identifiers: [] };
-    expect(await refused(admin, "create_partner", other)).toMatch(/409[\s\S]*already named/);
+    expect(await refused(admin, "create_partner", other)).toMatch(
+      /^Error CONFLICT[\s\S]*already named/,
+    );
     expect(await refused(admin, "create_partner", { ...other, dry_run: true })).toMatch(
       /would be refused: partner \S+ already has this name/,
     );
@@ -99,10 +101,14 @@ describe("partners and endpoints", () => {
     const changed = await ok(admin, "update_partner", { id, active: false });
     expect(dataOf(changed)).toMatchObject({ id, name: "Sample Foods", active: false });
     // An inactive partner is not the one asked for.
-    expect(await refused(admin, "create_partner", { name: "Sample Foods" })).toMatch(/409/);
-    expect(await refused(admin, "update_partner", { id })).toMatch(/^Nothing to change/);
+    expect(await refused(admin, "create_partner", { name: "Sample Foods" })).toMatch(
+      /^Error CONFLICT/,
+    );
+    expect(await refused(admin, "update_partner", { id })).toMatch(
+      /^Error INVALID_ARGUMENTS: There is nothing to change\. Next: Give /,
+    );
     expect(await refused(admin, "update_partner", { id: "none", name: "x" })).toMatch(
-      /^There is no such item/,
+      /^Error NOT_FOUND/,
     );
   });
 
@@ -118,7 +124,7 @@ describe("partners and endpoints", () => {
       const settings = { host: "sftp.example.com", auth: [{ password: reference }] };
       const wanted = { name: "by-reference", kind: "sftp-remote", settings };
       expect(await refused(admin, "create_endpoint", wanted)).toMatch(
-        /^Nothing was changed\.[\s\S]*auth\.0\.password names a secret by (env|file)/,
+        /^Error PERSON_ONLY: Nothing was changed[\s\S]*auth\.0\.password names a secret by (env|file)/,
       );
       expect(await refused(admin, "create_endpoint", { ...wanted, dry_run: true })).toMatch(
         /which a person does in the console/,
@@ -250,7 +256,7 @@ describe("mappings and flows", () => {
     const id = idIn(await ok(admin, "create_flow", wanted));
     expect(await ok(admin, "create_flow", wanted)).toContain("is already as asked");
     expect(await refused(admin, "create_flow", { ...wanted, name: "Another" })).toMatch(
-      /409[\s\S]*already handles this message/,
+      /^Error CONFLICT[\s\S]*already handles this message/,
     );
     const listed = await ok(operator, "list_flows", { environment: "test", partnerId });
     expect(listed).not.toContain("orders.csv");
@@ -353,7 +359,7 @@ describe("messages", () => {
   it("reads its file and its documents as text, in parts, and no file that is not its own", async () => {
     const id = messageId(1);
     const received = await ok(operator, "read_message_file", { id });
-    expect(received).toContain("(ISO-8859-1)");
+    expect(received).toContain("as ISO-8859-1.");
     expect(received).toContain("NAD+BY+++Café'");
     const documents = dataOf(
       await ok(operator, "get_message_history", { id, part: "documents" }),
@@ -365,7 +371,7 @@ describe("messages", () => {
     );
     expect(await ok(operator, "read_message_file", { id: messageId(2) })).toContain("AAEC/w==");
     expect(await refused(operator, "read_message_file", { id: messageId(3) })).toMatch(
-      /over the 4194304 read here: ask a person/,
+      /^Error TOO_LARGE: .* over the 4194304 read here\. Next: Ask a person/,
     );
     const long = { id: messageId(4) };
     expect(await ok(operator, "read_message_file", long)).toContain(
@@ -402,7 +408,7 @@ describe("messages", () => {
       ).toContain("the content is not base64");
     }
     const found = await ok(operator, "list_messages", { environment: "test", partnerId, limit: 1 });
-    expect(found).toMatch(/^1 messages; next page: cursor /);
+    expect(found).toMatch(/^1 messages\. More follow: call again with cursor /);
   });
 
   it("replays messages once per key, and says what it refuses", async () => {
@@ -482,7 +488,9 @@ describe("alerts, usage and the audit log", () => {
       await ok(admin, "get_alert_settings", { environment: "test" }),
     ];
     const read = dataOf(texts[2] as string) as { channels: object[] };
-    expect(read.channels).toEqual([{ ...webhook, url: "https://hooks.example.com/…" }]);
+    expect(read.channels).toEqual([
+      { ...webhook, url: expect.stringMatching(/^https:\/\/hooks\.example\.com\/…#[0-9a-f]{12}$/) },
+    ]);
     // Another setting, the channels as they were read, and the channels left out.
     texts.push(await ok(admin, "save_alert_settings", { ...pick(read), stuckAfterMinutes: 20 }));
     texts.push(await ok(admin, "save_alert_settings", { stuckAfterMinutes: 25 }));
@@ -496,18 +504,48 @@ describe("alerts, usage and the audit log", () => {
     const saved = await person.getAlertSettings({ params: { environment: "test" } });
     expect(saved).toMatchObject({ stuckAfterMinutes: 25, channels: [webhook] });
     // A masked address that is no saved one would go nowhere.
-    const other = { ...webhook, url: "https://other.example.com/…" };
+    const other = { ...webhook, url: "https://other.example.com/…#0123456789ab" };
     for (const dry_run of [true, false]) {
       expect(await refused(admin, "save_alert_settings", { channels: [other], dry_run })).toMatch(
         /a webhook has a masked address/,
       );
     }
-    expect(await refused(admin, "save_alert_settings")).toMatch(/^Nothing to change/);
+    expect(await refused(admin, "save_alert_settings")).toMatch(
+      /^Error INVALID_ARGUMENTS: There is nothing to change\. Next: Give /,
+    );
+  });
+
+  it("keeps the address of each webhook, two of one host and one endpoint included", async () => {
+    const hook = (path: string, endpoint = "alerts-hook") => ({
+      type: "webhook",
+      url: `https://hooks.example.com/services/${path}`,
+      endpoint,
+    });
+    const person = createApiClient({
+      baseUrl: instance.api.base,
+      token: await instance.api.token("admin"),
+    });
+    const saved = async () =>
+      (await person.getAlertSettings({ params: { environment: "test" } })).channels;
+    await ok(admin, "save_alert_settings", { channels: [hook("one"), hook("two")] });
+    const read = dataOf(await ok(admin, "get_alert_settings", { environment: "test" })) as {
+      channels: [{ url: string }, { url: string }];
+    };
+    expect(read.channels[0].url).not.toBe(read.channels[1].url);
+    // Both as they were read, with another setting.
+    await ok(admin, "save_alert_settings", { ...pick(read), stuckAfterMinutes: 33 });
+    expect(await saved()).toEqual([hook("one"), hook("two")]);
+    // The first removed, and the second sent by another endpoint: it keeps its own address.
+    const [, second] = read.channels;
+    const left = [{ ...second, endpoint: "other-hook" }];
+    await ok(admin, "save_alert_settings", { channels: left, dry_run: true });
+    await ok(admin, "save_alert_settings", { channels: left });
+    expect(await saved()).toEqual([hook("two", "other-hook")]);
   });
 
   it("gives the counters per day, and the changes made", async () => {
     const usage = await ok(admin, "get_usage");
-    expect(usage).toMatch(/^From \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. Totals:\n\{/);
+    expect(usage).toMatch(/^From \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. \d+ rows/);
     const log = await ok(admin, "list_audit_log", { action: "flow.update", environment: "test" });
     expect(dataOf(log)).toMatchObject([{ via: "mcp", details: { fields: ["mappings"] } }]);
   });
@@ -544,7 +582,7 @@ describe("an api that does not answer as expected", () => {
       ] as const) {
         const answer = await refused(assistant, tool, args);
         expect(answer, tool).toMatch(
-          /^Dry run, nothing was done, and it could not be checked\. The API answered 503/,
+          /^Error UNAVAILABLE: Dry run, nothing was done, and it could not be checked\. The API answered 503/,
         );
         expect(answer, tool).not.toMatch(/there is no message|has no version/);
       }
@@ -557,7 +595,7 @@ describe("an api that does not answer as expected", () => {
     const { faulty, assistant } = await troubled(/\/partners$/, 502);
     try {
       expect(await refused(assistant, "create_partner", { name: "Sample" })).toMatch(
-        /^The API answered 502: .* It may have been done all the same/,
+        /^Error UNAVAILABLE: The API answered 502: .* It may have been done all the same/,
       );
       expect(await refused(assistant, "list_partners", { environment: "test" })).toMatch(
         /Try again in a moment/,

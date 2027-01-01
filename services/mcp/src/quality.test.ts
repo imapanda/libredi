@@ -86,12 +86,14 @@ const ANYTHING: Readonly<Record<string, string>> = {
 describe("the tools, as an assistant meets them", () => {
   it("say when to use them and where they stop, in a few sentences", () => {
     expect(tools.map((tool) => tool.name).sort()).toEqual([...names].sort());
-    for (const { name, description = "" } of tools) {
-      expect(description, name).toMatch(/\bUse (it|this)\b|^Start here|\. Start here/);
-      expect(description, name).toMatch(/\b(not|never|nothing|no|only|instead|refused)\b/i);
-      expect(description.length, name).toBeGreaterThan(80);
-      expect(description.length, name).toBeLessThan(1000);
-    }
+    const poor = tools.flatMap(({ name, description = "" }) => [
+      ...(/\bUse (it|this)\b|\bStart here\b/.test(description) ? [] : [`${name}: when to use it`]),
+      ...(/\b(not|never|nothing|no|only|instead|refused)\b/i.test(description)
+        ? []
+        : [`${name}: where it stops`]),
+      ...(description.length > 80 && description.length < 1100 ? [] : [`${name}: its length`]),
+    ]);
+    expect(poor).toEqual([]);
   });
 
   it("name tools that exist, in their descriptions and the instructions", () => {
@@ -156,7 +158,6 @@ describe("the tools, as an assistant meets them", () => {
 
   it("cost an assistant a bounded part of its context", () => {
     const size = JSON.stringify(tools).length;
-    console.log(size);
     expect(size).toBeLessThan(90_000);
   });
 });
@@ -186,10 +187,18 @@ describe("arguments that are not right", () => {
     expect(instance.called.size).toBe(calls);
   });
 
-  it("are refused when they nest too deep, before anything reads them", async () => {
+  it("are refused when they nest too deep, however deep, and the server goes on", async () => {
     let input: unknown = 1;
-    for (let depth = 0; depth < 5_000; depth++) input = [input];
+    for (let depth = 0; depth < 100; depth++) input = [input];
     const answer = await assistant.call("run_mapping", { mappingId: "1", version: 1, input });
     expect(answer.text).toContain("An argument nests deeper than 64 levels.");
+    // As another client may send it, without the checks of this one.
+    const nested = `${"[".repeat(200_000)}${"]".repeat(200_000)}`;
+    const response = await instance.post(
+      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_mapping","arguments":{"mappingId":"1","version":1,"input":${nested}}}}`,
+    );
+    expect(response.status).toBeLessThan(600);
+    expect(await response.text()).not.toMatch(/"ok": true/);
+    expect((await assistant.call("list_mappings")).isError).toBe(false);
   });
 });

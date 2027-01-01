@@ -50,7 +50,7 @@ export function registerPartnerTools(tools: Toolbox): void {
     name: "list_partners",
     title: "List partners",
     description:
-      "Lists the trading partners of one environment, a page at a time, with their ids, their identifiers (GLN, SIRET, EDIFACT identifiers with their qualifiers) and whether they are active. Use it to find the id other tools ask for. Each environment has its own partners: the same partner in test and production is two partners with the same name.",
+      "Lists the trading partners of one environment, a page at a time, with their ids, their identifiers (GLN, SIRET, EDIFACT identifiers with their qualifiers) and whether they are active. Use it to find the id other tools ask for; partners are not shared: each environment has its own partners: the same partner in test and production is two partners with the same name.",
     input: {
       environment,
       text: searched("Only partners with this text in their name or an identifier.", "retail"),
@@ -70,7 +70,7 @@ export function registerPartnerTools(tools: Toolbox): void {
     name: "create_partner",
     title: "Create a partner in test",
     description:
-      "Creates a trading partner in a test environment, with the identifiers its messages name it by. Look with list_partners first: a name and an identifier belong to one partner of an environment. The same partner asked again is given back. It reaches production with the first promotion of one of its flows, which a person does.",
+      "Creates a trading partner in a test environment, with the identifiers its messages name it by. Use it when list_partners does not show the partner: a name and an identifier belong to one partner of an environment. The same partner asked again is given back. It reaches production with the first promotion of one of its flows, which a person does.",
     input: {
       environment: testEnvironment,
       name,

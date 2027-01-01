@@ -36,7 +36,7 @@ export interface TestApi {
   readonly audit: MemoryAuditLog;
   readonly configuration: ConfigurationService;
   /** A new token of a role, for test only unless environments are given; its secret. */
-  token(role: Role, environments?: readonly TokenEnvironment[]): Promise<string>;
+  token(role: Role, environments?: readonly TokenEnvironment[], name?: string): Promise<string>;
   /** Records a message as the intake did, with its bytes in the archive, and its history. */
   message(
     fields: Partial<StoredMessage> & Pick<StoredMessage, "id">,
@@ -108,14 +108,11 @@ export async function startTestApi(
     base: `http://127.0.0.1:${port}`,
     audit,
     configuration,
-    token: async (role, environments = ["test"]) =>
-      (
-        await tokens.create({
-          name: `${role} of ${environments.join(" and ")}`,
-          role,
-          environments,
-        })
-      ).secret,
+    token: async (
+      role,
+      environments = ["test"],
+      name = `${role} of ${environments.join(" and ")}`,
+    ) => (await tokens.create({ name, role, environments })).secret,
     async message(fields, content = "UNB+UNOC:3+A+B'", history) {
       const file = await store(content);
       const message: StoredMessage = {

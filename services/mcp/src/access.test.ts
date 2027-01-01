@@ -234,7 +234,7 @@ async function use(
  * that is not in the one named, is not there.
  */
 const REFUSED =
-  /needs the (operator|admin) role|needs access to (test|production)|An assistant changes nothing in production|test environment|^There is no such item/;
+  /needs the (operator|admin) role|needs access to (test|production)|An assistant changes nothing in production|test environment|^Error NOT_FOUND:/;
 
 const TOKENS = ROLES.flatMap((role) =>
   ([["test"], ["production"], ["test", "production"]] as const).map((environments) => ({
@@ -286,7 +286,7 @@ describe("what each tool lets a token do", () => {
       const planned = await use(assistant, tool, "production", { dry_run: true });
       expect(planned.isError, tool).toBe(true);
       expect(planned.text, tool).toMatch(
-        /^Dry run, nothing was done\. \w+ would be refused: an assistant changes nothing in production/,
+        /^Error WOULD_BE_REFUSED: Dry run, nothing was done\. \w+ would be refused: an assistant changes nothing in production/,
       );
     }
   });
@@ -299,7 +299,9 @@ describe("what each tool lets a token do", () => {
         const planned = await use(assistant, tool, "test", { dry_run: true });
         const enough = rank(role) >= rank(roleOf(tool));
         expect(!planned.isError, `${tool} as ${role}: ${planned.text}`).toBe(enough);
-        expect(planned.text, tool).toMatch(/^Dry run, nothing was done\./);
+        expect(planned.text, tool).toMatch(
+          enough ? /^Dry run, nothing was done\./ : /^Error WOULD_BE_REFUSED: Dry run, nothing/,
+        );
         if (!enough) expect(planned.text, tool).toContain(`this needs ${roleOf(tool)}`);
       }
     }

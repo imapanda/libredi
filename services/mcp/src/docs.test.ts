@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Assistant, startInstance, type TestInstance } from "./testing.ts";
+import { ERRORS } from "./tool.ts";
 
 /*
  * docs/mcp-remote.md names the tools and their arguments as the server gives them to an assistant.
@@ -9,8 +10,6 @@ import { type Assistant, startInstance, type TestInstance } from "./testing.ts";
  */
 
 const DOC = fileURLToPath(new URL("../../../docs/mcp-remote.md", import.meta.url));
-const START = "<!-- mcp-tools: written by services/mcp/src/docs.test.ts -->";
-const END = "<!-- mcp-tools end -->";
 
 let instance: TestInstance;
 let assistant: Assistant;
@@ -38,17 +37,32 @@ async function table(): Promise<string> {
   ].join("\n");
 }
 
+/** The codes of the errors, and what each means. */
+const errors = () =>
+  [
+    "| Code | Meaning |",
+    "| --- | --- |",
+    ...Object.entries(ERRORS).map(([code, meaning]) => `| \`${code}\` | ${meaning} |`),
+  ].join("\n");
+
 describe("docs/mcp-remote.md", () => {
-  it("has the tools and the arguments the server gives", async () => {
+  it.each([
+    ["mcp-tools", table],
+    ["mcp-errors", async () => errors()],
+  ])("has the table %s as the server gives it", async (name, written) => {
+    const [start, end] = [
+      `<!-- ${name}: written by services/mcp/src/docs.test.ts -->`,
+      `<!-- ${name} end -->`,
+    ];
     const page = readFileSync(DOC, "utf8");
-    const [from, to] = [page.indexOf(START), page.indexOf(END)];
-    expect(from, START).toBeGreaterThan(-1);
+    const [from, to] = [page.indexOf(start), page.indexOf(end)];
+    expect(from, start).toBeGreaterThan(-1);
     expect(to).toBeGreaterThan(from);
-    const written = `${page.slice(0, from + START.length)}\n\n${await table()}\n\n${page.slice(to)}`;
-    if (process.env["LIBREDI_UPDATE_DOCS"] === "1") writeFileSync(DOC, written);
+    const text = `${page.slice(0, from + start.length)}\n\n${await written()}\n\n${page.slice(to)}`;
+    if (process.env["LIBREDI_UPDATE_DOCS"] === "1") writeFileSync(DOC, text);
     expect(
       readFileSync(DOC, "utf8"),
       "docs/mcp-remote.md is out of date: LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/docs.test.ts",
-    ).toBe(written);
+    ).toBe(text);
   });
 });

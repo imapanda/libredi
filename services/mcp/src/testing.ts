@@ -59,6 +59,8 @@ export interface TestInstance {
   readonly api: TestApi;
   /** The operations each tool called, by its name, since the start. */
   readonly called: Map<string, Set<string>>;
+  /** What a client that is no assistant sends, as it is, with a viewer's token. */
+  post(body: string): Promise<Response>;
   /** An assistant connected with a token. */
   connect(token: string): Promise<Assistant>;
   close(): Promise<void>;
@@ -89,6 +91,17 @@ export async function startInstance(
   return {
     api,
     called,
+    async post(body) {
+      return fetch(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await api.token("viewer")}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body,
+      });
+    },
     async connect(token) {
       const client = new Client({ name: "test", version: "1.0.0" });
       clients.push(client);
