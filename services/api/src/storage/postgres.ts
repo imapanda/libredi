@@ -40,6 +40,12 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import type {
+  AwaitedAcknowledgements,
+  MessageFigures,
+  MessageFiguresSource,
+  StateCount as StateFigure,
+} from "../metrics.ts";
 import type { SpecificationRepository } from "../specifications/service.ts";
 import {
   PgAcknowledgementStore,
@@ -836,6 +842,92 @@ export class PgDuplicateCheck implements DuplicateCheck {
   }
 }
 
+/** The steps of processing, received to mapped: a message there has not reached its end. */
+const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
+
+/**
+ * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
+ * environment are in each state, how long the oldest in a step of processing has been there, and
+ * the delivered outbound messages that wait for a CONTRL, as
+ * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited.
+ *
+ * One statement, so one snapshot and one pass over api.messages: no index has `state`
+ * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
+ * api. The time of a message's last transition is looked up only for the messages it is needed
+ * for (in a step, or waiting for an acknowledgement), by the index of api.transitions.
+ */
+export class PgMessageFigures implements MessageFiguresSource {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async read(): Promise<MessageFigures> {
+    const { rows } = await this.#pool.query<{
+      environment: string;
+      state: string;
+      count: string;
+      awaited: string;
+      oldest_seconds: number;
+    }>(
+      `WITH m AS (
+        SELECT m.id, m.environment_id, m.state, m.received_at,
+          m.state = ANY ($1::text[]) AS in_progress,
+          -- In this order: the interchange is looked for only for a delivered outbound message.
+          m.state = 'delivered' AND m.direction = 'outbound'
+            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting
+        FROM api.messages m
+      ), per AS (
+        -- since: when the message entered its state, its last transition or its receipt.
+        SELECT environment_id, state, count(*) AS count, count(*) FILTER (WHERE awaiting) AS awaited,
+          min(CASE WHEN in_progress OR awaiting THEN
+              coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+                received_at)
+            END) AS since
+        FROM m
+        GROUP BY environment_id, state
+      )
+      SELECT e.key AS environment, s.state, coalesce(p.count, 0) AS count,
+        coalesce(p.awaited, 0) AS awaited,
+        coalesce(extract(epoch FROM now() - p.since), 0)::float8 AS oldest_seconds
+      FROM api.environments e
+      CROSS JOIN api.message_states s
+      LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state`,
+      [IN_PROGRESS],
+    );
+    const states: StateFigure[] = [];
+    const inProgress = new Map<string, number>();
+    const acknowledgements: AwaitedAcknowledgements[] = [];
+    for (const row of rows) {
+      const oldestSeconds = Math.max(0, Number(row.oldest_seconds));
+      states.push({ environment: row.environment, state: row.state, count: Number(row.count) });
+      if (IN_PROGRESS.includes(row.state)) {
+        // The oldest of the steps; every environment is told, 0 when none of its messages is.
+        inProgress.set(
+          row.environment,
+          Math.max(inProgress.get(row.environment) ?? 0, oldestSeconds),
+        );
+      }
+      if (row.state === "delivered") {
+        acknowledgements.push({
+          environment: row.environment,
+          awaited: Number(row.awaited),
+          oldestSeconds,
+        });
+      }
+    }
+    return {
+      states,
+      inProgress: [...inProgress].map(([environment, oldestSeconds]) => ({
+        environment,
+        oldestSeconds,
+      })),
+      acknowledgements,
+    };
+  }
+}
+
 /**
  * The endpoints of api.endpoints, for the intake to take a file's direction and partner from the
  * endpoint it came through (#326): named as the connectors name them, or by id. A disabled endpoint
@@ -1012,6 +1104,7 @@ export interface PostgresStorage {
   readonly specifications: SpecificationRepository;
   readonly alertMessages: AlertMessageSource;
   readonly alertAcknowledgements: AcknowledgementStore;
+  readonly figures: MessageFiguresSource;
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
   close(): Promise<void>;
@@ -1072,6 +1165,7 @@ export async function postgresStorage(
     specifications: new PgSpecificationRepository(pool),
     alertMessages: new PgAlertMessageSource(pool),
     alertAcknowledgements: new PgAcknowledgementStore(pool),
+    figures: new PgMessageFigures(pool),
     alertSettings: new PgAlertSettingsRepository(pool),
     alertTests: new PgAlertOutbox(pool),
     archive: await FilesystemArchive.open(archiveDir),
