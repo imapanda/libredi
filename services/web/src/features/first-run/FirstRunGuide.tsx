@@ -258,7 +258,9 @@ function GuideBody({
               endpoints={testEndpoints}
               firstMessageId={
                 recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
-                last?.id
+                last?.id ??
+                recent[0]?.duplicateOf ??
+                undefined
               }
               lastFailed={last?.state === "failed" ? last.id : undefined}
               onProgress={progressed}

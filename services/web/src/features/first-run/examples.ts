@@ -110,8 +110,12 @@ export const EXAMPLES: readonly ExampleFlow[] = [
   ),
 ];
 
-/** What UNOA can carry: an identifier with anything else needs UNOC. */
-const UNOA = /^[A-Z0-9 .,()/=-]*$/;
+/**
+ * The character set that carries an identifier: UNOA its capitals, digits and a few signs; UNOC the
+ * rest of ASCII; UNOW anything, in UTF-8, which is how the guide sends its file.
+ */
+const levelOf = (text: string): "UNOA" | "UNOC" | "UNOW" =>
+  /^[A-Z0-9 .,()/=-]*$/.test(text) ? "UNOA" : /^[ -~]*$/.test(text) ? "UNOC" : "UNOW";
 
 /**
  * An example file of a partner, sent by the partner of this installation (#666): its identifier is
@@ -127,7 +131,7 @@ export function sentBy(
   return text.replace(
     /^UNB\+UNOA:(\d)\+[^+]*/m,
     (_, version: string) =>
-      `UNB+${UNOA.test(sender.value + sender.qualifier) ? "UNOA" : "UNOC"}:${version}+${party.join(":")}`,
+      `UNB+${levelOf(sender.value + sender.qualifier)}:${version}+${party.join(":")}`,
   );
 }
 
