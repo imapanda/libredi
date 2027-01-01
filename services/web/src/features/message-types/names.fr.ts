@@ -11,5 +11,7 @@ export const MESSAGE_TYPE_NAMES_FR: Readonly<Record<NamedMessageType, string>> =
   PRICAT: "catalogue de prix",
   INVRPT: "état des stocks",
   SLSRPT: "rapport de ventes",
+  REMADV: "avis de paiement",
+  PARTIN: "informations sur les intervenants",
   CONTRL: "accusé de réception technique",
 };

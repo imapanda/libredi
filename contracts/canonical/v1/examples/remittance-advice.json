@@ -1,0 +1,53 @@
+{
+  "documentType": "remittanceAdvice",
+  "schemaVersion": 1,
+  "documentNumber": "REM-0001",
+  "issueDate": "2030-11-24",
+  "currency": "EUR",
+  "parties": {
+    "payer": {
+      "gln": "9520000000011",
+      "name": "SAMPLE RETAIL SA"
+    },
+    "payee": {
+      "gln": "9520000000035",
+      "name": "SAMPLE SUPPLIER SARL"
+    }
+  },
+  "payment": {
+    "date": "2030-11-25",
+    "amount": "135.96",
+    "method": "creditTransfer",
+    "reference": "PAY-2030-0001",
+    "payeeIban": "FR0000000000000000000000000"
+  },
+  "lines": [
+    {
+      "lineNumber": 1,
+      "document": {
+        "kind": "invoice",
+        "number": "INV-2030-0001",
+        "date": "2030-10-25"
+      },
+      "dueAmount": "162.36",
+      "paidAmount": "150.36",
+      "deductions": [
+        {
+          "reason": "damagedGoods",
+          "amount": "12.00",
+          "note": "One carton crushed, REC-0001."
+        }
+      ]
+    },
+    {
+      "lineNumber": 2,
+      "document": {
+        "kind": "creditNote",
+        "number": "CN-2030-0001",
+        "date": "2030-10-30"
+      },
+      "dueAmount": "14.40",
+      "paidAmount": "14.40"
+    }
+  ]
+}

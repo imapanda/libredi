@@ -89,6 +89,7 @@ const dataElements: Record<string, DataElementView> = {
   "3148": element("communication number", "an", 1, AN),
   "3155": element("communication channel", "an", 1, AN),
   "3164": element("city", "an", 1, AN),
+  "3194": element("account number", "an", 1, AN),
   "3207": element("country", "an", 1, AN),
   "3225": element("place identifier", "an", 1, AN),
   "3227": element("place qualifier", "an", 1, AN),
@@ -102,6 +103,8 @@ const dataElements: Record<string, DataElementView> = {
   "4347": element("product identification function", "an", 1, AN),
   "4440": element("free text", "an", 1, 50),
   "4451": element("text subject", "an", 1, AN),
+  "4461": element("payment means", "an", 1, AN),
+  "4465": element("adjustment reason", "an", 1, AN),
   "5004": element("amount", "n", 1, N),
   "5025": element("amount qualifier", "an", 1, AN),
   "5118": element("price", "n", 1, N),
@@ -149,6 +152,7 @@ const composites: RegistryView["composites"] = {
   C056: { name: "Test contact", components: [C("3413"), C("3412")] },
   C059: { name: "Test street", components: [M("3042")] },
   C076: { name: "Test communication contact", components: [M("3148"), M("3155")] },
+  C078: { name: "Test account", components: [C("3194")] },
   C080: { name: "Test party name", components: [M("3036")] },
   C082: { name: "Test party identification", components: [M("3039"), C("0000"), C("3055")] },
   C106: { name: "Test document identification", components: [C("1004")] },
@@ -169,6 +173,7 @@ const composites: RegistryView["composites"] = {
   C279: { name: "Test quantity variance", components: [M("6064"), C("6063")] },
   C280: { name: "Test range", components: [M("6411"), C("6162")] },
   C502: { name: "Test measurement details", components: [C("6313")] },
+  C503: { name: "Test document details", components: [C("1004")] },
   C504: { name: "Test currency details", components: [M("6347"), C("6345"), C("6343")] },
   C506: { name: "Test reference", components: [M("1153"), C("1154")] },
   C507: { name: "Test date and time", components: [M("2005"), C("2380"), C("2379")] },
@@ -180,6 +185,7 @@ const composites: RegistryView["composites"] = {
     components: [M("5125"), C("5118"), C("5375"), C("5387"), C("5284"), C("6411")],
   },
   C516: { name: "Test monetary amount", components: [M("5025"), C("5004")] },
+  C534: { name: "Test payment details", components: [C("0000"), C("0000"), C("4461")] },
   C517: { name: "Test place", components: [C("3225"), C("0000"), C("3055")] },
 };
 
@@ -187,6 +193,7 @@ type Release = "96A" | "01B";
 
 // Only the elements the samples fill, up to the last one they fill.
 const segments = (release: Release): RegistryView["segments"] => ({
+  AJT: { name: "Test adjustment", elements: [M("4465")] },
   ALI: { name: "Test additional information", elements: [C("3239")] },
   BGM: {
     name: "Test beginning of message",
@@ -199,7 +206,9 @@ const segments = (release: Release): RegistryView["segments"] => ({
   CPS: { name: "Test hierarchy", elements: [M("7164"), C("7166")] },
   CTA: { name: "Test contact", elements: [C("3139"), C("C056")] },
   CUX: { name: "Test currencies", elements: [C("C504")] },
+  DOC: { name: "Test document", elements: [M("C002"), C("C503")] },
   DTM: { name: "Test date", elements: [M("C507")] },
+  FII: { name: "Test bank account", elements: [M("3035"), C("C078")] },
   FTX: {
     name: "Test free text",
     elements: [M("4451"), C("0000"), C("0000"), C("C108"), C("3453")],
@@ -224,6 +233,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
       C("3207"),
     ],
   },
+  PAI: { name: "Test payment instructions", elements: [M("C534")] },
   PAC: { name: "Test package", elements: [C("7224"), C("0000"), C("C202")] },
   PCI: { name: "Test marking", elements: [C("4233")] },
   PGI: { name: "Test product group", elements: [M("5379")] },
@@ -250,6 +260,11 @@ const codeLists: RegistryView["codeLists"] = {
       GY: { name: "Test inventory reporting party" },
       MR: { name: "Test message recipient" },
       MS: { name: "Test message sender" },
+      PE: { name: "Test payee" },
+      PR: { name: "Test payer" },
+      SN: { name: "Test store" },
+      CO: { name: "Test head office" },
+      WH: { name: "Test warehouse" },
       IV: { name: "Test invoicee" },
       SF: { name: "Test ship from" },
       SU: { name: "Test supplier" },
@@ -439,6 +454,38 @@ const messages = (release: Release): RegistryView["messages"] => {
           ]),
         ]),
         ...(d96a ? [] : [seg("UNS", "M")]),
+      ],
+    },
+    REMADV: {
+      nodes: [
+        ...header,
+        seg("RFF", "C", SEGMENTS),
+        seg("FII", "C", SEGMENTS),
+        seg("PAI", "C"),
+        seg("FTX", "C", SEGMENTS),
+        group("SG1", "NAD", GROUPS),
+        group(d96a ? "SG3" : "SG4", "CUX", GROUPS, [seg("DTM", "C")]),
+        group(d96a ? "SG4" : "SG5", "DOC", GROUPS, [
+          seg("MOA", "M", SEGMENTS),
+          seg("DTM", "C", SEGMENTS),
+          group(d96a ? "SG6" : "SG7", "AJT", GROUPS, [seg("MOA", "C"), seg("FTX", "C", SEGMENTS)]),
+        ]),
+        seg("UNS", "M"),
+        seg("MOA", "M", SEGMENTS),
+      ],
+    },
+    PARTIN: {
+      nodes: [
+        ...header,
+        seg("FTX", "C", SEGMENTS),
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C")]),
+        group("SG2", "NAD", GROUPS, [group("SG3", "CTA", GROUPS, [seg("COM", "C", SEGMENTS)])]),
+        seg("UNS", "M"),
+        group("SG4", "NAD", GROUPS, [
+          seg("DTM", "C", SEGMENTS),
+          group("SG6", "RFF", GROUPS, [seg("DTM", "C")]),
+          group("SG7", "CTA", GROUPS, [seg("COM", "C", SEGMENTS)]),
+        ]),
       ],
     },
   };

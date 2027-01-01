@@ -204,6 +204,67 @@ const TYPES: readonly MessageType[] = [
       row: /^SLS-0001,(?=.*,9520000000042,)/gm,
     },
   },
+  {
+    type: "REMADV",
+    inbound: "remadv-to-csv",
+    fixture: "rem-0001",
+    outbound: "csv-to-remadv",
+    mandatory: "UNS",
+    wrong: [
+      ["NAD+PE+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      ["DOC+381+", "DOC+105+", /unknown kind of document 105/],
+      ["AJT+3'", "AJT+44'", /unknown reason of a deduction 44/],
+      ["PAI+::30", "PAI+::10", /unknown means of payment 10/],
+      ["MOA+12:14.40", "MOA+12:-14.40", /CN-2030-0001 has a negative amount/],
+      ["MOA+12:150.36", "MOA+11:150.36", /INV-2030-0001 has no amount paid \(MOA 12\)/],
+      ["MOA+12:135.96", "MOA+9:135.96", /does not give its total \(MOA 12\)/],
+      ["CUX+2:EUR:11'\n", "", /gives no currency/],
+      ["DTM+138:20301125:102", "DTM+138:203048:616", /the date of the payment is in format 616/],
+      // What the ERP file could not say, and would get wrong without a word.
+      ["BGM+481+REM-0001+9", "BGM+481+REM-0001+1", /is a cancellation, and the ERP only books/],
+    ],
+    wrongFile: [
+      ["D;1;DAMAGED", "D;3;DAMAGED", /has a D row for line 3, which has no L row/],
+      ["L;2;CRN", "L;1;CRN", /two L rows with the same line number/],
+      ["L;2;CRN", "L;2;PRO", /line 2: unknown kind of document PRO/],
+      ["TRANSFER", "CARD", /no code agreed for the means of payment card/],
+      ["ONE CARTON CRUSHED", "N".repeat(71), /a note is longer than 70 characters/],
+    ],
+    group: {
+      start: "DOC+380+",
+      end: "UNS+",
+      occurrence: (n) => [`DOC+380+INV-${n}'`, "MOA+12:1.00'"],
+      row: /^L;/gm,
+    },
+  },
+  {
+    type: "PARTIN",
+    inbound: "partin-to-csv",
+    fixture: "pin-0001",
+    outbound: "csv-to-partin",
+    mandatory: "UNS",
+    wrong: [
+      ["NAD+SN+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      ["NAD+SN+", "NAD+GY+", /unknown role of a party GY/],
+      ["CTA+DL+", "CTA+HG+", /unknown purpose of a contact HG/],
+      ["RFF+XA:", "RFF+FC:", /unknown number of a party FC/],
+      ["BGM+10+PIN-0001+9", "BGM+10+PIN-0001+6", /unknown message function 6/],
+      ["DTM+157:20301101:102", "DTM+157:203011:610", /the start of the validity is in format 610/],
+      // What the ERP file could not say, and would get wrong without a word.
+      ["CTA+DL+:DOCK 7'", "CTA+DL+:DOCK 7'\nCTA+AP+:INVOICES'", /line 2 has several contacts/],
+    ],
+    wrongFile: [
+      [",DEL,STORE", ",,STORE", /9520000000059 is in a list of changes and has no action/],
+      [",SHIP_TO,", ",SHOP,", /unknown role SHOP of 9520000000028/],
+      [",DEL,STORE", ",NOP,STORE", /PIN-0102 changes nothing/],
+    ],
+    group: {
+      start: "NAD+BY+",
+      end: "UNT+",
+      occurrence: (n) => [`NAD+DP+9520000000028::9++DEPOT ${n}'`],
+      row: /,SHIP_TO,/g,
+    },
+  },
 ];
 
 /** Groups may occur 99 times in the hand-written registries of the sample corpus. */
@@ -244,12 +305,11 @@ describe.each(TYPES)("$type", (tested) => {
     const without = edi.replace(new RegExp(`^${mandatory}\\+.*'\n`, "m"), "");
     expect(without).not.toBe(edi);
     const bytes = counted(without);
-    expect(
-      validate(bytes, { registries: [...corpusRegistries] }).issues.map((issue) => issue.code),
-    ).toEqual(["MISSING_MANDATORY_SEGMENT"]);
-    await expect(read(bytes)).rejects.toThrow(
-      new RegExp(`MISSING_MANDATORY_SEGMENT[^]*${mandatory}`),
+    // The section separator gone, what follows it is out of place too: this is what it is for.
+    expect(validate(bytes, { registries: [...corpusRegistries] }).issues).toContainEqual(
+      expect.objectContaining({ code: "MISSING_MANDATORY_SEGMENT", expected: mandatory }),
     );
+    await expect(read(bytes)).rejects.toThrow(`The mandatory ${mandatory} segment is missing`);
   });
 
   it.each(wrong)("is refused with %s changed to %s", async (from, to, says) => {

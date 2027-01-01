@@ -15,7 +15,9 @@ export type CanonicalDocument =
   | OrderChange
   | PriceCatalogue
   | InventoryReport
-  | SalesReport;
+  | SalesReport
+  | RemittanceAdvice
+  | PartyInformation;
 /**
  * Whether a document is the first one, replaces an earlier one with the same number or cancels it. Absent means original.
  */
@@ -626,4 +628,126 @@ export interface SalesLine {
   retailPrice?: UnsignedDecimal;
   salesAmount?: Decimal;
   notes?: Notes;
+}
+/**
+ * What a payment settles: the invoices and credit notes it is for, the amount paid for each and what was deducted from it (canonical document, version 1). It announces a payment and does not make one.
+ */
+export interface RemittanceAdvice {
+  documentType: "remittanceAdvice";
+  schemaVersion: 1;
+  documentFunction?: DocumentFunction;
+  documentNumber: Identifier;
+  issueDate: Moment;
+  currency: CurrencyCode;
+  parties: {
+    payer: Party;
+    payee: Party;
+  };
+  payment: RemittedPayment;
+  references?: Reference[];
+  notes?: Notes;
+  /**
+   * @minItems 1
+   */
+  lines: [RemittanceLine, ...RemittanceLine[]];
+}
+/**
+ * The payment itself. `amount` is its total: what is paid for the invoices and the debit notes, less the credit notes. `reference` is what the bank statement shows.
+ */
+export interface RemittedPayment {
+  date: CalendarDate;
+  amount: UnsignedDecimal;
+  method?: "creditTransfer" | "directDebit" | "cheque" | "card" | "other";
+  reference?: Identifier;
+  payeeIban?: string;
+}
+/**
+ * A document that the payment settles. Amounts are positive, also those of a credit note: `document.kind` says that they are taken off the payment. `paidAmount` is `dueAmount` less the deductions, or a part of it.
+ */
+export interface RemittanceLine {
+  lineNumber: LineNumber;
+  document: SettledDocument;
+  dueAmount?: UnsignedDecimal;
+  paidAmount: UnsignedDecimal;
+  deductions?: Deduction[];
+  notes?: Notes;
+}
+export interface SettledDocument {
+  kind: "invoice" | "debitNote" | "creditNote";
+  number: Identifier;
+  date?: CalendarDate;
+}
+/**
+ * An amount the payer keeps back from a document, and why. `note` says what an `other` reason is.
+ */
+export interface Deduction {
+  reason:
+    | "discount"
+    | "shortDelivery"
+    | "damagedGoods"
+    | "returnedGoods"
+    | "priceDifference"
+    | "invoiceError"
+    | "lateDelivery"
+    | "bankCharges"
+    | "offset"
+    | "other";
+  amount: UnsignedDecimal;
+  note?: Text;
+}
+/**
+ * The companies and locations one side of a trade tells the other about: where to deliver, whom to invoice, whom to call (canonical document, version 1). `listKind` says whether it replaces what the recipient knew of the sender (`full`) or only says what changes (`changes`).
+ */
+export interface PartyInformation {
+  documentType: "partyInformation";
+  schemaVersion: 1;
+  listKind: "full" | "changes";
+  documentNumber: Identifier;
+  issueDate: Moment;
+  /**
+   * `sender` and `recipient` of the information, which is about the parties of the lines.
+   */
+  parties: {
+    sender: Party;
+    recipient: Party;
+  };
+  references?: Reference[];
+  notes?: Notes;
+  /**
+   * @minItems 1
+   */
+  lines: [PartyLine, ...PartyLine[]];
+}
+/**
+ * A company or a location in one role; the same one in two roles is two lines. `action` says what happens to it in a list of changes, which always gives it. `parentGln` is the GLN of the company a location belongs to.
+ */
+export interface PartyLine {
+  lineNumber: LineNumber;
+  action?: "added" | "changed" | "removed" | "unchanged";
+  role:
+    | "buyer"
+    | "supplier"
+    | "shipTo"
+    | "shipFrom"
+    | "invoicee"
+    | "payer"
+    | "payee"
+    | "headOffice"
+    | "warehouse"
+    | "pointOfSale";
+  party: Party;
+  parentGln?: Gln;
+  validFrom?: CalendarDate;
+  validTo?: CalendarDate;
+  contacts?: Contact[];
+  notes?: Notes;
+}
+/**
+ * Whom to reach about what: a service rather than a person wherever one exists, since the name of a person is personal data.
+ */
+export interface Contact {
+  purpose?: "orders" | "deliveries" | "invoices" | "payments" | "edi" | "other";
+  name?: Text;
+  phone?: Identifier;
+  email?: Identifier;
 }

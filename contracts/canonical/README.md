@@ -16,6 +16,8 @@ meet directly and a new partner or a new ERP format costs one mapping, not one p
 | Price catalogue | [`price-catalogue.schema.json`](v1/price-catalogue.schema.json) | [`price-catalogue.json`](v1/examples/price-catalogue.json) | Products with their prices (net, gross, by quantity, promotional, suggested to the consumer), validity, ordering conditions, weights and tax; whole, or what changes |
 | Inventory report | [`inventory-report.schema.json`](v1/inventory-report.schema.json) | [`inventory-report.json`](v1/examples/inventory-report.json) | The stock per product and location: on hand, available, reserved, in transit, on order..., with batches and expiry dates |
 | Sales report | [`sales-report.schema.json`](v1/sales-report.schema.json) | [`sales-report.json`](v1/examples/sales-report.json) | What was sold and returned over a period, per point of sale and product, with the price and the amount |
+| Remittance advice | [`remittance-advice.schema.json`](v1/remittance-advice.schema.json) | [`remittance-advice.json`](v1/examples/remittance-advice.json) | A payment, the invoices and credit notes it settles, and what was deducted from each with the reason |
+| Party information | [`party-information.schema.json`](v1/party-information.schema.json) | [`party-information.json`](v1/examples/party-information.json) | Companies and locations by role, with their address, numbers, contacts and validity; whole, or what changes |
 | Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms |
 
 [`common.schema.json`](v1/common.schema.json) holds what they share: party, address,
@@ -32,7 +34,7 @@ SSCC. Everything in them is fictitious.
   the language of the reader. Quantities, prices, rates and amounts all use them; compare
   them as numbers (`"5.5"` and `"5.50"` are the same rate). Prices, rates and the amounts of
   discounts and charges cannot be negative. A credit note keeps positive amounts:
-  `invoiceKind` says which way they go.
+  `invoiceKind` says which way they go, as `document.kind` does in a remittance advice.
 - **Dates** are `YYYY-MM-DD`. Where a time can matter (`issueDate`, `despatchDate`,
   `estimatedDeliveryDate`, `receivedDate`) a date-time with a UTC offset is also accepted: a
   mapping adds the offset of the partner when its message has none.
@@ -47,10 +49,11 @@ SSCC. Everything in them is fictitious.
 - **Parties** are named by role (`buyer`, `supplier`, `shipTo`, ...), each with a GLN, a name,
   an address and extra identifiers such as `vat` or `siret`. A report names who reports and who is
   told (`reporter`, `recipient`), since either side of a trade may send one.
-- **Function.** An order, an order response, a despatch advice, a receiving advice, an inventory
-  report or a sales report may say it replaces an earlier document of the same number or cancels it
-  (`documentFunction`); absent means original. An order change says what it does to its order
-  instead (`changeKind`), and a price catalogue whether it is whole (`catalogueKind`).
+- **Function.** An order, an order response, a despatch advice, a receiving advice, a remittance
+  advice, an inventory report or a sales report may say it replaces an earlier document of the same
+  number or cancels it (`documentFunction`); absent means original. An order change says what it
+  does to its order instead (`changeKind`); a price catalogue and party information whether they are
+  whole (`catalogueKind`, `listKind`).
 - **Resolving `$ref`.** Schemas refer to each other by relative path, and their `$id` is a
   name, not an address to fetch. A validator must load every file of `v1/` from disk (or from
   the release) and never resolve a reference over the network.

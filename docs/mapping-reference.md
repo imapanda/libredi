@@ -42,7 +42,7 @@ fixtures:
 | `version` | yes | Revision, a whole number from 1; a promoted revision is never edited |
 | `flow.direction` | yes | `inbound` (message to canonical) or `outbound` (canonical to message) |
 | `flow.message` | yes | `syntax` (`edifact`, `x12`, `csv`, `fixed-width`, `json`, `xml`), `type`, optional `version` |
-| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`, `priceCatalogue`, `inventoryReport`, `salesReport`), `schemaVersion: 1` |
+| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`, `priceCatalogue`, `inventoryReport`, `salesReport`, `remittanceAdvice`, `partyInformation`), `schemaVersion: 1` |
 | `lookups` | no | Tables of string keys to string values, by name |
 | `fields` | yes | The properties of the output, by name (below) |
 | `fixtures` | yes | At least one: `name` (unique), `input`, `expected` |
@@ -135,6 +135,8 @@ needs a field, or an `$error` that refuses it.
 | [PRICAT](#pricat-price-catalogue) | `priceCatalogue` | [`pricat-to-csv`](../examples/flows/pricat-to-csv), [`csv-to-pricat`](../examples/flows/csv-to-pricat) |
 | [INVRPT](#invrpt-inventory-report) | `inventoryReport` | [`invrpt-to-csv`](../examples/flows/invrpt-to-csv), [`csv-to-invrpt`](../examples/flows/csv-to-invrpt) |
 | [SLSRPT](#slsrpt-sales-report) | `salesReport` | [`slsrpt-to-csv`](../examples/flows/slsrpt-to-csv), [`csv-to-slsrpt`](../examples/flows/csv-to-slsrpt) |
+| [REMADV](#remadv-remittance-advice) | `remittanceAdvice` | [`remadv-to-csv`](../examples/flows/remadv-to-csv), [`csv-to-remadv`](../examples/flows/csv-to-remadv) |
+| [PARTIN](#partin-party-information) | `partyInformation` | [`partin-to-csv`](../examples/flows/partin-to-csv), [`csv-to-partin`](../examples/flows/csv-to-partin) |
 
 Dates are in format 102 in every one of them: another format is refused, in words.
 
@@ -246,6 +248,50 @@ What was sold over a period, by point of sale.
 
 - **D.96A has no document code for a sales report**: the outbound mapping sends its name in words
   (`BGM.e1.c4`), and the inbound one does not look at it.
+
+### REMADV, remittance advice
+
+What a payment settles, so that it can be matched with the invoices. It announces the payment and
+does not make it.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 9, 5, 1; `BGM.e2` | `documentFunction`; `documentNumber` |
+| `DTM` 137, 138; `SG3.CUX` 2 | `issueDate`, `payment.date`; `currency` (required) |
+| `SG1.NAD` `PR`, `PE` | `parties`: `payer`, `payee` |
+| `MOA` 12 after `UNS` | `payment.amount`, the total (required) |
+| `PAI.e1.c3` 30 or 42, 31, 20 | `payment.method`: `creditTransfer`, `directDebit`, `cheque` |
+| `RFF` `PQ`; `FII` `PE` | `payment.reference`, `payment.payeeIban` |
+| `SG4.DOC` 380, 381, 383, and its `DTM` 171 | One of `lines`, with its `document`: `invoice`, `creditNote`, `debitNote` |
+| `SG4.MOA` 9, 12 | `dueAmount`, `paidAmount` (required) |
+| `SG6.AJT`, its `MOA` 165 and its `FTX` | One of `deductions`: the reason, the amount, a note |
+
+- **Amounts are positive**, those of a credit note too. A partner that sends them negative needs
+  them turned round in its mapping: this one refuses them, as the total would come out wrong.
+- **Nothing is added up.** Neither mapping checks that the lines make the total: the ERP that
+  matches the payment does.
+- **The unknown reason of a deduction is refused.** `ZZZ` is `other`, and its note says what it is.
+
+### PARTIN, party information
+
+The companies and the locations a partner tells you about: where to deliver, whom to invoice.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 9 or 5; 2, 4, 3 | `listKind` `full`; `changes`, where each line gets the `action` `added`, `changed` or `removed` |
+| `BGM.e2`; `DTM` 137 | `documentNumber`; `issueDate` |
+| `SG2.NAD` `MS`, `MR` | `parties`: `sender`, `recipient` |
+| `SG4.NAD` `BY`, `SU`, `DP`, `SF`, `IV`, `PR`, `PE`, `CO`, `WH`, `SN` | One of `lines`, with its `role`: `buyer`, `supplier`, `shipTo`, `shipFrom`, `invoicee`, `payer`, `payee`, `headOffice`, `warehouse`, `pointOfSale` |
+| `SG4.DTM` 157, 36 | `validFrom`, `validTo` |
+| `SG6.RFF` `VA`, `XA` | The `identifiers` of the party: `vat`, `siret` |
+| `SG7.CTA` `OC`, `DL`, `AP`, `AR`, `IC`, and its `COM` `TE`, `EM` | One of `contacts`, with its `purpose`: `orders`, `deliveries`, `invoices`, `payments`, `edi` |
+
+- **The action is that of the whole message** in D.96A: on the way out, a list of changes with
+  several actions is refused, and is to be sent as one list per action.
+- **A location in two roles is two lines**, as it is two `NAD`.
+- **An e-mail address does not fit in UNOA**, which has no `@` nor lower case: the flow writes UNOC.
+- **The name of a person is personal data.** Name a service wherever there is one, and keep the
+  files no longer than you need ([retention](../contracts/retention/README.md)).
 
 ## JSONata cheat sheet
 

@@ -1791,6 +1791,381 @@ export const canonicalSchemas: {
           "additionalProperties": false
         }
       }
+    },
+    "remittanceAdvice": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/remittance-advice.schema.json",
+      "title": "RemittanceAdvice",
+      "description": "What a payment settles: the invoices and credit notes it is for, the amount paid for each and what was deducted from it (canonical document, version 1). It announces a payment and does not make one.",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "const": "remittanceAdvice"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "type": "object",
+          "properties": {
+            "payer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "payee": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "payer",
+            "payee"
+          ],
+          "additionalProperties": false
+        },
+        "payment": {
+          "title": "RemittedPayment",
+          "description": "The payment itself. `amount` is its total: what is paid for the invoices and the debit notes, less the credit notes. `reference` is what the bank statement shows.",
+          "type": "object",
+          "properties": {
+            "date": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "amount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "method": {
+              "enum": [
+                "creditTransfer",
+                "directDebit",
+                "cheque",
+                "card",
+                "other"
+              ]
+            },
+            "reference": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            },
+            "payeeIban": {
+              "type": "string",
+              "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"
+            }
+          },
+          "required": [
+            "date",
+            "amount"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "currency",
+        "parties",
+        "payment",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "RemittanceLine",
+          "description": "A document that the payment settles. Amounts are positive, also those of a credit note: `document.kind` says that they are taken off the payment. `paidAmount` is `dueAmount` less the deductions, or a part of it.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "document": {
+              "title": "SettledDocument",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "invoice",
+                    "debitNote",
+                    "creditNote"
+                  ]
+                },
+                "number": {
+                  "$ref": "common.schema.json#/$defs/identifier"
+                },
+                "date": {
+                  "$ref": "common.schema.json#/$defs/date"
+                }
+              },
+              "required": [
+                "kind",
+                "number"
+              ],
+              "additionalProperties": false
+            },
+            "dueAmount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "paidAmount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "deductions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/deduction"
+              }
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "document",
+            "paidAmount"
+          ],
+          "additionalProperties": false
+        },
+        "deduction": {
+          "title": "Deduction",
+          "description": "An amount the payer keeps back from a document, and why. `note` says what an `other` reason is.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "enum": [
+                "discount",
+                "shortDelivery",
+                "damagedGoods",
+                "returnedGoods",
+                "priceDifference",
+                "invoiceError",
+                "lateDelivery",
+                "bankCharges",
+                "offset",
+                "other"
+              ]
+            },
+            "amount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "note": {
+              "$ref": "common.schema.json#/$defs/text"
+            }
+          },
+          "required": [
+            "reason",
+            "amount"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "partyInformation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/party-information.schema.json",
+      "title": "PartyInformation",
+      "description": "The companies and locations one side of a trade tells the other about: where to deliver, whom to invoice, whom to call (canonical document, version 1). `listKind` says whether it replaces what the recipient knew of the sender (`full`) or only says what changes (`changes`).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "const": "partyInformation"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "listKind": {
+          "enum": [
+            "full",
+            "changes"
+          ]
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "parties": {
+          "description": "`sender` and `recipient` of the information, which is about the parties of the lines.",
+          "type": "object",
+          "properties": {
+            "sender": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "recipient": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "sender",
+            "recipient"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "listKind",
+        "documentNumber",
+        "issueDate",
+        "parties",
+        "lines"
+      ],
+      "if": {
+        "properties": {
+          "listKind": {
+            "const": "changes"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {}
+              },
+              "required": [
+                "action"
+              ]
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "PartyLine",
+          "description": "A company or a location in one role; the same one in two roles is two lines. `action` says what happens to it in a list of changes, which always gives it. `parentGln` is the GLN of the company a location belongs to.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "action": {
+              "enum": [
+                "added",
+                "changed",
+                "removed",
+                "unchanged"
+              ]
+            },
+            "role": {
+              "enum": [
+                "buyer",
+                "supplier",
+                "shipTo",
+                "shipFrom",
+                "invoicee",
+                "payer",
+                "payee",
+                "headOffice",
+                "warehouse",
+                "pointOfSale"
+              ]
+            },
+            "party": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "parentGln": {
+              "$ref": "common.schema.json#/$defs/gln"
+            },
+            "validFrom": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "validTo": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "contacts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/contact"
+              }
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "role",
+            "party"
+          ],
+          "additionalProperties": false
+        },
+        "contact": {
+          "title": "Contact",
+          "description": "Whom to reach about what: a service rather than a person wherever one exists, since the name of a person is personal data.",
+          "type": "object",
+          "properties": {
+            "purpose": {
+              "enum": [
+                "orders",
+                "deliveries",
+                "invoices",
+                "payments",
+                "edi",
+                "other"
+              ]
+            },
+            "name": {
+              "$ref": "common.schema.json#/$defs/text"
+            },
+            "phone": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            },
+            "email": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      }
     }
   }
 };

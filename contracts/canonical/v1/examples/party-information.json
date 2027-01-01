@@ -1,0 +1,87 @@
+{
+  "documentType": "partyInformation",
+  "schemaVersion": 1,
+  "listKind": "full",
+  "documentNumber": "PIN-0001",
+  "issueDate": "2030-10-01",
+  "parties": {
+    "sender": {
+      "gln": "9520000000011",
+      "name": "SAMPLE RETAIL SA"
+    },
+    "recipient": {
+      "gln": "9520000000035"
+    }
+  },
+  "lines": [
+    {
+      "lineNumber": 1,
+      "role": "buyer",
+      "party": {
+        "gln": "9520000000011",
+        "name": "SAMPLE RETAIL SA",
+        "address": {
+          "street": "1 RUE FICTIVE",
+          "city": "EXEMPLEVILLE",
+          "postalCode": "00000",
+          "country": "FR"
+        },
+        "identifiers": [
+          {
+            "scheme": "vat",
+            "value": "FR00000000000"
+          },
+          {
+            "scheme": "siret",
+            "value": "00000000000000"
+          }
+        ]
+      },
+      "contacts": [
+        {
+          "purpose": "orders",
+          "name": "ORDER DESK",
+          "phone": "0100000000",
+          "email": "orders@example.invalid"
+        }
+      ]
+    },
+    {
+      "lineNumber": 2,
+      "role": "shipTo",
+      "party": {
+        "gln": "9520000000028",
+        "name": "SAMPLE DEPOT NORD",
+        "address": {
+          "street": "2 RUE FICTIVE",
+          "city": "EXEMPLEVILLE",
+          "postalCode": "00000",
+          "country": "FR"
+        }
+      },
+      "parentGln": "9520000000011",
+      "contacts": [
+        {
+          "purpose": "deliveries",
+          "name": "DOCK 7"
+        }
+      ]
+    },
+    {
+      "lineNumber": 3,
+      "role": "pointOfSale",
+      "party": {
+        "gln": "9520000000042",
+        "name": "SAMPLE STORE CENTRE",
+        "address": {
+          "street": "3 RUE FICTIVE",
+          "city": "EXEMPLEVILLE",
+          "postalCode": "00000",
+          "country": "FR"
+        }
+      },
+      "parentGln": "9520000000011",
+      "validFrom": "2030-11-01"
+    }
+  ]
+}

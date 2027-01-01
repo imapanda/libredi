@@ -1,0 +1,28 @@
+# A reference flow: the locations the ERP exports for its partners, as CSV, to the PARTIN messages
+# a fictitious supplier reads. Run it with
+#   libredi convert examples/flows/csv-to-partin/fixtures/pin-0101.csv \
+#     --flow examples/flows/csv-to-partin/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000966
+formatVersion: 1
+name: ERP locations to the supplier
+description: >-
+  Reads the locations file of the ERP, turns each list into canonical party information (an ERP
+  mapping), then into a PARTIN D.96A message (the supplier's mapping), in one interchange.
+mappings:
+  - locations.mapping.yaml
+  - partin.mapping.yaml
+format: locations.csv.yaml
+message:
+  associationCode: LBR001
+envelope:
+  syntax: { identifier: UNOC, version: 3 }
+  sender: { id: "9520000000011", qualifier: "14" }
+  recipient: { id: "9520000000035", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: a full list of a buyer, a depot and a store, and a store that closes
+    input:
+      locations.csv: fixtures/pin-0101.csv
+    reference: IC000966
+    preparedAt: "2030-12-01T09:00"
+    expected: fixtures/pin-0101.edi

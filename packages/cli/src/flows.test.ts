@@ -47,8 +47,10 @@ describe("the reference flows", () => {
       "csv-to-invrpt",
       "csv-to-ordchg",
       "csv-to-ordrsp",
+      "csv-to-partin",
       "csv-to-pricat",
       "csv-to-recadv",
+      "csv-to-remadv",
       "csv-to-slsrpt",
       "desadv-to-csv",
       "invoic-to-csv",
@@ -56,8 +58,10 @@ describe("the reference flows", () => {
       "ordchg-to-csv",
       "orders-to-csv",
       "ordrsp-to-csv",
+      "partin-to-csv",
       "pricat-to-csv",
       "recadv-to-csv",
+      "remadv-to-csv",
       "slsrpt-to-csv",
     ]);
   });

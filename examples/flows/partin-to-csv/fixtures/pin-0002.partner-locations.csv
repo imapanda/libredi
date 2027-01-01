@@ -1,0 +1,2 @@
+list_number,issue_date,kind,sender_gln,recipient_gln,action,role,gln,name,street,postal_code,city,country,vat,registration,valid_from,valid_to,contact_purpose,contact_name,phone,email
+PIN-0002,2030-12-01,CHANGES,9520000000011,9520000000035,DEL,STORE,9520000000059,SAMPLE STORE GARE,,,,,,,,2030-12-31,,,,

@@ -27,6 +27,10 @@ The partners, companies, products and numbers are fictitious, like the
 | [`csv-to-invrpt`](flows/csv-to-invrpt) | outbound | CSV of the stock of the ERP → ERP mapping → canonical inventory report → partner mapping → INVRPT D.96A, the message that `invrpt-to-csv` reads |
 | [`slsrpt-to-csv`](flows/slsrpt-to-csv) | inbound | SLSRPT D.96A of a retailer → partner mapping → canonical sales report → ERP mapping → CSV of the partner sales (a row per product and point of sale) |
 | [`csv-to-slsrpt`](flows/csv-to-slsrpt) | outbound | CSV of the sales of the ERP → ERP mapping → canonical sales report → partner mapping → SLSRPT D.96A, the message that `slsrpt-to-csv` reads |
+| [`remadv-to-csv`](flows/remadv-to-csv) | inbound | REMADV D.96A of a retailer → partner mapping → canonical remittance advice → ERP mapping → CSV of the customer payments (a payment, the documents it settles, the deductions) |
+| [`csv-to-remadv`](flows/csv-to-remadv) | outbound | CSV of the supplier payments of the ERP → ERP mapping → canonical remittance advice → partner mapping → REMADV D.96A, the message that `remadv-to-csv` reads |
+| [`partin-to-csv`](flows/partin-to-csv) | inbound | PARTIN D.96A of a retailer → partner mapping → canonical party information → ERP mapping → CSV of the partner locations (a row per company or location and role) |
+| [`csv-to-partin`](flows/csv-to-partin) | outbound | CSV of the locations of the ERP → ERP mapping → canonical party information → partner mapping → PARTIN D.96A, the message that `partin-to-csv` reads |
 
 From RECADV on, each message has both directions with one layout of the ERP file, so a file that
 goes out and comes back is the same, byte for byte:
