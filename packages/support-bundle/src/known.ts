@@ -26,14 +26,45 @@ export interface Name {
   readonly value: string;
 }
 
-/** A shorter value is in too many words to be replaced: it is refused, or left to the patterns. */
+/** A shorter value is in too many words to be replaced: it is left to the patterns. */
 const SHORTEST = { secret: 4, name: 3 } as const;
+/** From this length on, a secret is found inside other characters too. */
+const LONG_SECRET = 8;
+
+/**
+ * Words that every bundle holds: the services, the tools, the two environments. A partner, a host or a
+ * token of that name is not told from them, and replacing them would leave nothing to read.
+ */
+const VOCABULARY = new Set([
+  ...["api", "worker", "translator", "connectors", "mcp", "web", "proxy", "proxy-tls", "migrate"],
+  ...["postgres", "postgresql", "sftp-gateway", "sftpgo", "caddy", "prometheus", "alertmanager"],
+  ...["libredi", "support", "bundle", "logs", "config", "docker", "compose", "test", "production"],
+  ...["edi", "erp", "server", "localhost", "host", "user", "admin", "root", "main", "default"],
+  ...["endpoint", "partner", "message", "messages", "level", "error", "info", "time", "status"],
+]);
+
+/** A name that says nothing of anyone: a word of the bundle, or a small number, as a count is. */
+function tooCommon(value: string): boolean {
+  return value.length < SHORTEST.name || VOCABULARY.has(value.toLowerCase()) || /^\d{1,5}$/.test(value);
+}
+
+/** The ways a name is written: with or without its accents, and as one word in a file or a host. */
+function writings(name: string): string[] {
+  const all = new Set<string>();
+  const plain = name.normalize("NFD").replace(/\p{M}+/gu, "");
+  for (const form of [name, name.normalize("NFC"), name.normalize("NFD"), plain]) {
+    all.add(form);
+    const words = form.split(/[\s_.-]+/).filter((word) => word !== "");
+    if (words.length > 1) for (const between of [" ", "-", "_", ".", "", "+", "%20"]) all.add(words.join(between));
+  }
+  return [...all].filter((form) => !tooCommon(form));
+}
 
 /** The ways a secret is written in a log line, an address or a configuration. */
 function spellings(secret: string): string[] {
   const all = new Set([secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)]);
   // A short value written in hexadecimal or base64 would be too short a run to tell from a word.
-  if (secret.length >= 8) {
+  if (secret.length >= LONG_SECRET) {
     const bytes = Buffer.from(secret, "utf8");
     all.add(bytes.toString("base64").replace(/=+$/, ""));
     all.add(bytes.toString("base64url"));
@@ -81,9 +112,15 @@ export function secretsOfSetting(value: string): string[] {
 
 const WORD = /[\p{L}\p{N}]/u;
 
+interface Entry {
+  readonly replacement: string;
+  /** Only as a whole word: a name, or a secret so short that it is part of words. */
+  readonly word: boolean;
+}
+
 /** The values that start with the same characters: what replaces each, and how long they are. */
 interface Start {
-  readonly replacements: Map<string, string>;
+  readonly entries: Map<string, Entry>;
   /** The longest first, so that `retail-sftp` is found before `retail`. */
   lengths: number[];
 }
@@ -119,26 +156,30 @@ export class Known {
   constructor(secrets: Iterable<string>, names: Iterable<Name>, salt: string) {
     this.#salt = salt;
     const seen = new Set<string>();
-    const add = (text: string, replacement: string) => {
+    const add = (text: string, entry: Entry) => {
       const key = lowerCase(text);
       if (seen.has(key)) return;
       seen.add(key);
       const first = key.slice(0, SHORTEST.name);
-      const start = this.#starts.get(first) ?? { replacements: new Map(), lengths: [] };
-      start.replacements.set(key, replacement);
+      const start = this.#starts.get(first) ?? { entries: new Map(), lengths: [] };
+      start.entries.set(key, entry);
       this.#starts.set(first, start);
     };
     for (const secret of secrets) {
       if (secret.length < SHORTEST.secret) continue;
-      for (const spelling of spellings(secret)) add(spelling, "[secret]");
+      for (const spelling of spellings(secret)) {
+        add(spelling, { replacement: "[secret]", word: spelling.length < LONG_SECRET });
+      }
     }
+    // In the order of their digests: a number says nothing of where the name comes in the alphabet.
     const sorted = [...names]
       .map(({ kind, value }) => ({ kind, value: value.trim() }))
-      .filter(({ value }) => value.length >= SHORTEST.name)
+      .filter(({ value }) => !tooCommon(value))
+      .map((name) => ({ ...name, rank: this.#digest(name.kind, name.value) }))
       .sort(
-        (a, b) =>
-          NAME_KINDS.indexOf(a.kind) - NAME_KINDS.indexOf(b.kind) ||
-          (a.value < b.value ? -1 : a.value > b.value ? 1 : 0),
+        (x, y) =>
+          NAME_KINDS.indexOf(x.kind) - NAME_KINDS.indexOf(y.kind) ||
+          (x.rank < y.rank ? -1 : x.rank > y.rank ? 1 : 0),
       );
     const counts = new Map<NameKind, number>();
     for (const { kind, value } of sorted) {
@@ -146,11 +187,14 @@ export class Known {
       const number = (counts.get(kind) ?? 0) + 1;
       counts.set(kind, number);
       const pseudonym = `[${kind}-${number}]`;
-      add(value, pseudonym);
+      // A number as long as an identifier is one wherever it is.
+      for (const form of writings(value)) {
+        add(form, { replacement: pseudonym, word: !/^\d{12,}$/.test(form) });
+      }
       this.#pseudonyms.push({ kind, value, pseudonym });
     }
     for (const start of this.#starts.values()) {
-      const lengths = new Set([...start.replacements.keys()].map((text) => text.length));
+      const lengths = new Set([...start.entries.keys()].map((text) => text.length));
       start.lengths = [...lengths].sort((x, y) => y - x);
     }
   }
@@ -160,10 +204,13 @@ export class Known {
     return this.#pseudonyms;
   }
 
+  #digest(kind: string, value: string): string {
+    return createHmac("sha256", this.#salt).update(`${kind}\0${lowerCase(value)}`).digest("hex");
+  }
+
   /** A pseudonym for a value met on the way: the same value gets the same one in the whole bundle. */
   alias(kind: string, value: string): string {
-    const digest = createHmac("sha256", this.#salt).update(`${kind}\0${lowerCase(value)}`);
-    return `[${kind}-${digest.digest("hex").slice(0, 6)}]`;
+    return `[${kind}-${this.#digest(kind, value).slice(0, 6)}]`;
   }
 
   /** The text with each known value replaced, as a whole word, whatever its case. */
@@ -189,8 +236,10 @@ export class Known {
     const start = this.#starts.get(lower.slice(at, at + SHORTEST.name));
     for (const length of start?.lengths ?? []) {
       const value = lower.slice(at, at + length);
-      const replacement = start?.replacements.get(value);
-      if (replacement !== undefined && bounded(lower, at, value)) return { length, replacement };
+      const entry = start?.entries.get(value);
+      if (entry !== undefined && (!entry.word || wholeWord(lower, at, length))) {
+        return { length, replacement: entry.replacement };
+      }
     }
     return undefined;
   }
@@ -201,13 +250,11 @@ export class Known {
   }
 }
 
-/**
- * Whether the match is a whole word. A long value is a match anywhere: a random secret or a GLN
- * stuck to other characters is still that secret.
- */
-function bounded(text: string, at: number, value: string): boolean {
-  if (value.length >= 12) return true;
+/** Whether no letter or digit touches the characters at a position. */
+function wholeWord(text: string, at: number, length: number): boolean {
   const before = text[at - 1];
-  const after = text[at + value.length];
-  return (before === undefined || !WORD.test(before)) && (after === undefined || !WORD.test(after));
+  const after = text[at + length];
+  return (
+    (before === undefined || !WORD.test(before)) && (after === undefined || !WORD.test(after))
+  );
 }

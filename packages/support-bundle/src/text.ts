@@ -4,40 +4,62 @@ import type { Known } from "./known.ts";
  * The rules for free text: what has the shape of a secret, of an address or of a document, whoever it
  * belongs to. They come after the known values (known.ts), and the last check of a bundle (scan.ts)
  * looks for the same shapes again.
+ *
+ * Every repetition has a bound, and a line that is too long is not read: what comes here can be made by
+ * anyone who sends a request, and must not hold the command for hours.
  */
 
-/** Shapes of secrets that the product handles, each with the name the last check gives it. */
+/** Longer lines are a document or a dump, whatever they say. */
+export const LONGEST_LINE = 16 * 1024;
+
+/** What a setting says when it is no secret: `requireAuthentication: none`. */
+const CHOICE = "(?:true|false|yes|no|on|off|none|null|dmarc|dkim|required|optional)\\b";
+const SECRET_WORD =
+  "(?:password|passwd|passphrase|pwd|pass|secret|token|credentials?|cookie|session|signature|auth|authorization|(?:api|access|private|secret|signing)[_-]?key)";
+
+/** Shapes of secrets, each with the name the last check gives it. */
 export const SECRET_SHAPES: readonly { readonly name: string; readonly pattern: RegExp }[] = [
-  {
-    name: "a private key (PEM)",
-    pattern:
-      /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)[A-Z0-9 ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*-----|$)/g,
-  },
-  { name: "an age private key", pattern: /AGE-SECRET-KEY-1[0-9A-Z]{10,}/gi },
-  { name: "an api token", pattern: /libredi_[0-9a-f]{16}_[A-Za-z0-9_-]{20,}/g },
-  { name: "a sealed secret", pattern: /\blsec[0-9]\.[A-Za-z0-9_.+/=-]{20,}/g },
+  { name: "a part of a key file (PEM)", pattern: /-----(?:BEGIN|END) [A-Z0-9 ]{1,60}-----/g },
+  { name: "an age private key", pattern: /AGE-SECRET-KEY-1[0-9A-Z]{10,200}/gi },
+  { name: "an api token", pattern: /libredi_[0-9a-f]{16}_[A-Za-z0-9_-]{20,100}/g },
+  { name: "a sealed secret", pattern: /\blsec[0-9]\.[A-Za-z0-9_.+/=-]{20,8000}/g },
   {
     name: "a signed token (JWT)",
-    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.?[A-Za-z0-9_-]*/g,
+    pattern: /\beyJ[A-Za-z0-9_-]{8,8000}\.[A-Za-z0-9_-]{8,8000}(?:\.[A-Za-z0-9_-]{1,8000})?/g,
+  },
+  {
+    name: "a token of another service",
+    pattern:
+      /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{16,255}|github_pat_\w{20,255}|glpat-[\w-]{16,64}|xox[abeoprs]-[\w-]{8,255}|sk-[\w-]{16,255}|whsec_[\w+/=-]{8,255})/g,
+  },
+  {
+    name: "a header that authenticates",
+    pattern: /\b(?:(?:proxy-)?authorization|(?:set-)?cookie)["']?\s{0,3}[:=]\s{0,3}(?!["']?\[)[^\r\n]{1,8000}/gi,
   },
   {
     name: "a credential of a request",
-    pattern: /\b(?:Bearer|Basic|Digest)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+    pattern: /\b(?:Bearer|Basic|Digest)\s{1,3}[A-Za-z0-9._~+/=-]{8,8000}/gi,
   },
   {
     name: "a password in an address",
-    pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:"'[\]]*:[^\s@"']+@/gi,
+    pattern: /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/@:"'[\]]{0,256}:[^\s@"']{1,512}@/gi,
+  },
+  {
+    name: "a user and a password",
+    pattern: /(?<![\w/:@.-])[^\s:@/"'()[\]]{1,64}:[^\s:@/"'()[\]]{3,128}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}/g,
   },
   {
     name: "a password beside its name",
-    pattern:
-      /\b(?:[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key))["']?\s*[=:]\s*(?!["']?\[)(?:"[^"]+"|'[^']+'|[^\s,;"'()]{4,})/gi,
+    pattern: new RegExp(
+      `(?<![a-z0-9])(?:[a-z0-9]{1,30}[_-]){0,6}[a-z0-9]{0,20}${SECRET_WORD}(?:[_-][a-z0-9_-]{1,30}|s)?["']?\\s{0,3}(?:[=:]|(?:is|was)\\s)\\s{0,3}(?!["']?\\[|["']?${CHOICE})(?:"[^"]{1,2000}"|'[^']{1,2000}'|[^\\s,;"'()]{4,2000})`,
+      "gi",
+    ),
   },
 ];
 
-/** The start of a document: everything from there on is its content. */
+/** The start of a document, or markup: everything from there to the end of the line is its content. */
 export const DOCUMENT_SHAPES =
-  /(?:\bUNA[^\w\s]{5,6}|\bUN[BGH]\+|\b[A-Z]{3}\+[^\s'+]*\+[^']*'|\bISA\*\d\d\*|<\?xml|<(?:\w+:)?(?:Invoice|CreditNote|CrossIndustryInvoice)\b)[\s\S]*/;
+  /(?:\bUNA[^\w\s]{5,6}|\bUN[BGHTZ]\+|\b[A-Z]{3}\+[^\s'+]{0,100}[+:'][^']{0,400}'|\bISA\*\d\d\*|\b(?:GS|ST|SE|GE|IEA)\*[A-Z0-9]{1,9}\*|<\?xml|<\/[A-Za-z][\w:.-]{0,80}>|<[A-Za-z][\w.-]{0,40}:[A-Za-z])[\s\S]*/;
 
 /** A long run of letters and digits that no word, name of a file or identifier makes. */
 const OPAQUE = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
@@ -46,79 +68,120 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Whether a run is random rather than written by a person: a key, a token, a digest. */
 function random(run: string): boolean {
   if (UUID.test(run)) return false;
-  if (/^[0-9a-f]{24,}$/i.test(run)) return true;
-  return (
-    run
-      .split(/[/_-]/)
-      .some(
-        (part) =>
-          part.length >= 16 && /[a-z]/.test(part) && /[A-Z]/.test(part) && /[0-9]/.test(part),
-      ) ||
-    (/[a-z]/.test(run) && /[A-Z]/.test(run) && (run.match(/[0-9]/g)?.length ?? 0) >= 3)
-  );
+  const digits = run.match(/[0-9]/g)?.length ?? 0;
+  if (/[a-z]/.test(run) && /[A-Z]/.test(run) && digits >= 3) return true;
+  return run.split(/[/_-]/).some((part) => {
+    const numbers = part.match(/[0-9]/g)?.length ?? 0;
+    if (part.length < 16 || numbers === 0 || numbers === part.length) return false;
+    // Letters and digits in turn: a word with a number at its end is not one.
+    return (part.match(/[a-z][0-9]|[0-9][a-z]/gi)?.length ?? 0) >= 4;
+  });
 }
 
 /** The opaque runs of a text, but the digests of images (`sha256:…`), which are public. */
 export function opaqueRuns(text: string): string[] {
   const found: string[] = [];
   for (const match of text.matchAll(OPAQUE)) {
-    if (text.slice(0, match.index).endsWith("sha256:") && /^[0-9a-f]{12,64}$/.test(match[0]))
-      continue;
+    const digest = text.slice(Math.max(0, match.index - 7), match.index) === "sha256:";
+    if (digest && /^[0-9a-f]{12,64}$/.test(match[0])) continue;
     if (random(match[0])) found.push(match[0]);
   }
   return found;
 }
 
-const ADDRESS = /\b([a-z][a-z0-9+.-]*):\/\/([^\s"'<>\\)\]]+)/gi;
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
+const ADDRESS = /\b([a-z][a-z0-9+.-]{0,20}):\/\/([^\s"'<>\\)\]]{1,4000})/gi;
+/** Ends that no file of Libredi has, so that `compose.yaml` and `check-stack.sh` stay. */
+const DOMAIN =
+  "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){1,8}(?:com|net|org|eu|fr|de|uk|es|it|be|nl|ch|at|pl|pt|lu|ie|dk|se|fi|no|cz|ro|gr|us|ca|cn|jp|in|br|au|io|co|biz|info|cloud|online|tech|store|shop|group|test|invalid|example|local|lan|internal|corp|intra)";
+/** A host without its scheme, with or without a path. */
+const HOST = new RegExp(`(?<![\\w@./[-])(${DOMAIN})(?![\\w-])(:\\d{1,5})?(/[^\\s"'<>)\\]]{1,4000})?`, "gi");
+export const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,250})\.[A-Za-z]{2,24}/g;
+const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.]*\d)/g;
 /** All eight groups, or some of them with `::`: a time of day (20:40:03) is neither. */
 const IPV6 =
   /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?![0-9A-Za-z:])/gi;
 /** As long as a GLN, a SIRET, a GTIN, a phone or an account number. */
-const LONG_NUMBER = /(?<![\w.-])\d{8,}(?![\w-])/g;
+export const LONG_NUMBER = /(?<![\w.-])\d{8,}(?![\w-])/g;
 
 /** Hosts that name nobody: the services of the stack, this machine, and where Libredi comes from. */
 const PUBLIC_HOSTS =
   /^(?:localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|api|worker|translator|connectors|mcp|web|postgres|proxy|proxy-tls|sftp-gateway|prometheus|alertmanager|node-exporter|(?:[a-z0-9-]+\.)*(?:ghcr\.io|github\.com|docker\.com|docker\.io|letsencrypt\.org|npmjs\.org|postgresql\.org))$/i;
-const PUBLIC_REPOSITORIES = /^(?:ghcr\.io\/imapanda|(?:www\.)?github\.com\/imapanda\/libredi)\b/i;
+const PUBLIC_REPOSITORIES =
+  /^(?:ghcr\.io\/imapanda|(?:www\.)?github\.com\/imapanda\/libredi|(?:[a-z0-9-]+\.)*(?:docker|postgresql|letsencrypt)\.(?:com|org|io))(?![\w.-])/i;
 
-/** Addresses of no one in particular: this machine and private networks, kept as they are. */
+/** Addresses of no one in particular: this machine, private networks, and "every address". */
 const LOCAL_IPV4 = /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
+const LOCAL_IPV6 = /^(?:::1?|fe80:.*|f[cd][0-9a-f]{2}:.*)$/i;
+
+/** The public addresses of a text, IPv4 and IPv6. */
+export function publicAddresses(text: string): string[] {
+  return [
+    ...(text.match(IPV4) ?? []).filter((found) => !LOCAL_IPV4.test(found)),
+    ...(text.match(IPV6) ?? []).filter((found) => !LOCAL_IPV6.test(found)),
+  ];
+}
 
 /** An address with its host and its path replaced, unless it is one of Libredi's own. */
 function address(known: Known, scheme: string, rest: string): string {
-  const trailing = /[.,;:]+$/.exec(rest)?.[0] ?? "";
+  const trailing = /[.,;:]+$/.exec(rest.slice(-8))?.[0] ?? "";
   const body = rest.slice(0, rest.length - trailing.length);
-  const at = body.lastIndexOf("@", body.search(/[/?#]|$/));
-  const [authority = "", ...path] = body.slice(at + 1).split(/(?=[/?#])/);
+  const end = body.search(/[/?#]|$/);
+  const at = body.lastIndexOf("@", end);
+  const authority = body.slice(at + 1, end);
   const user = at < 0 ? "" : "[user]@";
   const [, host = authority, port = ""] = /^(.*?)(:\d+)?$/.exec(authority) ?? [];
   if (user === "" && PUBLIC_REPOSITORIES.test(body)) return `${scheme}://${body}${trailing}`;
   // A name that was replaced already ([host-2]) stays.
   const shown = PUBLIC_HOSTS.test(host) || host.startsWith("[") ? host : known.alias("host", host);
-  return `${scheme}://${user}${shown}${port}${path.length === 0 ? "" : "/[path]"}${trailing}`;
+  return `${scheme}://${user}${shown}${port}${end === body.length ? "" : "/[path]"}${trailing}`;
 }
 
-/** Free text with its secrets, the names and the addresses of people, and any document removed. */
-export function scrubText(known: Known, text: string): string {
-  let out = known.replace(text);
+/** A line of free text without its secrets, the names and addresses of people, and any document. */
+function scrubLine(known: Known, line: string): string {
+  if (line.length > LONGEST_LINE) return `[a line of ${line.length} characters, removed]`;
+  let out = known.replace(line);
   for (const { pattern } of SECRET_SHAPES) {
     out = out.replace(pattern, (match) => {
-      const kept = /^([a-z0-9_-]*["']?\s*[=:]\s*)/i.exec(match)?.[1];
-      // `password=…` keeps its name; `scheme://user:password@` keeps nothing of the user.
-      return kept === undefined || match.includes("://") ? "[secret]" : `${kept}[secret]`;
+      const kept = /^([a-z0-9_-]{1,200}["']?\s{0,3}[=:]\s{0,3})/i.exec(match)?.[1];
+      // `password=…` keeps its name; what holds a user keeps nothing of it.
+      return kept === undefined || match.endsWith("@") || match.includes("@")
+        ? "[secret]"
+        : `${kept}[secret]`;
     });
   }
   out = out.replace(DOCUMENT_SHAPES, "[document]");
   out = out.replace(ADDRESS, (_, scheme: string, rest: string) => address(known, scheme, rest));
   out = out.replace(EMAIL, (match) => known.alias("email", match));
-  out = out.replace(IPV4, (match) =>
-    LOCAL_IPV4.test(match) ? match : known.alias("address", match),
+  out = out.replace(HOST, (match, host: string, port = "", path = "") =>
+    PUBLIC_HOSTS.test(host) ? match : `${known.alias("host", host)}${port}${path === "" ? "" : "/[path]"}`,
   );
-  out = out.replace(IPV6, (match) =>
-    /^(?:::1?|fe80:.*|f[cd][0-9a-f]{2}:.*)$/i.test(match) ? match : known.alias("address", match),
+  out = out.replace(IPV4, (found) =>
+    LOCAL_IPV4.test(found) ? found : known.alias("address", found),
   );
-  for (const run of opaqueRuns(out)) out = out.replaceAll(run, "[opaque]");
+  out = out.replace(IPV6, (found) =>
+    LOCAL_IPV6.test(found) ? found : known.alias("address", found),
+  );
+  for (const run of new Set(opaqueRuns(out))) out = out.replaceAll(run, "[opaque]");
   return out.replace(LONG_NUMBER, "[number]");
+}
+
+/**
+ * Free text without what has to go, line by line. What a key file holds between its first and its
+ * last line goes with them.
+ */
+export function createScrubber(known: Known): (line: string) => string {
+  let inKey = false;
+  return (line) => {
+    const starts = /-----BEGIN [A-Z0-9 ]{1,60}-----/.test(line.slice(0, LONGEST_LINE));
+    const ends = /-----END [A-Z0-9 ]{1,60}-----/.test(line.slice(0, LONGEST_LINE));
+    const shown = starts || ends || inKey ? "[secret]" : scrubLine(known, line);
+    if (starts) inKey = true;
+    if (ends) inKey = false;
+    return shown;
+  };
+}
+
+/** A whole text, through {@link createScrubber}. */
+export function scrubText(known: Known, text: string): string {
+  return text.split("\n").map(createScrubber(known)).join("\n");
 }
