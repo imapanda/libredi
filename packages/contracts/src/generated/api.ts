@@ -539,7 +539,8 @@ export interface InterchangeNumbering {
   /**
    * `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
    * `set`: an administrator set it, and no interchange was numbered since. `used`:
-   * interchanges were numbered, and the next number only goes forward.
+   * interchanges were numbered, or the counter was written in the database by hand or by a
+   * restore, and the next number only goes forward.
    *
    */
   state: "unset" | "set" | "used";
@@ -551,7 +552,9 @@ export interface NewInterchangeNumbering {
   prefix: string;
   width: number;
   /**
-   * The number of the next interchange; the one it has when this is left out.
+   * The number of the next interchange; the one it has when this is left out. Needed while the
+   * state is `unset`.
+   *
    */
   next?: number;
 }

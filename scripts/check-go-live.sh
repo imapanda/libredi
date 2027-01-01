@@ -360,7 +360,7 @@ else
   # The numbers of the interchanges (UNB 0020): a partner that received some from another provider
   # refuses a number again. Only a person knows whether it did; 1 set on the console says that it did not.
   if numbers=$(query <<'SQL'
-SELECT CASE WHEN c.partner_id IS NULL THEN 'unset' ELSE 'full' END, p.name, c.next_value
+SELECT CASE WHEN c.partner_id IS NULL THEN 'unset' ELSE 'full' END, c.next_value, p.name
 FROM api.partners p
 JOIN api.environments e ON e.id = p.environment_id AND e.key = 'production'
 LEFT JOIN api.reference_counters c
@@ -371,7 +371,7 @@ WHERE p.active AND EXISTS (SELECT 1 FROM api.flows f WHERE f.partner_id = p.id A
 ORDER BY p.name
 SQL
   ); then
-    printf '%s\n' "$numbers" | while IFS='|' read -r kind partner next; do
+    printf '%s\n' "$numbers" | while IFS='|' read -r kind next partner; do
       case "$kind" in
         unset) printf '  note     %s\n' "production, $partner: nobody set the numbers of its interchanges, the first will be 1 (docs/console.md#numbers-of-the-interchanges)" ;;
         full) printf '  PROBLEM  %s\n' "production, $partner: the next interchange, number $next, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)" ;;
@@ -379,7 +379,7 @@ SQL
     done
     found=$(printf '%s\n' "$numbers" | grep -c '^full|' || true)
     problems=$((problems + found))
-    [ -n "$numbers" ] || ok "the interchanges to every partner of production have numbers set or in use"
+    [ -n "$numbers" ] || ok "the interchanges to each partner with a flow in production have numbers set or in use"
     confirm "the numbers of the interchanges to each partner go on from the last one that another EDI provider sent it (docs/console.md#numbers-of-the-interchanges)"
   else
     problem "cannot read the numbers of the interchanges (api.reference_counters)"

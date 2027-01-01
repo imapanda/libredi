@@ -227,7 +227,7 @@ describe("scripts/check-go-live.sh", () => {
     expect(run.out).toContain("ok       every partner has its identifiers");
     expect(run.out).toContain("ok       3 flows are enabled in production");
     expect(run.out).toContain(
-      "ok       the interchanges to every partner of production have numbers",
+      "ok       the interchanges to each partner with a flow in production have numbers",
     );
     expect(run.out).toContain("[ ] the numbers of the interchanges to each partner go on from");
     expect(run.out).toContain("ok       the connectors record what they take in production");
@@ -383,10 +383,10 @@ describe("scripts/check-go-live.sh", () => {
 
   it("names the partners whose interchanges start at 1, and those none can be sent to (#784)", () => {
     const run = check({
-      STUB_NUMBERS: "full|Sample\u001b[2J Retail|10000\nunset|Sample Wholesale|\n",
+      STUB_NUMBERS: "full|10000|Sample\u001b[2J | Retail\nunset||Sample Wholesale\n",
     });
     expect(problems(run.out)).toEqual([
-      "production, Sample[2J Retail: the next interchange, number 10000, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)",
+      "production, Sample[2J | Retail: the next interchange, number 10000, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)",
     ]);
     expect(run.out).toContain(
       "note     production, Sample Wholesale: nobody set the numbers of its interchanges, the first will be 1",

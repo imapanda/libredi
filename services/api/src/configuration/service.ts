@@ -30,6 +30,7 @@ import {
   type NewNumbering,
   NumberingGoesBack,
   NumberingTooLong,
+  NumberingUnchosen,
 } from "./repository.ts";
 
 /** A configuration request the service refuses, with the HTTP status that says why. */
@@ -363,6 +364,12 @@ export class ConfigurationService {
     try {
       return { partner, numbering: await this.#repository.setNumbering(partner.id, input) };
     } catch (error) {
+      if (error instanceof NumberingUnchosen) {
+        throw new ConfigurationError(
+          400,
+          "Give the next number: nobody set the numbers of this partner yet. 1 is right when no other EDI provider sent it interchanges.",
+        );
+      }
       const next = async () => (await this.#repository.getNumbering(partner.id)).next;
       if (error instanceof NumberingGoesBack) {
         throw new ConfigurationError(

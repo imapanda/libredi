@@ -388,7 +388,8 @@ paths:
         received already, or takes the interchange for a duplicate and drops it.
 
         Until a number is given, it can be set again, back included. After, numbers only go forward
-        (409), and the prefix and the width may still change. Without `next`, the next number stays.
+        (409), and the prefix and the width may still change. Without `next`, the next number stays;
+        it is needed while the state is `unset` (400).
       x-libredi-role: admin
       x-libredi-audit: partner.numbering
       parameters:
@@ -2231,7 +2232,8 @@ components:
           description: |
             `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
             `set`: an administrator set it, and no interchange was numbered since. `used`:
-            interchanges were numbered, and the next number only goes forward.
+            interchanges were numbered, or the counter was written in the database by hand or by a
+            restore, and the next number only goes forward.
     NewInterchangeNumbering:
       type: object
       required: [prefix, width]
@@ -2249,7 +2251,9 @@ components:
           type: integer
           minimum: 1
           maximum: 99999999999999
-          description: The number of the next interchange; the one it has when this is left out.
+          description: |
+            The number of the next interchange; the one it has when this is left out. Needed while the
+            state is `unset`.
     EndpointKind:
       type: string
       enum: [sftp-folder, sftp-remote, ftp-remote, as2, http-webhook, mailbox, local-folder]

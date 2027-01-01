@@ -8,14 +8,32 @@ import { useSession } from "../session.tsx";
 
 type Numbering = Components["schemas"]["InterchangeNumbering"];
 
-/** The reference as the api writes it; undefined when the fields make none (14 characters at most). */
-export function referenceOf(prefix: string, width: number, next: string): string | undefined {
+/** At most 14 characters (an..14 in EDIFACT). */
+const REFERENCE_LENGTH = 14;
+
+/** The reference that the fields make, as the api writes it, or why they make none. */
+export function referenceOf(
+  prefix: string,
+  width: number,
+  next: string,
+):
+  | { reference: string }
+  | { problem: `numbering.problem.${"prefix" | "number" | "digits" | "length"}` } {
   const digits = next.replace(/^0+/, "");
-  if (!/^[A-Z0-9]{0,8}$/.test(prefix) || !/^[0-9]+$/.test(digits)) return undefined;
-  if (width > 0 && digits.length > width) return undefined;
+  if (!/^[A-Z0-9]{0,8}$/.test(prefix)) return { problem: "numbering.problem.prefix" };
+  if (!/^[0-9]+$/.test(digits)) return { problem: "numbering.problem.number" };
+  if (width > 0 && digits.length > width) return { problem: "numbering.problem.digits" };
   const reference = prefix + digits.padStart(width, "0");
-  return reference.length > 14 ? undefined : reference;
+  return reference.length > REFERENCE_LENGTH
+    ? { problem: "numbering.problem.length" }
+    : { reference };
 }
+
+const numberingKey = (environment: EnvironmentKey, partner: string | undefined) => [
+  "partner-numbering",
+  environment,
+  partner,
+];
 
 /**
  * How the interchanges to a partner are numbered, for an administrator: seen before the first one
@@ -33,7 +51,7 @@ export function PartnerNumbering({
   const id = useId();
   const params = { environment, id: partner.id };
   const numbering = useQuery({
-    queryKey: ["partner-numbering", environment, partner.id],
+    queryKey: numberingKey(environment, partner.id),
     queryFn: () => api.getPartnerNumbering({ params }),
   });
   return (
@@ -52,8 +70,8 @@ export function PartnerNumbering({
 }
 
 /**
- * On the promotion page, that the interchanges to the partner would start at number 1 in production:
- * a promoted flow runs at once, so the numbers are set before.
+ * On the promotion page, that the interchanges to the partner would start at number 1 in production,
+ * or that nobody can tell: a promoted flow runs at once, so the numbers are set before.
  */
 export function UnsetNumbers({
   name,
@@ -66,13 +84,23 @@ export function UnsetNumbers({
   const { t } = useI18n();
   const { api } = useSession();
   const numbering = useQuery({
-    queryKey: ["partner-numbering", "production", partnerId],
+    queryKey: numberingKey("production", partnerId),
     queryFn: () =>
       api.getPartnerNumbering({ params: { environment: "production", id: partnerId as string } }),
     enabled: partnerId !== undefined,
   });
-  if (partnerId !== undefined && numbering.data?.state !== "unset") return null;
-  return <p className="hint">{t("promotion.numbersUnset", { name })}</p>;
+  const unset = partnerId === undefined || numbering.data?.state === "unset";
+  return (
+    <>
+      {/* There before the answer, so that the notice is read out when it comes. */}
+      <div role="status">
+        {unset && <p className="hint">{t("promotion.numbersUnset", { name })}</p>}
+      </div>
+      {numbering.isError && numbering.data === undefined && (
+        <ProblemMessage error={numbering.error} message="promotion.numbersError" />
+      )}
+    </>
+  );
 }
 
 function NumberingForm({
@@ -86,12 +114,12 @@ function NumberingForm({
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
-  /** The number the field was filled with: it is sent only when someone changed it. */
-  const [shown, setShown] = useState(numbering.next);
-  const [prefix, setPrefix] = useState(numbering.prefix);
-  const [width, setWidth] = useState(String(numbering.width));
-  const [next, setNext] = useState(String(numbering.next));
-  const reference = referenceOf(prefix, Number(width), next);
+  /** What someone typed; a field left alone follows the api, whose next number moves. */
+  const [typed, setTyped] = useState<{ prefix?: string; width?: string; next?: string }>({});
+  const prefix = typed.prefix ?? numbering.prefix;
+  const width = typed.width ?? String(numbering.width);
+  const next = typed.next ?? String(numbering.next);
+  const made = referenceOf(prefix, Number(width), next);
 
   const save = useMutation({
     mutationFn: () =>
@@ -100,44 +128,36 @@ function NumberingForm({
         body: {
           prefix,
           width: Number(width),
-          ...(Number(next) === shown ? {} : { next: Number(next) }),
+          // Sent when someone chose it: the one shown may be behind by now.
+          ...(typed.next === undefined && numbering.state !== "unset"
+            ? {}
+            : { next: Number(next) }),
         },
       }),
     onSuccess: (saved) => {
-      queryClient.setQueryData(["partner-numbering", params.environment, params.id], saved);
-      setShown(saved.next);
-      setNext(String(saved.next));
+      queryClient.setQueryData(numberingKey(params.environment, params.id), saved);
+      setTyped({});
     },
   });
-  const change = (set: (value: string) => void) => (value: string) => {
+  const change = (patch: typeof typed) => {
     save.reset();
-    set(value);
+    setTyped((current) => ({ ...current, ...patch }));
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (reference !== undefined) save.mutate();
+    if ("reference" in made) save.mutate();
   };
 
   return (
-    <form onSubmit={submit} aria-label={t("numbering.form")}>
+    <form onSubmit={submit}>
       <p>{t(`numbering.state.${numbering.state}`)}</p>
-      <label htmlFor={`${id}-next`}>{t("numbering.next")}</label>
-      <input
-        id={`${id}-next`}
-        required
-        inputMode="numeric"
-        pattern="[0-9]{1,14}"
-        value={next}
-        onChange={(event) => change(setNext)(event.target.value.trim())}
-      />
       <label htmlFor={`${id}-prefix`}>{t("numbering.prefix")}</label>
       <input
         id={`${id}-prefix`}
         maxLength={8}
-        pattern="[A-Z0-9]*"
         aria-describedby={`${id}-prefix-hint`}
         value={prefix}
-        onChange={(event) => change(setPrefix)(event.target.value.trim().toUpperCase())}
+        onChange={(event) => change({ prefix: event.target.value.trim().toUpperCase() })}
       />
       <p className="hint" id={`${id}-prefix-hint`}>
         {t("numbering.prefixHint")}
@@ -151,24 +171,43 @@ function NumberingForm({
         max={14}
         aria-describedby={`${id}-width-hint`}
         value={width}
-        onChange={(event) => change(setWidth)(event.target.value)}
+        onChange={(event) => change({ width: event.target.value })}
       />
       <p className="hint" id={`${id}-width-hint`}>
         {t("numbering.widthHint")}
       </p>
-      <p role="status">
-        {reference === undefined ? (
-          t("numbering.none")
+      <label htmlFor={`${id}-next`}>{t("numbering.next")}</label>
+      <input
+        id={`${id}-next`}
+        required
+        inputMode="numeric"
+        maxLength={14}
+        aria-describedby={`${id}-next-hint`}
+        value={next}
+        onChange={(event) => change({ next: event.target.value.trim() })}
+      />
+      <p className="hint" id={`${id}-next-hint`}>
+        {t("numbering.nextHint")}
+      </p>
+      {/* Not a live region, which would read out every key: the button says it. */}
+      <p id={`${id}-reference`}>
+        {"problem" in made ? (
+          t(made.problem)
         ) : (
           <>
-            {t(save.isSuccess ? "numbering.saved" : "numbering.preview")} <code>{reference}</code>
+            {t("numbering.preview")} <code>{made.reference}</code>
           </>
         )}
       </p>
-      {save.isError && <ProblemMessage error={save.error} message="numbering.saveError" />}
-      <button type="submit" disabled={save.isPending || reference === undefined}>
+      <button
+        type="submit"
+        aria-describedby={`${id}-reference`}
+        disabled={save.isPending || "problem" in made}
+      >
         {t("numbering.save")}
       </button>
+      <p role="status">{save.isSuccess && t("numbering.saved")}</p>
+      {save.isError && <ProblemMessage error={save.error} message="numbering.saveError" />}
     </form>
   );
 }

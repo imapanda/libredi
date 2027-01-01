@@ -15,6 +15,11 @@ export interface NewNumbering {
   readonly next?: number | undefined;
 }
 
+/** Nobody set the numbers yet, and the next one is not given: 1 is a choice too. */
+export class NumberingUnchosen extends Error {
+  override readonly name = "NumberingUnchosen";
+}
+
 /** Going back would give a reference that an interchange has already. */
 export class NumberingGoesBack extends Error {
   override readonly name = "NumberingGoesBack";
@@ -46,8 +51,9 @@ export interface ConfigurationRepository {
   /** The numbering of the interchanges to a partner that exists; `unset` when it has no counter. */
   getNumbering(partnerId: string): Promise<InterchangeNumbering>;
   /**
-   * Sets it, as one step: without `next`, the next number stays. Throws NumberingGoesBack for a
-   * number before the next one of a counter that gave some. The caller checked that it fits.
+   * Sets it, as one step: without `next`, the next number stays. Throws NumberingUnchosen without
+   * `next` when it is `unset`, NumberingGoesBack for a number before the next one of a counter that
+   * gave some, and NumberingTooLong for one that does not fit.
    */
   setNumbering(partnerId: string, numbering: NewNumbering): Promise<InterchangeNumbering>;
 
@@ -109,13 +115,10 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   async getNumbering(partnerId: string): Promise<InterchangeNumbering> {
     return this.#numbering.get(partnerId) ?? { prefix: "", width: 0, next: 1, state: "unset" };
   }
-  async setNumbering(partnerId: string, { prefix, width, next }: NewNumbering) {
-    const numbering: InterchangeNumbering = {
-      prefix,
-      width,
-      next: next ?? (await this.getNumbering(partnerId)).next,
-      state: "set",
-    };
+  async setNumbering(partnerId: string, { prefix, width, ...input }: NewNumbering) {
+    const next = input.next ?? this.#numbering.get(partnerId)?.next;
+    if (next === undefined) throw new NumberingUnchosen();
+    const numbering: InterchangeNumbering = { prefix, width, next, state: "set" };
     if (nextReference(numbering) === null) throw new NumberingTooLong();
     this.#numbering.set(partnerId, numbering);
     return numbering;

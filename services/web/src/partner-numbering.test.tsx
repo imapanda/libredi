@@ -1,5 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -41,7 +41,7 @@ describe("the numbers of the interchanges to a partner (#784)", () => {
     const api = fakeApi();
     const { user, panel } = await openPanel(api);
     expect(panel.getByText(/the first one will be number 1/)).toBeTruthy();
-    expect(panel.getByRole("status").textContent).toBe(
+    expect(panel.getByText("The next interchange will have the reference").textContent).toBe(
       "The next interchange will have the reference 1",
     );
 
@@ -50,11 +50,10 @@ describe("the numbers of the interchanges to a partner (#784)", () => {
     await user.type(panel.getByLabelText("Prefix"), "ic");
     await user.clear(panel.getByLabelText("Digits"));
     await user.type(panel.getByLabelText("Digits"), "6");
-    expect(panel.getByRole("status").textContent).toContain("IC004712");
+    expect(panel.getByText("IC004712")).toBeTruthy();
     await user.click(panel.getByRole("button", { name: "Save the numbers" }));
-    expect(
-      await panel.findByText(/Saved. The next interchange will have the reference/),
-    ).toBeTruthy();
+    expect(await panel.findByText("The numbers are saved.")).toBeTruthy();
+    expect(panel.getByRole("status").textContent).toBe("The numbers are saved.");
     expect(panel.getByText(/they can still be changed/)).toBeTruthy();
     expect(api.config.numberingPuts).toEqual([{ prefix: "IC", width: 6, next: 4712 }]);
 
@@ -63,6 +62,14 @@ describe("the numbers of the interchanges to a partner (#784)", () => {
       rules: { "color-contrast": { enabled: false } },
     });
     expect(results.violations.map((violation) => violation.id)).toEqual([]);
+  });
+
+  it("sends number 1 when someone accepts it: nobody had chosen it", async () => {
+    const api = fakeApi();
+    const { user, panel } = await openPanel(api);
+    await user.click(panel.getByRole("button", { name: "Save the numbers" }));
+    expect(await panel.findByText("The numbers are saved.")).toBeTruthy();
+    expect(api.config.numberingPuts).toEqual([{ prefix: "", width: 0, next: 1 }]);
   });
 
   it("changes how a number is written without giving the number, which may have moved since", async () => {
@@ -89,7 +96,7 @@ describe("the numbers of the interchanges to a partner (#784)", () => {
 
     await user.clear(panel.getByLabelText("Digits"));
     await user.type(panel.getByLabelText("Digits"), "2");
-    expect(panel.getByRole("status").textContent).toContain("This makes no reference");
+    expect(panel.getByText(/has more digits than that/)).toBeTruthy();
     const save = panel.getByRole("button", { name: "Save the numbers" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
   });
@@ -99,13 +106,11 @@ describe("the numbers of the interchanges to a partner (#784)", () => {
     expect(screen.queryByRole("region", { name: NAME })).toBeNull();
   });
 
-  it.each([
-    ["production has no such partner yet", undefined, true],
-    ["nobody set them there", "unset", true],
-    ["someone set them", "set", false],
-    ["interchanges left already", "used", false],
-  ] as const)("are spoken of before a promotion when %s: %j", async (_why, state, told) => {
-    const api = fakeApi();
+  /** A flow of test ready to promote, and its partner in production, if any, numbered so. */
+  function promotable(
+    api: Pick<ReturnType<typeof fakeApi>, "config">,
+    state: "unset" | "set" | "used" | undefined,
+  ) {
     const stamp = { createdAt: "2030-10-01T10:00:00.000Z", updatedAt: "2030-10-01T10:00:00.000Z" };
     const partner = { name: "Sample Retail", active: true, identifiers: [], ...stamp };
     api.config.partners.push({ ...partner, id: "7", environment: "test" });
@@ -132,34 +137,66 @@ describe("the numbers of the interchanges to a partner (#784)", () => {
       mappings: [],
       ...stamp,
     });
+  }
+  async function openPromotion(api: Pick<ReturnType<typeof fakeApi>, "add" | "fetch">) {
     const history = createMemoryHistory({ initialEntries: ["/flows/10/promotion"] });
     render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("API token"), api.add("someone", "admin"));
     await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("table", { name: "Differences between test and production" });
+  }
+  const READ = "GET /api/environments/production/partners/8/numbering";
+
+  it.each([
+    ["production has no such partner yet", undefined, true],
+    ["nobody set them there", "unset", true],
+    ["someone set them", "set", false],
+    ["interchanges left already", "used", false],
+  ] as const)("are spoken of before a promotion when %s: %j", async (_why, state, told) => {
+    const api = fakeApi();
+    promotable(api, state);
+    await openPromotion(api);
     const NOTICE = /the interchanges to “Sample Retail” start at number 1/;
     if (told) expect(await screen.findByText(NOTICE)).toBeTruthy();
     else {
-      await vi.waitFor(() =>
-        expect(api.calls).toContain("GET /api/environments/production/partners/8/numbering"),
-      );
-      await screen.findByRole("table", { name: "Differences between test and production" });
+      await vi.waitFor(() => expect(api.calls).toContain(READ));
+      // Time for the answer to be shown, if it were.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
       expect(screen.queryByText(NOTICE)).toBeNull();
     }
   });
+
+  it("are not passed over before a promotion when they cannot be read", async () => {
+    const { fetch, ...api } = fakeApi();
+    promotable(api, "unset");
+    const failing: typeof fetch = async (input, init) =>
+      String(input).endsWith("/partners/8/numbering")
+        ? new Response("{}", { status: 500, headers: { "content-type": "application/json" } })
+        : fetch(input, init);
+    await openPromotion({ ...api, fetch: failing });
+    expect(
+      await screen.findByText(/could not be read: see the Partners page/, {}, { timeout: 15_000 }),
+    ).toBeTruthy();
+  }, 20_000);
 
   it.each([
     ["", 0, "1", "1"],
     ["IC", 6, "4712", "IC004712"],
     ["IC", 6, "004712", "IC004712"],
     ["ABCDEFGH", 6, "1", "ABCDEFGH000001"],
-    ["ABCDEFGH", 0, "1234567", undefined],
-    ["", 3, "1000", undefined],
-    ["", 0, "0", undefined],
-    ["", 0, "", undefined],
-    ["", 0, "1.5", undefined],
-    ["I C", 0, "1", undefined],
   ])("writes %j, %i digits, number %j as %j", (prefix, width, next, reference) => {
-    expect(referenceOf(prefix, width, next)).toBe(reference);
+    expect(referenceOf(prefix, width, next)).toEqual({ reference });
+  });
+
+  it.each([
+    ["ABCDEFGH", 0, "1234567", "length"],
+    ["", 3, "1000", "digits"],
+    ["", 0, "0", "number"],
+    ["", 0, "", "number"],
+    ["", 0, "1.5", "number"],
+    ["I C", 0, "1", "prefix"],
+  ])("makes no reference of %j, %i digits, number %j: %s", (prefix, width, next, problem) => {
+    expect(referenceOf(prefix, width, next)).toEqual({ problem: `numbering.problem.${problem}` });
   });
 });

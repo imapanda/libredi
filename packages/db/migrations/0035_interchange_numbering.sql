@@ -11,8 +11,9 @@ SET LOCAL ROLE libredi_owner;
 ALTER TABLE api.reference_counters ADD COLUMN starts_at bigint CHECK (starts_at >= 1);
 
 -- Sets the numbering of the interchanges to a partner, in the environment the partner belongs to,
--- and returns its counter. Without a next number, the next one stays. It waits for the transaction that
--- numbers for this partner, if there is one.
+-- and returns its counter. Without a next number, the next one stays; a partner without a counter
+-- needs one, 1 included, so that the counter says that someone chose it. It waits for the transaction
+-- that numbers for this partner, if there is one.
 CREATE FUNCTION api.set_interchange_numbering(
   p_partner_id bigint, p_prefix text, p_width smallint, p_next_value bigint DEFAULT NULL)
 RETURNS api.reference_counters
@@ -32,6 +33,10 @@ BEGIN
   INSERT INTO api.reference_counters (environment_id, partner_id, kind, starts_at)
   VALUES (partner.environment_id, partner.id, 'interchange', 1)
   ON CONFLICT (environment_id, partner_id, kind) DO NOTHING;
+  IF FOUND AND p_next_value IS NULL THEN
+    RAISE EXCEPTION 'partner % has no counter: give its next number', p_partner_id
+      USING ERRCODE = 'null_value_not_allowed';
+  END IF;
   SELECT * INTO counter FROM api.reference_counters c
   WHERE c.environment_id = partner.environment_id AND c.partner_id = partner.id
     AND c.kind = 'interchange'

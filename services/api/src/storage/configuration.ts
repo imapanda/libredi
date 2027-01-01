@@ -14,6 +14,7 @@ import {
   type NewNumbering,
   NumberingGoesBack,
   NumberingTooLong,
+  NumberingUnchosen,
 } from "../configuration/repository.ts";
 
 /*
@@ -43,6 +44,7 @@ const numberingOf = (row: CounterRow): InterchangeNumbering => ({
 const NUMBERING_REFUSED: Readonly<Record<string, new () => Error>> = {
   "55000": NumberingGoesBack, // object_not_in_prerequisite_state
   "22003": NumberingTooLong, // numeric_value_out_of_range
+  "22004": NumberingUnchosen, // null_value_not_allowed
 };
 
 /**

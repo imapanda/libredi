@@ -544,7 +544,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Set how the interchanges to a partner are numbered",
-        "description": "Before the first interchange, for a partner that received some from another EDI provider: give\na number after the provider's last one, written the same way. A partner refuses a reference it\nreceived already, or takes the interchange for a duplicate and drops it.\n\nUntil a number is given, it can be set again, back included. After, numbers only go forward\n(409), and the prefix and the width may still change. Without `next`, the next number stays.\n",
+        "description": "Before the first interchange, for a partner that received some from another EDI provider: give\na number after the provider's last one, written the same way. A partner refuses a reference it\nreceived already, or takes the interchange for a duplicate and drops it.\n\nUntil a number is given, it can be set again, back included. After, numbers only go forward\n(409), and the prefix and the width may still change. Without `next`, the next number stays;\nit is needed while the state is `unset` (400).\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "partner.numbering",
         "parameters": [
@@ -3170,7 +3170,7 @@ export const openapi: { readonly [key: string]: unknown } = {
               "set",
               "used"
             ],
-            "description": "`unset`: nobody set it and no interchange was numbered, so the first one will be 1.\n`set`: an administrator set it, and no interchange was numbered since. `used`:\ninterchanges were numbered, and the next number only goes forward.\n"
+            "description": "`unset`: nobody set it and no interchange was numbered, so the first one will be 1.\n`set`: an administrator set it, and no interchange was numbered since. `used`:\ninterchanges were numbered, or the counter was written in the database by hand or by a\nrestore, and the next number only goes forward.\n"
           }
         }
       },
@@ -3196,7 +3196,7 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "integer",
             "minimum": 1,
             "maximum": 99999999999999,
-            "description": "The number of the next interchange; the one it has when this is left out."
+            "description": "The number of the next interchange; the one it has when this is left out. Needed while the\nstate is `unset`.\n"
           }
         }
       },

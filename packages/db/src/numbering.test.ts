@@ -252,6 +252,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
       expect(await sqlState(() => set("", 0, 1009))).toBe("55000");
     });
 
+    it("asks for the number of a counter that is not there: 1 is a choice too", async () => {
+      expect(await sqlState(() => set("IC", 6, null))).toBe("22004");
+      expect(await set("IC", 6, 1)).toMatchObject({ next_value: "1", starts_at: "1" });
+      expect(await set("", 0, null)).toMatchObject({ next_value: "1", starts_at: "1" });
+    });
+
     it("refuses a number that does not fit, a form that is not one, and a partner that is not there", async () => {
       expect(await sqlState(() => set("IC", 3, 1000))).toBe("22003");
       expect(await sqlState(() => set("ABCDEFGH", 0, 1_000_000))).toBe("22003");
@@ -262,7 +268,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
         ["ABCDEFGH", 7],
         ["", 15],
       ] as const) {
-        expect(await sqlState(() => set(prefix, width, null)), `${prefix} ${width}`).toBe("23514");
+        expect(await sqlState(() => set(prefix, width, 1)), `${prefix} ${width}`).toBe("23514");
       }
       // Nothing was kept of any of them.
       expect(await give()).toBe("1");

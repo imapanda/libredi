@@ -129,9 +129,8 @@ export const en = {
   "partners.scheme.other": "Other",
 
   "numbering.title": "Numbers of the interchanges to “{name}”",
-  "numbering.form": "Numbers of the interchanges",
   "numbering.hint":
-    "Each interchange to this partner, acknowledgements included, has the number after the last one. If another EDI provider sent it some before, go on after the provider’s last number, written the same way: a partner refuses a number it has received already, or takes the interchange for a duplicate and drops it.",
+    "Each interchange to this partner, acknowledgements included, has the number after the last one. If another EDI provider sent it some before, go on from the provider’s numbers, written the same way: a partner refuses a number it has received already, or takes the interchange for a duplicate and drops it. These numbers are saved on their own, apart from the rest of the partner.",
   "numbering.loading": "Loading the numbers…",
   "numbering.error": "The numbers could not be loaded.",
   "numbering.state.unset":
@@ -140,15 +139,21 @@ export const en = {
     "An administrator set these numbers, and no interchange was sent since: they can still be changed.",
   "numbering.state.used": "Interchanges were sent: the next number can only go forward.",
   "numbering.next": "Next number",
+  "numbering.nextHint":
+    "The last number that the partner received, plus 1. 1 when it never received any.",
   "numbering.prefix": "Prefix",
   "numbering.prefixHint": "Capital letters and digits before the number, such as IC.",
   "numbering.width": "Digits",
   "numbering.widthHint": "Zeros are added before the number to make that many; 0 adds none.",
   "numbering.preview": "The next interchange will have the reference",
-  "numbering.saved": "Saved. The next interchange will have the reference",
-  "numbering.none":
-    "This makes no reference: one has at most 14 characters, and the number fits in its digits.",
+  "numbering.problem.prefix": "The prefix has capital letters and digits only, 8 at most.",
+  "numbering.problem.number": "Give the next number, 1 or more.",
+  "numbering.problem.digits":
+    "The next number has more digits than that, so no interchange could be sent: give it more digits.",
+  "numbering.problem.length":
+    "A reference has 14 characters at most, its prefix included: shorten the prefix or give fewer digits.",
   "numbering.save": "Save the numbers",
+  "numbering.saved": "The numbers are saved.",
   "numbering.saveError": "The numbers could not be saved.",
   "endpoints.title": "Endpoints",
   "endpoints.new": "New endpoint",
@@ -269,7 +274,9 @@ export const en = {
   "promotion.partnerCopied":
     "Production has no partner named “{name}” yet: the promotion copies it there, with its identifiers.",
   "promotion.numbersUnset":
-    "In production, the interchanges to “{name}” start at number 1, acknowledgements included. If another EDI provider sent it some before, set the next number first, on the Partners page of production (create the partner there, with the same name, if it is missing): a promoted flow runs at once.",
+    "In production, the interchanges to “{name}” start at number 1, acknowledgements included. If another EDI provider sent it some before, set the next number first, on the Partners page of production (if the partner is missing there, create it with the same name and the same identifiers): a promoted flow runs at once.",
+  "promotion.numbersError":
+    "The numbers of the partner’s interchanges in production could not be read: see the Partners page of production before you promote.",
   "promotion.noChange": "Production already has this flow as it is in test.",
   "promotion.changes": "{count} differences with production.",
   "promotion.diffCaption": "Differences between test and production",

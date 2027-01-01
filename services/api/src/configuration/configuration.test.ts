@@ -158,6 +158,11 @@ export function describeConfigurationService(
       const { partner, productionPartner } = await testFlow(service);
       const unset = { prefix: "", width: 0, next: 1, state: "unset" };
       expect(await service.numbering("test", partner.id)).toEqual(unset);
+      // 1 is a choice, which someone makes: a prefix alone would leave it unsaid.
+      await expect(
+        service.setNumbering("test", partner.id, { prefix: "IC", width: 6 }),
+      ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("next number") });
+      expect(await service.numbering("test", partner.id)).toEqual(unset);
       const provider = { prefix: "IC", width: 6, next: 4712 };
       expect((await service.setNumbering("test", partner.id, provider)).numbering).toEqual({
         ...provider,
