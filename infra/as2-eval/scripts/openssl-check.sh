@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks with openssl every message OpenAS2 sent to the OPENSSL partner (stored by the
+# Checks with openssl every message the gateway sent to the OPENSSL partner (stored by the
 # capture server): decrypts it, verifies the LIBREDI signature, uncompresses it, and
 # compares the content with the file of the same name in /files.
 set -eu

@@ -1,0 +1,59 @@
+diff --git a/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java b/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
+index 3175609..a2af3f1 100644
+--- a/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
++++ b/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
+@@ -518,7 +518,9 @@ public class BCCryptoHelper implements ICryptoHelper {
+             }
+             SMIMECompressed compressed = new SMIMECompressed(msg.getData());
+             // decompression step MimeBodyPart
+-            MimeBodyPart recoveredPart = SMIMEUtil.toMimeBodyPart(compressed.getContent(new ZlibExpanderProvider()));
++            // Bounded: a small message can expand to any size
++            long limit = Long.getLong("as2.max_expanded_bytes", 104857600L);
++            MimeBodyPart recoveredPart = SMIMEUtil.toMimeBodyPart(compressed.getContent(new ZlibExpanderProvider(limit)));
+             // Update the message object
+             msg.setData(recoveredPart);
+         } catch (Exception ex) {
+diff --git a/Server/src/main/java/org/openas2/util/HTTPUtil.java b/Server/src/main/java/org/openas2/util/HTTPUtil.java
+index eeecfcc..1a70439 100644
+--- a/Server/src/main/java/org/openas2/util/HTTPUtil.java
++++ b/Server/src/main/java/org/openas2/util/HTTPUtil.java
+@@ -198,6 +198,7 @@ public class HTTPUtil {
+                         if (blocklen == 0) {
+                             break;
+                         }
++                        checkBodySize((long) length + blocklen, outStream);
+                         // Ok, now read new chunk
+                         int newlen = length + blocklen;
+                         byte[] newdata = new byte[newlen];
+@@ -224,7 +225,9 @@ public class HTTPUtil {
+             }
+         } else {
+             // Receive the transmission's data
+-            int contentSize = Integer.parseInt(headerCache.getHeader("Content-Length", ","));
++            long announcedSize = Long.parseLong(headerCache.getHeader("Content-Length", ",").trim());
++            checkBodySize(announcedSize, outStream);
++            int contentSize = (int) announcedSize;
+             data = new byte[contentSize];
+             if (logger.isTraceEnabled()) {
+                 logger.trace("Reading fixed byte count from HTTP stream based on Content-Length: " + contentSize + " - Receiver will wait until full byte count is received unless an IO exception is triggered....");
+@@ -284,6 +287,20 @@ public class HTTPUtil {
+         }
+     }
+ 
++    /**
++     * Refuses a body over the limit before any memory is taken for it: the size a client announces is its
++     * own claim. The limit is the system property as2.max_body_bytes, 100 MiB when it is not set.
++     */
++    private static void checkBodySize(long size, OutputStream outStream) throws IOException {
++        long limit = Long.getLong("as2.max_body_bytes", 104857600L);
++        if (size < 0 || size > limit) {
++            if (outStream != null) {
++                HTTPUtil.sendHTTPResponse(outStream, HttpURLConnection.HTTP_ENTITY_TOO_LARGE, null);
++            }
++            throw new IOException("The request announces " + size + " bytes, over the limit of " + limit);
++        }
++    }
++
+     public static String[] readRequest(InputStream in) throws IOException {
+         int byteBuf = in.read();
+         StringBuffer strBuf = new StringBuffer();

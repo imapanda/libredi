@@ -85,6 +85,7 @@ updates:
       - /services/connectors
       - /infra/postgres
       - /infra/caddy
+      - /infra/as2-gateway
     schedule:
       interval: weekly
       day: monday
