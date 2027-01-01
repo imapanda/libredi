@@ -580,6 +580,8 @@ receive sent-again "Sample Retail" inbound "file deleted-and-sent-again"
 send deleted-after-its-step >/dev/null
 sql "DELETE FROM api.messages WHERE file_name = 'deleted-after-its-step'"
 sql "UPDATE api.messages SET state = 'failed', error = '{\"code\": \"BY_HAND\"}' WHERE file_name = 'sent-before'"
+sql "SELECT pgmq.send('connectors_deliver', '{\"type\": \"transport.deliver\", \"payload\": {\"endpoint\": \"partner-in\", \"fileName\": \"under-way.edi\"}}')" >/dev/null
+sql "SELECT * FROM pgmq.read('connectors_deliver', 30, 1)" >/dev/null
 after_moment=$(known on-its-way,arrived-since,arrived-and-sent)
 [ "$(echo "$after_moment" | grep -c 'no document$')" = 2 ] || die "the document of the test"
 next=$(counter)
@@ -602,6 +604,8 @@ grep -q "its partner was made after the time recovered, and is gone" "$work/repo
 ok "the configuration is what it was, and the report lists what was undone"
 [ "$(sql "SELECT (revoked_at IS NOT NULL)::text FROM api.tokens WHERE id = 't1'")$(sql "SELECT count(*) FROM api.tokens WHERE id = 't2'")" = true0 ] || die "a token revoked since is valid again"
 ok "a token revoked since stays revoked"
+grep -q "the delivery of under-way.edi to partner-in was under way (attempt 1)" "$work/report" || die "the report does not name the delivery that was under way"
+ok "a delivery that was under way is done again, and the report says so"
 [ "$(sql "SELECT count(*) FROM api.messages WHERE file_name IN ('deleted-and-sent-again', 'sent-again')")" = 1 ] || die "the file that was deleted and sent again is there twice"
 grep -q "is not carried over: its file is that of message" "$work/report" || die "the report does not name the file that was sent again"
 [ "$(sql "SELECT state || (error ->> 'code') || (SELECT count(*) FROM pgmq.q_messages j WHERE j.message ->> 'messageId' = m.id::text) FROM api.messages m WHERE file_name = 'deleted-after-its-step'")" = failedRECOVERED0 ] ||
@@ -629,6 +633,10 @@ must scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $id
 [ "$(known arrived-since,arrived-last)" = "$after_moment" ] || die "what the log says of the messages since is not what it was"
 [ "$(counter)" = $((next + 7)) ] || die "the counter is at $(counter), not $next + 7"
 ok "with the disk of the database lost, the same from the log, and the numbering 7 past its end"
+# Nothing of the messages of this test was written to the archive: each of their files is missing there.
+grep -q "Files that messages name and that the archive does not have ($(sql "SELECT count(*) FROM api.archive_objects"))" "$work/out" ||
+  { cat "$work/out" >&2; die "the report does not count the files that the archive lacks"; }
+ok "the files that messages name and that the archive lacks are counted"
 grep -qF "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+LOST0001" "$work/out" ||
   { cat "$work/out" >&2; die "the report does not name the file of the archive that no message names"; }
 ! grep -q "a fictitious order that no message names" "$work/out" || die "the report quotes the content of a file"

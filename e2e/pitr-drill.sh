@@ -228,8 +228,8 @@ despatch() {
 }
 at_erp() { grep -qs "PO-$1" "$work"/erp/in/*.csv; }
 at_partner() { [ -f "$work/partner/in/$1.edi" ]; }
-# How many times each order reached the ERP, and each despatch the partner: the most, and how many.
-times() { grep -ho "$1[0-9]*" "$2"/* 2>/dev/null | sort | uniq -c | awk '{ print $1 }' | sort -rn | head -n 1; }
+# How often each order reached the ERP, and each despatch the partner: the most, and how many.
+most() { grep -ho "$1[0-9]*" "$2"/* 2>/dev/null | sort | uniq -c | awk '{ print $1 }' | sort -rn | head -n 1; }
 
 # --- 1. A mistake --------------------------------------------------------------------------------------
 echo "1. A mistake, and back to the second before it"
@@ -237,7 +237,7 @@ order 1101
 despatch 5001
 wait_for "the first order at the ERP" at_erp 1101
 wait_for "the first despatch at the partner" at_partner IC000901
-lines=$(times PO-1101 "$work/erp/in")
+lines=$(most PO-1101 "$work/erp/in")
 sleep 2
 moment=$(query "$old" "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
 sleep 1
@@ -266,7 +266,7 @@ wait_for "an order through the flow that is back" at_erp 1103
 wait_for "the next despatch, under the next number" at_partner IC000903
 sleep 5
 [ "$(find "$work/partner/in" -name '*.edi' | wc -l | tr -d ' ')" = 3 ] || { ls "$work/partner/in" >&2; die "the partner was sent a despatch twice"; }
-[ "$(times PO-110 "$work/erp/in")" = "$lines" ] || die "the ERP was sent an order twice"
+[ "$(most PO-110 "$work/erp/in")" = "$lines" ] || die "the ERP was sent an order twice"
 echo "  The flow is back. 3 orders and 3 despatches (IC000901 to IC000903), each delivered once, over the recovery."
 
 # --- 2. The machine lost ---------------------------------------------------------------------------------
@@ -351,7 +351,7 @@ step "$new" docker compose up --detach --wait
 took "start the services" "$start"
 took "recover the machine, from the new folder to the services up" "$recovery"
 wait_for "the jobs of before" sh -c "[ \"\$(cd '$new' && docker compose exec -T postgres psql -U libredi -d libredi -Atc \"SELECT count(*) FROM api.messages WHERE file_name LIKE 'po-2%' AND state <> 'delivered'\")\" = 0 ]"
-[ "$(times PO-2 "$work/erp/in")" = "$lines" ] || die "the ERP was sent an order twice"
+[ "$(most PO-2 "$work/erp/in")" = "$lines" ] || die "the ERP was sent an order twice"
 next=$(query "$new" "SELECT prefix || lpad(next_value::text, width, '0') FROM api.reference_counters WHERE partner_id = $partner_id AND kind = 'interchange'")
 [ "$next" = IC001004 ] || die "the next reference is $next, not IC001004: 100 past the last one given"
 despatch 5004

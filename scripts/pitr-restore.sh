@@ -480,6 +480,11 @@ since=$(sql --command="SELECT pg_snapshot_xmax(pg_current_snapshot())")
 if [[ $carry == 1 ]]; then
   began=$(grep -E "^$timeline[[:space:]]" "$(find "$new/pg_wal" -name '*.history' | sort | tail -n 1)" | tail -n 1 | cut -f2)
   if [[ -n $beside ]]; then
+    # Where it is now, which its control file may not say yet.
+    later() { psql --username=libredi --dbname=libredi --port=5433 --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 --command="$1"; }
+    used=$((16#$(later "SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)")))
+    [[ $(later "SELECT pg_current_wal_lsn() >= '$began'") == t ]] ||
+      fail "the data that was in use is older than that time: it was put back from a copy, and does not know what came after. Move it away to read that from the log, or --forget"
     bash /usr/local/lib/libredi/pitr-wal.sh on "$system" "$used" "$timeline" "$began" ||
       fail "the database in use (timeline $used) left the history of that time (timeline $timeline) before it: what it did since is not what came after. To go back there all the same: --forget, with --keep-numbering"
   else
@@ -623,18 +628,26 @@ if [ -z "$files" ]; then
   case "${files:=./data/archive}" in /*) ;; *) files="$repo/$files" ;; esac
 fi
 if [ -d "$files/objects" ]; then
-  # Those written since an hour before the base backup: a file is archived before its message.
-  (cd "$files/objects" && find . -type f -newermt "@$(($(field ended "$base") - 3600))") >"$work/objects" ||
-    echo "  the archive $files could not be read whole" >>"$report"
-  sed 's|.*/||' "$work/objects" | grep -E '^[0-9a-f]{64}$' | sort >"$work/names" || true
-  {
-    echo "CREATE TEMPORARY TABLE there (sha256 text);"
-    echo "COPY there FROM STDIN;"
-    cat "$work/names"
-    echo '\.'
-    echo "SELECT sha256 FROM there t WHERE NOT EXISTS (SELECT FROM api.archive_objects o WHERE o.sha256 = decode(t.sha256, 'hex')) ORDER BY 1;"
-  } | compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet \
-    --tuples-only --no-align >"$work/strangers" || echo "  the files of the archive could not be compared" >>"$report"
+  # Every file of the archive, by its name, and every one that the database names.
+  (cd "$files/objects" && find . -type f) >"$work/objects" || echo "  the archive $files could not be read whole" >>"$report"
+  sed 's|.*/||' "$work/objects" | grep -E '^[0-9a-f]{64}$' | LC_ALL=C sort >"$work/names" || true
+  compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only \
+    --no-align --command="COPY (SELECT encode(sha256, 'hex') FROM api.archive_objects) TO STDOUT" </dev/null >"$work/named" ||
+    fail "the database is recovered, and could not be compared with the archive: run scripts/pitr-check.sh, and read $report"
+  LC_ALL=C sort -o "$work/named" "$work/named"
+  LC_ALL=C comm -13 "$work/names" "$work/named" >"$work/absent"
+  if [ -s "$work/absent" ]; then
+    {
+      echo "Files that messages name and that the archive does not have ($(wc -l <"$work/absent" | tr -d ' ')):"
+      echo "  of messages that the retention removed since, and that are back until it removes them again; or"
+      echo "  lost: look for them in the last backup (scripts/restore.sh --archive), or in the bucket (--archive)."
+      head -n 20 "$work/absent" | sed 's/^/  /'
+    } >>"$report"
+  fi
+  # And the others, of those written since an hour before the base backup: a file is archived before
+  # its message is recorded. Older ones wait for the retention to remove them.
+  (cd "$files/objects" && find . -type f -newermt "@$(($(field ended "$base") - 3600))") | sed 's|.*/||' | LC_ALL=C sort >"$work/recent" || true
+  LC_ALL=C comm -13 "$work/named" "$work/recent" | grep -E '^[0-9a-f]{64}$' >"$work/strangers" || true
   if [ -s "$work/strangers" ]; then
     {
       echo "Files of the archive that no message names ($(wc -l <"$work/strangers" | tr -d ' ')), in $files/objects:"
