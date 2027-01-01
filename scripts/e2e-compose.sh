@@ -373,6 +373,25 @@ sleep 5
 printf '%s\n' 'ls in' | user_sftp forgotten | grep -q 'forgotten-0546.edi' || { echo "the refused file is not left in in/" >&2; exit 1; }
 echo "Refused: the upload of a user sftpGateway.endpoints does not name, left in its in/."
 echo "OK: #546, two partners and the ERP upload over SFTP, each through its own endpoint, with its own partner and direction."
+# The synthetic probe (#457), as cron runs it on an installation: an order of its own through the
+# intake of the api, the worker, the translator and the connectors, followed until it is
+# delivered, and its figures for node_exporter.
+echo
+echo "The synthetic probe: an order through intake, mapping and delivery (scripts/probe.sh)..."
+mkdir -p "$work/metrics"
+# Its token as docs/monitoring.md asks for it, to prove that it is enough: the role operator, the
+# test environment only (not the admin token of the run).
+probe_token=$(printf '%s' '{"name":"e2e-probe","role":"operator","environments":["test"],"expiresInDays":1}' |
+  curl --silent --show-error --fail --header "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" \
+    --header 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$E2E_API_PORT/tokens" |
+  node -e "let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => console.log(JSON.parse(s).secret))")
+LIBREDI_PROBE_URL="http://127.0.0.1:$E2E_API_PORT" LIBREDI_PROBE_TOKEN="$probe_token" \
+  scripts/probe.sh --partner 1 --timeout 120 --metrics "$work/metrics"
+grep -q '^libredi_probe_success 1$' "$work/metrics/libredi_probe.prom" ||
+  { echo "The probe wrote no success for node_exporter" >&2; exit 1; }
+# Its CSV leaves the ERP's folder, where the measurements and the chaos test count theirs.
+as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
+echo "OK: the synthetic probe was delivered, and its figures are written."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo

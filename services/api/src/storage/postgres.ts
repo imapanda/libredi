@@ -42,6 +42,7 @@ import {
 } from "../messages/repository.ts";
 import type {
   AwaitedAcknowledgements,
+  FailedUnhandled,
   MessageFigures,
   MessageFiguresSource,
   StateCount as StateFigure,
@@ -849,7 +850,8 @@ const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
  * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
  * environment are in each state, how long the oldest in a step of processing has been there, and
  * the delivered outbound messages that wait for a CONTRL, as
- * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited.
+ * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; and the
+ * failed messages that no message replays, which wait for a person.
  *
  * One statement, so one snapshot and one pass over api.messages: no index has `state`
  * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
@@ -869,6 +871,7 @@ export class PgMessageFigures implements MessageFiguresSource {
       state: string;
       count: string;
       awaited: string;
+      unhandled: string;
       oldest_seconds: number;
     }>(
       `WITH m AS (
@@ -876,11 +879,16 @@ export class PgMessageFigures implements MessageFiguresSource {
           m.state = ANY ($1::text[]) AS in_progress,
           -- In this order: the interchange is looked for only for a delivered outbound message.
           m.state = 'delivered' AND m.direction = 'outbound'
-            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting
+            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting,
+          -- A failed message that was replayed waits for nobody: its replay carries it on. By the
+          -- index on replay_of, for the failed messages only.
+          m.state = 'failed'
+            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id) AS unhandled
         FROM api.messages m
       ), per AS (
         -- since: when the message entered its state, its last transition or its receipt.
         SELECT environment_id, state, count(*) AS count, count(*) FILTER (WHERE awaiting) AS awaited,
+          count(*) FILTER (WHERE unhandled) AS unhandled,
           min(CASE WHEN in_progress OR awaiting THEN
               coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
                 received_at)
@@ -889,7 +897,7 @@ export class PgMessageFigures implements MessageFiguresSource {
         GROUP BY environment_id, state
       )
       SELECT e.key AS environment, s.state, coalesce(p.count, 0) AS count,
-        coalesce(p.awaited, 0) AS awaited,
+        coalesce(p.awaited, 0) AS awaited, coalesce(p.unhandled, 0) AS unhandled,
         coalesce(extract(epoch FROM now() - p.since), 0)::float8 AS oldest_seconds
       FROM api.environments e
       CROSS JOIN api.message_states s
@@ -899,6 +907,7 @@ export class PgMessageFigures implements MessageFiguresSource {
     const states: StateFigure[] = [];
     const inProgress = new Map<string, number>();
     const acknowledgements: AwaitedAcknowledgements[] = [];
+    const failedUnhandled: FailedUnhandled[] = [];
     for (const row of rows) {
       const oldestSeconds = Math.max(0, Number(row.oldest_seconds));
       states.push({ environment: row.environment, state: row.state, count: Number(row.count) });
@@ -908,6 +917,9 @@ export class PgMessageFigures implements MessageFiguresSource {
           row.environment,
           Math.max(inProgress.get(row.environment) ?? 0, oldestSeconds),
         );
+      }
+      if (row.state === "failed") {
+        failedUnhandled.push({ environment: row.environment, count: Number(row.unhandled) });
       }
       if (row.state === "delivered") {
         acknowledgements.push({
@@ -919,6 +931,7 @@ export class PgMessageFigures implements MessageFiguresSource {
     }
     return {
       states,
+      failedUnhandled,
       inProgress: [...inProgress].map(([environment, oldestSeconds]) => ({
         environment,
         oldestSeconds,

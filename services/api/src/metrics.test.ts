@@ -16,6 +16,7 @@ const figures = (failed: number, oldestSeconds: number): MessageFigures => ({
     { environment: "test", state: "received", count: 3 },
     { environment: "production", state: "failed", count: 0 },
   ],
+  failedUnhandled: [{ environment: "test", count: failed === 0 ? 0 : failed - 1 }],
   inProgress: [{ environment: "test", oldestSeconds: oldestSeconds / 2 }],
   acknowledgements: [
     { environment: "test", awaited: oldestSeconds === 0 ? 0 : 2, oldestSeconds },
@@ -40,6 +41,7 @@ describe("startMessageMetrics", () => {
         2,
       );
       expect(value(registry, 'libredi_acknowledgements_awaited{environment="test"}')).toBe(2);
+      expect(value(registry, 'libredi_messages_failed_unhandled{environment="test"}')).toBe(1);
       expect(
         value(registry, 'libredi_acknowledgement_oldest_wait_seconds{environment="test"}'),
       ).toBe(7200);

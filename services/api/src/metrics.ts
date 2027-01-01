@@ -32,8 +32,15 @@ export interface InProgress {
   readonly oldestSeconds: number;
 }
 
+/** The failed messages of an environment that wait for a person: none of them was replayed. */
+export interface FailedUnhandled {
+  readonly environment: string;
+  readonly count: number;
+}
+
 export interface MessageFigures {
   readonly states: readonly StateCount[];
+  readonly failedUnhandled: readonly FailedUnhandled[];
   readonly inProgress: readonly InProgress[];
   readonly acknowledgements: readonly AwaitedAcknowledgements[];
 }
@@ -66,6 +73,11 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
     "libredi_messages_in_state",
     "Messages in each state now, by environment and state, counted from the database by the api.",
     ["environment", "state"],
+  );
+  const unhandled = registry.gauge(
+    "libredi_messages_failed_unhandled",
+    "Failed messages that wait for a person, by environment: those that were replayed are not.",
+    ["environment"],
   );
   const inProgress = registry.gauge(
     "libredi_message_oldest_in_progress_seconds",
@@ -101,6 +113,9 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
         // must say 0, not keep its last figure.
         for (const { environment, state, count } of figures.states) {
           inState.set({ environment, state }, count);
+        }
+        for (const figure of figures.failedUnhandled) {
+          unhandled.set({ environment: figure.environment }, figure.count);
         }
         for (const figure of figures.inProgress) {
           inProgress.set({ environment: figure.environment }, figure.oldestSeconds);
