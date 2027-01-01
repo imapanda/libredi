@@ -150,12 +150,12 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
   change the file or the text of other nodes. `message.segments` cannot be changed.
 - **A long element is paid for when it is asked for.** `element.components` makes one node for each
   component (about 80 bytes each), and `component.position` finds its repetition by a binary
-  search; a million components are fine to read one at a time, not to list at once.
+  search. A segment has 65,536 bytes at most, which bounds the list.
 
 ### Memory
 
-- `memoryBudget` (default 64 MiB, from 4096 bytes to 2 GiB) is the most that the arrays of one
-  message may use. A message of 9 KB takes 40 KiB, so the default allows messages of about 16 MB.
+- `memoryBudget` (default 16 MiB, from 4096 bytes to 2 GiB) is the most that the arrays of one
+  message may use. A message of 9 KB takes 40 KiB, so the default allows messages of about 4 MB.
   The same limit applies to a run of segments that are not in a message (UNB, UNG, UNE, UNZ, loose
   segments). Arrays grow by doubling, up to what fits in the limit. A message that needs more stops
   the parse with a `ParseError` (`MESSAGE_TOO_LARGE`) that says where the message starts.
@@ -167,12 +167,36 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
   100 times and more for a file of tiny messages (`UNH+1+X'UNT+1+1'` is 16 bytes and costs 1.6 KB).
   A larger tree stops the parse with `TREE_TOO_LARGE`; read such a file with `parseMessages`.
 - An element with more than 65,535 repetitions stops the parse with `TOO_MANY_ELEMENT_REPETITIONS`.
+- A run of segments outside messages is handed out 1,024 segments at a time.
 
 | Code of a `ParseError` | When |
 | --- | --- |
 | `MESSAGE_TOO_LARGE` | One message, or one run of segments outside messages, needs more than `memoryBudget`. |
 | `TREE_TOO_LARGE` | The whole tree of `parseInterchanges` needs more than `maxTreeBytes`. |
 | `TOO_MANY_ELEMENT_REPETITIONS` | An element has more than 65,535 repetitions. |
+| `SEGMENT_TOO_LONG` | A segment has more than 65,536 bytes, tag and terminator included. |
+| `TOO_MANY_RECORDS` | `validate` with `summary`, or `acknowledge`: the file has more than 100,000 interchanges and messages together. |
+| `TOO_MANY_ACKNOWLEDGEMENTS` | `readContrl`: the file has more than 50,000 `UCI`, `UCM`, `UCS` and `UCD` segments together. |
+
+### Limits
+
+What one file can make the engine hold is bounded, whatever is in it: each limit ends the reading with
+an error that has a code and a position, and what came before is given. `src/limits.test.ts` reads
+files of a few megabytes made of one thing only (components, segments, interchanges, responses...) in a
+process with 128 MiB of heap, half of what Node.js gives itself in the worker's container.
+
+| Limit | Value | Why it refuses no message |
+| --- | --- | --- |
+| Bytes of a segment | 65,536 | The longest segments of the directories hold five texts of 512 characters |
+| Bytes of a message | about 4 MB (`memoryBudget`) | An order of 40,000 lines; the translator takes documents of 8 MiB, which is 3.5 MB of EDIFACT |
+| Interchanges and messages of a file that is answered | 100,000 | The worker takes 10,000 a file |
+| Responses of a CONTRL file | 50,000 | An interchange of 10,000 messages is answered with as many `UCM` |
+
+How the message limit follows from the worker's: it has 512 MiB, of which Node.js takes about 256 MiB
+of heap, and runs four jobs at a time. Parsing is synchronous, so one message is being built at a
+time: 16 MiB of arrays, and its document, 10 to 20 MiB of heap for the largest. Between two steps a
+job keeps the arrays of its message and the JSON of its document: 4 times 16 MiB and 8 MiB, 96 MiB,
+outside the heap. That leaves half of the container for the files themselves.
 
 The bound is on what the parser holds, not on the input, which the caller has already read into a
 `Uint8Array`, and not on the garbage of messages that were delivered and dropped: V8 collects the
@@ -381,7 +405,7 @@ tokenizer ends the check with an issue, and everything delivered before it has b
 report holds the first issues of the file, in file order (at most `maxIssues`, default 1,000;
 `issueCount` counts them all), the number of errors and warnings, `valid` (no error), `complete`
 (false when the check stopped on an unreadable file, or on a message too large for the budget, so
-that what follows was not checked) and how many messages and interchanges were read.
+that what follows was not checked: `stopped` is the issue that says why) and how many messages and interchanges were read.
 
 An **issue** answers four questions: what is wrong (`code`, `message`), where (`position`, `line`,
 `column`, `offset`), what was expected and found (`expected`, `found`), and what to do about it
@@ -509,7 +533,8 @@ for (const { summary, outcome, contrl, notAnswered } of interchanges) {
 // A CONTRL came in: what does it say, and about which interchange that we sent?
 const [ours] = validate(sentBytes, { summary: true }).interchanges;
 const sent = [sentFrom(ours)].filter((one) => one !== null); // null: no reference or parties
-const { acknowledgements, complete } = readContrl(contrlBytes); // complete: the file was whole
+// complete: the file was read whole; if not, `stopped` is the error that says why, and where.
+const { acknowledgements, complete, stopped } = readContrl(contrlBytes);
 const { correlations, pending } = correlate(acknowledgements, sent);
 ```
 
@@ -518,7 +543,8 @@ one CONTRL per interchange it could read, with `contrl(summary, options)` (or `c
 same as data to change before it is written with `serializeData`). The layout is the one of the
 CONTRL samples of the corpus, and the generated CONTRL is, byte for byte, the sample for the
 interchange it answers (a test for each of the four): `UNB` (sender and recipient swapped, its own
-reference, date and time), `UNH` (`CONTRL:D:3:UN` in syntax 3, `CONTRL:4:2:UN` in syntax 4), `UCI`
+reference, date and time), `UNH` (`CONTRL:D:3:UN` in syntax 3, which answers versions 1 and 2 too,
+`CONTRL:4:2:UN` in syntax 4), `UCI`
 (the reference, sender and recipient of the interchange answered, and the action), one `UCM` for
 each message (reference, identifier, action), `UNT`, `UNZ`.
 
@@ -588,14 +614,22 @@ The first component of S001 in UNB names the character set of the values:
   as something else. When the byte is part of a character of UTF-8, the message shows which.
 - A file often names UNOC and is written in UTF-8. The bytes of "é" in UTF-8 are two letters of
   ISO 8859-1, so nothing is invalid and the value reads "Ã©": that is `SUSPECT_ENCODING`, a warning,
-  once per interchange. The value is still read as UNB says.
-- In syntax version 4, UNB may also name the encoding of the set (0133, the fourth component of
-  S001). One that is not the set's own (EBCDIC, code page 850, UCS-2...) is `UNSUPPORTED_CHARSET`.
+  once per interchange (UNOC, UNOK and UNOL). The value is still read as UNB says. It is a guess: a
+  value is suspected when all its accents are the pairs of bytes of U+00A0 to U+00FF, so Polish or
+  Czech text in UTF-8 is often found by its invalid bytes instead, and now and then not at all.
+- A UTF-8 byte order mark before an interchange leaves no doubt: under UNOC to UNOL, the first value
+  outside ASCII is `WRONG_ENCODING`, an error.
+- UNB may also name the encoding of the set (0133, the fourth component of S001, which syntax version
+  4 added). One that is not the set's own (EBCDIC, code page 850, UCS-2...) is `UNSUPPORTED_CHARSET`.
+- Flows write four of these sets, UNOA, UNOB, UNOC and UNOW (`buildInterchange`,
+  [`contracts/flow`](../../contracts/flow/README.md)); `serializeData` writes them all, so that a
+  CONTRL answers an interchange in its own set.
 - **Offsets, and columns, count bytes of the file** in every set, and never characters: the offset
   of a value is where its first byte is, whatever comes before it. In the sets of one byte per
   character the two are the same; in UNOW a column is not what a text editor shows after an accent.
 - Control characters are never allowed, C1 (`0x80` to `0x9F`, `U+0080` to `U+009F`) included in
-  UNOC to UNOL and UNOW: a line break **inside** a value is an issue. Line breaks between segments are not.
+  UNOC to UNOL and UNOW: a line break **inside** a value is an issue. Line breaks between segments
+  are not.
 - The service characters that UNA declares are always allowed, whatever the set.
 - A release character comes before a whole character, never inside one: in UNOW, `C3 ? A9` (the
   release character between the two bytes of an "e acute") is an issue, because the check reads the
@@ -604,16 +638,19 @@ The first component of S001 in UNB names the character set of the values:
   `syntaxIdentifier` and `syntaxVersion`, are kept to 32 characters, with `?` for anything that is not
   printable ASCII and `...` after a cut, so that a hostile file cannot put raw bytes or a megabyte
   of text in a message.
-- An unsupported set (UNOX, which switches sets on the way, UNOY, anything else) gives one `UNSUPPORTED_CHARSET`
-  issue; `characterSet` is then null, values are read as ISO 8859-1 and not checked. Without a
-  UNB (or without an S001) there is no set and no check.
+- An unsupported set (UNOX, which switches sets on the way, UNOY, anything else) gives one
+  `UNSUPPORTED_CHARSET` issue; `characterSet` is then null, values are read as ISO 8859-1 and not
+  checked. Without a UNB (or without an S001) there is no set and no check.
 - `decodeText(bytes, start, end, set)` turns the bytes of a value into text: UNOA, UNOB, UNOC and
   an unknown set as ISO 8859-1, UNOD to UNOL as their own part of ISO 8859, UNOW as UTF-8 with
-  U+FFFD for a broken sequence. Remove the release
-  characters first with `unescapeValue`. `checkCharacters: false` skips the check.
+  U+FFFD for a broken sequence. Remove the release characters first with `unescapeValue`.
+  `checkCharacters: false` skips the check.
 
 ## Rules it follows
 
+- A file without an interchange (`NO_INTERCHANGE`), and a UNA string that no UNB follows
+  (`MISSING_ENVELOPE_SEGMENT`), are errors of `validate`. The tokenizer, the splitter and the parser
+  find nothing to hand out in them, and say nothing.
 - UNA gives the six service characters; without it the defaults `:+.? '` apply, with the
   asterisk as repetition separator for a UNB that announces syntax version 4. A space in the
   position of the release character says that there is none, as one in the position of the repetition
@@ -624,9 +661,9 @@ The first component of S001 in UNB names the character set of the values:
   and `batch.separators` holds the set for the whole batch. The same UNA string repeated does
   not end the batch.
 - The release character makes the next byte data, whatever it is: a separator, a line break or
-  the release character itself. Before a byte that is no service character it has no use, and the
-  sender may have meant a question mark: `UNNEEDED_RELEASE_CHARACTER`, a warning, since the value is
-  read without it.
+  the release character itself. Before a byte that is no service character, of the file or of the
+  usual ones (which senders release out of habit), it has no use, and the sender may have meant a
+  question mark: `UNNEEDED_RELEASE_CHARACTER`, a warning, since the value is read without it.
 - Line breaks (CR, LF, CR LF), spaces and tabs are skipped between segments, before the first one,
   after UNA and at the end of the file: some systems write lines of a fixed length. Inside a
   segment they are data, which the character set check will judge. A file cut into lines without

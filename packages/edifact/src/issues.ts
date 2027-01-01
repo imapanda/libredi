@@ -152,12 +152,22 @@ export const ISSUE_CATALOGUE = {
       'The character set "UNOZ" is not supported (UNOA to UNOL, and UNOW are); values are read as ISO 8859-1 and not checked.',
     hint: "Declare one of UNOA to UNOL, or UNOW, in the first component of the first element of UNB, and write the file in that set.",
   },
+  WRONG_ENCODING: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file is in UTF-8, and UNB says otherwise",
+    meaning:
+      "The interchange comes after the byte order mark of UTF-8, UNB names a part of ISO 8859 (UNOC to UNOL), and a value has a letter outside ASCII, which the two read differently. Reported once per interchange, at the first value.",
+    message:
+      'The byte order mark before the interchange says that it is in UTF-8, and UNB names UNOC: "Ã©" here would be "é".',
+    hint: "Ask the sender to name UNOW, which is UTF-8, or to write the file in the character set that UNB names, without a byte order mark.",
+  },
   SUSPECT_ENCODING: {
     layer: "tokenizer",
     severity: "warning",
     title: "The file is probably in UTF-8, and UNB says otherwise",
     meaning:
-      "UNB names a character set of Western Europe (UNOC, UNOK or UNOL), and the bytes of a value are those of accented letters in UTF-8. The values are read in the set that UNB names, as the syntax requires, so each of these letters comes out as two characters. Reported once per interchange, at the first value.",
+      "UNB names UNOC, UNOK or UNOL, where a byte is a letter, and the accents of a value are the pairs of bytes of UTF-8. The values are read in the set that UNB names, as the syntax requires, so each of these letters comes out as two characters. Reported once per interchange, at the first value. It is a guess: text of the letters U+00A0 to U+00FF is recognised, and other files in UTF-8 may not be.",
     message: 'UNB names UNOC, but the values are probably in UTF-8: "Ã©" here would be "é".',
     hint: "Ask the sender to write the file in the character set that UNB names, or to name UNOW, which is UTF-8.",
   },
@@ -166,7 +176,7 @@ export const ISSUE_CATALOGUE = {
     severity: "warning",
     title: "A release character stands before a character that needs none",
     meaning:
-      "The release character makes the next character part of the text, and is left out of the value. Before a character that is not a service character it has no use: the sender may have meant it as text, a question mark most often. Reported once per value.",
+      "The release character makes the next character part of the text, and is left out of the value. Before a character that is not a service character, of this file or of the usual ones, it has no use: the sender may have meant it as text, a question mark most often. Reported once per value.",
     message:
       'The release character "?" stands before "N", which needs none, and is left out of the value.',
     hint: 'If the character belongs to the text, the sender must write it twice ("??" for a question mark). If it does not, nothing is missing.',
@@ -178,7 +188,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "A message, or a run of segments outside messages, needs more memory than the budget allows. The check stops there; the file may be valid, only too large to check as it is.",
     message:
-      "The message that starts here needs more than the memory budget of 67108864 bytes; raise memoryBudget, or check that the file has the UNH and UNT segments it should.",
+      "The message that starts here needs more than the memory budget of 16777216 bytes; raise memoryBudget, or check that the file has the UNH and UNT segments it should.",
     hint: "Raise memoryBudget if the message really is that large. If it is not, a UNT is probably missing, which makes the rest of the file one message.",
   },
   TOO_MANY_ELEMENT_REPETITIONS: {
@@ -188,6 +198,26 @@ export const ISSUE_CATALOGUE = {
     meaning: "An element has more than 65,535 repetitions. The check stops there.",
     message: "An element is repeated more than 65,535 times.",
     hint: "Look for a repetition separator used as ordinary text (write it with the release character in front), or for a missing segment terminator.",
+  },
+  SEGMENT_TOO_LONG: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "A segment is too long",
+    meaning:
+      "A segment has more than 65,536 bytes, many times the longest segment of any message. The check stops there.",
+    message:
+      "The segment that starts here has 70000 bytes, and a segment may have 65536; look for a segment terminator that is missing, or that another character stands for.",
+    hint: "Check that the segment ends with the terminator that the UNA string declares, or with an apostrophe without one: when a terminator is missing, what follows is read as the same segment.",
+  },
+  TOO_MANY_RECORDS: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file holds too many messages to be answered",
+    meaning:
+      "The file holds more interchanges and messages than are kept of one file to answer it with a CONTRL: 100,000 together. The check stops there.",
+    message:
+      "The file holds more than 100000 interchanges and messages, the most that one file is answered for.",
+    hint: "Ask the sender to send the messages in several files.",
   },
   UNSUPPORTED_SYNTAX_VERSION: {
     layer: "envelope",
@@ -455,6 +485,16 @@ export type IssueCode = keyof typeof ISSUE_CATALOGUE;
 /** Every code of the catalogue, in catalogue order. */
 export const ISSUE_CODES = Object.keys(ISSUE_CATALOGUE) as IssueCode[];
 
+/**
+ * Whether a partner's rules may change the severity of a code. Not for an error of a file that
+ * cannot be read: no rule can make a broken file acceptable. The warnings of that layer are about
+ * values that were read.
+ */
+export function severityMayChange(code: IssueCode): boolean {
+  const { layer, severity }: CodeInfo = ISSUE_CATALOGUE[code];
+  return layer !== "tokenizer" || severity === "warning";
+}
+
 export function isIssueCode(value: string): value is IssueCode {
   return Object.hasOwn(ISSUE_CATALOGUE, value);
 }
@@ -489,18 +529,20 @@ const PLACEHOLDER = /\{(expected|found|tag|unit|name)\}/g;
 const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 const MAX_SHOWN = 32;
+/** Control and format characters, and the line and paragraph separators. */
+const NOT_SHOWN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /**
- * Text from the file, fit to be quoted in a message: control characters shown as "?" and cut after
- * 32 characters. A reference in a file can hold anything, including line breaks and escape
- * sequences, and must not be able to forge a line of a log.
+ * Text from the file, fit to be quoted in a message: control characters, and those that are not seen
+ * or that turn the direction of the text, shown as "?", and cut after 32 characters. A reference in
+ * a file can hold anything, including line breaks and escape sequences, and must not be able to
+ * forge a line of a log, or to look like another.
  */
 export function shown(text: string): string {
   const cut = text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text;
   let out = "";
   for (const char of cut) {
-    const code = char.codePointAt(0) as number;
-    out += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? "?" : char;
+    out += NOT_SHOWN.test(char) ? "?" : char;
   }
   return out;
 }

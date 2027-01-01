@@ -150,7 +150,7 @@ export function readServiceStringAdvice(
       return {
         ok: false,
         offset,
-        reason: `the ${name} (${describeByte(byte)}) must be an ASCII punctuation mark, not a letter, a digit, a space, a control character or a byte above 0x7E`,
+        reason: `the ${name} (${describeByte(byte)}) must be an ASCII punctuation mark${role === RELEASE || role === REPETITION ? ", or a space for none" : ""}: not a letter, a digit, ${role === RELEASE || role === REPETITION ? "" : "a space, "}a control character or a byte above 0x7E`,
         truncated: false,
       };
     }

@@ -1,5 +1,5 @@
 import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from "./charset.ts";
-import { ParseError, TokenizeError } from "./errors.ts";
+import { ParseError, ParseErrorCode, TokenizeError } from "./errors.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
 import type { Separators } from "./separators.ts";
 import {
@@ -445,12 +445,15 @@ export interface SegmentError {
   readonly position: number | null;
   /** The error that concerns the segment as a whole. */
   readonly code: string | null;
-  readonly elements: readonly {
-    readonly code: string | null;
-    /** In Libredi's numbering, as in {@link ErrorReport}. */
-    readonly element: number | null;
-    readonly component: number | null;
-  }[];
+  readonly elements: readonly ElementError[];
+}
+
+/** What a UCD says: a data element of the segment of its UCS. */
+export interface ElementError {
+  readonly code: string | null;
+  /** In Libredi's numbering, as in {@link ErrorReport}. */
+  readonly element: number | null;
+  readonly component: number | null;
 }
 
 export interface MessageAcknowledgement extends ErrorReport {
@@ -484,8 +487,17 @@ function statusOf(action: string): AcknowledgementStatus {
   return STATUS[action] ?? "unknown";
 }
 
+/** The first components of a composite, as written: {@link MAX_PARTS} of them at most. */
 function parts(segment: Segment, element: number): string[] {
-  return segment.element(element)?.components.map((component) => component.text()) ?? [];
+  const out: string[] = [];
+  for (let c = 1; c <= MAX_PARTS; c++) {
+    const text = segment.text(element, c);
+    if (text === undefined) {
+      break;
+    }
+    out.push(text);
+  }
+  return out;
 }
 
 function whole(text: string | undefined): number | null {
@@ -515,126 +527,160 @@ export interface ContrlReading {
   readonly acknowledgements: readonly InterchangeAcknowledgement[];
   /** The whole file was read. False when it is damaged: what comes before the damage is here. */
   readonly complete: boolean;
+  /** What stopped the reading, and where; null when `complete`. */
+  readonly stopped: TokenizeError | ParseError | null;
 }
 
-interface Open {
-  head: InterchangeAcknowledgement;
-  messages: MessageAcknowledgement[];
-  segmentErrors: SegmentError[];
-}
+/**
+ * The most UCI, UCM, UCS and UCD segments that are read of a file, together. Each becomes an object
+ * that is kept until the whole file is read, several times the size of the segment: the limit makes
+ * the memory that of an answer to a large interchange, whatever the file. An interchange of 10,000
+ * messages is answered with as many UCM segments.
+ */
+const MAX_RESPONSES = 50_000;
+
+/** Of a composite, the components that are kept: S002, S003 and S009 have seven at most. */
+const MAX_PARTS = 8;
 
 /**
  * The acknowledgements in the CONTRL messages of a file, in file order: one for each UCI, with the
  * UCM segments that follow it and the UCS and UCD segments under those. Other messages are left
  * alone, and so is the group a message may be in. A file that is damaged does not throw: what was
- * read before the damage is returned, and `complete` is false.
+ * read before the damage is returned, and `complete` is false. So does a file of more than 50,000
+ * responses (`TOO_MANY_ACKNOWLEDGEMENTS`).
  */
 export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): ContrlReading {
-  const found: InterchangeAcknowledgement[] = [];
-  let complete = true;
+  const reader = new ResponseReader();
+  let stopped: TokenizeError | ParseError | null = null;
   try {
     for (const message of parseMessages(bytes, options)) {
       if (message.unh.text(2, 1) === "CONTRL") {
-        readMessage(message, found);
+        reader.read(message);
       }
     }
   } catch (error) {
     if (!(error instanceof TokenizeError || error instanceof ParseError)) {
       throw error;
     }
-    complete = false;
+    stopped = error;
   }
-  return { acknowledgements: found, complete };
+  return { acknowledgements: reader.found, complete: stopped === null, stopped };
 }
 
-function readMessage(message: Message, found: InterchangeAcknowledgement[]): void {
-  let current: Open | null = null;
-  const closeMessage = (): void => {
-    const last = current?.messages.at(-1);
-    if (current !== null && last !== undefined && current.segmentErrors.length > 0) {
-      current.messages[current.messages.length - 1] = {
-        ...last,
-        segmentErrors: current.segmentErrors,
-      };
-    }
-    if (current !== null) {
-      current.segmentErrors = [];
-    }
-  };
-  const closeInterchange = (): void => {
-    closeMessage();
-    if (current !== null) {
-      found.push(withOutcome(current.head, current.messages));
-    }
-    current = null;
-  };
-  for (let i = 1; i < message.segmentCount; i++) {
-    const segment = message.segment(i) as Segment;
-    switch (segment.tag) {
-      case "UCI": {
-        closeInterchange();
-        const action = segment.text(4) ?? "";
-        current = {
-          head: {
-            reference: segment.text(1) ?? "",
-            sender: parts(segment, 2),
-            recipient: parts(segment, 3),
-            action,
-            status: statusOf(action),
-            messages: [],
-            outcome: "unknown",
-            ...errorOf(segment, 5),
-          },
-          messages: [],
-          segmentErrors: [],
-        };
-        break;
+/** An acknowledgement while its segments are read: each segment adds to a list, and copies none. */
+class ResponseReader {
+  readonly found: InterchangeAcknowledgement[] = [];
+  #head: InterchangeAcknowledgement | null = null;
+  #messages: MessageAcknowledgement[] = [];
+  /** Where a UCS goes: the errors of the last UCM; null before the first. */
+  #segmentErrors: SegmentError[] | null = null;
+  /** Where a UCD goes: the data elements of the last UCS; null before the first of a UCM. */
+  #elements: ElementError[] | null = null;
+  #responses = 0;
+
+  read(message: Message): void {
+    try {
+      for (let i = 1; i < message.segmentCount; i++) {
+        this.#segment(message.segment(i) as Segment, message);
       }
-      case "UCM": {
-        if (current !== null) {
-          closeMessage();
-          const action = segment.text(3) ?? "";
-          current.messages.push({
-            reference: segment.text(1) ?? "",
-            identifier: parts(segment, 2),
-            action,
-            status: statusOf(action),
-            segmentErrors: [],
-            ...errorOf(segment, 4),
-          });
-        }
-        break;
-      }
-      case "UCS": {
-        const code = segment.text(2) ?? "";
-        current?.segmentErrors.push({
-          position: whole(segment.text(1)),
-          code: code === "" ? null : code,
-          elements: [],
-        });
-        break;
-      }
-      case "UCD": {
-        const last = current?.segmentErrors.at(-1);
-        const code = segment.text(1) ?? "";
-        if (current !== null && last !== undefined) {
-          current.segmentErrors[current.segmentErrors.length - 1] = {
-            ...last,
-            elements: [
-              ...last.elements,
-              {
-                code: code === "" ? null : code,
-                element: elementOf(segment.text(2, 1)),
-                component: whole(segment.text(2, 2)),
-              },
-            ],
-          };
-        }
-        break;
-      }
+    } finally {
+      this.#close();
     }
   }
-  closeInterchange();
+
+  #close(): void {
+    if (this.#head !== null) {
+      this.found.push(withOutcome(this.#head, this.#messages));
+    }
+    this.#head = null;
+    this.#messages = [];
+    this.#segmentErrors = null;
+    this.#elements = null;
+  }
+
+  #segment(segment: Segment, message: Message): void {
+    switch (segment.tag) {
+      case "UCI":
+        this.#count(segment, message);
+        this.#close();
+        this.#head = interchangeResponse(segment);
+        break;
+      case "UCM":
+        this.#count(segment, message);
+        if (this.#head !== null) {
+          const segmentErrors: SegmentError[] = [];
+          this.#messages.push(messageResponse(segment, segmentErrors));
+          this.#segmentErrors = segmentErrors;
+          this.#elements = null;
+        }
+        break;
+      case "UCS":
+        this.#count(segment, message);
+        if (this.#segmentErrors !== null) {
+          const elements: ElementError[] = [];
+          this.#segmentErrors.push({
+            position: whole(segment.text(1)),
+            code: textOrNull(segment.text(2)),
+            elements,
+          });
+          this.#elements = elements;
+        }
+        break;
+      case "UCD":
+        this.#count(segment, message);
+        this.#elements?.push({
+          code: textOrNull(segment.text(1)),
+          element: elementOf(segment.text(2, 1)),
+          component: whole(segment.text(2, 2)),
+        });
+        break;
+    }
+  }
+
+  #count(segment: Segment, message: Message): void {
+    this.#responses++;
+    if (this.#responses > MAX_RESPONSES) {
+      throw new ParseError(
+        ParseErrorCode.TooManyAcknowledgements,
+        `The file holds more than ${MAX_RESPONSES} UCI, UCM, UCS and UCD segments, the most that are read of one file`,
+        {
+          offset: segment.start,
+          ...message.interchange.locate(segment.start),
+          segment: segment.number,
+          tag: segment.tag,
+        },
+      );
+    }
+  }
+}
+
+const textOrNull = (text: string | undefined): string | null =>
+  text === undefined || text === "" ? null : text;
+
+function interchangeResponse(uci: Segment): InterchangeAcknowledgement {
+  const action = uci.text(4) ?? "";
+  return {
+    reference: uci.text(1) ?? "",
+    sender: parts(uci, 2),
+    recipient: parts(uci, 3),
+    action,
+    status: statusOf(action),
+    messages: [],
+    outcome: "unknown",
+    ...errorOf(uci, 5),
+  };
+}
+
+function messageResponse(ucm: Segment, segmentErrors: SegmentError[]): MessageAcknowledgement {
+  const action = ucm.text(3) ?? "";
+  return {
+    reference: ucm.text(1) ?? "",
+    identifier: parts(ucm, 2),
+    action,
+    status: statusOf(action),
+    segmentErrors,
+    ...errorOf(ucm, 4),
+  };
 }
 
 function withOutcome(
@@ -721,6 +767,16 @@ function sameParty(id: string, qualifier: string | undefined, written: readonly 
   );
 }
 
+/** The interchanges sent under one reference, from one party to another, in the order they were sent. */
+interface Candidates {
+  readonly open: SentInterchange[];
+  readonly matched: SentInterchange[];
+}
+
+/** One key for the three: JSON, so that no value can run into the next. */
+const nameOf = (reference: string, sender: string, recipient: string): string =>
+  JSON.stringify([reference, sender, recipient]);
+
 /**
  * Matches acknowledgements with the interchanges that were sent, by reference and parties. Each
  * sent interchange is matched once; a second acknowledgement of it is a problem, and what no
@@ -730,34 +786,40 @@ export function correlate(
   acknowledgements: readonly InterchangeAcknowledgement[],
   sent: readonly SentInterchange[],
 ): CorrelationResult {
-  const byReference = new Map<string, SentInterchange[]>();
+  // By reference and parties, so that each acknowledgement looks at the interchanges it can name,
+  // and not at every one of a reference that senders use again and again.
+  const references = new Set<string>();
+  const byName = new Map<string, Candidates>();
   for (const candidate of sent) {
-    const list = byReference.get(candidate.reference);
-    if (list === undefined) {
-      byReference.set(candidate.reference, [candidate]);
+    references.add(candidate.reference);
+    const name = nameOf(candidate.reference, candidate.sender, candidate.recipient);
+    const candidates = byName.get(name);
+    if (candidates === undefined) {
+      byName.set(name, { open: [candidate], matched: [] });
     } else {
-      list.push(candidate);
+      candidates.open.push(candidate);
     }
   }
   const matched = new Set<SentInterchange>();
   const correlations = acknowledgements.map((acknowledgement): Correlation => {
-    const named = byReference.get(acknowledgement.reference) ?? [];
-    const same = named.filter(
-      (candidate) =>
-        sameParty(candidate.sender, candidate.senderQualifier, acknowledgement.sender) &&
-        sameParty(candidate.recipient, candidate.recipientQualifier, acknowledgement.recipient),
-    );
-    const open = same.find((candidate) => !matched.has(candidate));
-    if (open !== undefined) {
+    const { reference, sender, recipient } = acknowledgement;
+    const candidates = byName.get(nameOf(reference, sender[0] ?? "", recipient[0] ?? ""));
+    const fits = (candidate: SentInterchange): boolean =>
+      sameParty(candidate.sender, candidate.senderQualifier, sender) &&
+      sameParty(candidate.recipient, candidate.recipientQualifier, recipient);
+    const at = candidates?.open.findIndex(fits) ?? -1;
+    if (candidates !== undefined && at >= 0) {
+      const [open] = candidates.open.splice(at, 1) as [SentInterchange];
+      candidates.matched.push(open);
       matched.add(open);
       return { acknowledgement, sent: open, problems: messageProblems(acknowledgement, open) };
     }
     const problem =
-      same.length > 0
+      candidates?.matched.some(fits) === true
         ? "DUPLICATE_ACKNOWLEDGEMENT"
-        : named.length === 0
-          ? "UNKNOWN_INTERCHANGE"
-          : "PARTIES_DIFFER";
+        : references.has(reference)
+          ? "PARTIES_DIFFER"
+          : "UNKNOWN_INTERCHANGE";
     return { acknowledgement, sent: null, problems: [problem] };
   });
   return { correlations, pending: sent.filter((candidate) => !matched.has(candidate)) };

@@ -30,7 +30,11 @@ export const CHARACTER_SETS_TEXT = "UNOA to UNOL, and UNOW";
 
 const SETS: ReadonlySet<string> = new Set(CHARACTER_SETS);
 
-/** The parts of ISO 8859 other than the first, by the name the platform knows them by. */
+/**
+ * The parts of ISO 8859 other than the first, by the name `TextDecoder` knows them by (Node.js with
+ * its full ICU data, as it is released, and every browser). The decoder of part 9 is the one of
+ * windows-1254, which differs from it in the control characters only.
+ */
 const ISO_8859: Readonly<Partial<Record<CharacterSet, string>>> = {
   UNOD: "iso-8859-2",
   UNOE: "iso-8859-5",
@@ -78,15 +82,20 @@ function upperHalf(set: CharacterSet | null): UpperHalf | null {
 
 const REPLACEMENT = 0xfffd;
 
-/** What the codes of data element 0133 name, for those that no character set here goes with. */
-const OTHER_ENCODINGS: Readonly<Record<string, string>> = {
-  "3": "EBCDIC",
-  "4": "code page 850",
-  "5": "UCS-2",
-  "6": "UCS-4",
-  "7": "UTF-8",
-  "8": "UTF-16",
-};
+/**
+ * What the codes of data element 0133 name, for those that no character set here goes with. These
+ * codes, and the sets of {@link ISO_8859}, were checked on 2027-01-01 against the service code lists
+ * (release 24A) that the joint working group of ISO and UN/ECE publishes. A map, not an object: the
+ * code comes from the file, and an object has a `constructor`.
+ */
+const OTHER_ENCODINGS: ReadonlyMap<string, string> = new Map([
+  ["3", "EBCDIC"],
+  ["4", "code page 850"],
+  ["5", "UCS-2"],
+  ["6", "UCS-4"],
+  ["7", "UTF-8"],
+  ["8", "UTF-16"],
+]);
 
 /**
  * Why values cannot be read in `set` when UNB also names their encoding (0133, the fourth
@@ -101,7 +110,7 @@ export function otherEncoding(set: CharacterSet, code: string): string | null {
   if (code === "7" && (set === "UNOW" || set === "UNOA" || set === "UNOB")) {
     return null; // UTF-8, and ASCII is a part of it
   }
-  return OTHER_ENCODINGS[code] ?? "an encoding of the partners' own";
+  return OTHER_ENCODINGS.get(code) ?? "an encoding of the partners' own";
 }
 
 /**
@@ -154,7 +163,8 @@ function baseTable(set: CharacterSet): Uint8Array {
 }
 
 /**
- * The sets of Western Europe, which are often named for a file that is written in UTF-8. The bytes
+ * ISO 8859-1, and 8859-9 and 8859-15 that differ from it in a few letters: the sets that are named
+ * for a file that is written in UTF-8. The bytes
  * C2 and C3 (two capital letters, A circumflex and A tilde) start the accented letters of UTF-8:
  * they are valid, and a value that has one is worth a look.
  */
@@ -227,12 +237,13 @@ function utf8Length(bytes: Uint8Array, at: number, end: number): number {
 }
 
 /**
- * Whether every byte outside ASCII, in `start` to `end`, is in a two-byte character of UTF-8 from U+00A0 to
- * U+00FF, in the order C2 or C3 then A0 to BF. Text of a set of {@link LATIN} says so only if each
- * of its accents is one of two capitals followed by a sign, such as the cent or the degree.
+ * Where the first letter of UTF-8 is in a value that is probably written in it, or -1. It is when
+ * each of its bytes outside ASCII belongs to a pair, C2 or C3 then A0 to BF: the characters U+00A0
+ * to U+00FF. A value that is right in a set of {@link LATIN} looks the same only when all its
+ * accented letters are one of two capitals, each followed by a sign such as the cent or the degree.
  */
-function looksLikeUtf8(bytes: Uint8Array, start: number, end: number): boolean {
-  let letters = 0;
+function utf8Letter(bytes: Uint8Array, start: number, end: number): number {
+  let letter = -1;
   for (let i = start; i < end; i++) {
     const byte = bytes[i] as number;
     if (byte < 0x80) {
@@ -240,14 +251,14 @@ function looksLikeUtf8(bytes: Uint8Array, start: number, end: number): boolean {
     }
     const next = i + 1 < end ? (bytes[++i] as number) : 0;
     if (byte < 0xc2 || byte > 0xc3 || next < 0xa0 || next > 0xbf) {
-      return false;
+      return -1;
     }
     // C2 A0, the no-break space of UTF-8, proves nothing: it is also a capital and such a space.
-    if (byte !== 0xc2 || next !== 0xa0) {
-      letters++;
+    if (letter < 0 && (byte !== 0xc2 || next !== 0xa0)) {
+      letter = i - 1;
     }
   }
-  return letters > 0;
+  return letter;
 }
 
 /** What {@link CharacterChecker.scan} returns for a value that is valid and probably in UTF-8. */
@@ -290,7 +301,7 @@ export class CharacterChecker {
     if (this.set !== "UNOW") {
       for (let i = start; i < end; i++) {
         if (valid[bytes[i] as number] === 0) {
-          return this.#latin ? this.#look(bytes, i, end) : i;
+          return this.#latin ? this.#look(bytes, start, i, end) : i;
         }
       }
       return -1;
@@ -315,24 +326,18 @@ export class CharacterChecker {
   }
 
   /**
-   * The rest of a scan, in a set of Western Europe, from a byte that is invalid or may start a
+   * The rest of a scan, in a set of {@link LATIN}, from a byte that is invalid or may start a
    * character of UTF-8. The value is looked at once more, and not once for each of these bytes.
    */
-  #look(bytes: Uint8Array, from: number, end: number): number {
-    let first = -1;
+  #look(bytes: Uint8Array, start: number, from: number, end: number): number {
     for (let i = from; i < end; i++) {
       const byte = bytes[i] as number;
-      if (byte === 0xc2 || byte === 0xc3) {
-        first = first < 0 ? i : first;
-      } else if (this.#valid[byte] === 0) {
+      if (this.#valid[byte] === 0 && byte !== 0xc2 && byte !== 0xc3) {
         return i;
       }
     }
-    if (!looksLikeUtf8(bytes, first, end)) {
-      return -1;
-    }
-    this.suspectAt = first;
-    return SUSPECT;
+    this.suspectAt = utf8Letter(bytes, start, end);
+    return this.suspectAt < 0 ? -1 : SUSPECT;
   }
 }
 
@@ -351,7 +356,7 @@ const hexByte = (byte: number): string =>
   `byte 0x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
 
 /** The character of UTF-8, outside ASCII, that the byte at `offset` is a part of, or null. */
-function utf8Around(bytes: Uint8Array, offset: number): string | null {
+export function utf8Around(bytes: Uint8Array, offset: number): string | null {
   for (let lead = offset; lead >= 0 && lead > offset - 4; lead--) {
     const length = (bytes[lead] as number) < 0x80 ? 0 : utf8Length(bytes, lead, bytes.length);
     if (length > 0) {

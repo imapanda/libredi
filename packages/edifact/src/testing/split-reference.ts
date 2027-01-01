@@ -13,6 +13,7 @@ export interface RefIssue {
   readonly code:
     | "INVALID_CHARACTER"
     | "UNSUPPORTED_CHARSET"
+    | "WRONG_ENCODING"
     | "SUSPECT_ENCODING"
     | "UNNEEDED_RELEASE_CHARACTER";
   /** Null when the model does not say (UNOW). */
@@ -118,6 +119,7 @@ function suspects(
   set: string,
   separators: Separators,
   suspected: boolean,
+  contradicted: boolean,
 ): { code: RefIssue["code"]; at: number }[] {
   const value = text(bytes, token.start, token.end);
   const found: { code: RefIssue["code"]; at: number }[] = [];
@@ -137,11 +139,14 @@ function suspects(
       }
     }
   }
-  if (!suspected && LATIN.includes(set)) {
-    const rest = value.replace(/[\0-\x7f]/g, "");
-    if (/^(\xc2[\xa0-\xbf]|\xc3[\xa0-\xbf])+$/.test(rest) && !/^(\xc2\xa0)+$/.test(rest)) {
-      const at = token.start + value.search(/[\x80-\xff]/);
-      found.push({ code: "SUSPECT_ENCODING", at });
+  const outside = value.search(/[\x80-\xff]/);
+  if (contradicted && /^UNO[C-L]$/.test(set) && outside >= 0) {
+    found.push({ code: "WRONG_ENCODING", at: token.start + outside });
+  } else if (!suspected && LATIN.includes(set)) {
+    const pairs = /^([^\x80-\xff]|\xc2[\xa0-\xbf]|\xc3[\xa0-\xbf])*$/.test(value);
+    const letter = value.search(/\xc2[\xa1-\xbf]|\xc3[\xa0-\xbf]/);
+    if (pairs && letter >= 0) {
+      found.push({ code: "SUSPECT_ENCODING", at: token.start + letter });
     }
   }
   return found.sort((a, b) => a.at - b.at);
@@ -175,14 +180,22 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
   let segmentStart = 0;
   let open: { start: number; end: number; segments: number } | null = null;
 
-  const newFacts = (una: string | null): RefFacts => ({
-    index: interchanges++,
-    characterSet: null,
-    syntaxIdentifier: null,
-    syntaxVersion: null,
-    una,
-    unb: null,
-  });
+  /** The interchanges that come after a byte order mark, until one value has shown what it says. */
+  const marked = new Set<number>();
+  const newFacts = (una: string | null, start: number): RefFacts => {
+    const before = Array.from(bytes.subarray(Math.max(0, start - 3), start));
+    if (before.join() === "239,187,191") {
+      marked.add(interchanges);
+    }
+    return {
+      index: interchanges++,
+      characterSet: null,
+      syntaxIdentifier: null,
+      syntaxVersion: null,
+      una,
+      unb: null,
+    };
+  };
   const finish = (closed: boolean): void => {
     if (open !== null && facts !== null) {
       slices.push({
@@ -211,7 +224,7 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
     switch (token.kind) {
       case TokenKind.ServiceStringAdvice:
         finish(false);
-        facts = newFacts(text(bytes, token.start + 3, token.end));
+        facts = newFacts(text(bytes, token.start + 3, token.end), token.start);
         used = false;
         segment = 0;
         ung = null;
@@ -219,10 +232,10 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
       case TokenKind.SegmentTag: {
         tag = text(bytes, token.start, token.end);
         if (facts === null) {
-          facts = newFacts(null);
+          facts = newFacts(null, token.start);
         } else if (tag === "UNB" && used) {
           finish(false);
-          facts = newFacts(null);
+          facts = newFacts(null, token.start);
           segment = 0;
           ung = null;
         }
@@ -293,10 +306,15 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
             break;
           }
           const suspected = suspectedIn === current.index;
-          for (const { code, at } of suspects(bytes, token, set, separators, suspected)) {
+          const contradicted = marked.has(current.index);
+          const found = suspects(bytes, token, set, separators, suspected, contradicted);
+          for (const { code, at } of found) {
             report(code, at, at);
             if (code === "SUSPECT_ENCODING") {
               suspectedIn = current.index;
+            } else if (code === "WRONG_ENCODING") {
+              suspectedIn = current.index;
+              marked.delete(current.index);
             }
           }
         }

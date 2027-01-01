@@ -58,6 +58,8 @@ export const ParseIssueCode = {
   UnsupportedCharset: "UNSUPPORTED_CHARSET",
   /** UNB names a character set of Western Europe, and a value is probably UTF-8. A warning. */
   SuspectEncoding: "SUSPECT_ENCODING",
+  /** A UTF-8 byte order mark stands before the interchange, and UNB names another set. */
+  WrongEncoding: "WRONG_ENCODING",
   /** A release character stands before a character that needs none. A warning. */
   UnneededRelease: "UNNEEDED_RELEASE_CHARACTER",
 } as const;

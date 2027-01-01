@@ -110,7 +110,9 @@ one), and the engine given a document of the wrong shape, which may throw a `Typ
 The rules are those of the other contracts ([`../README.md`](../README.md)), except that objects are
 closed (above); `$schema` alone is allowed in a document, for editors. Removing or renaming a
 property, making an optional one required, or adding a value to an enumeration (`status`, `type`,
-`severity`) needs a new `schemaVersion`. The list of issue codes that `severity` accepts is the
+or what a code of `severity` may be: `error`, `warning`, `off`) needs a new `schemaVersion`. A new
+issue code is a new optional property of `severity`, and does not: a document that uses it needs a
+version of Libredi that knows the code, and an older one refuses the document. The list of issue codes that `severity` accepts is the
 catalogue of `@libredi/edifact` without the errors of the layer `tokenizer`; a test fails when the
 two differ, so a new code is added to the schema in the same pull request that adds it to the
 catalogue.

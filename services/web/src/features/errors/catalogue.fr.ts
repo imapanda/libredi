@@ -32,6 +32,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "Le jeu de caractères n’est pas pris en charge",
     hint: "Déclarer l’un des jeux UNOA à UNOL, ou UNOW, dans le premier composant du premier élément de UNB, et écrire le fichier dans ce jeu.",
   },
+  WRONG_ENCODING: {
+    title: "Le fichier est en UTF-8, et UNB dit autre chose",
+    hint: "Demander à l’expéditeur de nommer UNOW, qui est l’UTF-8, ou d’écrire le fichier dans le jeu de caractères que nomme UNB, sans marque d’ordre des octets.",
+  },
   SUSPECT_ENCODING: {
     title: "Le fichier est probablement en UTF-8, et UNB dit autre chose",
     hint: "Demander à l’expéditeur d’écrire le fichier dans le jeu de caractères que nomme UNB, ou de nommer UNOW, qui est l’UTF-8.",
@@ -47,6 +51,14 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   TOO_MANY_ELEMENT_REPETITIONS: {
     title: "Un élément est répété trop de fois",
     hint: "Chercher un séparateur de répétitions employé comme texte ordinaire (le faire précéder du caractère d’échappement), ou un terminateur de segment manquant.",
+  },
+  SEGMENT_TOO_LONG: {
+    title: "Un segment est trop long",
+    hint: "Vérifier que le segment se termine par le terminateur que déclare la chaîne UNA, ou par une apostrophe sans elle : quand un terminateur manque, ce qui suit est lu comme le même segment.",
+  },
+  TOO_MANY_RECORDS: {
+    title: "Le fichier contient trop de messages pour qu’il y soit répondu",
+    hint: "Demander à l’expéditeur d’envoyer les messages dans plusieurs fichiers.",
   },
   UNSUPPORTED_SYNTAX_VERSION: {
     title: "La version de la syntaxe n’est pas prise en charge",

@@ -1,5 +1,5 @@
 import type { IssueCode, Severity } from "./issues.ts";
-import { ISSUE_CATALOGUE, isIssueCode } from "./issues.ts";
+import { isIssueCode, severityMayChange } from "./issues.ts";
 import type {
   CodeListView,
   DataElementView,
@@ -292,11 +292,7 @@ export function severityRules(
   const rules = new Map<IssueCode, SeverityRule>();
   for (const document of overrides) {
     for (const [code, rule] of Object.entries(document.severity ?? {})) {
-      if (!isIssueCode(code)) {
-        continue;
-      }
-      const { layer, severity } = ISSUE_CATALOGUE[code];
-      if (layer !== "tokenizer" || severity === "warning") {
+      if (isIssueCode(code) && severityMayChange(code)) {
         rules.set(code, rule);
       }
     }

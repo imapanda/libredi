@@ -7,12 +7,21 @@ import {
   explainInvalidCharacter,
   otherEncoding,
   SUSPECT,
+  utf8Around,
 } from "./charset.ts";
 import { describeByte, ParseError, ParseErrorCode } from "./errors.ts";
+import { shown } from "./issues.ts";
 import { type LineColumn, LineCursor } from "./line-index.ts";
 import type { Separators } from "./separators.ts";
 import { Source } from "./source.ts";
-import { BudgetExceeded, MAX_REPETITIONS, type Store, type StoreBuilder } from "./store.ts";
+import {
+  BudgetExceeded,
+  MAX_REPETITIONS,
+  MAX_RUN_SEGMENTS,
+  MAX_SEGMENT_BYTES,
+  type Store,
+  type StoreBuilder,
+} from "./store.ts";
 import { Tokenizer } from "./tokenizer.ts";
 import { TokenKind } from "./tokens.ts";
 import {
@@ -27,7 +36,10 @@ import {
 export interface SplitOptions {
   /** Check every value against the character set of the interchange. Default true. */
   readonly checkCharacters?: boolean;
-  /** Most issues to keep (all are counted). Default 100. */
+  /**
+   * Most issues to keep (all are counted). Default 100. Warnings are kept as far as the errors leave
+   * room, so that a hundred of them do not hide the error that follows.
+   */
   readonly maxIssues?: number;
   /** Tokens per batch of the tokenizer underneath. */
   readonly batchSize?: number;
@@ -109,6 +121,10 @@ export class InterchangeFacts implements InterchangeInfo {
   checker: CharacterChecker | null = null;
   /** A value that is probably UTF-8 in a set that is not was found and said: once is enough. */
   suspected = false;
+  /** A UTF-8 byte order mark stands just before it... */
+  marked = false;
+  /** ... and its UNB names a part of ISO 8859: until a value shows the contradiction, and is said. */
+  contradicted = false;
   unb: Span | null = null;
   readonly #sourceOf: Source;
 
@@ -140,6 +156,12 @@ function iso646(bytes: Uint8Array, start: number, end: number): string {
   }
   return end - start > shown ? `${text}...` : text;
 }
+
+/** The codes of what is allowed in a value, and probably not meant. */
+const WARNINGS: ReadonlySet<ParseIssue["code"]> = new Set([
+  ParseIssueCode.SuspectEncoding,
+  ParseIssueCode.UnneededRelease,
+]);
 
 /** What a release character is expected before: the usual service characters, both decimal marks... */
 const USUALLY_RELEASED: ReadonlySet<number> = new Set([0x3a, 0x2b, 0x2e, 0x2c, 0x3f, 0x2a, 0x27]);
@@ -174,6 +196,15 @@ function unneededRelease(
   return -1;
 }
 
+function firstOutsideAscii(bytes: Uint8Array, start: number, end: number): number {
+  for (let i = start; i < end; i++) {
+    if ((bytes[i] as number) >= 0x80) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 function tagName(code: number): string {
   return String.fromCharCode((code >> 16) & 0xff, (code >> 8) & 0xff, code & 0xff);
 }
@@ -186,7 +217,9 @@ function tagName(code: number): string {
  */
 export class Splitter {
   readonly source: Source;
-  readonly issues: ParseIssue[] = [];
+  /** The first errors and the first warnings, each in file order and at most `maxIssues`. */
+  readonly #errors: ParseIssue[] = [];
+  readonly #warnings: ParseIssue[] = [];
   issueCount = 0;
   messageCount = 0;
   readonly #check: boolean;
@@ -333,7 +366,7 @@ export class Splitter {
   una(start: number, end: number, separators: Separators): Unit | null {
     const done = this.finishUnit(false);
     this.#loneAdvice();
-    this.node = this.newNode(separators);
+    this.node = this.newNode(separators, start);
     this.nodeUsed = false;
     this.node.una = {
       kind: "una",
@@ -354,11 +387,11 @@ export class Splitter {
       (bytes[start + 2] as number);
     let done: Unit | null = null;
     if (this.node === null) {
-      this.node = this.newNode(separators);
+      this.node = this.newNode(separators, start);
     } else if (code === UNB && this.nodeUsed) {
       // A new interchange that has no UNA, after one that has no UNZ.
       done = this.finishUnit(false);
-      this.node = this.newNode(separators);
+      this.node = this.newNode(separators, start);
       this.segmentNumber = 0;
       this.ung = null;
     }
@@ -388,6 +421,9 @@ export class Splitter {
   }
 
   terminator(end: number): Unit | null {
+    if (end - this.segmentStart > MAX_SEGMENT_BYTES) {
+      throw this.segmentTooLong(end);
+    }
     let done: Unit | null = null;
     if (this.inMessage) {
       this.messageSegments++;
@@ -395,6 +431,8 @@ export class Splitter {
       if (this.tagCode === UNT) {
         done = this.finishUnit(true);
       }
+    } else if (this.#builder !== null && this.#builder.segments >= MAX_RUN_SEGMENTS) {
+      done = this.finishUnit(false);
     }
     const node = this.node as InterchangeFacts;
     if (this.tagCode === UNB) {
@@ -429,7 +467,7 @@ export class Splitter {
     if (this.#check && checker !== null) {
       const bytes = this.source.bytes;
       const bad = checker.scan(bytes, start, end);
-      if (bad !== -1 || escaped) {
+      if (bad !== -1 || escaped || node.contradicted) {
         this.#notPlain(node, checker, bad, start, end);
       }
     }
@@ -450,7 +488,7 @@ export class Splitter {
       return;
     }
     // The explanation is only worth building for an issue that is kept.
-    if (this.issues.length < this.#maxIssues) {
+    if (this.#errors.length < this.#maxIssues) {
       const why = explainInvalidCharacter(bytes, bad, checker.set);
       this.report(
         ParseIssueCode.InvalidCharacter,
@@ -479,6 +517,8 @@ export class Splitter {
     node.characterSet = characterSetOf(bytes, start, end);
     if (node.characterSet !== null) {
       node.checker = new CharacterChecker(node.characterSet, node.separators);
+      // ASCII is the same in UTF-8: only the other sets contradict the mark.
+      node.contradicted = node.marked && !["UNOA", "UNOB", "UNOW"].includes(node.characterSet);
       return;
     }
     node.checker = null;
@@ -510,7 +550,10 @@ export class Splitter {
     );
   }
 
-  /** What is allowed in a value, and probably not what its sender meant. In the order of the file. */
+  /**
+   * What is allowed in a value, and not what its sender meant: a release character that releases
+   * nothing, UTF-8 under the name of another set. Said in the order of the file.
+   */
   #suspects(
     node: InterchangeFacts,
     checker: CharacterChecker,
@@ -519,11 +562,12 @@ export class Splitter {
     utf8: number,
   ): void {
     const bytes = this.source.bytes;
+    const found: { at: number; say: () => void }[] = [];
     const release = unneededRelease(bytes, start, end, node.separators);
-    const sayRelease = (): void => {
-      if (release >= 0) {
-        const mark = describeByte(bytes[release] as number);
-        const released = describeByte(bytes[release + 1] as number);
+    if (release >= 0) {
+      const mark = describeByte(bytes[release] as number);
+      const released = describeByte(bytes[release + 1] as number);
+      const say = (): void =>
         this.report(
           ParseIssueCode.UnneededRelease,
           `The release character ${mark} stands before ${released}, which needs none, and is left out of the value`,
@@ -531,35 +575,63 @@ export class Splitter {
           `${mark} before a service character only`,
           `${mark} before ${released}`,
         );
-      }
-    };
-    if (utf8 < 0 || release < utf8) {
-      sayRelease();
+      found.push({ at: release, say });
     }
-    if (utf8 >= 0) {
-      node.suspected = true;
-      const read = decodeText(bytes, utf8, utf8 + 2, checker.set);
-      const meant = decodeText(bytes, utf8, utf8 + 2, "UNOW");
-      this.report(
-        ParseIssueCode.SuspectEncoding,
-        `UNB names ${checker.set}, but the values are probably in UTF-8: "${read}" here would be "${meant}"`,
-        utf8,
-        `text in ${checker.set}`,
-        `"${read}", which is "${meant}" in UTF-8`,
-      );
-      if (release > utf8) {
-        sayRelease();
-      }
+    const wrong = node.contradicted ? firstOutsideAscii(bytes, start, end) : -1;
+    if (wrong >= 0) {
+      node.contradicted = false;
+      const { read, meant } = this.#asUtf8(wrong, checker.set);
+      const say = (): void =>
+        this.report(
+          ParseIssueCode.WrongEncoding,
+          `The byte order mark before the interchange says that it is in UTF-8, and UNB names ${checker.set}: "${read}" here would be "${meant}"`,
+          wrong,
+          "UNOW, or no byte order mark",
+          `${checker.set}, after the byte order mark of UTF-8`,
+        );
+      found.push({ at: wrong, say });
+    } else if (utf8 >= 0) {
+      const { read, meant } = this.#asUtf8(utf8, checker.set);
+      const say = (): void =>
+        this.report(
+          ParseIssueCode.SuspectEncoding,
+          `UNB names ${checker.set}, but the values are probably in UTF-8: "${read}" here would be "${meant}"`,
+          utf8,
+          `text in ${checker.set}`,
+          `"${read}", which is "${meant}" in UTF-8`,
+        );
+      found.push({ at: utf8, say });
+    }
+    node.suspected ||= wrong >= 0 || utf8 >= 0;
+    for (const { say } of found.sort((one, other) => one.at - other.at)) {
+      say();
     }
   }
 
-  newNode(separators: Separators): InterchangeFacts {
+  /** The character of UTF-8 that starts at `at`, and the text that its bytes are in `set`. */
+  #asUtf8(at: number, set: CharacterSet): { read: string; meant: string } {
+    const bytes = this.source.bytes;
+    const meant = utf8Around(bytes, at) ?? "\ufffd";
+    const length = meant === "\ufffd" ? 1 : new TextEncoder().encode(meant).length;
+    return { read: shown(decodeText(bytes, at, at + length, set)), meant: shown(meant) };
+  }
+
+  /** The interchange that starts at `start`, and may have a byte order mark just before it. */
+  newNode(separators: Separators, start: number): InterchangeFacts {
     const index = this.interchangeCount++;
-    if (this.#tree === null) {
-      return new InterchangeFacts(index, this.source, separators);
+    const node =
+      this.#tree === null
+        ? new InterchangeFacts(index, this.source, separators)
+        : this.#tree.interchange(index, this.source, separators);
+    const bytes = this.source.bytes;
+    node.marked =
+      start >= 3 &&
+      bytes[start - 3] === 0xef &&
+      bytes[start - 2] === 0xbb &&
+      bytes[start - 1] === 0xbf;
+    if (this.#tree !== null) {
+      this.created = node;
     }
-    const node = this.#tree.interchange(index, this.source, separators);
-    this.created = node;
     return node;
   }
 
@@ -627,6 +699,22 @@ export class Splitter {
     return { kind: "run", interchange: node, store };
   }
 
+  /** The error for a segment that is longer than one may be, placed where it starts. */
+  segmentTooLong(end: number): ParseError {
+    const { line, column } = this.source.locate(this.segmentStart);
+    return new ParseError(
+      ParseErrorCode.SegmentTooLong,
+      `The segment that starts here has ${end - this.segmentStart} bytes, and a segment may have ${MAX_SEGMENT_BYTES}; look for a segment terminator that is missing, or that another character stands for`,
+      {
+        offset: this.segmentStart,
+        line,
+        column,
+        segment: this.segmentNumber,
+        tag: tagName(this.tagCode),
+      },
+    );
+  }
+
   /** The error for a unit that the arrays cannot hold, placed where that unit starts. */
   tooLarge(reason: BudgetExceeded["reason"]): ParseError {
     const { line, column } = this.source.locate(this.unitStart);
@@ -652,6 +740,12 @@ export class Splitter {
     );
   }
 
+  /** The issues that are kept, in file order. */
+  get issues(): ParseIssue[] {
+    const warnings = this.#warnings.slice(0, this.#maxIssues - this.#errors.length);
+    return [...this.#errors, ...warnings].sort((a, b) => a.offset - b.offset);
+  }
+
   /** Where the value being read is, in the terms of an issue. */
   #where(): Position {
     return {
@@ -671,9 +765,10 @@ export class Splitter {
   ): void {
     this.issueCount++;
     this.#onIssue?.(code, this.#where(), offset);
-    if (this.issues.length < this.#maxIssues) {
+    const kept = WARNINGS.has(code) ? this.#warnings : this.#errors;
+    if (kept.length < this.#maxIssues) {
       const { line, column } = this.#lines.advanceTo(offset);
-      this.issues.push({
+      kept.push({
         code,
         message,
         expected,

@@ -453,7 +453,11 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
           const all = validate(bytes, { registries: corpusRegistries, maxIssues: 100_000 });
           const some = validate(bytes, { registries: corpusRegistries, maxIssues: max });
           expect({ ...some, issues: [] }).toEqual({ ...all, issues: [] });
-          expect(some.issues).toEqual(all.issues.slice(0, max));
+          // The errors first, then the warnings that there is room for, in file order.
+          const errors = all.issues.filter((i) => i.severity === "error").slice(0, max);
+          const warnings = all.issues.filter((i) => i.severity === "warning");
+          const first = new Set([...errors, ...warnings.slice(0, max - errors.length)]);
+          expect(some.issues).toEqual(all.issues.filter((issue) => first.has(issue)));
         }),
         settings,
       );

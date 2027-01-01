@@ -14,7 +14,7 @@ reference flows of [`examples/flows`](../../examples/README.md) are its examples
 | `mappings` | The mapping files, in the order they run (below). |
 | `format` | The ERP format file: CSV or fixed width both ways, JSON and XML written only. |
 | `message` | `agency` (default `UN`) and `associationCode` of UNH; the type and version are those of the partner mapping. |
-| `envelope` | Outbound only: `syntax` (`identifier` UNOA to UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. |
+| `envelope` | Outbound only: `syntax` (`identifier` UNOA, UNOB, UNOC or UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. |
 | `fixtures` | Files a conversion reads and the files it must give, byte for byte. |
 | `parties` | Optional: the parties each message must name, by environment ([below](#the-expected-parties)). |
 

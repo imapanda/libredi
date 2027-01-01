@@ -136,14 +136,29 @@ as ISO 8859-1 and not checked.
 What to do: Declare one of UNOA to UNOL, or UNOW, in the first component of the first element of
 UNB, and write the file in that set.
 
+#### `WRONG_ENCODING`
+
+**The file is in UTF-8, and UNB says otherwise.** Severity: error.
+
+The interchange comes after the byte order mark of UTF-8, UNB names a part of ISO 8859 (UNOC to
+UNOL), and a value has a letter outside ASCII, which the two read differently. Reported once per
+interchange, at the first value.
+
+Message: The byte order mark before the interchange says that it is in UTF-8, and UNB names UNOC:
+"Ã©" here would be "é".
+
+What to do: Ask the sender to name UNOW, which is UTF-8, or to write the file in the character set
+that UNB names, without a byte order mark.
+
 #### `SUSPECT_ENCODING`
 
 **The file is probably in UTF-8, and UNB says otherwise.** Severity: warning.
 
-UNB names a character set of Western Europe (UNOC, UNOK or UNOL), and the bytes of a value are
-those of accented letters in UTF-8. The values are read in the set that UNB names, as the syntax
-requires, so each of these letters comes out as two characters. Reported once per interchange, at
-the first value.
+UNB names UNOC, UNOK or UNOL, where a byte is a letter, and the accents of a value are the pairs
+of bytes of UTF-8. The values are read in the set that UNB names, as the syntax requires, so each
+of these letters comes out as two characters. Reported once per interchange, at the first value.
+It is a guess: text of the letters U+00A0 to U+00FF is recognised, and other files in UTF-8 may
+not be.
 
 Message: UNB names UNOC, but the values are probably in UTF-8: "Ã©" here would be "é".
 
@@ -155,8 +170,8 @@ which is UTF-8.
 **A release character stands before a character that needs none.** Severity: warning.
 
 The release character makes the next character part of the text, and is left out of the value.
-Before a character that is not a service character it has no use: the sender may have meant it as
-text, a question mark most often. Reported once per value.
+Before a character that is not a service character, of this file or of the usual ones, it has no
+use: the sender may have meant it as text, a question mark most often. Reported once per value.
 
 Message: The release character "?" stands before "N", which needs none, and is left out of the
 value.
@@ -171,7 +186,7 @@ question mark). If it does not, nothing is missing.
 A message, or a run of segments outside messages, needs more memory than the budget allows. The
 check stops there; the file may be valid, only too large to check as it is.
 
-Message: The message that starts here needs more than the memory budget of 67108864 bytes; raise
+Message: The message that starts here needs more than the memory budget of 16777216 bytes; raise
 memoryBudget, or check that the file has the UNH and UNT segments it should.
 
 What to do: Raise memoryBudget if the message really is that large. If it is not, a UNT is
@@ -187,6 +202,31 @@ Message: An element is repeated more than 65,535 times.
 
 What to do: Look for a repetition separator used as ordinary text (write it with the release
 character in front), or for a missing segment terminator.
+
+#### `SEGMENT_TOO_LONG`
+
+**A segment is too long.** Severity: error.
+
+A segment has more than 65,536 bytes, many times the longest segment of any message. The check
+stops there.
+
+Message: The segment that starts here has 70000 bytes, and a segment may have 65536; look for a
+segment terminator that is missing, or that another character stands for.
+
+What to do: Check that the segment ends with the terminator that the UNA string declares, or with
+an apostrophe without one: when a terminator is missing, what follows is read as the same segment.
+
+#### `TOO_MANY_RECORDS`
+
+**The file holds too many messages to be answered.** Severity: error.
+
+The file holds more interchanges and messages than are kept of one file to answer it with a
+CONTRL: 100,000 together. The check stops there.
+
+Message: The file holds more than 100000 interchanges and messages, the most that one file is
+answered for.
+
+What to do: Ask the sender to send the messages in several files.
 
 ### Envelopes
 

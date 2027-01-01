@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   acknowledge,
+  contrl,
+  type Interchange,
+  type InterchangeSummary,
   type IssueCode,
+  interchangeData,
   parseInterchanges,
   parseMessages,
+  serializeData,
   type ValidateOptions,
   validate,
 } from "./index.ts";
 import { readSample, samples } from "./testing/corpus.ts";
-import { bytesOf, failure, show } from "./testing/helpers.ts";
+import { bytesOf, failure, show, textOf } from "./testing/helpers.ts";
 
 /*
  * What the syntax of ISO 9735 lets a partner write, and what partners write around it: each file is
@@ -135,6 +140,38 @@ describe("the service string advice", () => {
       expect(issue, una).toMatchObject({ code: "INVALID_UNA", offset });
       expect(more, una).toEqual([]);
     }
+    // Where a space is allowed, the message says so.
+    const messageOf = (una: string) => validate(bytesOf(una)).issues[0]?.message;
+    for (const una of ["UNA:+.A '", "UNA:+.?A'"]) {
+      expect(messageOf(una)).toContain("or a space for none: not a letter, a digit, a control");
+    }
+    expect(messageOf("UNAA+.? '")).toContain("mark: not a letter, a digit, a space, a control");
+  });
+
+  it("is written, and answered, without the characters that only a release character lets through", () => {
+    const una = "UNA:+.  '";
+    const [interchange] = parseInterchanges(bytesOf(file({ una, text: "A?B" }))).interchanges;
+    const data = interchangeData(interchange as Interchange);
+    expect(textOf(serializeData(data))).toBe(file({ una, text: "A?B" }));
+    const withText = (text: string) => ({
+      ...data,
+      segments: [{ tag: "FTX", elements: [text] }],
+    });
+    expect(() => serializeData(withText("A+B"))).toThrow(/"\+", and .* no release character/);
+    for (const key of ["release", "repetition"] as const) {
+      const separators = { ...(interchange as Interchange).separators, [key]: 0x20 };
+      expect(() => serializeData({ ...data, separators })).toThrow("give null for none");
+    }
+    // The CONTRL takes the service characters of the file it answers.
+    const answer = (reference: string) =>
+      acknowledge(bytesOf(file({ una })), { reference, always: true }).interchanges[0];
+    expect(textOf(answer("C1")?.contrl ?? new Uint8Array())).toContain("UCI+REF1+S:14+R:14+7'");
+    expect(() => answer("C+1")).toThrow(RangeError);
+    const summary = validate(bytesOf(file({ una })), { summary: true }).interchanges[0];
+    const odd = { ...(summary as InterchangeSummary), reference: "R'1" };
+    const written = contrl(odd, { reference: "C1", always: true }) ?? new Uint8Array();
+    expect(textOf(written)).toContain("UCI+R?1+");
+    expect(validate(written).valid).toBe(true);
   });
 });
 
@@ -428,7 +465,7 @@ describe("the character sets of the syntax identifier", () => {
 
   it("does not read as the set a file whose UNB names another encoding of it (0133)", () => {
     // The fourth component of S001: 3 is EBCDIC, 4 code page 850, 5 and 6 UCS, 8 UTF-16.
-    for (const encoding of ["3", "4", "5", "6", "8", "ZZZ"]) {
+    for (const encoding of ["3", "4", "5", "6", "8", "ZZZ", "constructor", "__proto__"]) {
       const input = file({ syntax: `UNOC:4::${encoding}` });
       expect(validate(bytesOf(input)).issues, encoding).toMatchObject([
         {
@@ -436,6 +473,9 @@ describe("the character sets of the syntax identifier", () => {
           offset: input.indexOf(`::${encoding}`) + 2,
           found: encoding,
           position: { segment: 1, tag: "UNB", element: 1, component: 4 },
+          message: expect.stringMatching(
+            new RegExp(`^UNB names UNOC, in the encoding "${encoding}" \\([A-Za-z0-9' -]+\\), `),
+          ),
         },
       ]);
     }
@@ -461,14 +501,81 @@ describe("the character sets of the syntax identifier", () => {
         },
       ]);
     }
+    // At the letter, and not at the no-break space before it.
+    const spaced = utf8(file({ syntax: "UNOC:3", text: "\xa0é" }));
+    expect(validate(spaced).issues).toMatchObject([
+      {
+        code: "SUSPECT_ENCODING",
+        offset: spaced.indexOf(0xc3),
+        found: '"Ã©", which is "é" in UTF-8',
+      },
+    ]);
     const twice = new Uint8Array(
       Buffer.concat([1, 2].map(() => utf8(file({ syntax: "UNOC:3", text: "é:è" })))),
     );
     expect(codes(twice)).toEqual(["SUSPECT_ENCODING", "SUSPECT_ENCODING"]);
   });
 
+  it("refuses a byte order mark of UTF-8 before a set that reads its letters as others", () => {
+    const marked = (syntax: string, text: string) =>
+      new Uint8Array(Buffer.from(`\ufeff${file({ syntax, text })}`, "utf8"));
+    for (const [set, label, char] of [
+      ["UNOC", "iso-8859-1", "é"],
+      ["UNOD", "iso-8859-2", "ż"],
+      ["UNOE", "iso-8859-5", "в"],
+      ["UNOF", "iso-8859-7", "α"],
+      ["UNOL", "iso-8859-15", "ž"],
+    ] as const) {
+      const bytes = marked(`${set}:3`, `AB${char}${char}:${char}`);
+      const report = validate(bytes, { summary: true });
+      const read = new TextDecoder(label).decode(new TextEncoder().encode(char));
+      expect(report.errorCount, set).toBe(1);
+      expect(report.interchanges[0]?.messages[0]?.errorCount).toBe(1);
+      expect(report.issues, set).toMatchObject([
+        {
+          code: "WRONG_ENCODING",
+          severity: "error",
+          offset: bytes.findIndex((byte, i) => i > 2 && byte >= 0x80),
+          position: { segment: 4, tag: "FTX", element: 4, component: 1 },
+          message: expect.stringContaining(`"${read}" here would be "${char}"`),
+        },
+      ]);
+    }
+    // ASCII reads the same, and so do the sets that are a part of UTF-8.
+    for (const syntax of ["UNOC:3", "UNOA:3", "UNOW:4"]) {
+      expect(codes(marked(syntax, "CAFE")), syntax).toEqual([]);
+    }
+    expect(codes(marked("UNOW:4", "café"))).toEqual([]);
+    // Each interchange has its own mark, and the one without is only suspected.
+    const two = Buffer.concat([
+      marked("UNOC:3", "é?A:è"),
+      Buffer.from(file({ syntax: "UNOC:3", text: "é" }), "utf8"),
+      marked("UNOC:3", "é"),
+    ]);
+    expect(codes(new Uint8Array(two))).toEqual([
+      "WRONG_ENCODING",
+      "UNNEEDED_RELEASE_CHARACTER",
+      "SUSPECT_ENCODING",
+      "WRONG_ENCODING",
+    ]);
+  });
+
   it("does not flag text that is right in the set it names", () => {
-    for (const text of ["CAFÉ", "É", "Ã", "Â", "ÃO", "À LA CARTE", "MAÇÃ ", "SÃO", "«É»", "ÃÃÃ"]) {
+    for (const text of [
+      "CAFÉ",
+      "Ã",
+      "Â",
+      "ÃO",
+      "À LA CARTE",
+      "MAÇÃ\xa0",
+      "«É»",
+      "ÃÃÃ",
+      // An accent of ISO 8859-1 before, or after, what could be a letter of UTF-8.
+      "É \xc3\xa9",
+      "\xc3\xa9 É",
+      // A capital and a no-break space.
+      "Â\xa0",
+    ]) {
       expect(codes(file({ syntax: "UNOC:3", text })), text).toEqual([]);
     }
     // "ТА", two capital letters of Cyrillic, are also the two bytes of a character of UTF-8.
@@ -509,6 +616,28 @@ describe("the character sets of the syntax identifier", () => {
 });
 
 describe("warnings about values", () => {
+  it("do not take the place of the error that follows them", () => {
+    const values = (n: number) => "A?B:".repeat(n);
+    const long = file({ text: `${values(1100)}\x01` }).replace("UNT+4+1", "UNT+9+1");
+    const report = validate(bytesOf(long));
+    expect(report).toMatchObject({ errorCount: 2, warningCount: 1100 });
+    expect(report.issues).toHaveLength(1000);
+    expect(report.issues.filter((i) => i.severity === "error").map((i) => i.code)).toEqual([
+      "INVALID_CHARACTER",
+      "UNT_COUNT_MISMATCH",
+    ]);
+    const offsets = report.issues.map((issue) => issue.offset);
+    expect(offsets).toEqual(offsets.toSorted((a, b) => a - b));
+    // Nor when a partner's rules drop them, nor in the lists of the parser and the splitter.
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const overrides = [{ directory, severity: { UNNEEDED_RELEASE_CHARACTER: "off" as const } }];
+    expect(codes(long, { overrides })).toEqual(["INVALID_CHARACTER", "UNT_COUNT_MISMATCH"]);
+    const { issues, issueCount } = parseInterchanges(bytesOf(long));
+    expect(issues).toHaveLength(100);
+    expect(issueCount).toBe(1101);
+    expect(issues.at(-1)?.code).toBe("INVALID_CHARACTER");
+  });
+
   const input = file({ syntax: "UNOC:3", text: "?A:?B:\x01:?C" });
 
   it("are not errors of the message that holds them, in the summary or when they are not kept", () => {

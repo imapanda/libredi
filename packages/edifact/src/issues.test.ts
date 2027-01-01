@@ -2,11 +2,19 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { formatIssue, ISSUE_CATALOGUE, ISSUE_CODES, isIssueCode, validate } from "./index.ts";
-import { makeIssue } from "./issues.ts";
+import { makeIssue, shown } from "./issues.ts";
 import { catalogueMarkdown } from "./testing/catalogue-doc.ts";
 import { type ExpectedInvalid, expectedOf, samples } from "./testing/corpus.ts";
 
 const DOC = fileURLToPath(new URL("../../../docs/validation-errors.md", import.meta.url));
+
+describe("text from the file in a message", () => {
+  it("shows neither control characters, nor those that are not seen or that turn the text", () => {
+    expect(shown("A\nB\x1b[31m\x85")).toBe("A?B?[31m?");
+    expect(shown("\u200e\u202e\u2066\ufeff\u00ad\u2028\u2029")).toBe("???????");
+    expect(shown("Éa €")).toBe("Éa €");
+  });
+});
 
 describe("the catalogue", () => {
   it("has a code in capitals and underscores, a layer, a severity, and text for every entry", () => {

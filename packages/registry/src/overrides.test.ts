@@ -200,6 +200,7 @@ describe("contracts/overrides/overrides.schema.json", () => {
       "INVALID_SEGMENT_TAG",
       "INVALID_CHARACTER",
       "UNSUPPORTED_CHARSET",
+      "WRONG_ENCODING",
       "MESSAGE_TOO_LARGE",
       "TOO_MANY_ELEMENT_REPETITIONS",
     ]) {
