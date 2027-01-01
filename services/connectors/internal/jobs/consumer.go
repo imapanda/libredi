@@ -208,8 +208,8 @@ func (c *Consumer) takeJobs() {
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
-					// Handed over while stopping: straight back, unrun.
-					_, _ = c.o.Queue.Release(ctx, job.Claim, 0)
+					// Handed over while stopping: straight back, unrun, its attempt not counted.
+					_, _ = c.o.Queue.Defer(ctx, job.Claim, 0)
 					continue
 				}
 				c.launch(job)

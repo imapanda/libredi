@@ -115,6 +115,11 @@ them, with the reasons and the figures, so that they can be reviewed together.
   applied twice with fencing, in two runs, against **15** with `pgmq.delete` and its result
   ignored.
 
+- **Since January 2027**, jobs are taken by a statement of ours too, not by `pgmq.read`, which goes
+  through every job that is not ready: in turn between partners, by two indexes
+  (`packages/queue/src/claims.ts`, the same in the connectors, `api.prepare_queue` in the
+  migrations).
+
 ### 5. The steps of a message run in the transaction of the job that leads to them
 
 - **Context.** A message went through three worker jobs (`message.parse`, `message.map`,
@@ -151,6 +156,10 @@ them, with the reasons and the figures, so that they can be reviewed together.
 - **Measured.** At 2 orders/s, p50 went from 1.25 s to 0.35 s and p95 from 2.37 s to 0.56 s. At
   20 orders/s with 3 workers, throttling brought commits from 16.8 to 12.8 per order, against
   one notification per job.
+
+- **Since January 2027**, the notification is made at the end of the sender's transaction
+  (`api.notify_queue_listeners`), without waiting for another sender: pgmq's trigger kept the
+  throttle's row locked until then, and senders to one queue waited for each other.
 
 ### 7. Queues are created by the migrations, never by the services
 

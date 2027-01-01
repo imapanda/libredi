@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -100,6 +102,8 @@ func TestQueueContract(t *testing.T) {
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
 			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
+			t.Run("groups in turn", func(t *testing.T) { contractGroups(t, h(t)) })
+			t.Run("claimed before and new by turns", func(t *testing.T) { contractTurns(t, h(t)) })
 		})
 	}
 }
@@ -202,14 +206,15 @@ func contractRelease(t *testing.T, h harness) {
 	if again.Attempt != 2 {
 		t.Fatalf("attempt after release: %d", again.Attempt)
 	}
-	if ok, err := h.q.DeadLetter(ctx, again.Claim, "invalid message"); !ok || err != nil {
+	// The text of an error can quote anything a server answered.
+	if ok, err := h.q.DeadLetter(ctx, again.Claim, "invalid message \x00 \xff"); !ok || err != nil {
 		t.Fatalf("dead-letter: %v, %v", ok, err)
 	}
 	if s, _ := h.q.Stats(ctx, h.queue); s.Depth != 0 || s.InFlight != 0 || s.DeadLettered != 1 {
 		t.Fatalf("stats after dead-letter: %+v", s)
 	}
 	dead := h.dead(t)
-	if len(dead) != 1 || dead[0].Reason != "invalid message" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
+	if len(dead) != 1 || !strings.HasPrefix(dead[0].Reason, "invalid message") || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
 		t.Fatalf("dead letters %+v", dead)
 	}
 	if h.archived != nil && h.archived(t) != 0 {
@@ -276,5 +281,115 @@ func contractDefer(t *testing.T, h harness) {
 	j := claimOne(t, h)
 	if ok, err := h.q.Complete(ctx, j.Claim); !ok || err != nil || j.Attempt != 1 {
 		t.Fatalf("complete after deferrals: %v, %v, attempt %d", ok, err, j.Attempt)
+	}
+}
+
+// sendGroups puts jobs of these groups in the harness's queue, in this order.
+func sendGroups(t *testing.T, h harness, groups ...string) {
+	t.Helper()
+	if _, err := h.q.Send(t.Context(), h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	var out []Outgoing
+	for _, g := range groups {
+		out = append(out, Outgoing{Queue: h.queue, Message: json.RawMessage(`{"group":"` + g + `"}`), Group: g})
+	}
+	if ok, err := h.q.Complete(t.Context(), claimOne(t, h).Claim, out...); !ok || err != nil {
+		t.Fatalf("send: %v, %v", ok, err)
+	}
+}
+
+// The groups of a queue are served in turn: 3 deliveries to one endpoint do not wait for the
+// hundreds of another.
+func contractGroups(t *testing.T, h harness) {
+	groups := append(slices.Repeat([]string{"big"}, 40), "small", "small", "small")
+	sendGroups(t, h, groups...)
+	var got []string
+	for range 2 {
+		jobs, err := h.q.Claim(t.Context(), h.queue, 4, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			got = append(got, j.Group)
+			if !strings.Contains(string(j.Message), j.Group) {
+				t.Fatalf("group %q of %s", j.Group, j.Message)
+			}
+		}
+	}
+	if want := []string{"big", "small", "big", "small", "big", "small", "big", "big"}; !slices.Equal(got, want) {
+		t.Fatalf("groups %v, want %v", got, want)
+	}
+}
+
+// A job given back to be tried again does not wait for all those never claimed, nor they for
+// it: they are taken by turns.
+func contractTurns(t *testing.T, h harness) {
+	sendGroups(t, h, slices.Repeat([]string{"a"}, 6)...)
+	first, err := h.q.Claim(t.Context(), h.queue, 3, time.Minute)
+	if err != nil || len(first) != 3 {
+		t.Fatalf("claim: %v, %v", first, err)
+	}
+	for _, j := range first {
+		if ok, _ := h.q.Release(t.Context(), j.Claim, 0); !ok {
+			t.Fatal("release")
+		}
+	}
+	h.pass() // past the second between two looks for the jobs claimed before
+	again, err := h.q.Claim(t.Context(), h.queue, 6, time.Minute)
+	if err != nil || len(again) != 6 {
+		t.Fatalf("claim: %v, %v", again, err)
+	}
+	var attempts []int
+	for _, j := range again {
+		attempts = append(attempts, j.Attempt)
+	}
+	if want := []int{2, 1, 2, 1, 2, 1}; !slices.Equal(attempts, want) {
+		t.Fatalf("attempts %v, want %v", attempts, want)
+	}
+}
+
+// What a claim costs does not grow with the jobs that are not ready, with the plan PostgreSQL
+// keeps for a prepared statement, as pgx uses.
+func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	table, _, _ := tables(h.queue)
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, read_ct, headers, message)
+		select now() + interval '1 hour', g % 2, '{"x-pgmq-group": "down"}', '{}' from generate_series(1, 20000) g`); err != nil {
+		t.Fatal(err)
+	}
+	sendGroups(t, h, "up")
+	conn, err := p.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, statement := range []string{
+		"set plan_cache_mode = force_generic_plan",
+		"prepare one_claim as " + claimStatement(table),
+	} {
+		if _, err := conn.Exec(t.Context(), statement, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _ = conn.Conn().Close(context.Background()) }()
+	var plan []struct {
+		Plan struct {
+			Hit  int     `json:"Shared Hit Blocks"`
+			Read int     `json:"Shared Read Blocks"`
+			Rows float64 `json:"Actual Rows"`
+		}
+	}
+	var text string
+	if err := conn.QueryRow(t.Context(), `explain (analyze, buffers, format json)
+		execute one_claim(60, '', '', '-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(text), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if got := plan[0].Plan; got.Rows != 1 || got.Hit+got.Read > 150 {
+		t.Fatalf("a claim took %v jobs and read %d pages", got.Rows, got.Hit+got.Read)
 	}
 }

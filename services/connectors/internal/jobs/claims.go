@@ -1,0 +1,211 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Taking jobs: the statement of packages/queue/src/claims.ts, which says why it is not
+// pgmq.read (it goes through every job that is not ready) and what it takes: the jobs never
+// read in turn between the groups of the queue, those read before apart, every other claim
+// while there are any. A job is taken alone here: the consumer asks for as many as it has
+// free slots, one claim each, so that they go to as many groups.
+
+// groupHeader is the header pgmq names the group of a job by.
+const groupHeader = "x-pgmq-group"
+
+const jobGroup = `(coalesce(headers->>'` + groupHeader + `', '') collate "C")`
+
+// claimStatement takes $1 the lease in seconds, $2 and $3 the last group served of the jobs
+// read before and of the others, $4 and $5 what vt is known to be above for each, $6 whether
+// the jobs read before come first. Its limits are constants: pgx keeps the statement prepared,
+// and PostgreSQL then plans it once for every value.
+func claimStatement(table string) string {
+	ready := func(kind, side, from string) string {
+		return `select msg_id from ` + table + `
+			where ` + kind + ` and ` + jobGroup + ` ` + side + `
+				and vt > ` + from + `::timestamptz and vt <= (select clock_timestamp())
+			order by ` + jobGroup + `, vt limit 1 for update skip locked`
+	}
+	const read, fresh = "read_ct > 0", "read_ct = 0"
+	return `with
+		read_next as materialized (` + ready(read, "> $2", "$4") + `),
+		read_first as materialized (` + ready(read, "<= $2", "$4") + `),
+		fresh_next as materialized (` + ready(fresh, "> $3", "$5") + `),
+		fresh_first as materialized (` + ready(fresh, "<= $3", "$5") + `),
+		read as materialized (
+			select msg_id from read_next
+			union all select msg_id from read_first where not exists (select from read_next)
+		),
+		fresh as materialized (
+			select msg_id from fresh_next
+			union all select msg_id from fresh_first where not exists (select from fresh_next)
+		),
+		picked as materialized (
+			select msg_id from read where $6::boolean or not exists (select from fresh)
+			union all
+			select msg_id from fresh where not $6::boolean or not exists (select from read)
+		)
+		update ` + table + ` as job
+			set vt = clock_timestamp() + make_interval(secs => $1), read_ct = read_ct + 1,
+				last_read_at = clock_timestamp()
+			from picked where job.msg_id = picked.msg_id
+			returning job.msg_id, job.read_ct, job.enqueued_at, job.vt, job.message,
+				coalesce(job.headers->>'` + groupHeader + `', '')`
+}
+
+// boundsStatement says where the jobs of each kind begin: the earliest vt, or now when it is
+// later. It reads one index entry per group.
+func boundsStatement(table string) string {
+	earliest := func(kind string) string {
+		return `(with recursive heads as (
+			(select ` + jobGroup + ` as job_group, vt from ` + table + `
+				where ` + kind + ` order by ` + jobGroup + `, vt limit 1)
+			union all
+			select next.job_group, next.vt from heads cross join lateral (
+				select ` + jobGroup + ` as job_group, vt from ` + table + `
+					where ` + kind + ` and ` + jobGroup + ` > heads.job_group
+					order by ` + jobGroup + `, vt limit 1
+			) as next
+		) select least(min(vt), clock_timestamp()) - interval '1 microsecond' from heads)::text`
+	}
+	return "select " + earliest("read_ct > 0") + ", " + earliest("read_ct = 0")
+}
+
+const (
+	unbounded = "-infinity"
+	// lookForReadEvery is how often the jobs read before come first when the last look found none.
+	lookForReadEvery = time.Second
+	// slowClaim is how long a claim takes that goes past what is gone and cannot be removed yet,
+	// as long as an old transaction runs (the dump of a backup); the next such claim comes after
+	// slowClaimShare times what it took.
+	slowClaim      = 25 * time.Millisecond
+	slowClaimShare = 20
+)
+
+// cursor is where the claims of a queue are: see Claims in packages/queue/src/claims.ts.
+type cursor struct {
+	readAfter, freshAfter string // the groups served last
+	readAbove, freshAbove string // where the jobs begin, until boundedUntil
+	boundedUntil          time.Time
+	lookedForReadAt       time.Time
+	foundRead             bool
+	readCameFirst         bool
+}
+
+// readFirst says whether the jobs read before come first at the next claim.
+func (c *cursor) readFirst(now time.Time) bool {
+	if c.foundRead {
+		return !c.readCameFirst
+	}
+	return now.Sub(c.lookedForReadAt) >= lookForReadEvery
+}
+
+// answered records what a claim took: nothing, or a job of a group, read before or not.
+func (c *cursor) answered(now time.Time, readFirst, took bool, attempt int, group string) {
+	wasRead := took && attempt > 1
+	switch {
+	case wasRead:
+		c.readAfter = group
+	case took:
+		c.freshAfter = group
+	}
+	if readFirst {
+		c.lookedForReadAt = now
+	}
+	if readFirst || wasRead {
+		c.foundRead = wasRead
+	}
+	c.readCameFirst = readFirst
+}
+
+// Claim implements Queue. Each job is a claim of its own, so that the slots of a consumer are
+// shared between the groups; a failure after the first leaves those already taken to be run.
+func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
+	table, _, err := tables(queue)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cursors == nil {
+		p.cursors = map[string]*cursor{}
+	}
+	at := p.cursors[queue]
+	if at == nil {
+		at = &cursor{}
+		p.cursors[queue] = at
+	}
+	var out []ClaimedJob
+	for len(out) < limit {
+		job, ok, err := p.claimOne(ctx, queue, table, at, lease)
+		if err != nil {
+			if len(out) > 0 {
+				return out, nil // the next claim says it again
+			}
+			return nil, fmt.Errorf("jobs: claim from %s: %w", queue, err)
+		}
+		if !ok {
+			break
+		}
+		out = append(out, job)
+	}
+	return out, nil
+}
+
+func (p *Postgres) claimOne(ctx context.Context, queue, table string, at *cursor, lease time.Duration) (ClaimedJob, bool, error) {
+	started := time.Now()
+	readFirst := at.readFirst(started)
+	readAbove, freshAbove := unbounded, unbounded
+	bounded := started.Before(at.boundedUntil)
+	if bounded {
+		readAbove, freshAbove = at.readAbove, at.freshAbove
+	}
+	var id int64
+	var msg []byte
+	job := ClaimedJob{Claim: Claim{Queue: queue}}
+	err := p.Pool.QueryRow(ctx, claimStatement(table), seconds(lease), at.readAfter, at.freshAfter,
+		readAbove, freshAbove, readFirst).
+		Scan(&id, &job.Attempt, &job.EnqueuedAt, &job.LeaseEndsAt, &msg, &job.Group)
+	took := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ClaimedJob{}, false, err
+	}
+	at.answered(started, readFirst, took, job.Attempt, job.Group)
+	if !bounded && time.Since(started) > slowClaim {
+		// The job is taken: a look that fails must not lose it to its lease.
+		if p.Pool.QueryRow(ctx, boundsStatement(table)).Scan(&at.readAbove, &at.freshAbove) == nil {
+			at.boundedUntil = time.Now().Add(slowClaimShare * time.Since(started))
+		}
+	}
+	job.ID, job.Message = strconv.FormatInt(id, 10), msg
+	return job, took, nil
+}
+
+// headers are the headers of a job of this group; nil when it has none.
+func headers(group string) (*string, error) {
+	if group == "" {
+		return nil, nil
+	}
+	text, err := json.Marshal(map[string]string{groupHeader: group})
+	if err != nil {
+		return nil, err
+	}
+	return new(string(text)), nil
+}
+
+// indexes are those the claims walk, as api.prepare_queue makes them (packages/db).
+func indexes(queue, table string) []string {
+	name := func(suffix string) string { return pgx.Identifier{"q_" + queue + suffix}.Sanitize() }
+	return []string{
+		"create index if not exists " + name("_fresh_idx") + " on " + table + " (" + jobGroup + ", vt) where read_ct = 0",
+		"create index if not exists " + name("_read_idx") + " on " + table + " (" + jobGroup + ", vt) where read_ct > 0",
+		"drop index if exists pgmq." + name("_vt_idx"),
+	}
+}

@@ -22,10 +22,12 @@ type Memory struct {
 type memQueue struct {
 	entries []*memEntry
 	dead    []DeadLetter
+	at      cursor
 }
 
 type memEntry struct {
 	id        string
+	group     string
 	message   json.RawMessage
 	enqueued  time.Time
 	visibleAt time.Time
@@ -82,20 +84,56 @@ func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Du
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
+	q := m.named(queue)
 	var out []ClaimedJob
-	for _, e := range m.named(queue).entries {
-		if len(out) == limit {
+	for len(out) < limit {
+		readFirst := q.at.readFirst(now)
+		e := q.next(now, readFirst)
+		if e == nil {
+			q.at.answered(now, readFirst, false, 0, "")
 			break
-		}
-		if e.visibleAt.After(now) {
-			continue
 		}
 		e.attempts++
 		e.visibleAt = now.Add(lease)
+		q.at.answered(now, readFirst, true, e.attempts, e.group)
 		out = append(out, ClaimedJob{Claim: Claim{Queue: queue, ID: e.id, Attempt: e.attempts},
-			Message: slices.Clone(e.message), EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt})
+			Message: slices.Clone(e.message), Group: e.group, EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt})
 	}
 	return out, nil
+}
+
+// next is the ready job the claim statement would take.
+func (q *memQueue) next(now time.Time, readFirst bool) *memEntry {
+	pick := func(read bool, after string) (first *memEntry) {
+		// A group after the last one served comes before the others.
+		order := func(e *memEntry) (bool, string) { return e.group <= after, e.group }
+		for _, e := range q.entries {
+			if e.visibleAt.After(now) || (e.attempts > 0) != read {
+				continue
+			}
+			if first == nil {
+				first = e
+				continue
+			}
+			wraps, group := order(e)
+			firstWraps, firstGroup := order(first)
+			if wraps != firstWraps {
+				if firstWraps {
+					first = e
+				}
+				continue
+			}
+			if group < firstGroup || group == firstGroup && e.visibleAt.Before(first.visibleAt) {
+				first = e
+			}
+		}
+		return first
+	}
+	read, fresh := pick(true, q.at.readAfter), pick(false, q.at.freshAfter)
+	if fresh == nil || readFirst && read != nil {
+		return read
+	}
+	return fresh
 }
 
 // Extend implements Queue.
@@ -129,7 +167,7 @@ func (m *Memory) sendLocked(out []Outgoing) {
 	for _, o := range out {
 		m.next++
 		q := m.named(o.Queue)
-		q.entries = append(q.entries, &memEntry{id: strconv.FormatInt(m.next, 10), message: slices.Clone(o.Message), enqueued: now, visibleAt: now})
+		q.entries = append(q.entries, &memEntry{id: strconv.FormatInt(m.next, 10), group: o.Group, message: slices.Clone(o.Message), enqueued: now, visibleAt: now})
 	}
 }
 
