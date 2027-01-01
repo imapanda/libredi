@@ -42,10 +42,19 @@ function interchangeOf(one: InterchangeSummary) {
     characterSet: one.characterSet,
     una: one.una,
     acknowledgementRequest: one.acknowledgementRequest,
+    receiptRequest: one.receiptRequest,
     test: one.testIndicator,
     closed: one.closed,
     errorCount: one.errorCount,
     firstError: note(one.firstError),
+    groups: one.groups.map((group) => ({
+      reference: group.reference,
+      sender: party(group.sender),
+      recipient: party(group.recipient),
+      firstSegment: group.firstSegment,
+      errorCount: group.errorCount,
+      firstError: note(group.firstError),
+    })),
   };
 }
 
@@ -61,6 +70,7 @@ function* messageJson(event: Extract<Event, { kind: "message" }>): Generator<str
     release: release ?? null,
     agency: agency ?? null,
     associationCode: associationCode ?? null,
+    group: message.group,
     firstSegment: message.firstSegment,
     start: message.start,
     end: message.end,

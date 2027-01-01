@@ -142,14 +142,19 @@ segment or message.
 
 An interchange has `index` (from 0), `reference`, `sender` and `recipient` (`id`, `qualifier`,
 `address`, or null), `syntaxIdentifier`, `syntaxVersion`, `characterSet`, `una`,
-`acknowledgementRequest` (UNB 0031 is 1), `test` (UNB 0035 says that it is a test), `closed` (read
-to its UNZ), `errorCount`, `firstError` (`code`, `segment`, `tag`, `element`, `component`,
-`offset`, or null) and `messages`. An interchange with no readable UNB, or none at all, has null
-for what it could not give.
+`acknowledgementRequest` (UNB 0031 is 1), `receiptRequest` (it is 2), `test` (UNB 0035 says that it
+is a test), `closed` (read to its UNZ), `errorCount`, `firstError` (`code`, `segment`, `tag`,
+`element`, `component`, `offset`, or null), `groups` and `messages`. An interchange with no readable
+UNB, or none at all, has null for what it could not give. Its errors are those of UNB and UNZ:
+those of a group or a message are with it.
+
+A group (UNG to UNE) has `reference`, `sender` and `recipient`, `firstSegment`, `errorCount` and
+`firstError`; most interchanges have none.
 
 A message has `number` (from 1 in its interchange), `reference`, `type`, `version`, `release`,
-`agency`, `associationCode` (the parts of the UNH identifier), `firstSegment`, `start`, `end`,
-`errorCount`, `firstError` and, unless `--no-tree`, `segmentCount` and `segments`.
+`agency`, `associationCode` (the parts of the UNH identifier), `group` (the index of its group in
+`groups`, or null), `firstSegment`, `start`, `end`, `errorCount`, `firstError` and, unless
+`--no-tree`, `segmentCount` and `segments`.
 
 A segment has `number`, `tag`, `start`, `end` and `elements`: for each element, in order, its
 repetitions (one unless the interchange repeats elements, syntax version 4), and for each

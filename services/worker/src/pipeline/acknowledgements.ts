@@ -1,4 +1,5 @@
 import {
+  type GroupAcknowledgement,
   type InterchangeAcknowledgement,
   type MessageAcknowledgement,
   syntaxErrorWords,
@@ -39,14 +40,25 @@ function messageReason(message: MessageAcknowledgement): string {
   return `message ${message.reference}: ${words(message.code)}${where(message)}${segments === "" ? "" : ` (${segments})`}`;
 }
 
+/** A group that is rejected takes all of its messages with it, and the CONTRL does not name them. */
+const groupReason = (group: GroupAcknowledgement): string =>
+  `group ${group.reference}: ${words(group.code)}${where(group)}`;
+
+const counted = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
 /** Why a partner refused an interchange, in a sentence, from its CONTRL. */
 export function refusal(acknowledgement: InterchangeAcknowledgement): string {
+  const groups = acknowledgement.groups.filter((group) => group.status === "rejected");
   const rejected = acknowledgement.messages.filter((message) => message.status === "rejected");
+  const what = [
+    ...(groups.length > 0 ? [counted(groups.length, "group")] : []),
+    ...(rejected.length > 0 || groups.length === 0 ? [counted(rejected.length, "message")] : []),
+  ].join(" and ");
   const head =
     acknowledgement.status === "rejected"
       ? `The partner rejected interchange ${acknowledgement.reference}: ${words(acknowledgement.code)}${where(acknowledgement)}.`
-      : `The partner rejected ${rejected.length} message${rejected.length === 1 ? "" : "s"} of interchange ${acknowledgement.reference}.`;
-  const details = rejected.map(messageReason).join("; ");
+      : `The partner rejected ${what} of interchange ${acknowledgement.reference}.`;
+  const details = [...groups.map(groupReason), ...rejected.map(messageReason)].join("; ");
   return `${head}${details === "" ? "" : ` ${details[0]?.toUpperCase()}${details.slice(1)}.`}`.slice(
     0,
     2000,

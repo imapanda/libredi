@@ -202,14 +202,15 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
   grow with the number of messages ever delivered;
 - accepted: the message moves `delivered` → `acknowledged`;
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
-  (the syntax error codes 0085, the segment and element at fault);
+  (the syntax error codes 0085, the segment and element at fault); so it is when a group of the
+  interchange is rejected, though its messages are not named;
 - a CONTRL that only says it was received changes nothing;
 - the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
   `failed` when it is not a CONTRL or names an interchange that was not sent and delivered
   (nothing else is touched).
 
-The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
-CONTRL in the `message.parse` step, whatever its check found: written by
+The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1, or 2 for a
+receipt: action 8, unless it is rejected) gets its CONTRL in the `message.parse` step, whatever its check found: written by
 [`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
 rejected with the syntax error codes), numbered by the `References` port (only interchanges that
 will be answered take a number), archived as `<reference>.contrl.edi`, and sent with
