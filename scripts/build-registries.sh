@@ -23,7 +23,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 # The image of the services' build stage (scripts/check-pins.sh keeps them the same), and the pnpm
 # of package.json (pinned by version, as the Dockerfiles install it; the packages it installs are
 # pinned by pnpm-lock.yaml).
-image=node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
+image=node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 pnpm=pnpm@12.15.0
 
 usage() {

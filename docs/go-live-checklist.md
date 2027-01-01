@@ -103,18 +103,22 @@ and scheduling it every week ([schedule](backup.md#schedule), [verify](backup.md
 
 ## 5. Alerts
 
-Someone must hear of a failed message, the day it fails. The command checks
-`config/alerts/alerts.json` ([alerts](operations.md#alerts)): channels for `production`, and none
-left at the example's addresses. In the database it counts the alerts delivered and those of the
-last 7 days that were not (`worker.alert_sends`): an alert that was not delivered is a problem of
-its channel's endpoint.
+Someone must hear of a failed message, the day it fails. The settings of `production` are in one
+of two places ([alerts](operations.md#alerts)): saved on the console's *Alerts* page
+(`api.alert_settings`), which then takes the place of the file's entry, even with no channel; or
+else in `config/alerts/alerts.json`. The command checks the one the worker uses: channels for
+`production`, and none left at the example's addresses. In the database it counts the alerts
+delivered and those of the last 7 days that were not (`worker.alert_sends`): an alert that was not
+delivered is a problem of its channel's endpoint.
 
-**One alert, end to end, on each channel**, before real traffic: give `test` the same channels in
+**One alert, end to end, on each channel**, before real traffic; whether it reached every channel
+is the box to tick. With settings saved on the console, *Send a test alert* on the *Alerts* page of
+`production`: within a minute the worker sends it to each channel and logs `test alert sent` (a
+test alert is not counted in `worker.alert_sends`). With the file, give `test` the same channels in
 `alerts.json`, restart the worker (`docker compose up --detach worker`), and make one message of
 `test` fail, for example a file that is not EDIFACT sent the way the test partner's files come.
-Within two minutes each channel receives the alert, and the command then counts it as delivered;
-whether it reached every channel is the box to tick. Take the channels of `test` out again if you
-want no alert from test.
+Within two minutes each channel receives the alert, and the command then counts it as delivered.
+Take the channels of `test` out again if you want no alert from test.
 
 With the [monitoring overlay](monitoring.md) (`compose.monitoring.yaml`), `check-stack.sh`
 checks that its receivers are not the example's, and a box asks for a test alert received by each

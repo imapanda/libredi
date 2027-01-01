@@ -282,8 +282,26 @@ fi
 # 5. The alerts: settings for production, and alerts delivered.
 section "5. Alerts"
 alerts="$config/alerts/alerts.json"
-if [ ! -f "$alerts" ]; then
-  problem "no $alerts: nobody is told of a failed message (docs/operations.md#alerts)"
+# Settings saved through the api (the console's Alerts page, api.alert_settings) take the place of
+# the file's entry for their environment, even with no channel; without them, the file's is used.
+saved=
+if [ -z "$database" ]; then
+  note "PostgreSQL does not answer (section 1): the alert settings saved on the console are not checked"
+elif ! saved=$(echo "SELECT CASE WHEN jsonb_typeof(s.settings -> 'channels') = 'array' THEN jsonb_array_length(s.settings -> 'channels') ELSE 0 END, (strpos(s.settings::text, 'example.org') > 0 OR strpos(s.settings::text, 'example.com') > 0)::int FROM api.alert_settings s JOIN api.environments e ON e.id = s.environment_id WHERE e.key = 'production'" | query); then
+  saved=
+  problem "cannot read the alert settings saved on the console (api.alert_settings)"
+fi
+if [ -n "$saved" ]; then
+  channels=$(printf '%s' "$saved" | cut -d'|' -f1)
+  if [ "${channels:-0}" -eq 0 ]; then
+    problem "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever $alerts says (docs/operations.md#alerts)"
+  elif [ "$(printf '%s' "$saved" | cut -d'|' -f2)" = 1 ]; then
+    problem "the alert settings of production saved on the console still send to the example's addresses (example.org)"
+  else
+    ok "the alerts of production go to $channels channels (saved on the console)"
+  fi
+elif [ ! -f "$alerts" ]; then
+  problem "no alert settings for production, neither saved on the console nor in $alerts: nobody is told of a failed message (docs/operations.md#alerts)"
 elif ! channels=$(jq -e '.environments.production.channels | length' "$alerts" 2>/dev/null) || [ "$channels" -eq 0 ]; then
   problem "$alerts has no channel for production, or is not valid JSON (docs/operations.md#alerts)"
 elif grep -q -e 'example\.org' -e 'example\.com' "$alerts"; then

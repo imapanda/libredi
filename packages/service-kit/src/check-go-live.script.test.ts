@@ -41,6 +41,7 @@ case "$*" in
     case "$query" in
       *"stand-in for senders.sql"*) rows "\${STUB_SENDERS:-}" ;;
       *worker.alert_sends*) rows "\${STUB_ALERTS:-2|2030-10-14|0}" ;;
+      *api.alert_settings*) [ -z "\${STUB_SAVED_FAILS:-}" ] || exit 1; rows "\${STUB_SAVED_ALERTS:-}" ;;
       *api.flows*) rows "\${STUB_FLOWS:-3|3}" ;;
       *api.tokens*) rows "\${STUB_TOKENS:-}" ;;
       *) echo "unexpected query: $query" >&2; exit 9 ;;
@@ -378,7 +379,7 @@ describe("scripts/check-go-live.sh", () => {
   it("says when the alert settings or the connectors' file are missing or not valid", () => {
     rmSync(join(install, "config/alerts/alerts.json"));
     expect(problems(check().out)).toEqual([
-      "no ./config/alerts/alerts.json: nobody is told of a failed message (docs/operations.md#alerts)",
+      "no alert settings for production, neither saved on the console nor in ./config/alerts/alerts.json: nobody is told of a failed message (docs/operations.md#alerts)",
     ]);
     writeFileSync(join(install, "config/alerts/alerts.json"), '{"environments":{"test":{}}}');
     writeFileSync(join(install, "config/connectors/connectors.json"), "{ not json");
@@ -386,6 +387,35 @@ describe("scripts/check-go-live.sh", () => {
       "./config/alerts/alerts.json has no channel for production, or is not valid JSON (docs/operations.md#alerts)",
       "./config/connectors/connectors.json is not valid JSON",
     ]);
+  });
+
+  it("takes the alert settings saved on the console over the file's", () => {
+    rmSync(join(install, "config/alerts/alerts.json"));
+    let run = check({ STUB_SAVED_ALERTS: "2|0" });
+    expect(problems(run.out)).toEqual([]);
+    expect(run.out).toContain(
+      "ok       the alerts of production go to 2 channels (saved on the console)",
+    );
+    // Saved with no channel, they turn the alerts off even where the file has channels.
+    writeFileSync(
+      join(install, "config/alerts/alerts.json"),
+      JSON.stringify({
+        environments: { production: { channels: [{ type: "email", to: ["a@b.invalid"] }] } },
+      }),
+    );
+    expect(problems(check({ STUB_SAVED_ALERTS: "0|0" }).out)).toEqual([
+      "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever ./config/alerts/alerts.json says (docs/operations.md#alerts)",
+    ]);
+    expect(problems(check({ STUB_SAVED_ALERTS: "1|1" }).out)).toEqual([
+      "the alert settings of production saved on the console still send to the example's addresses (example.org)",
+    ]);
+    run = check({ STUB_SAVED_FAILS: "1" });
+    expect(problems(run.out)).toEqual([
+      "cannot read the alert settings saved on the console (api.alert_settings)",
+    ]);
+    expect(run.out).toContain(
+      "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)",
+    );
   });
 
   it("names the gateway's users that log in with a password or have no session limit", () => {
