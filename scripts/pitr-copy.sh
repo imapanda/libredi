@@ -18,8 +18,10 @@
 #    signs the backups (default $LIBREDI_BACKUP_SIGNING_KEY): replaying a log runs what it says as
 #    the superuser, and age proves nothing about who wrote a file.
 # 3. --bucket: what each list names goes to an S3-compatible bucket, and the list last, so that a
-#    list in the bucket names files that are there. Nothing of the bucket is replaced or removed: its
-#    lifecycle rule does that, and the credentials need only to list, read and write.
+#    list in the bucket names files that are there. Nothing of the bucket is changed or removed: its
+#    lifecycle rule removes what is old, and the credentials need only to list, read and write. The
+#    small files that say how the histories of a database follow each other are written again every
+#    day, the same, so that the rule leaves them.
 #
 # --bucket is a file of NAME=value lines, readable by its owner only: LIBREDI_PITR_BUCKET
 # (bucket/prefix), and the settings of rclone for a remote named PITR (RCLONE_CONFIG_PITR_TYPE=s3,
@@ -215,9 +217,9 @@ sed -E 's|^\./(.*)\.sums$|\1|' "$work/lists" >"$work/lists.names"
 sed -E 's/^[0-9a-f]{64}  //' "$work/lines" | sort >"$work/listed"
 comm -23 "$work/sorted" "$work/listed" >"$work/new"
 if [ -s "$work/new" ]; then
-  # Later than every other list, even when the clock was put back.
+  # Later than every other list and base backup, even when the clock was put back.
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  last=$(sort "$work/lists.names" | tail -n 1)
+  last=$({ cat "$work/lists.names"; sed -nE 's|^[0-9]+/base/([0-9TZ]{16})/.*|\1|p' "$work/now"; } | sort | tail -n 1)
   if [ -n "$last" ] && printf '%s %s\n' "$stamp" "$last" | awk '{ exit !($1 "" <= $2 "") }'; then
     stamp=$(date -u -d "$(echo "$last" | sed -E 's/^(.{4})(..)(..)T(..)(..)(..)Z$/\1-\2-\3T\4:\5:\6Z/') + 1 second" +%Y%m%dT%H%M%SZ)
   fi
@@ -235,6 +237,14 @@ if [ -s "$work/new" ]; then
   sync "$repository/lists"
 fi
 if [ -n "$archive" ]; then mv "$repository/lists/.archived.next" "$repository/lists/.archived"; fi
+
+# From here on the lists are whole: the next run may make its own while this one copies, which takes
+# as long as a base backup is large.
+flock -u 9
+if [ -n "$bucket" ]; then
+  exec 8>"$repository/lists/.copying"
+  flock -n 8 || exit 0
+fi
 
 # 3. To the bucket: for each list not copied yet, its files and its signature, then itself.
 if [ -n "$bucket" ]; then
@@ -254,6 +264,20 @@ if [ -n "$bucket" ]; then
       fail "the copy to the bucket failed, and will go on from there: $(tail -n 2 "$work/rclone" | tr '\n' ' ')"
     touch "$list.copied"
   done <"$work/tocopy"
+  # The histories of the timelines are read by every later recovery, however old they are: once a day
+  # they are written again, as they are, so that a rule of the bucket that removes what is old leaves
+  # them. With the lists that name them.
+  if [ -z "$(find "$repository/lists/.histories" -mmin -1440 2>/dev/null)" ]; then
+    (cd "$repository" && find . -type f \( -path './[0-9]*/wal/*.history.*' -o -path './[0-9]*/timelines/*.history' \) ! -name '.*' &&
+      find lists -type f -name '[0-9]*Z.sums' -exec grep -l '\.history' {} + | sed 'p; s/$/.sig/') >"$work/histories" || true
+    sed 's|^\./||' "$work/histories" | while read -r file; do
+      if [ -e "$repository/$file" ]; then echo "$file"; fi
+    done >"$work/batch"
+    [ ! -s "$work/batch" ] || rclone "$repository:/repository:ro" copy --files-from-raw - --ignore-times --no-traverse \
+      /repository "PITR:$target" <"$work/batch" 2>"$work/rclone" ||
+      fail "the histories of the database could not be written again in the bucket: $(tail -n 2 "$work/rclone" | tr '\n' ' ')"
+    touch "$repository/lists/.histories"
+  fi
 fi
 
 if [ -n "$metrics" ]; then

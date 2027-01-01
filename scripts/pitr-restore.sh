@@ -162,10 +162,8 @@ sql() {
   (cd "$repo" && timeout 60 docker compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet \
     --tuples-only --no-align --command="$1") </dev/null
 }
-alive=""
 : >"$work/counters"
 if [ -n "$(in_use postgres)" ] && current=$(sql "SELECT system_identifier FROM pg_control_system()" 2>/dev/null); then
-  alive=1
   if [ -n "$keep_numbering" ]; then
     sql "COPY (SELECT environment_id, partner_id, kind, next_value, prefix, width FROM api.reference_counters ORDER BY 1, 2, 3) TO STDOUT" >"$work/counters" ||
       fail "cannot read the counters of the database in use: give --advance-numbering <n> instead"
@@ -292,7 +290,10 @@ if [ -n "$signer" ]; then
   awk -v from="$base" -v all="$archive" 'reading == "histories" { history[$0]; next }
     all != "" || substr($0, 1, 16) "" >= from "" || $0 in history' reading=histories "$work/histories" reading=all "$work/all" >"$work/verify"
   while read -r name; do
-    if verify "$repository/lists/$name" libredi-pitr; then cat "$repository/lists/$name" >>"$work/lists"; fi
+    # What is used is the copy that was checked.
+    cp "$repository/lists/$name" "$work/one"
+    cp "$repository/lists/$name.sig" "$work/one.sig" 2>/dev/null || continue
+    if verify "$work/one" libredi-pitr; then cat "$work/one" >>"$work/lists"; fi
   done <"$work/verify"
   cp "$work/needed" "$work/asked"
   if [ -n "$archive" ]; then (cd "$repository" && find files -type f ! -name '.*') >>"$work/asked"; fi
@@ -454,21 +455,21 @@ wait "$server" || true
 server=""
 [[ $(pg_controldata "$new" | sed -n 's/^Database cluster state: *//p') == "shut down" ]] || fail "the recovered database did not stop cleanly"
 
-# Finished, and named so: whatever happens now, it is there.
-mv "$new" "$PGDATA.recovered-$stamp"
-new="$PGDATA.recovered-$stamp"
+# Finished, and named so. From here on, nothing removes it.
+recovered="$PGDATA.recovered-$stamp"
+mv "$new" "$recovered"
+new=""
 kept=""
 if [[ -e $PGDATA ]]; then
   kept="$PGDATA.before-pitr-$stamp"
-  mv "$PGDATA" "$kept"
+  mv "$PGDATA" "$kept" || fail "the database in use cannot give its place to the recovered one, which is in $recovered"
 fi
-if ! mv "$new" "$PGDATA"; then
+if ! mv "$recovered" "$PGDATA"; then
   [[ -z $kept ]] || mv "$kept" "$PGDATA"
-  recovered=$new
-  new=""
   fail "the recovered database, in $recovered, could not take the place of the one in use, which is as it was"
 fi
-new=""
+# It is in place: what fails now is only told.
+set +e
 sync "$(dirname "$PGDATA")"
 end=$(sed -n 's/.*last completed transaction was at log time \([0-9-]* [0-9:]*\).*/\1/p' "$log" | tail -n 1)
 echo "pitr-restore: recovered on timeline $(pg_controldata "$PGDATA" | sed -n "s/^Latest checkpoint's TimeLineID: *//p"); the last transaction it holds is of ${end:-before the base backup} UTC"
@@ -479,6 +480,7 @@ if [[ $target != - && -n $end ]]; then
   ((before < 300)) || echo "pitr-restore: WARNING: that is $before seconds before the time asked for: nothing was written in between, in this history. Was the database in use then? See --timeline" >&2
 fi
 [[ -z $kept ]] || echo "pitr-restore: the database of before is kept in $kept ($(du -sh "$kept" | cut -f1))"
+exit 0
 RECOVER
 )
 numbering=none

@@ -112,11 +112,12 @@ RCLONE_CONFIG_PITR_ACCESS_KEY_ID=...
 RCLONE_CONFIG_PITR_SECRET_ACCESS_KEY=...
 ```
 
-- **Nothing in the bucket is replaced or removed** by Libredi. Give its credentials the right to
+- **Nothing in the bucket is changed or removed** by Libredi. Give its credentials the right to
   list, read and write, not to delete: someone who takes the machine cannot then take its past.
   Object lock is a second layer.
-- **A lifecycle rule** of the bucket removes what is old. Keep a day more than the base backups of
-  the machine (8 days with `--keep 7`), or longer.
+- **A lifecycle rule** of the bucket removes what is old, by the age of the objects. Keep a day more
+  than the base backups of the machine (8 days with `--keep 7`), or longer. The few small files that
+  every later recovery needs, whatever their age, are written again every day.
 - A run that fails (the network, the bucket) exits 1 and says why, and the next one goes on from
   there. A list of files goes to the bucket after the files it names.
 
@@ -150,7 +151,8 @@ With `--metrics`, [Prometheus](monitoring.md) watches the same figures
    taken and sent as before. Once the repository is back, all that waited is archived and nothing is
    missing.
 2. **You are told** within 10 minutes (`LibrediPitrLogNotArchived`), and the log that waits is in
-   `libredi_pitr_waiting_bytes`.
+   `libredi_pitr_waiting_bytes`. There it is not compressed: 16 MB a minute at least, about 1 GB an
+   hour, however quiet the gateway is.
 3. **If it lasts, and the disk of the database has less than 10 % free**, each file of the log that
    has waited for more than 5 minutes is **given up** rather than left to fill it, which would stop
    the gateway (at once under a third of that). The gap is written down, `pitr-check.sh`
@@ -197,8 +199,12 @@ scripts/pitr-restore.sh --to '2030-10-15 14:05:00+02:00' --keep-numbering \
 ```bash
 docker compose up --detach --wait postgres
 scripts/pitr-restore.sh --latest --advance-numbering 100 \
-  --signer ~/backup-signing.key.pub --identity /dev/shm/libredi-backup.key --yes
+  --signer ~/backup-signing.key.pub --sign-key /etc/libredi/backup-signing.key \
+  --identity /dev/shm/libredi-backup.key --yes
 ```
+
+`--sign-key` signs the last minute of the log, which cron had not signed yet: give it on the machine
+that wrote the log, not on a new one, where what the old machine signed is all there is.
 
 - **Without `--yes`**, everything that can be checked is, the script says from which base backup and
   through how many files of the log it would go, and nothing changes.
@@ -273,7 +279,19 @@ volume destroyed while it is written to, a repository that refuses files, one th
 that were changed, a machine with nothing but the bucket. Every recovery must bring back exactly the
 rows of its time.
 
-MEASURES
+Measured on 1 January 2027 on a machine of 16 cores under heavy load from other work, PostgreSQL with the
+2 processors of the stack: take them as what to expect at worst, and time your own.
+
+| What | Figure |
+| --- | --- |
+| The end of the recovery before the loss of the volume, with a check every 3 s, seven runs | 1.2 to 5.7 s: the interval, and up to 3 s to archive |
+| So with cron, every minute | 65 s at most for the disk of the database |
+| A base backup of a database of 976 MB | 12 s, 46 MB once compressed (its rows are repetitive) |
+| 420 MB of log, written by 41,000 transactions in a minute | 36 MB in the repository; the archiver kept up with it |
+| The check, and the signing of a minute | 1.0 s and 0.3 s |
+| The recovery of that database: 976 MB unpacked and checked, 420 MB of log replayed | 52 s |
+
+So a recovery takes seconds for each GB of database and of log, and the people take longer than it does.
 
 ## Limits
 

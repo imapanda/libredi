@@ -225,6 +225,8 @@ expect_rows "110 1 310" "recovered to a time after the first recovery, from a ba
 # The clean-up, with base backups of several histories: none that is kept may lose its log.
 must scripts/pitr-base.sh --sign-key "$work/keys/sign" --keep 2
 [ -d "$abandoned" ] || die "the base backup of the history that was left went before its time"
+must scripts/pitr-base.sh --prune --keep 2
+[ "$(find "$repository/$first_system/base" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 3 ] || die "--prune removed what --keep 2 had left, or took one more"
 write 311 320
 sleep 1
 between=$(clock)
@@ -321,6 +323,28 @@ must scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.
 chmod 644 "$work/bucket.env"
 refused "others can read it" scripts/pitr-copy.sh --fetch "$work" --bucket "$work/bucket.env"
 chmod 600 "$work/bucket.env"
+
+# A rule of the bucket removed what is old: the histories, which every later recovery reads, are
+# written again every day.
+bucket() { docker exec "$s3" sh -c "cd /data/pitr/installation && $1"; }
+bucket "ls $first_system/timelines/00000002.history $first_system/wal/00000002.history.zst.age >/dev/null" || die "the histories are not in the bucket"
+bucket "rm -f $first_system/timelines/* $first_system/wal/*.history.*"
+touch -d '2 days ago' "$repository/lists/.histories"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --bucket "$work/bucket.env"
+bucket "ls $first_system/timelines/00000002.history $first_system/wal/00000002.history.zst.age $first_system/wal/00000002.history.sha256 >/dev/null" ||
+  die "the histories that the bucket had removed are not written again"
+ok "the histories of the database outlive the rule of a bucket that removes what is old"
+# A large copy that is not over: the new files are listed and signed all the same.
+close_log
+lists=$(find "$repository/lists" -name '*.sums' | wc -l)
+# shellcheck disable=SC2086,SC2016 # options without spaces; expanded by the inner shell
+in_dir flock "$repository/lists/.copying" sh -c 'scripts/pitr-copy.sh "$@"' copy $sign --bucket "$work/bucket.env" >"$work/out" 2>&1 || die "a run behind a copy failed"
+[ "$(find "$repository/lists" -name '*.sums' | wc -l)" = $((lists + 1)) ] || die "nothing is signed while a copy runs"
+[ "$(find "$repository/lists" -name '*.copied' | wc -l)" = "$lists" ] || die "two copies ran at once"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --bucket "$work/bucket.env"
+ok "the log is signed every minute, however long a copy takes"
 
 # A lost machine: nothing but the bucket and the keys.
 mkdir "$shm/fetched"
