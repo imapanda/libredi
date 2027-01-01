@@ -188,7 +188,7 @@ try things in test, or keep partner specifications ([Remote MCP server](mcp-remo
 A partner's files come through its endpoints, which name it. A token that names the partner itself
 (`partnerId` of `POST /messages`, or of `POST /messages/archived` without `endpointId`) sends a file
 as that partner: it counts against what the partner may send, and the worker checks its sender
-against the partner's identifiers. So (#480):
+against the partner's identifiers. So (#519):
 
 - the partner must be one of the environment (422), and a file names one: `POST /messages` without
   `partnerId` is 400, and `POST /messages/archived` without an endpoint or a partner is 422;
