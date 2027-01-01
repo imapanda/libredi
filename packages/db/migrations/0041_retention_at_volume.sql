@@ -25,7 +25,7 @@ $$;
 REVOKE ALL ON FUNCTION api.mark_replay() FROM PUBLIC;
 CREATE TRIGGER mark_replay BEFORE INSERT ON api.messages
   FOR EACH ROW EXECUTE FUNCTION api.mark_replay();
--- lint: allow large-data-change: only the replays, found by their index, a few in a hundred messages
+-- lint: allow large-data-change: the replays only, by their index: 0.1 s on 473210 rows of api.messages
 UPDATE api.messages SET replay = true WHERE replay_of IS NOT NULL;
 ALTER TABLE api.messages DROP CONSTRAINT messages_check3;
 -- lint: allow one-step-constraint: 0.1 s on 473210 rows of api.messages, services stopped
@@ -81,6 +81,7 @@ REVOKE ALL ON worker.retention_progress FROM libredi_worker;
 -- at most `p_limit`; with `p_held`, those on legal hold instead (which stay). As api.retention_expired
 -- (0021), which it replaces, with the same rules, read in the order of messages_received (0039): it
 -- stops at the limit.
+-- lint: allow contract-step: api.retention_due replaces it, and nothing else calls it
 DROP FUNCTION api.retention_expired(text, text, text[], text[], timestamptz, boolean, integer);
 CREATE FUNCTION api.retention_due(
   p_environment_id smallint, p_default text, p_types text[], p_retentions text[], p_now timestamptz,
