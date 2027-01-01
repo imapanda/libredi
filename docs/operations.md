@@ -158,6 +158,44 @@ It exits 1 when a check failed, 0 otherwise. `--quiet` prints only the warnings 
 `check`, `status`, `message` and `next` (null when there is nothing to do). It changes nothing, and
 prints names, versions, states and counts, never a secret.
 
+## A support bundle
+
+```bash
+scripts/support-bundle.sh --backups /backups
+```
+
+When you ask someone for help, one archive with what they need: the
+[diagnosis](#diagnose-an-installation), the versions, the state of the containers, their recent logs
+(the last 24 hours, 5,000 lines of each service at most: `--since`, `--tail`), the configuration,
+and counts of the database (messages by state, queues, sizes of the tables). Nothing is sent: it
+writes two files, readable by you only.
+
+- **`libredi-support-<time>.tar.gz`**: the bundle. Read it (`tar -xzf`), then send it.
+- **`libredi-support-<time>.names`**: who each pseudonym of the bundle is (`[partner-3]`). It names
+  your partners: keep it, and send it to nobody. When the person who helps asks about
+  `[endpoint-2]`, look it up there.
+
+What is removed, and how:
+
+| What | How |
+| --- | --- |
+| Every value of a secret setting (`.env`, the environment of the containers) and of a secret file (`config/secrets/`, `first-admin-token`, Alertmanager's) | Found wherever it is, also written in base64, in hexadecimal or in an address, and replaced by `[secret]`. `.env` shows each setting, and the value of those that hold a choice only (`LIBREDI_PORT`, the limits) |
+| The names of partners, their identifiers, endpoints, flows, mappings, tokens, hosts, accounts and the gateway's users | One pseudonym each, the same in every file, so that a line of a log still goes with its endpoint in the configuration |
+| Webhook addresses, other addresses, emails, public IP addresses, numbers of 8 digits and more (a GLN, a SIRET) | By their shape, whoever they belong to. The path of a webhook is taken for a secret |
+| Documents | No message or file is read. A log line keeps the fields of a list (the time, the code, the state, the ids...); any other field, the text of an error and what PostgreSQL quotes (`DETAIL`, `STATEMENT`) are removed |
+| Tokens, keys, certificates, anything that looks random | By their shape, even when the installation does not know them |
+
+Then the files are read once more: if one still holds a known value, or something with the shape of
+a secret or of a document, the command says where, writes no bundle and exits 1. The ids of
+messages stay (they follow a message from service to service), and so do times, counts and the
+names of the containers. The rules are in
+[`packages/support-bundle`](../packages/support-bundle/README.md), and run in the image of the api,
+in a container without a network: the machine needs nothing more.
+
+It is made even when the stack is down, as long as Docker answers and the image of the api is
+there; without the database, the partners' names are taken from `connectors.json` alone, and the
+bundle says so. Otherwise, send what `scripts/diagnose.sh` prints, which you read first.
+
 ## Before exposing the stack
 
 On `main` since #396. The stack listens on `127.0.0.1` until you publish it, with the `tls`

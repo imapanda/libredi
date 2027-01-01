@@ -8,7 +8,9 @@ from what you see. For the meaning of every validation code, see the
 
 On an installation, start with `scripts/diagnose.sh`: it checks the services, the database, the
 networks, HTTPS, the SFTP gateway, the endpoints, the disks and the backups, and says what to do about
-each thing it finds ([diagnose an installation](operations.md#diagnose-an-installation)).
+each thing it finds ([diagnose an installation](operations.md#diagnose-an-installation)). Still stuck:
+`scripts/support-bundle.sh` makes an archive you can send to someone who helps you, without your
+secrets, your partners' names or their documents ([a support bundle](operations.md#a-support-bundle)).
 
 ## Installing
 

@@ -645,7 +645,8 @@ dashboards and alerts, storage, tokens, certificates and host keys.
   stack](troubleshooting.md#the-compose-stack). `docker compose logs <service>` says why, in JSON
   lines; `migrate` first, when the services do not start.
 - A message that failed, a queue that does not drain: [operations](operations.md).
-- Still stuck: [support](../SUPPORT.md).
+- Still stuck: [support](../SUPPORT.md), with the archive that `scripts/support-bundle.sh` makes, without
+  your secrets or your partners' names ([a support bundle](operations.md#a-support-bundle)).
 
 ## The stack with Docker Compose
 
