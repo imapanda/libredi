@@ -273,7 +273,7 @@ function MessageDetail({ id }: { id: string }) {
             {t("message.download")}
           </button>
           {segments.length > SHOWN && (
-            <p className="hint">{t("message.truncated", { count: String(SHOWN) })}</p>
+            <p className="hint">{t("message.truncated", { count: SHOWN })}</p>
           )}
           <table className="segments">
             <caption className="visually-hidden">{t("message.raw")}</caption>

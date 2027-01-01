@@ -17,7 +17,7 @@ export const mappingsFr: MappingsMessages = {
   "mappings.file.unreadable": "Ce fichier n’a pas pu être lu.",
   "mappings.empty": "Aucun mapping n’est ouvert.",
   "mappings.summary":
-    "{name}, version {version} : {fields} champs, dont {low} avec une confiance faible.",
+    "{name}, version {version}. Champs\u00A0: {fields}. Avec une confiance faible\u00A0: {low}.",
   "mappings.valid": "Le mapping respecte le contrat.",
   "mappings.invalid": "Le mapping ne respecte pas le contrat :",
   "mappings.problem": "{where} : {message}",

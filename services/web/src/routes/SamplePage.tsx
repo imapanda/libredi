@@ -164,7 +164,7 @@ export function SamplePage() {
             <span aria-hidden="true">{report.valid ? "✓ " : "✗ "}</span>
             {t(report.valid ? "samples.valid" : "samples.invalid", {
               name: file.name,
-              messages: String(report.messageCount),
+              messages: report.messageCount,
             })}
           </p>
         )}

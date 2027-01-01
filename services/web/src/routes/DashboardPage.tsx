@@ -12,7 +12,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { useMe, useSession } from "../session.tsx";
 
 export function DashboardPage() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { api } = useSession();
   const me = useMe();
   const readiness = useQuery({
@@ -38,7 +38,13 @@ export function DashboardPage() {
             ? t("dashboard.error")
             : readiness.data.status === "ready"
               ? t("dashboard.ready")
-              : t("dashboard.notReady", { checks: failed.join(", ") })}
+              : t("dashboard.notReady", {
+                  checks: new Intl.ListFormat(language, { type: "conjunction" }).format(
+                    failed.map((name) =>
+                      name === "database" ? t("dashboard.check.database") : name,
+                    ),
+                  ),
+                })}
       </p>
       <Counts />
     </section>

@@ -64,6 +64,8 @@ export function UsagePage() {
       <td>{s(row.translationMs)}</td>
     </>
   );
+  // The days are counted in UTC: written in it too, or they would show as the day before.
+  const days = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeZone: "UTC" });
   const unit = usage.data === undefined ? undefined : perThousand(usage.data.totals);
 
   return (
@@ -121,7 +123,7 @@ export function UsagePage() {
             <tbody>
               {usage.data.rows.map((row) => (
                 <tr key={`${row.day}-${row.environment}-${row.direction}`}>
-                  <th scope="row">{row.day}</th>
+                  <th scope="row">{days.format(new Date(`${row.day}T00:00:00Z`))}</th>
                   <td>
                     {row.environment === "test" || row.environment === "production"
                       ? t(`environment.${row.environment}`)

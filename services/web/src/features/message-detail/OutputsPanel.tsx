@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { saveBytes } from "../../download.ts";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { decodeStart } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
@@ -61,9 +62,9 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
           >
             {dt(shown ? "detail.outputs.hide" : "detail.outputs.show", { name: file.fileName })}
           </button>{" "}
-          <button type="button" disabled={download.isPending} onClick={() => download.mutate()}>
+          <BusyButton busy={download.isPending} onClick={() => download.mutate()}>
             {dt("detail.download", { name: file.fileName })}
-          </button>
+          </BusyButton>
         </td>
       </tr>
       <tr id={previewId} hidden={!shown}>
@@ -75,7 +76,7 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
           ) : (
             <>
               {start?.truncated === true && (
-                <p className="hint">{dt("detail.text.truncated", { count: String(MOST_TEXT) })}</p>
+                <p className="hint">{dt("detail.text.truncated", { count: MOST_TEXT })}</p>
               )}
               <pre className="file-text">{start?.text}</pre>
             </>

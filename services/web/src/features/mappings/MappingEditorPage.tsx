@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import type { Document } from "yaml";
+import { useFocusNext } from "../../focus.tsx";
 import { PageHeading } from "../../PageHeading.tsx";
 import { mayDiscard, useUnsavedGuard } from "../../unsaved.ts";
 import { contextValues, forEachChain, type PathTree, pathTree, suggest } from "./completion.ts";
@@ -17,7 +18,7 @@ import {
 } from "./document.ts";
 // A copy of contracts/mapping/examples/order-to-csv.mapping.yaml: the image is built without contracts/.
 import example from "./example.mapping.yaml?raw";
-import { FieldPanel, FieldTable } from "./FieldTable.tsx";
+import { FILTER_ID, FieldPanel, FieldTable, fieldButtonId } from "./FieldTable.tsx";
 import { useMappingsText } from "./messages.ts";
 import { PreviewPanel } from "./PreviewPanel.tsx";
 import { createPreviewRunner, type PreviewRunner } from "./preview.ts";
@@ -51,6 +52,7 @@ export function MappingEditorPage({
   const [open, setOpen] = useState<Open | undefined>();
   const [fileError, setFileError] = useState<string | undefined>();
   const [selected, setSelected] = useState<string | undefined>();
+  const focusNext = useFocusNext();
   // The only copy of the changes is in this page until they are downloaded (#591).
   useUnsavedGuard(open?.changed === true ? mt("mappings.file.discard") : undefined);
 
@@ -167,8 +169,8 @@ export function MappingEditorPage({
             {mt("mappings.summary", {
               name: typeof data["name"] === "string" ? data["name"] : open.name,
               version: String(data["version"] ?? "?"),
-              fields: String(rows.length),
-              low: String(low.size),
+              fields: rows.length,
+              low: low.size,
             })}
           </p>
           <div role="status" aria-labelledby={`${id}-contract`}>
@@ -205,7 +207,11 @@ export function MappingEditorPage({
                   onChange={(fieldChange: FieldChange) =>
                     change((document) => changeField(document, row.path, fieldChange))
                   }
-                  onClose={() => setSelected(undefined)}
+                  onClose={() => {
+                    setSelected(undefined);
+                    // A field the filter no longer shows has no button: then the filter itself.
+                    focusNext(fieldButtonId(row.key), FILTER_ID);
+                  }}
                   {...(complete === undefined ? {} : { complete })}
                 />
               )}

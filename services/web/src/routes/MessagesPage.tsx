@@ -10,6 +10,7 @@ import {
 import { BULK_LIMIT, BulkReplayPanel } from "../features/bulk-replay/BulkReplayPanel.tsx";
 import { useBulkText } from "../features/bulk-replay/messages.ts";
 import { plainError } from "../features/errors/plain.ts";
+import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { localMidnight } from "../local-midnight.ts";
 import { PageHeading } from "../PageHeading.tsx";
@@ -72,6 +73,7 @@ export function MessagesPage() {
   const { t, language } = useI18n();
   const { api } = useSession();
   const id = useId();
+  const focusNext = useFocusNext();
   // The token's environments only (#274): test first when it has it.
   const environments = useAllowedEnvironments();
   const start: Filters = { ...EMPTY, environment: useStartEnvironment("test") };
@@ -197,7 +199,9 @@ export function MessagesPage() {
         <p role="status">{t("messages.empty")}</p>
       ) : (
         <>
-          <p role="status">{t("messages.count", { count: String(items.length) })}</p>
+          <p role="status" id={`${id}-count`} tabIndex={-1}>
+            {t("messages.count", { count: items.length })}
+          </p>
           <table>
             <caption className="visually-hidden">{t("messages.title")}</caption>
             <thead>
@@ -265,13 +269,17 @@ export function MessagesPage() {
             </tbody>
           </table>
           {messages.hasNextPage && (
-            <button
-              type="button"
-              disabled={messages.isFetchingNextPage}
-              onClick={() => void messages.fetchNextPage()}
+            <BusyButton
+              busy={messages.isFetchingNextPage}
+              onClick={() => {
+                // With the last page, the button goes: the focus goes to the count.
+                void messages.fetchNextPage().then((after) => {
+                  if (!after.hasNextPage) focusNext(`${id}-count`);
+                });
+              }}
             >
               {t("messages.loadMore")}
-            </button>
+            </BusyButton>
           )}
           {replays && replayable.length > 0 && (
             // A panel per environment: what was reviewed in one is never sent to another.

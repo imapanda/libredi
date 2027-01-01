@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
+import { useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { randomId } from "../random-id.ts";
@@ -31,6 +32,7 @@ export function ReplayPanel({ message }: { message: Message }) {
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
+  const focusNext = useFocusNext();
   const me = useMe();
   const production = message.environment === "production";
   const allowed = mayReplay(me, message.environment);
@@ -74,7 +76,7 @@ export function ReplayPanel({ message }: { message: Message }) {
       <p className="hint">{t("replay.intro")}</p>
       {production && <p className="hint">{t("replay.productionHint")}</p>}
       {replay.isSuccess ? (
-        <p role="status">
+        <p role="status" id={`${id}-done`} tabIndex={-1}>
           {t("replay.done")}{" "}
           <Link to="/messages/$id" params={{ id: replay.data.id }}>
             <code>{replay.data.id}</code>
@@ -84,7 +86,8 @@ export function ReplayPanel({ message }: { message: Message }) {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            replay.mutate();
+            // The form goes with its button: the focus goes to the link of the replay.
+            replay.mutate(undefined, { onSuccess: () => focusNext(`${id}-done`) });
           }}
         >
           <VersionChoice
