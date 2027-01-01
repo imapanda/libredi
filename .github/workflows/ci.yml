@@ -256,6 +256,11 @@ jobs:
               - 'services/connectors/**'
               - 'infra/postgres/**'
               - 'tools/codegen/**'
+              # The gateway of scripts/test-sftp-intake.sh: its settings, its rules and what sets it up.
+              - 'compose.yaml'
+              - 'infra/sftpgo/**'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/test-sftp-intake.sh'
             as2-partner:
               - '.github/workflows/ci.yml'
               - 'tools/as2-partner/**'
@@ -304,6 +309,8 @@ jobs:
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
               - 'scripts/test-sftp-isolation.sh'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/check-go-live.sh'
             database:
               - *ts-shared
               - 'infra/postgres/**'
@@ -658,6 +665,10 @@ jobs:
           LIBREDI_TEST_FTP_ADDR: 127.0.0.1:2121
           LIBREDI_TEST_SERVER_USER: ci-partner
           LIBREDI_TEST_SERVER_PASSWORD: not-a-real-password
+      # What an upload becomes on SFTPGo with its real rules, limits and accounts (#661, #660).
+      - name: The intake of the SFTP gateway, on SFTPGo
+        working-directory: .
+        run: scripts/test-sftp-intake.sh -race
       - name: The logs of the test servers, when a step failed
         if: failure()
         working-directory: .
