@@ -54,7 +54,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the queues of the migrations", () => 
       },
     };
   };
-  const send = (queue: string) => ["SELECT pgmq.send($1, '{}'::jsonb)", [queue]] as const;
+  const send = (queue: string): [string, string[]] => [
+    "SELECT pgmq.send($1, '{}'::jsonb)",
+    [queue],
+  ];
   /** What a listener of a queue is told while `during` runs, and shortly after. */
   const notified = async (queue: string, during: () => Promise<void>): Promise<number> => {
     const listener = new pg.Client(database.url);
