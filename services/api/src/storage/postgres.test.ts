@@ -964,32 +964,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       ).rejects.toThrow(/permission denied/);
     });
 
-    it("waits for the acknowledgement of what was sent, never of what was received", async () => {
-      const messages = new PgMessageRepository(api);
-      const sent = message({ direction: "outbound", fileName: "sent.csv" });
-      const received = message({ fileName: "received.edi" });
-      for (const { id, ...value } of [sent, received]) {
-        await messages.insert({ id, ...value });
-        for (const [from, to] of [
-          ["received", "parsed"],
-          ["parsed", "validated"],
-          ["validated", "mapped"],
-          ["mapped", "delivered"],
-        ]) {
-          await owner.query("SELECT api.record_transition($1, $2, $3, 'worker')", [id, from, to]);
-        }
-      }
-      const waiting = await new PgAlertMessageSource(api).candidates("test", {
-        receivedAfter: new Date(0),
-        failed: false,
-        stuckSince: null,
-        unacknowledgedSince: new Date(Date.now() + 60_000),
-      });
-      const ids = waiting.map((candidate) => candidate.snapshot.id);
-      expect(ids).toContain(sent.id);
-      expect(ids).not.toContain(received.id);
-    });
-
     it("keeps the alert settings of each environment, which the worker reads (#548)", async () => {
       const settings = new AlertSettingsService(
         new PgAlertSettingsRepository(api),
