@@ -790,6 +790,8 @@ func TestConfigValidation(t *testing.T) {
 	for _, c := range []IMAPConfig{
 		{Server: server, AllowedSenders: []string{"@a"}},
 		{Server: server, AllowedSenders: []string{"@a"}, RequireAuthentication: AuthDKIM},
+		// Blank is missing (review): it would match no header and keep the endpoint on.
+		{Server: server, AllowedSenders: []string{"@a"}, AuthServID: "  "},
 	} {
 		if err := c.Validate(); err != nil {
 			t.Errorf("%+v refused: %v", c, err)

@@ -49,6 +49,20 @@ func TestAuthenticated(t *testing.T) {
 		{"dmarc other domain", []string{mx + "; dmarc=pass header.from=evil.test"}, "partner.test", AuthDMARC, false},
 		{"dkim does not satisfy dmarc", []string{mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDMARC, false},
 		{"no header", nil, "partner.test", AuthDKIM, false},
+		// From the review: forms RFC 8601 allows, and forms that must fail closed.
+		{"white space around =", []string{mx + "; dkim = pass header.d = partner.test"}, "partner.test", AuthDKIM, true},
+		{"dmarc with = apart", []string{mx + "; dmarc= pass header.from =partner.test"}, "partner.test", AuthDMARC, true},
+		{"a folded header", []string{mx + ";\r\n dkim=pass\r\n\theader.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"a method version", []string{mx + "; dkim/1=pass header.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"in upper case", []string{strings.ToUpper(mx) + "; DKIM=PASS HEADER.D=PARTNER.TEST"}, "partner.test", AuthDKIM, true},
+		{"a signature ending with = before header.d", []string{mx + "; dkim=pass header.b=abc= header.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"no authserv-id", []string{"; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"an unterminated quote", []string{mx + `; spf=pass smtp.mailfrom="x; dkim=pass header.d=partner.test`}, "partner.test", AuthDKIM, false},
+		{"an unterminated comment", []string{mx + "; dkim=fail (x; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"a no-break space is no white space", []string{mx + ";\u00a0dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"a fail and a pass for the same domain", []string{mx + "; dmarc=fail header.from=partner.test; dmarc=pass header.from=partner.test"}, "partner.test", AuthDMARC, false},
+		{"a pass, then a fail let in for the same domain", []string{mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"a pass, and a fail of another signer", []string{mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=esp.example"}, "partner.test", AuthDKIM, true},
 	}
 	for _, c := range cases {
 		if got := Authenticated(c.headers, c.domain, mx, c.method); got != c.want {

@@ -2,7 +2,6 @@ package email
 
 import (
 	"strings"
-	"unicode"
 )
 
 // Sender authentication modes for IMAPConfig.RequireAuthentication.
@@ -42,36 +41,48 @@ func Authenticated(headers []string, fromDomain, authServID, method string) bool
 			return false
 		}
 	}
+	// A pass for the domain, and no other result of the method for it: a server that copied a
+	// sender's value unquoted could have let a second verdict in, and a fail next to a pass for
+	// the same domain is no pass (another signature, for another domain, may fail).
+	passed := false
 	for _, words := range parts[1:] {
 		if len(words) == 0 {
 			continue
 		}
 		name, result, ok := strings.Cut(words[0], "=")
 		name, _, _ = strings.Cut(name, "/") // method version, if any
-		if !ok || result != "pass" || name != method {
+		if !ok || name != method {
 			continue
 		}
 		for _, prop := range words[1:] {
 			key, value, _ := strings.Cut(prop, "=")
 			value = strings.Trim(value, `"`)
+			var about bool
 			switch {
 			case method == AuthDKIM && key == "header.d" && strings.Contains(value, "."):
-				if value == fromDomain || strings.HasSuffix(fromDomain, "."+value) {
-					return true
-				}
-			case method == AuthDMARC && key == "header.from" && value == fromDomain:
-				return true
+				about = value == fromDomain || strings.HasSuffix(fromDomain, "."+value)
+			case method == AuthDMARC && key == "header.from":
+				about = value == fromDomain
 			}
+			if !about {
+				continue
+			}
+			if result != "pass" {
+				return false
+			}
+			passed = true
 		}
 	}
-	return false
+	return passed
 }
 
 // resinfos splits an Authentication-Results value into its parts, separated by ";", and each
 // part into its words, in lower case. A quoted string stays inside one word, and comments,
 // nested or not, are dropped (RFC 8601, RFC 5322): text that a sender chose, such as the
 // quoted local part of its address that a server copies into smtp.mailfrom, never becomes a
-// part or a word of its own. There is always at least one part.
+// part or a word of its own. Words are separated by the white space of RFC 5322 (space, tab,
+// CR, LF), and an "=" written with white space around it (dkim = pass, which RFC 8601 allows)
+// is joined to its words again. There is always at least one part.
 func resinfos(v string) [][]string {
 	var parts [][]string
 	var words []string
@@ -110,16 +121,35 @@ func resinfos(v string) [][]string {
 			depth++
 		case r == ';':
 			endWord()
-			parts = append(parts, words)
+			parts = append(parts, joinEquals(words))
 			words = nil
-		case unicode.IsSpace(r):
+		case r == ' ' || r == '\t' || r == '\r' || r == '\n':
 			endWord()
 		default:
 			word.WriteRune(r)
 		}
 	}
 	endWord()
-	return append(parts, words)
+	return append(parts, joinEquals(words))
+}
+
+// joinEquals joins "dkim", "=", "pass" (or "dkim=", "pass", or "dkim", "=pass") into
+// "dkim=pass". Only a side without an "=" of its own is joined, so that a value that ends with
+// "=", such as the base64 of a header.b, never takes the next property in.
+func joinEquals(words []string) []string {
+	var out []string
+	for _, w := range words {
+		if n := len(out); n > 0 {
+			prev := out[n-1]
+			if (w == "=" || strings.HasPrefix(w, "=")) && !strings.Contains(prev, "=") ||
+				strings.HasSuffix(prev, "=") && strings.Count(prev, "=") == 1 && !strings.HasPrefix(w, "=") {
+				out[n-1] = prev + w
+				continue
+			}
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 func domainOf(address string) string {

@@ -81,7 +81,9 @@ func (c IMAPConfig) Validate() error {
 // SenderCheck says why the senders of this mailbox cannot be checked: no AuthServID while the
 // check is on. A poller is never made without it.
 func (c IMAPConfig) SenderCheck() error {
-	if c.Authentication() != AuthNone && c.AuthServID == "" {
+	// Blank is missing: an authserv-id of spaces would match no header, and every mail would go to
+	// the error mailbox with the endpoint on and the gauge at 0.
+	if c.Authentication() != AuthNone && strings.TrimSpace(c.AuthServID) == "" {
 		return fmt.Errorf("imap %s: authServId is required to check senders: the authserv-id that "+
 			"the receiving mail server writes in its Authentication-Results headers (or requireAuthentication: none, "+
 			"which takes the From header as the sender wrote it)", c.Host)

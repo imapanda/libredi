@@ -6,6 +6,22 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: an endpoint the connectors left off at start is critical, the others say nothing
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_endpoint_disabled{service="connectors",endpoint="old-mailbox",environment="production"}'
+        values: '1x5'
+      - series: 'libredi_connector_endpoint_disabled{service="connectors",endpoint="erp-out",environment="production"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LibrediEndpointDisabled
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: old-mailbox, environment: production }
+            exp_annotations:
+              summary: "The endpoint old-mailbox of production is disabled"
+              description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+
   - name: a service with no replica left is down, and the watchdog always fires
     interval: 1m
     input_series:

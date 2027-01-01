@@ -276,7 +276,9 @@ drop-folder file moved to `done/`, or the mail flagged.
 
 An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
 pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
-empty, or `dkim` for a DKIM pass aligned with that domain. The verdict is read in the topmost
+empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need not
+cover the From header, and its alignment here (the signing domain or a parent of it) goes without
+the public suffix list, which the receiving server applies for DMARC. The verdict is read in the topmost
 `Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
 server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
 mail must have a single From header, the address the allow-list checks.
@@ -286,13 +288,17 @@ without `authServId` while the check is on, as a configuration written before it
 is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
 `libredi_connector_endpoint_disabled` at 1; the other endpoints run.
 
-The check relies on the receiving mail server, which must do two things (RFC 8601, section 5):
+The check relies on the receiving mail server, which must do three things (RFC 8601, section 5):
 add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
-in, and remove the ones that arrive from outside with that id. If it does not add one, the
-topmost header can be one the sender wrote. Libredi reads only the topmost header, and refuses a
+in; remove the ones that arrive from outside with that id; and quote the values it copies from
+the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add one,
+the topmost header can be one the sender wrote. Libredi reads only the topmost header, refuses a
 mail that has a second one with the same id below, which a server that removes them never lets
-through. A mail
-from a sender not allowed is marked as done, one whose sender is not authenticated goes to
+through, and refuses a mail whose header holds a pass and another result of the method for the
+same domain. `authServId` is the id exactly as the server writes it: a server that appends a job
+id to it (OpenDMARC's `AuthservIDWithJobID`) never matches, so turn that off.
+
+A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
 `errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or
 `SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at the debug level.
 
