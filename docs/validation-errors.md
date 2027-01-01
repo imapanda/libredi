@@ -221,12 +221,24 @@ an apostrophe without one: when a terminator is missing, what follows is read as
 **The file holds too many messages to be answered.** Severity: error.
 
 The file holds more interchanges and messages than are kept of one file to answer it with a
-CONTRL: 100,000 together. The check stops there.
+CONTRL, 100,000 together, or more messages than are read of one file, 1,000,000. The check stops
+there.
 
 Message: The file holds more than 100000 interchanges and messages, the most that one file is
 answered for.
 
 What to do: Ask the sender to send the messages in several files.
+
+#### `TOO_MANY_ISSUES`
+
+**The file has too many issues to go on.** Severity: error.
+
+More than 1,000,000 issues were found. The check stops there.
+
+Message: The file has more than 1000000 issues before this point.
+
+What to do: Correct the first issues and check the file again: so many usually have one cause,
+such as a file that is not EDIFACT or that was written with another separator.
 
 ### Envelopes
 

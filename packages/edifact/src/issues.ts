@@ -214,10 +214,18 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The file holds too many messages to be answered",
     meaning:
-      "The file holds more interchanges and messages than are kept of one file to answer it with a CONTRL: 100,000 together. The check stops there.",
+      "The file holds more interchanges and messages than are kept of one file to answer it with a CONTRL, 100,000 together, or more messages than are read of one file, 1,000,000. The check stops there.",
     message:
       "The file holds more than 100000 interchanges and messages, the most that one file is answered for.",
     hint: "Ask the sender to send the messages in several files.",
+  },
+  TOO_MANY_ISSUES: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file has too many issues to go on",
+    meaning: "More than 1,000,000 issues were found. The check stops there.",
+    message: "The file has more than 1000000 issues before this point.",
+    hint: "Correct the first issues and check the file again: so many usually have one cause, such as a file that is not EDIFACT or that was written with another separator.",
   },
   UNSUPPORTED_SYNTAX_VERSION: {
     layer: "envelope",

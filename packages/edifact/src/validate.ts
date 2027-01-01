@@ -10,6 +10,7 @@ import {
   shown,
   type ValidationIssue,
 } from "./issues.ts";
+import { MAX_ISSUES, MAX_RECORDS } from "./limits.ts";
 import type { LineColumn } from "./line-index.ts";
 import {
   applyOverrides,
@@ -21,7 +22,7 @@ import { type ParseOptions, parseMessages } from "./parser.ts";
 import { findRegistry, type RegistryView } from "./registry.ts";
 import { StructureChecker } from "./structure.ts";
 import { type InterchangeSummary, Summaries } from "./summary.ts";
-import type { Message, Segment } from "./tree.ts";
+import type { Envelope, Message, Segment } from "./tree.ts";
 import type { ParseIssue } from "./types.ts";
 
 export interface ValidateOptions {
@@ -232,19 +233,11 @@ class Collector implements IssueSink {
   }
 }
 
-/**
- * The most interchanges and messages, together, that a summary keeps a record of. A record takes a
- * few hundred bytes whatever the size of the message, and a message can be of four: without a
- * limit, the memory would depend on the number of messages and not on the size of the largest.
- */
-const MAX_RECORDS = 100_000;
-
-const tooManyRecords = (at: TokenizeErrorPosition): ParseError =>
-  new ParseError(
-    ParseErrorCode.TooManyRecords,
-    `The file holds more than ${MAX_RECORDS} interchanges and messages, the most that one file is answered for`,
-    at,
-  );
+/** Where an item starts, for the error of a file that is not checked from there on. */
+function startOf(item: Message | Envelope): TokenizeErrorPosition {
+  const { start, number, tag } = item.kind === "message" ? item.unh : (item.segments[0] as Segment);
+  return { offset: start, ...item.interchange.locate(start), segment: number, tag };
+}
 
 /** The structure and the data of one message, against the registry that describes it. */
 function checkMessage(
@@ -347,10 +340,8 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
       }
     },
     onLoneAdvice: (interchange, una) => {
-      if (summaries !== null && summaries.records >= MAX_RECORDS) {
-        const at = { ...interchange.locate(una.start), offset: una.start, segment: 0, tag: "UNA" };
-        throw tooManyRecords(at);
-      }
+      const { start } = una;
+      checkRoom(1, () => ({ offset: start, ...interchange.locate(start), segment: 0, tag: "UNA" }));
       enter(interchange.index);
       summaries?.lone(interchange, una);
       collector.add(
@@ -374,17 +365,23 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     throw new RangeError(`codeLists must be "closed", "all" or "off", not ${String(codeLists)}`);
   }
   const stream = parseMessages(bytes, parseOptions);
+  /** Ends the check at `at` when the file has more issues, or `records` more records, than it may. */
+  const checkRoom = (records: number, at: () => TokenizeErrorPosition): void => {
+    if (collector.count + stream.issueCount > MAX_ISSUES) {
+      const detail = `The file has more than ${MAX_ISSUES} issues before this point`;
+      throw new ParseError(ParseErrorCode.TooManyIssues, detail, at());
+    }
+    if (summaries !== null && summaries.records + records > MAX_RECORDS) {
+      const detail = `The file holds more than ${MAX_RECORDS} interchanges and messages, the most that one file is answered for`;
+      throw new ParseError(ParseErrorCode.TooManyRecords, detail, at());
+    }
+  };
   let complete = true;
   let messageCount = 0;
   try {
     for (const item of stream.items()) {
       enter(item.interchange.index);
-      if (summaries !== null && summaries.records >= MAX_RECORDS) {
-        const { start, number, tag } =
-          item.kind === "message" ? item.unh : (item.segments[0] as Segment);
-        const at = { ...item.interchange.locate(start), offset: start, segment: number, tag };
-        throw tooManyRecords(at);
-      }
+      checkRoom(summaries?.adds(item) ?? 0, () => startOf(item));
       summaries?.begin(item);
       if (item.kind === "message") {
         messageCount++;

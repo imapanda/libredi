@@ -11,17 +11,11 @@ import {
 } from "./charset.ts";
 import { describeByte, ParseError, ParseErrorCode } from "./errors.ts";
 import { shown } from "./issues.ts";
+import { MAX_RUN_SEGMENTS, MAX_SEGMENT_BYTES, MAX_UNITS } from "./limits.ts";
 import { type LineColumn, LineCursor } from "./line-index.ts";
 import type { Separators } from "./separators.ts";
 import { Source } from "./source.ts";
-import {
-  BudgetExceeded,
-  MAX_REPETITIONS,
-  MAX_RUN_SEGMENTS,
-  MAX_SEGMENT_BYTES,
-  type Store,
-  type StoreBuilder,
-} from "./store.ts";
+import { BudgetExceeded, MAX_REPETITIONS, type Store, type StoreBuilder } from "./store.ts";
 import { Tokenizer } from "./tokenizer.ts";
 import { TokenKind } from "./tokens.ts";
 import {
@@ -252,6 +246,8 @@ export class Splitter {
   unitStart = 0;
   unitSegment = 0;
   unitTag = 0;
+  /** With a tree: the units handed out so far. */
+  #units = 0;
   /** With a tree: an interchange that has started and has not been handed out yet. */
   created: InterchangeFacts | null = null;
 
@@ -431,8 +427,6 @@ export class Splitter {
       if (this.tagCode === UNT) {
         done = this.finishUnit(true);
       }
-    } else if (this.#builder !== null && this.#builder.segments >= MAX_RUN_SEGMENTS) {
-      done = this.finishUnit(false);
     }
     const node = this.node as InterchangeFacts;
     if (this.tagCode === UNB) {
@@ -447,6 +441,10 @@ export class Splitter {
       this.node = null;
       this.ung = null;
       this.segmentNumber = 0;
+    }
+    // Last, so that the UNG or the UNB that ends the part is the segment of the tree and not a span.
+    if (!this.inMessage && (this.#builder?.segments ?? 0) >= MAX_RUN_SEGMENTS) {
+      done = this.finishUnit(false) ?? done;
     }
     return done;
   }
@@ -668,6 +666,9 @@ export class Splitter {
     if (!this.unitOpen) {
       return null;
     }
+    if (++this.#units > MAX_UNITS) {
+      throw this.tooManyUnits();
+    }
     const node = this.node as InterchangeFacts;
     const store = tree.builder.finish();
     tree.builder.reset();
@@ -711,6 +712,20 @@ export class Splitter {
         column,
         segment: this.segmentNumber,
         tag: tagName(this.tagCode),
+      },
+    );
+  }
+
+  /** The error for a file of too many units, placed at the first that is not read. */
+  tooManyUnits(): ParseError {
+    return new ParseError(
+      ParseErrorCode.TooManyRecords,
+      `The file holds more than ${MAX_UNITS} messages and runs of segments between messages, the most that are read of one file`,
+      {
+        offset: this.unitStart,
+        ...this.source.locate(this.unitStart),
+        segment: this.unitSegment,
+        tag: tagName(this.unitTag),
       },
     );
   }
