@@ -8,8 +8,8 @@ is another matter: [security operations](security-operations.md#when-something-l
 
 | Task | How often | Stops |
 | --- | --- | --- |
-| [Rotate an API token](#rotate-an-api-token) | Before it expires: 90 days by default | Nothing |
-| [Rotate the connectors' intake token](#rotate-the-connectors-intake-token) | Once a year, as the install guide makes it | The connectors, a few seconds |
+| [Rotate an API token](#rotate-an-api-token) | Before it expires: 90 days, unless you ask for more | Nothing |
+| [Rotate the connectors' intake token](#rotate-the-connectors-intake-token) | Before it expires: a year, when made as here or in the install guide | The connectors, a few seconds |
 | [Change a password or a key of a partner's server](#change-a-password-or-a-key-of-a-partners-server) | When the partner changes it | The connectors, a few seconds |
 | [Rotate the sealing keys](#rotate-the-sealing-keys) | Once a year, or when someone who had `.env` leaves | The api and the connectors, a few seconds |
 | [Certificates and host keys](#certificates-and-host-keys) | When an alert says so | The connectors, a few seconds |
@@ -39,8 +39,10 @@ At the end: `rm .auth`.
 
 ## Rotate an API token
 
-A token keeps its name, role and environments; only its secret changes. The old one goes on working
-for the hours you give (24 here, 168 at most), so that its program takes the new one without a gap.
+The new token has the name, the role and the environments of the old one, and a secret and **an end
+of its own**: `expiresInDays` from today (3650 at most), and 90 days when you do not give it, however
+long the old one was made for. The old one goes on working for the hours you give (24 here, 168 at
+most), so that its program takes the new one without a gap.
 
 ```bash
 get tokens | jq -r '.items[] | select(.revokedAt == null) | "\(.expiresAt) \(.id) \(.role) \(.name) \(if .retiresAt then "replaced, works until \(.retiresAt)" else "" end)"' | sort
@@ -48,7 +50,7 @@ get tokens | jq -r '.items[] | select(.revokedAt == null) | "\(.expiresAt) \(.id
 
 ```bash
 id=0123456789abcdef                       # the one to rotate, from the list
-send POST "tokens/$id/rotation" '{"graceHours":24}' | jq -er .secret >new-token
+send POST "tokens/$id/rotation" '{"graceHours":24,"expiresInDays":90}' | jq -er .secret >new-token
 ```
 
 Give `new-token` to its program or its person, by a channel you trust, then delete the file.
@@ -64,14 +66,30 @@ receive. **When it expires, nothing comes in any more**: put its date in your ca
 ```bash
 id=$(get tokens | jq -er '[.items[] | select(.name == "connectors intake" and .revokedAt == null
   and .retiresAt == null)][0].id')
-send POST "tokens/$id/rotation" '{"graceHours":24}' | jq -er .secret >config/secrets/intake-token.new &&
+send POST "tokens/$id/rotation" '{"graceHours":24,"expiresInDays":365}' |
+  jq -er .secret >config/secrets/intake-token.new &&
   mv config/secrets/intake-token.new config/secrets/intake-token
 docker compose restart connectors
 docker compose logs --tail 20 connectors
 ```
 
 **Check**: send one file the way a test partner does, and see its message in the console; the log
-has no `error` line.
+has no `error` line; `get tokens` has the new end.
+
+**Expired or revoked**, a token cannot be rotated any more (the answer is a 409): make a new one with
+the name, the role and the environments of the last. Then look for the files that were set aside
+while the api refused the token: [a file that never became a
+message](troubleshooting.md#a-file-that-never-became-a-message) says where they are, and how to have
+them taken.
+
+```bash
+send POST tokens "$(get tokens | jq -ec '[.items[] | select(.name == "connectors intake")]
+  | max_by(.createdAt) | {name, role, environments, expiresInDays: 365}')" |
+  jq -er .secret >config/secrets/intake-token.new &&
+  mv config/secrets/intake-token.new config/secrets/intake-token
+docker compose restart connectors
+docker compose logs --tail 20 connectors
+```
 
 ## Change a password or a key of a partner's server
 
@@ -102,10 +120,11 @@ again: until the last block, both keys are in `.env`, and every secret opens wit
 set_env() { umask 077; grep -q "^$1=" .env && KEY=$1 VALUE=$2 awk 'index($0, ENVIRON["KEY"] "=") == 1 {
   print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next } { print }' .env >.env.new && mv .env.new .env; }
 keys=$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=//p' .env)
-set_env LIBREDI_SEAL_PRIVATE_KEYS "$(date +%Y-%m-%d-%H%M):$(head -c 32 /dev/urandom | base64),$keys"
-set_env LIBREDI_SEAL_PUBLIC_KEY "$(docker compose run --rm --no-deps -T connectors seal-public-key | cut -d= -f2-)"
-docker compose up --detach --wait api connectors
-docker compose run --rm connectors rewrap-secrets
+set_env LIBREDI_SEAL_PRIVATE_KEYS "$(date +%Y-%m-%d-%H%M%S):$(head -c 32 /dev/urandom | base64),$keys"
+public=$(docker compose run --rm --no-deps -T connectors seal-public-key | cut -d= -f2-)
+[ -n "$public" ] && set_env LIBREDI_SEAL_PUBLIC_KEY "$public" &&
+  docker compose up --detach --wait api connectors &&
+  docker compose run --rm connectors rewrap-secrets
 ```
 
 `rewrap-secrets` says how many it sealed again: run it until it says none. Copy the new private key,

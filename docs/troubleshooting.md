@@ -174,8 +174,8 @@ The partner says it sent it, and *Messages* does not show it.
 | A `duplicate` in *Messages* | The same file was received before | Nothing, or [replay the first one](operations.md#a-failed-message-and-replay) |
 
 An answer **429** or **503** of the intake is a wait, not a loss: the connectors keep the file and
-send it again. **401** is the connectors' own token, expired or revoked: [rotate
-it](day-2.md#rotate-the-connectors-intake-token).
+send it again. **401** is the connectors' own token, expired or revoked: it cannot be rotated any
+more, [make a new one](day-2.md#rotate-the-connectors-intake-token).
 
 ## The connection test of an endpoint
 
