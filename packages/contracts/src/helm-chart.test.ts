@@ -1002,6 +1002,7 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     ],
     ["a name it does not know", /sftp/, { sftp: { enabled: true } }],
     ["no replica", /replicas/, { worker: { replicas: 0 } }],
+    ["a ban score that SFTPGo does not start with", /banScore/, { sftpGateway: { banScore: 3 } }],
     [
       "a scale to zero",
       /minReplicas/,

@@ -191,7 +191,7 @@ sftpGateway:
   enabled: false
   # The image of compose.yaml, unmodified.
   image: drakkan/sftpgo@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd
-  # LIBREDI_SFTP_* of .env.example, by their meaning.
+  # LIBREDI_SFTP_* of .env.example, by their meaning. SFTPGo does not start with a score of 3 or less.
   banScore: 10
   banMinutes: 30
   connectionsPerAddress: 20
