@@ -38,9 +38,9 @@ export class MemoryArchive implements RemovableArchive, ListableArchive {
       throw mismatch(options.expectedSha256, sha256);
     }
     const existing = this.#objects.get(sha256);
+    this.#storedAt.set(sha256, new Date());
     if (existing && sha256Of(existing) === sha256) return { sha256, size, created: false };
     this.#objects.set(sha256, bytes);
-    this.#storedAt.set(sha256, new Date());
     return { sha256, size, created: existing === undefined };
   }
 

@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import {
-  ArchiveError,
   applyRetention,
   DEFAULT_RETENTION,
   type ListableArchive,
@@ -157,17 +156,31 @@ const FILES_PER_BATCH = 100;
 export function createRetentionSweep(options: RetentionSweepOptions) {
   const policy = options.policy ?? DEFAULT_RETENTION;
 
+  /**
+   * Looks for files that nothing refers to, aside: whatever fails there is undone and said, and keeps
+   * no message from its retention. The same part of the archive is then looked at again.
+   */
   const lookForOrphans = async (
     client: SqlClient,
     environment: string,
     { archive, parts }: NonNullable<RetentionSweepOptions["orphans"]>,
   ): Promise<void> => {
+    await client.query("SAVEPOINT orphans");
     try {
-      const { files, bytes } = await findOrphans(client, archive, {
+      const { part, whole, files, bytes } = await findOrphans(client, archive, {
         environment,
         apply: options.apply,
         ...(parts === undefined ? {} : { parts }),
       });
+      await client.query("RELEASE SAVEPOINT orphans");
+      if (!whole) {
+        options.log({
+          level: "warn",
+          msg: "the time to look for files that nothing refers to was up: the rest of this part of the archive waits for a month",
+          environment,
+          part,
+        });
+      }
       if (files === 0) return;
       options.log({
         level: "info",
@@ -175,19 +188,18 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
           ? "files that nothing refers to: their removal is planned"
           : "retention is a dry run: files that nothing refers to are kept until LIBREDI_RETENTION_APPLY=on",
         environment,
+        part,
         files,
         bytes,
         storedOverDaysAgo: ORPHAN_AGE_DAYS,
       });
     } catch (error) {
-      // An archive that does not answer does not keep the messages: this part waits for its next
-      // turn. An error of the database is the job's.
-      if (!(error instanceof ArchiveError)) throw error;
+      await client.query("ROLLBACK TO SAVEPOINT orphans");
       options.log({
-        level: "warn",
-        msg: "could not look for files that nothing refers to",
+        level: "error",
+        msg: "could not look for files that nothing refers to: tried again at the next sweep",
         environment,
-        error: error.message.slice(0, 200),
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 200),
       });
     }
   };

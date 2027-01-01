@@ -140,6 +140,10 @@ func (f *Filesystem) publish(temp string, ref Ref) error {
 			if err := f.fs().Rename(temp, target); err != nil {
 				return fmt.Errorf("repair: %w", err)
 			}
+		} else if err := f.fs().Touch(target); err != nil {
+			// Dated from the last time it was stored: the clean-up of files that nothing refers to
+			// goes by it.
+			return fmt.Errorf("date: %w", err)
 		}
 	}
 	// For an object that was there too: whoever wrote it may have stopped before this.

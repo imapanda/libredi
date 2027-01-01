@@ -10,6 +10,7 @@ import {
   rename,
   stat,
   unlink,
+  utimes,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -46,6 +47,18 @@ const READ_CHUNK = 1024 * 1024;
  */
 const readLength = (left: number): number =>
   left >= 0 ? Math.min(READ_CHUNK, left + 1) : READ_CHUNK;
+
+/**
+ * Says that an object was stored again: its date is that of the last time. The clean-up of files that
+ * nothing refers to goes by it. An object that an operator put there may be another user's, whose date
+ * is not ours to change: it keeps its own.
+ */
+async function renew(path: string): Promise<void> {
+  const now = new Date();
+  await utimes(path, now, now).catch((error: unknown) => {
+    if (!isCode(error, "EPERM", "EACCES")) throw error;
+  });
+}
 
 /** The files whose size a listing asks for at the same time. */
 const STATS_AT_ONCE = 64;
@@ -232,6 +245,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     const path = this.pathOf(sha256);
     if ((await hashFile(path).catch(() => undefined)) !== sha256) return false;
     if (!this.#flushed.has(sha256.slice(0, 4))) await this.#prepareFolder(dirname(path), sha256);
+    await renew(path);
     await flushFolder(dirname(path)); // whoever wrote it may have stopped before this
     return true;
   }
@@ -251,6 +265,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
       // read, in which case the good copy just written replaces it.
       const stored = await hashFile(target).catch(() => undefined);
       if (stored !== sha256) await rename(temporary, target);
+      else await renew(target);
     }
     // For an object that was there too: whoever wrote it may have stopped before this.
     await flushFolder(dirname(target));

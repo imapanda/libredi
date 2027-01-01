@@ -849,14 +849,15 @@ What a sweep that applies does:
   file is there: the worker and the api store again the bytes they hold, and a file of the
   connectors that went makes the intake answer 503, for the connectors to write it again. A file
   that cannot be removed (a permission, a disk error) is tried again an hour later.
-- **Files that nothing ever referred to** go too, a month after they were stored: what the connectors
-  took and the intake refused, the texts of alerts, what a job stored and did not record. Each
-  hour, the sweep looks at one of 720 parts of the archive, so that a month goes through all of it,
-  and plans their removal (`files that nothing refers to: their removal is planned`); they go an
-  hour later, unless a message refers to them by then. A dry run only counts them
-  ([the check of the archive](#the-check-of-the-archive) lists them). After a restore, the files
-  received since the backup are of no message either: the database sees that it missed sweeps, and
-  never removes what was stored then, nor what was there before its first sweep.
+- **Files that nothing ever referred to** go too, a month after they were last stored: what the
+  connectors took and the intake refused, the texts of alerts, what a job stored and did not
+  record; not while a delivery or its dead letter names one. Each hour, the sweep looks at the next
+  of 720 parts of the archive, so that a month goes through all of it, and plans their removal
+  (`files that nothing refers to: their removal is planned`, and `retention.orphans` in the audit
+  log); they go an hour later. A dry run only counts them ([the check of the
+  archive](#the-check-of-the-archive) lists them). After a restore, the files received since the
+  backup are of no message either: the database sees that it missed sweeps, and never removes what
+  was stored then, nor what was there before its first sweep.
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold

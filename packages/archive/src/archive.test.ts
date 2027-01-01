@@ -388,6 +388,31 @@ describe("the filesystem archive", () => {
     }
   });
 
+  it("dates an object from the last time it was stored", async () => {
+    const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
+    try {
+      const archive = await FilesystemArchive.open(root);
+      const bytes = new TextEncoder().encode("the text of an alert");
+      const { sha256 } = await archive.put(bytes);
+      const age = async () => {
+        for await (const { storedAt } of archive.list()) return Date.now() - storedAt.getTime();
+        throw new Error("nothing in the archive");
+      };
+      async function* stream() {
+        yield bytes;
+      }
+      const old = new Date(Date.now() - 40 * 86_400_000);
+      for (const content of [bytes, stream()]) {
+        await utimes(archive.pathOf(sha256), old, old);
+        expect(await age()).toBeGreaterThan(39 * 86_400_000);
+        expect((await archive.put(content)).created).toBe(false);
+        expect(await age()).toBeLessThan(60_000);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("may be a link to a volume, whose objects are not missing when the volume goes", async () => {
     const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
     try {

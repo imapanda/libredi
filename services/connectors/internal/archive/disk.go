@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
+	"time"
 )
 
 // disk is what the archive asks of a file system: the system's, or the one of the crash tests,
@@ -19,6 +20,8 @@ type disk interface {
 	Link(from, to string) error
 	Rename(from, to string) error
 	Remove(path string) error
+	// Touch dates a file from now; a file of another user keeps its date.
+	Touch(path string) error
 	// SyncDir flushes the names a folder holds.
 	SyncDir(path string) error
 }
@@ -58,7 +61,15 @@ func (osDisk) Lstat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
 func (osDisk) Stat(path string) (fs.FileInfo, error)  { return os.Stat(path) }
 func (osDisk) Link(from, to string) error             { return os.Link(from, to) }
 func (osDisk) Rename(from, to string) error           { return os.Rename(from, to) }
-func (osDisk) Remove(path string) error               { return os.Remove(path) }
+func (osDisk) Touch(path string) error {
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	return nil
+}
+
+func (osDisk) Remove(path string) error { return os.Remove(path) }
 
 // SyncDir fails when the names may not be on the disk. Some file systems cannot flush a folder and
 // say so, with one of the errors that contracts/archive lists: they are taken as they are.

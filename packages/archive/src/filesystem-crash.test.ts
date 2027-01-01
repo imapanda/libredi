@@ -16,6 +16,8 @@ vi.mock("node:fs/promises", () => ({
   unlink: (path: string) => mounted.disk.unlink(path),
   stat: (path: string) => mounted.disk.stat(path),
   lstat: (path: string) => mounted.disk.lstat(path),
+  utimes: (path: string, accessed: Date, modified: Date) =>
+    mounted.disk.utimes(path, accessed, modified),
   readdir: (path: string) => mounted.disk.readdir(path),
 }));
 

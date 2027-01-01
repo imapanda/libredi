@@ -184,6 +184,8 @@ func (d *crashDisk) Stat(p string) (fs.FileInfo, error) {
 	return size(len(n.bytes)), nil
 }
 
+func (d *crashDisk) Touch(p string) error { return d.step("touch " + p) }
+
 // Lstat is Stat: there are no links here.
 func (d *crashDisk) Lstat(p string) (fs.FileInfo, error) { return d.Stat(p) }
 

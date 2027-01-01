@@ -42,9 +42,11 @@ each object:
    process that stopped before it flushed it, so each process flushes each one once.
 5. Link the file to its address (`link`, never a rename, which would replace an object). When the
    address is taken, read the stored object: if it is damaged, the new file replaces it (`rename`).
-6. Flush the folder of the object, also when the object was already there: the process that wrote it
+6. Date the object from now when it was already there and whole (`utimes`): retention removes the
+   files that nothing refers to a month after they were last stored.
+7. Flush the folder of the object, also when the object was already there: the process that wrote it
    may have stopped before doing so.
-7. Remove the name in `tmp/`, and answer.
+8. Remove the name in `tmp/`, and answer.
 
 A file system that cannot flush a folder (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`) is taken as
 it is. Every other error, of a flush as of a write, fails the write: the caller must not acknowledge

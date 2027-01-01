@@ -407,22 +407,25 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 
 ### Files that nothing ever referred to ([`0999`](migrations/0999_archive_orphans.sql))
 
-Retention removes a file of the archive once its row leaves `api.archive_objects` (0021); a file that
-never had a row (refused by the intake after the connectors stored it, left by a job that rolled back,
-the text of an alert) stayed for good (#826). The worker lists the archive, a part at each hour, and
-gives `api.worker_archive_orphans(environment, files, stored, apply)` what it finds: it answers the
-files stored over 30 days ago that nothing knows and, with `apply`, plans their removal in
-`worker.archive_removals`. From there they go as any other: an hour later, asked about once more,
-and not if a row came meanwhile, which cancels the removal.
+Retention removes a file of the archive once its row leaves `api.archive_objects` (0021); a file
+that never had a row (refused by the intake after the connectors stored it, left by a job that rolled
+back, the text of an alert) stayed for good (#826). At each sweep, the worker lists the next part of
+the archive and gives `api.worker_archive_orphans(environment, files, stored, apply)` what it finds:
+it answers the files last stored over 30 days ago that nothing knows and, with `apply`, plans their
+removal in `worker.archive_removals`, with an entry in the audit log (`retention.orphans`). From
+there they go as any other: an hour later, asked about once more.
 
 - **A database that was restored has forgotten the files received since its backup**, which look the
-  same and are the only trace of what was lost. `api.worker_archive_watch()` notes each sweep in
-  `worker.archive_watch`; when the last one is over 90 minutes old (the worker was stopped, or the
-  database comes from a backup), the time between the two goes to `worker.archive_blind_times`, and no
-  file stored then is ever removed here. Nor is any stored before the first sweep.
-- When a file was stored is the worker's word, from the archive: the database does not know.
-- A file that a job or the intake is storing again is as safe as in 0021: its row cancels the
-  removal, and what records it checks that the file is there.
+  same and are the only trace of what was lost. `api.worker_archive_watch(parts)` notes each sweep in
+  `worker.archive_watch`, and gives the part to look at. When the last sweep is over 90 minutes old
+  (the worker was stopped, or the database comes from a backup), or was noted on another timeline or
+  in another table (a recovery, a dump restored), the time between the two goes to
+  `worker.archive_blind_times`, and no file stored then is ever removed here. Nor is any stored
+  before the first sweep.
+- **A delivery refers to its file too**: the text of an alert has no row. Files named by a job of
+  `connectors_deliver` or by a letter of its dead-letter queue (`api.files_to_deliver()`) are not
+  orphans, and `api.worker_archive_removals_due` keeps one that a delivery names again.
+- When a file was last stored is the worker's word, from the archive: the database does not know.
 
 ## What the load test of PR #201 changed
 

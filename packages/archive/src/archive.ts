@@ -68,7 +68,7 @@ export type Content = Uint8Array | AsyncIterable<Uint8Array>;
 export interface ListedObject {
   sha256: Sha256;
   size: number;
-  /** When its bytes were written. */
+  /** When its bytes were last given to the archive; in S3, when they first were. */
   storedAt: Date;
 }
 

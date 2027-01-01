@@ -36,7 +36,8 @@ counted on the calendar in UTC from the moment the file was archived.
   L102 B). Test: 90 days. These are defaults, not legal advice: check them with whoever is in
   charge of your legal obligations, and for other countries.
 - **A file that no record ever referred to** (refused by the intake, left by a job that did not end)
-  has no environment and no type: the worker removes it 30 days after it was stored.
+  has no environment and no type: once retention is applied, the worker removes it over 30 days after
+  it was last stored, and not while a delivery names it.
 - **Shorter than the defaults is allowed, with a warning** in the plan, so that a person decides.
 - **An environment with no policy keeps everything**, and the plan says so.
 - **Dry run first.** The worker sweeps each environment every hour and only reports what is past

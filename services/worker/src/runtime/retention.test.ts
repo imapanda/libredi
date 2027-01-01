@@ -12,10 +12,9 @@ import {
 } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
-import type { Job, SqlClient } from "@libredi/queue";
+import type { Job } from "@libredi/queue";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { findOrphans } from "./orphans.ts";
 import {
   createRetentionSweep,
   loadRetentionFile,
@@ -638,12 +637,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       (await archive.put(new TextEncoder().encode(text))).sha256;
 
     /** As if the sweeps had been on time for a year: the database answers for all of it. */
-    const watched = () =>
-      owner.query(`DELETE FROM worker.archive_blind_times`).then(() =>
-        owner.query(`INSERT INTO worker.archive_watch (last_sweep) VALUES (now())
-          ON CONFLICT (only_row) DO UPDATE SET last_sweep = now()`),
-      );
-    beforeEach(watched);
+    beforeEach(async () => {
+      await owner.query("SELECT * FROM api.worker_archive_watch(1)");
+      await owner.query("DELETE FROM worker.archive_blind_times");
+      await owner.query("DELETE FROM worker.archive_removals");
+    });
 
     it("are reported by a dry run, then go like the others, an hour later", async () => {
       const refused = await stored("a file that the intake refused");
@@ -713,12 +711,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       });
       await owner.query("UPDATE worker.archive_watch SET last_sweep = now() - interval '50 days'");
       await run(from, true); // the first sweep since: it notes a time it cannot answer for
+      expect(await planned(received)).toBe(false);
       await owner.query(
         "UPDATE worker.archive_blind_times SET to_time = now() - interval '40 days'",
       );
       await run(from, true);
       expect(await planned(received)).toBe(false);
       expect(await planned(before)).toBe(true);
+
+      // A dump restored within the hour, or a recovery to a minute ago: the time says nothing, the
+      // place of the database does.
+      await owner.query("DELETE FROM worker.archive_blind_times");
+      await owner.query("UPDATE worker.archive_watch SET place = '00000001/1'");
+      await run(from, true);
+      const { rowCount } = await owner.query(
+        "SELECT 1 FROM worker.archive_blind_times WHERE to_time > now() - interval '5 minutes'",
+      );
+      expect(rowCount).toBe(1);
 
       // And a database that never swept answers for nothing that was there before it.
       await owner.query("DELETE FROM worker.archive_watch");
@@ -736,7 +745,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       const other = await worker.connect();
       try {
         await other.query("BEGIN");
-        await other.query("SELECT api.worker_archive_watch()");
+        await other.query("SELECT * FROM api.worker_archive_watch(1)");
         await run(aged(40), true);
         expect(await planned(refused)).toBe(false);
         await other.query("COMMIT");
@@ -747,34 +756,50 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(await planned(refused)).toBe(true);
     });
 
-    it("are found in every part of the archive, each at its hour", async () => {
+    it("are found in every part of the archive, one after the other", async () => {
       const files = [];
       for (let i = 0; i < 40; i++) files.push(await stored(`a file of some part ${i}`));
-      const client = await worker.connect();
       const from = aged(40);
-      const found = new Set<string>();
-      try {
-        for (let hour = 0; hour < 8; hour++) {
-          const asked: string[] = [];
-          const clock = {
-            async query(text: string, values?: unknown[]) {
-              if (text.includes("worker_archive_watch")) {
-                return { rows: [{ now: new Date(T0.getTime() + hour * 3_600_000) }] };
-              }
-              asked.push(...((values?.[1] as string[] | undefined) ?? []));
-              return client.query(text, values);
-            },
-          } as unknown as SqlClient;
-          await findOrphans(clock, from, { environment: "test", apply: false, parts: 8 });
-          for (const sha256 of asked) {
-            expect(found.has(sha256)).toBe(false);
-            found.add(sha256);
-          }
-        }
-      } finally {
-        client.release();
-      }
-      for (const sha256 of files) expect(found.has(sha256)).toBe(true);
+      await run(from, true, {}, 8);
+      const first = await Promise.all(files.map(planned));
+      expect(first).toContain(false);
+      for (let sweep = 1; sweep < 8; sweep++) await run(from, true, {}, 8);
+      expect(await Promise.all(files.map(planned))).not.toContain(false);
+      const { rows } = await owner.query(
+        "SELECT sum((details ->> 'files')::int)::int AS files FROM api.audit_log WHERE action = 'retention.orphans'",
+      );
+      expect(rows[0].files).toBeGreaterThanOrEqual(40);
+    });
+
+    it("stay while a delivery names them, one given up included", async () => {
+      const waiting = await stored("the text of an alert on its way");
+      const dead = await stored("the text of an alert given up");
+      const again = await stored("the text of an alert sent a second time");
+      const job = (sha256: string) => ({ payload: { archiveSha256: sha256 } });
+      const sent: string[] = [];
+      const send = async (queue: string, body: unknown) => {
+        const { rows } = await owner.query("SELECT pgmq.send($1, $2::jsonb) AS id", [
+          queue,
+          JSON.stringify(body),
+        ]);
+        sent.push(rows[0].id);
+      };
+      await send("connectors_deliver", job(waiting));
+      await send("connectors_deliver_dlq", { message: job(dead) });
+      await run(aged(40), true);
+      expect([await planned(waiting), await planned(dead), await planned(again)]).toEqual([
+        false,
+        false,
+        true,
+      ]);
+      // Its removal is planned, then the same text is sent again.
+      await send("connectors_deliver", job(again));
+      await owner.query("UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'");
+      await run(aged(40), true);
+      expect(await archive.has(again)).toBe(true);
+      await owner.query("SELECT pgmq.purge_queue(q) FROM unnest($1::text[]) q", [
+        ["connectors_deliver", "connectors_deliver_dlq"],
+      ]);
     });
 
     it("wait when the archive does not answer, and keep no message waiting", async () => {
@@ -788,8 +813,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       await run(silent, true);
       expect(logs).toContainEqual(
         expect.objectContaining({
-          level: "warn",
-          msg: "could not look for files that nothing refers to",
+          level: "error",
+          msg: expect.stringContaining("could not look for files that nothing refers to"),
         }),
       );
       const { rowCount } = await owner.query("SELECT 1 FROM api.messages WHERE id = $1", [past]);
