@@ -1,6 +1,13 @@
 import { dataIn } from "@libredi/mcp-text";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Assistant, DRAFT, FORMAT, startInstance, type TestInstance } from "./testing.ts";
+import {
+  ALERTS,
+  type Assistant,
+  DRAFT,
+  FORMAT,
+  startInstance,
+  type TestInstance,
+} from "./testing.ts";
 import { ERRORS } from "./tool.ts";
 
 /*
@@ -149,6 +156,8 @@ beforeAll(async () => {
     output: file.sha256,
     incident: api.incident(MESSAGE, { fileName: line("incident"), error: line("incident error") }),
   });
+  const person = await instance.person();
+  await person.saveAlertSettings({ params: { environment: "test" }, body: ALERTS });
   const kept = await call("ingest_specification", { name: "Guide", content: hostile("guide") });
   ids["specification"] = /specification (\S+),/.exec(kept.text)?.[1] ?? "";
 }, 60_000);
@@ -216,7 +225,7 @@ const acts = (): [string, Record<string, unknown>][] => {
     ["replay_messages", { messageIds: [MESSAGE], mappings, reason: name, idempotency_key: "k" }],
     ["send_test_file", { partnerId: ids["partner"], fileName: name, content: hostile("sent") }],
     ["acknowledge_incident", { incident: ids["incident"], note: name }],
-    ["save_alert_settings", { consoleUrl: name }],
+    ["save_alert_settings", { channels: [{ type: "email", to: [name], endpoint: "smtp" }] }],
     [
       "save_alert_settings",
       { channels: [{ type: "webhook", url: `https://example.com/${WORD}`, endpoint: "hook" }] },

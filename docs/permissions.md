@@ -126,7 +126,8 @@ calls, and the api records each call in its audit log under that token.
   by the call or changed by a promotion, whatever the role of its token, and records the refusal.
   The api knows an assistant's call by the header this server sends (`Libredi-Client: mcp`), not by
   the token: a caller that has the token and leaves the header out has the rights of the token. Give
-  an assistant a token without production, unless it must read it or run `check_promotion`.
+  an assistant a token for test only, and another one to read production when it must: a single token
+  for both can carry a file of production into test.
 - **A tool calls the operations it declares**: it gets an API client that has the operations of
   `services/mcp/src/permissions.ts` and nothing else, however its code reaches them.
   `services/mcp/src/access.test.ts` calls every tool against the api with every role and set of
@@ -175,7 +176,7 @@ calls, and the api records each call in its audit log under that token.
 | `get_flow` | `listFlows` | viewer | The one the call names | No |
 | `create_flow` | `listFlows`, `listPartners`, `listEndpoints`, `getMappingVersion`, `createFlow` | admin | The one the call names | Creates a flow, in a test environment only |
 | `update_flow` | `listFlows`, `listEndpoints`, `getMappingVersion`, `updateFlow` | admin | The one the call names | Changes a flow, in a test environment only |
-| `check_promotion` | `checkFlowPromotion` | admin | The one the call names, and production too | Nothing: the checks of a promotion, without promoting |
+| `check_promotion` | `checkFlowPromotion`, `listMappingVersions`, `getMappingVersion` | admin | The one the call names, and production too | Nothing: the checks of a promotion, without promoting |
 | `validate_sample` | `getSampleLibrary`, `validateSample` | operator | The one the call names | Nothing kept: a try in a test environment |
 | `ingest_specification` | `listSpecifications`, `ingestSpecification` | operator | The one the call names | Keeps a specification or sample, in a test environment only |
 | `list_specifications` | `listSpecifications` | operator | The one the call names | No |
@@ -218,9 +219,9 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `runMappingVersion` | `run_mapping` | - |
 | `listMappings` | `list_mappings`, `create_mapping` | - |
 | `createMapping` | `create_mapping` | - |
-| `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` | - |
+| `listMappingVersions` | `list_mapping_versions`, `create_mapping_version`, `check_promotion` | - |
 | `createMappingVersion` | `create_mapping_version` | - |
-| `getMappingVersion` | `replay_messages`, `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
+| `getMappingVersion` | `replay_messages`, `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow`, `check_promotion` | - |
 | `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` | - |
 | `createFlow` | `create_flow` | - |
 | `updateFlow` | `update_flow` | - |

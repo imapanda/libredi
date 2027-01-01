@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TOOL_OPERATIONS, type ToolName } from "./permissions.ts";
 import {
+  ALERTS,
   type Assistant,
   DRAFT,
   dataOf,
@@ -100,6 +101,10 @@ beforeAll(async () => {
   await instance.api.configuration.createVersion(mappingId, DRAFT);
   seeded.test = await seed("test", 1);
   seeded.production = await seed("production", 2);
+  const person = await instance.person();
+  for (const environment of ["test", "production"] as const) {
+    await person.saveAlertSettings({ params: { environment }, body: ALERTS });
+  }
 });
 
 afterAll(async () => instance?.close());
@@ -133,7 +138,6 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
     failed: true,
     stuckAfterMinutes: 30,
     acknowledgementWithinMinutes: null,
-    consoleUrl: "https://libredi.example.com",
     channels: [{ type: "email", to: ["edi@example.com"], endpoint: "alerts-smtp" }],
   }),
   send_test_alert: () => ({}),
@@ -333,6 +337,16 @@ describe("what each tool lets a token do", () => {
       id: seeded.test.messageId,
       sha256: seeded.test.output,
     });
+    // ... and a flow whose mapping changed since a person promoted it.
+    const person = await instance.person();
+    const params = { environment: "test", id: seeded.test.flowId } as const;
+    const { version } = await instance.api.configuration.createVersion(mappingId, {
+      ...DRAFT,
+      lookups: { units: { PCE: "EA" } },
+    });
+    await person.updateFlow({ params, body: { mappings: [{ mappingId, version }] } });
+    const both = await instance.connect(await instance.api.token("admin", ["test", "production"]));
+    await both.call("check_promotion", { id: seeded.test.flowId });
     for (const tool of TOOLS) {
       expect([...(instance.called.get(tool) ?? [])].sort(), tool).toEqual(
         [...TOOL_OPERATIONS[tool]].sort(),

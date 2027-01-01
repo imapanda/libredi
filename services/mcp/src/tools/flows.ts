@@ -27,7 +27,7 @@ import {
 } from "../tool.ts";
 import { type Chained, chainOf, missingVersions, present, type Reader } from "./chain.ts";
 import { FORMAT_EXAMPLE, flowSettings } from "./flow-settings.ts";
-import { doubtsCopied, doubtsLost, type Step } from "./review.ts";
+import { doubtsCopied, doubtsLost, type Step, tableChanges } from "./review.ts";
 
 type FlowBody = Parameters<LibrediApi["createFlow"]>[0]["body"];
 type FlowPatch = Parameters<LibrediApi["updateFlow"]>[0]["body"];
@@ -313,7 +313,7 @@ export function registerFlowTools(tools: Toolbox): void {
     name: "check_promotion",
     title: "Check whether a flow can be promoted",
     description:
-      "Runs the checks of a promotion on a flow of test, and changes nothing: the fixtures of its mapping versions, the fields of low confidence, the endpoints and the partner production needs. Use it when the flow works in test, then tell the user it is ready and what you drafted: the promotion itself is a person's decision, in the console (Flows, Review and promote), and no tool makes it. The token needs the admin role, with production too, which the checks read.",
+      "Runs the checks of a promotion on a flow of test, and changes nothing: the fixtures of its mapping versions, the fields of low confidence, the endpoints and the partner production needs; it also gives the codes of the lookup tables that changed since the version last promoted, which no field shows. Use it when the flow works in test, then tell the user it is ready and what you drafted: the promotion itself is a person's decision, in the console (Flows, Review and promote), and no tool makes it. The token needs the admin role, with production too, which the checks read.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the flow in test, from list_flows."),
@@ -341,10 +341,18 @@ export function registerFlowTools(tools: Toolbox): void {
           })),
         lowConfidence: mapping.lowConfidence,
       }));
-      const value = { problems: report.problems, mappings };
+      const value = {
+        problems: report.problems,
+        mappings,
+        tablesChanged: await tablesSincePromotion(report.mappings, api),
+      };
+      const tables =
+        value.tablesChanged.length === 0
+          ? NOTHING
+          : say` Codes of its lookup tables changed (tablesChanged): tell the user which, no field shows them.`;
       if (report.passed) {
         return result(
-          say`Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.`,
+          say`Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.${tables}`,
           { value },
         );
       }
@@ -352,7 +360,7 @@ export function registerFlowTools(tools: Toolbox): void {
         ? say` A person reviews the fields of low confidence and raises them: not you.`
         : NOTHING;
       return result(
-        say`Not ready.${low} At most ${DIFFERENCES} failures of a mapping are given, and ${DIFFERENCES} differences of each.`,
+        say`Not ready.${low}${tables} At most ${DIFFERENCES} failures of a mapping are given, and ${DIFFERENCES} differences of each.`,
         { value },
       );
     },
@@ -416,4 +424,23 @@ async function doubtsOfNew(
     others.slice(0, COMPARED).map((flow) => chainOf(flow.mappings, api)),
   );
   return doubtsCopied(present(chains.flat()), present(steps));
+}
+
+/** The codes that changed in the tables of each mapping since the version a person last promoted. */
+async function tablesSincePromotion(
+  mappings: readonly Chained[],
+  api: Pick<LibrediApi, "getMappingVersion" | "listMappingVersions">,
+): Promise<{ mappingId: string; since: number; changes: string[] }[]> {
+  const found = await Promise.all(
+    mappings.map(async ({ mappingId, version }) => {
+      const { items } = await api.listMappingVersions({ params: { id: mappingId } });
+      const last = items.find((one) => one.status === "promoted" && one.version !== version);
+      if (last === undefined) return [];
+      const [before, after] = present(await chainOf([last, { mappingId, version }], api));
+      if (before === undefined || after === undefined) return [];
+      const changes = tableChanges(before.document, after.document);
+      return changes.length === 0 ? [] : [{ mappingId, since: last.version, changes }];
+    }),
+  );
+  return found.flat();
 }

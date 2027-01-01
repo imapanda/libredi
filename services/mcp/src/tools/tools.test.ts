@@ -1,6 +1,7 @@
 import { createApiClient } from "@libredi/api-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  ALERTS,
   type Assistant,
   DRAFT,
   dataOf,
@@ -270,6 +271,13 @@ describe("mappings and flows", () => {
     expect(await draft(DRAFT)).toMatch(/^Kept as version 1 /);
     expect(await draft(moved)).toMatch(/^Kept as version 2 /);
     expect(await draft(DRAFT)).toMatch(/^Version 1 \(draft\) /);
+
+    // A table changes the output of every line, and no field shows it: it is said.
+    const changed = await draft({ ...DRAFT, lookups: { units: { PCE: "BX" } } });
+    expect(changed).toContain("tell the user which codes changed");
+    expect(dataOf(changed)).toEqual({
+      tablesChanged: ['units: "PCE" gave nothing, and gives "BX"'],
+    });
   });
 
   it("runs a version on the input of a fixture", async () => {
@@ -353,6 +361,20 @@ describe("mappings and flows", () => {
     const ready = await ok(both, "check_promotion", { id });
     expect(ready).toMatch(/^Ready: a person can promote it in the console .* Nothing was promoted/);
     expect(await instance.api.configuration.listFlows("production")).toEqual([]);
+
+    // Once promoted, the codes that change since are said: no field shows them.
+    const person = await instance.person();
+    await person.promoteFlow({ params: { environment: "test", id: id as string } });
+    const document = { ...withDate("high"), lookups: { units: { PCE: "BX" } } };
+    await ok(admin, "create_mapping_version", { mappingId, document });
+    await ok(admin, "update_flow", { id, mappings: [{ mappingId, version: 4 }] });
+    const again = await ok(both, "check_promotion", { id });
+    expect(again).toMatch(/^Ready: .* Codes of its lookup tables changed \(tablesChanged\): tell/);
+    expect(dataOf(again)).toMatchObject({
+      tablesChanged: [
+        { mappingId, since: 3, changes: ['units: "PCE" gave nothing, and gives "BX"'] },
+      ],
+    });
     // Without production, the token cannot run the checks: a refusal, in words.
     expect(await refused(admin, "check_promotion", { id })).toMatch(/needs access to production/);
   });
@@ -545,11 +567,23 @@ describe("alerts, usage and the audit log", () => {
     expect(await refused(admin, "send_test_alert", { dry_run: true })).toContain(
       "no saved settings have a channel",
     );
+    // The first ones are a person's: they take the place of the worker's file, and alerts link to
+    // the address of the console they name.
+    for (const dry_run of [true, false]) {
+      const first = { stuckAfterMinutes: 30, dry_run };
+      expect(await refused(admin, "save_alert_settings", first)).toContain("no settings are saved");
+    }
+    const person = await instance.person();
+    const params = { environment: "test" } as const;
+    expect((await person.getAlertSettings({ params })).savedAt).toBeNull();
+    await person.saveAlertSettings({ params, body: ALERTS });
+    expect(
+      await refused(admin, "save_alert_settings", { consoleUrl: "https://other.example.com" }),
+    ).toContain("no argument is named consoleUrl");
     const settings = {
       failed: true,
       stuckAfterMinutes: 45,
       acknowledgementWithinMinutes: null,
-      consoleUrl: "https://libredi.example.com",
       channels: [{ type: "email", to: ["edi@example.com"], endpoint: "alerts-smtp" }],
     };
     const planned = await ok(admin, "save_alert_settings", { ...settings, dry_run: true });
@@ -629,7 +663,9 @@ describe("alerts, usage and the audit log", () => {
     const usage = await ok(admin, "get_usage");
     expect(usage).toMatch(/^From \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. \d+ rows/);
     const log = await ok(admin, "list_audit_log", { action: "flow.update", environment: "test" });
-    expect(dataOf(log)).toMatchObject([{ via: "mcp", details: { fields: ["mappings"] } }]);
+    expect(dataOf(log)).toMatchObject(
+      Array.from({ length: 2 }, () => ({ via: "mcp", details: { fields: ["mappings"] } })),
+    );
   });
 });
 
@@ -802,36 +838,5 @@ describe("a dry run", () => {
       idempotency_key: "dry-replay",
     });
     expect(planned).toContain("mapping 987654 has no version 1");
-  });
-});
-
-describe("the first alert settings of an environment", () => {
-  it("take the place of the worker's file only when they say who is alerted", async () => {
-    const fresh = await startInstance();
-    try {
-      const caller = await fresh.connect(await fresh.api.token("admin"));
-      const consoleUrl = "https://edi.example.com";
-      const channels = [{ type: "email", to: ["edi@example.com"], endpoint: "alerts-smtp" }];
-      for (const settings of [{ stuckAfterMinutes: 30 }, { consoleUrl }, { channels }]) {
-        for (const dry_run of [true, false]) {
-          const kept = await caller.call("save_alert_settings", { ...settings, dry_run });
-          expect(kept.isError).toBe(true);
-          expect(kept.text).toContain("no settings are saved yet");
-        }
-      }
-      const read = await caller.call("get_alert_settings", { environment: "test" });
-      expect(read.text).toContain("never saved");
-      const wrong = { channels, consoleUrl: "ftp://edi.example.com" };
-      for (const dry_run of [true, false]) {
-        const refusedOnce = await caller.call("save_alert_settings", { ...wrong, dry_run });
-        expect(refusedOnce.isError, refusedOnce.text).toBe(true);
-      }
-      const saved = await caller.call("save_alert_settings", { channels, consoleUrl });
-      expect(saved.isError, saved.text).toBe(false);
-      const later = await caller.call("save_alert_settings", { stuckAfterMinutes: 30 });
-      expect(later.isError, later.text).toBe(false);
-    } finally {
-      await fresh.close();
-    }
   });
 });

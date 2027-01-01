@@ -56,7 +56,7 @@ export const TOOL_OPERATIONS = {
     "createFlow",
   ),
   update_flow: acting("listFlows", "listEndpoints", "getMappingVersion", "updateFlow"),
-  check_promotion: ["checkFlowPromotion"],
+  check_promotion: ["checkFlowPromotion", "listMappingVersions", "getMappingVersion"],
   validate_sample: acting("getSampleLibrary", "validateSample"),
   ingest_specification: acting("listSpecifications", "ingestSpecification"),
   list_specifications: ["listSpecifications"],

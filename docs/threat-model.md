@@ -35,7 +35,7 @@ disclosure, D: denial of service, E: elevation of privilege.
 | Trading partners | Authenticated per partner, not trusted: their files are hostile input. A partner belongs to one environment (#389) | `sftp-gateway`, mailboxes, their own servers polled by `connectors`; `as2-gateway` (OpenAS2, ADR 13) after v1.0 |
 | The ERP and its integrators | Authenticated, trusted for their own company only | Drop folders, `api` |
 | Console users | API tokens with a role: viewer, operator, admin (#264), limited to their environments, `test` only by default (#361) | `web`, `api` |
-| AI assistants | The token, and so the role and the environments, of the user who connected them; on the remote server, tools that read (#334), and tools that act in test only, with dry runs (#366, #372, ADR 8): the api refuses an assistant's change of production, whatever its token | `mcp`, then `api`; locally `libredi-mcp` |
+| AI assistants | The token, and so the role and the environments, of the user who connected them; on the remote server, tools that read (#334), and tools that act in test only, with dry runs (#366, #372, ADR 8): the api refuses a change of production that comes through the server, whatever the token | `mcp`, then `api`; locally `libredi-mcp` |
 | Operators | Full access to the host, the database, the archive and the sealing keys; one machine for the first production | Everything |
 | Other tenants (hosted offer) | Must never see each other (#175) | Their own data only |
 | The supply chain | Dependencies, base images, GitHub Actions, contributors | The code and the images |

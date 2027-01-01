@@ -10,6 +10,7 @@ import {
   json,
   keyed,
   mentions,
+  NOTHING,
   pageInput,
   pageOf,
   refusal,
@@ -21,7 +22,7 @@ import {
   type Toolbox,
   testEnvironment,
 } from "../tool.ts";
-import { draftProblems, fieldsOf } from "./review.ts";
+import { draftProblems, fieldsOf, tableChanges } from "./review.ts";
 
 type Document = Record<string, unknown>;
 
@@ -256,10 +257,9 @@ export function registerMappingTools(tools: Toolbox): void {
     plan: async (input, api) => {
       const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
       const same = await versionWith(api, items, input.document);
-      const problems =
-        same === undefined
-          ? draftProblems(input.document, await documentsBefore(api, items, input.document))
-          : [];
+      const before = same === undefined ? await documentsBefore(api, items, input.document) : [];
+      const problems = same === undefined ? draftProblems(input.document, before) : [];
+      const tables = before[0] === undefined ? [] : tableChanges(before[0], input.document);
       const fields = [...fieldsOf(input.document).values()];
       const low = fields.filter((f) => f.confidence === "low").length;
       return {
@@ -267,9 +267,10 @@ export function registerMappingTools(tools: Toolbox): void {
           same === undefined
             ? say`add version ${(items[0]?.version ?? 0) + 1} to mapping ${input.mappingId}, a draft of ${fields.length} fields, ${low} of low confidence, and ${input.document.fixtures.length} fixtures (the api also checks its expressions)`
             : say`change nothing: version ${same.version} has this document`,
-        ...(problems.length === 0
+        ...(problems.length + tables.length === 0
           ? {}
-          : { details: problems, problems: [say`${problems.length} fields are not right`] }),
+          : { details: { fields: problems, tablesChanged: tables } }),
+        problems: problems.length === 0 ? [] : [say`${problems.length} fields are not right`],
       };
     },
     run: async (input, api) => {
@@ -281,10 +282,8 @@ export function registerMappingTools(tools: Toolbox): void {
           say`Version ${same.version} (${same.status}) of mapping ${input.mappingId} has this document: nothing was changed.`,
         );
       }
-      const problems = draftProblems(
-        input.document,
-        await documentsBefore(api, items, input.document),
-      );
+      const before = await documentsBefore(api, items, input.document);
+      const problems = draftProblems(input.document, before);
       if (problems.length > 0) {
         return refusal(
           "DRAFT_REFUSED",
@@ -297,8 +296,14 @@ export function registerMappingTools(tools: Toolbox): void {
         params,
         body: { document: input.document as Document },
       });
+      const tables = before[0] === undefined ? [] : tableChanges(before[0], input.document);
+      const changed =
+        tables.length === 0
+          ? NOTHING
+          : say` Its lookup tables are not those of version ${created.version - 1}: tell the user which codes changed (the data), and where the specification says so.`;
       return result(
-        say`Kept as version ${created.version} of mapping ${created.mappingId}, a draft. Try it with run_mapping, then name it in the flow with update_flow or create_flow.`,
+        say`Kept as version ${created.version} of mapping ${created.mappingId}, a draft.${changed} Try it with run_mapping, then name it in the flow with update_flow or create_flow.`,
+        ...(tables.length === 0 ? [] : [{ value: { tablesChanged: tables } }]),
       );
     },
   });

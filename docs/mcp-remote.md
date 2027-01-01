@@ -12,7 +12,9 @@ a flow is a person's decision, in the console. Secrets and API tokens are a pers
 These rules hold for what goes through this server, which tells the api that an assistant calls. They
 are not rights of the token: an assistant that also has the token and a shell can call the api itself,
 with all the token may do. So give the token to this server's connection only, with the least role,
-and **without production** unless the assistant must read it or run `check_promotion`.
+and **without production**. To read production, or to run `check_promotion`, give another connection
+another token: one that reads production and acts in test can also carry a file of production into
+test, with `send_test_file`.
 
 ## Connect
 
@@ -77,7 +79,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `list_incidents` | List what waits for a person | **`environment`**, `start`, `limit` |
 | `acknowledge_incident` | Say "I am on it" for an incident, in test | **`incident`**, `environment`, `note`, `dry_run` |
 | `get_alert_settings` | Read the alert settings | **`environment`** |
-| `save_alert_settings` | Change the alert settings of test | `environment`, `failed`, `stuckAfterMinutes`, `acknowledgementWithinMinutes`, `consoleUrl`, `channels`, `dry_run` |
+| `save_alert_settings` | Change the alert settings of test | `environment`, `failed`, `stuckAfterMinutes`, `acknowledgementWithinMinutes`, `channels`, `dry_run` |
 | `send_test_alert` | Send a test alert from test | `environment`, `dry_run` |
 | `list_partners` | List partners | **`environment`**, `text`, `start`, `limit` |
 | `create_partner` | Create a partner in test | **`name`**, `environment`, `identifiers`, `dry_run` |
@@ -126,6 +128,11 @@ The arguments in bold are required; `environment` is `test` by default for the t
   `create_flow` keep to it too: a flow is not moved from a version with such a field to another
   mapping, or to an earlier version, that says nothing of the doubt, unless a person has promoted
   that version.
+- **A lookup table is part of what a field says.** A changed table asks for the same evidence as a
+  changed expression, and `create_mapping_version` and `check_promotion` give the codes that changed,
+  to be told to the user: no field shows them.
+- **A person saves the first alert settings** of an environment, which take the place of the worker's
+  file, and the address of the console that alerts link to.
 - **Secrets stay a person's.** The settings of an endpoint name a secret as
   `{"stored": "<field>"}`, which a person stores in the console; a reference to a variable or a file
   of the connectors is refused. Of an address (an alert webhook, the `url` of an endpoint), the

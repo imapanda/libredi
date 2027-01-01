@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { doubtsCopied, doubtsLost, draftProblems, fieldsOf, type Step } from "./review.ts";
+import {
+  doubtsCopied,
+  doubtsLost,
+  draftProblems,
+  fieldsOf,
+  type Step,
+  tableChanges,
+} from "./review.ts";
 
 const specRef = { source: "Retail guide v2", location: "page 3, BGM" };
 const sure = { confidence: "high", specRef };
@@ -56,6 +63,34 @@ describe("a mapping an assistant drafts (ADR 8)", () => {
     const better = mapping({ price: { expression: "PRI.e2", confidence: "low", specRef } });
     expect(draftProblems(better, [low])).toEqual([]);
     expect(draftProblems(raised, [raised, low])).toEqual([]);
+  });
+
+  it("asks of a changed table what it asks of a changed expression", () => {
+    const withTables = (units: object, field: object = {}) => ({
+      ...mapping({ unit: { expression: "$lookup($lookups.units, QTY.e1)", ...field } }),
+      lookups: { units, countries: { FR: "FRA" } },
+    });
+    const person = withTables({ PCE: "EA", KGM: "KG" });
+    // The same codes in another order are the same table.
+    expect(draftProblems(withTables({ KGM: "KG", PCE: "EA" }), [person])).toEqual([]);
+    const boxes = { PCE: "BX", KGM: "KG" };
+    expect(draftProblems(withTables(boxes), [person])).toEqual([
+      "unit: no confidence (high, medium or low)",
+    ]);
+    expect(draftProblems(withTables(boxes, sure), [person])).toEqual([]);
+    expect(tableChanges(person, withTables({ ...boxes, LTR: "L" }))).toEqual([
+      'units: "LTR" gave nothing, and gives "L"',
+      'units: "PCE" gave "EA", and gives "BX"',
+    ]);
+    // Another table is no concern of this field; one it does not name is.
+    const other = { ...person, lookups: { ...person.lookups, countries: { FR: "XX" } } };
+    expect(draftProblems(other, [person])).toEqual([]);
+    const any = { ...mapping({ unit: { expression: '$lookup($lookups, "units")' } }) };
+    expect(
+      draftProblems({ ...any, lookups: other.lookups }, [{ ...any, lookups: person.lookups }]),
+    ).toHaveLength(1);
+    const many = Object.fromEntries(Array.from({ length: 80 }, (_, n) => [`C${n}`, "x"]));
+    expect(tableChanges(mapping({}), { lookups: { many } }).at(-1)).toBe("and 30 more");
   });
 
   it("lists the fields of groups by path, and survives a document that is not one", () => {
