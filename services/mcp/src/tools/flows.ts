@@ -109,7 +109,7 @@ export function registerFlowTools(tools: Toolbox): void {
     name: "get_flow",
     title: "Read a flow",
     description:
-      "Gives one flow of an environment whole, its settings included: the format of the ERP file, the envelope of its interchanges, the expected parties; in parts from `start` when it is long. Use it before changing a flow, or to take the ERP format of a flow that works for a new one; list_flows is enough to see what runs, without the settings.",
+      "Gives one flow of an environment whole, its settings included: the format of the ERP file, the envelope of its interchanges, the expected parties; in parts from `start` when it is long. Use it before changing a flow, or to take the ERP format of a flow that works for a new one; to see only what runs, list_flows is enough.",
     input: { environment, id: itemId("The id of the flow, from list_flows."), start: startInput },
     run: async (input, api) => {
       const { items } = await api.listFlows({ params: { environment: input.environment } });

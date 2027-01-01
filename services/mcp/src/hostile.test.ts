@@ -226,6 +226,14 @@ const acts = (): [string, Record<string, unknown>][] => {
   ];
 };
 
+interface Argument {
+  readonly type?: string;
+  readonly anyOf?: readonly { readonly type?: string }[];
+  readonly enum?: readonly unknown[];
+  readonly examples?: readonly unknown[];
+  readonly maxLength?: number;
+}
+
 /** What an answer says itself: all but the data. */
 const own = (text: string) => {
   const data = dataIn(text);
@@ -237,11 +245,23 @@ describe("what a partner or a user controls", () => {
     for (const [tool, args, assistant] of reads()) await call(tool, args, assistant);
     for (const [tool, args] of acts()) await call(tool, { ...args, dry_run: true });
     for (const [tool, args] of acts()) await call(tool, args);
-    // Arguments that speak too: an id, an environment, a name no tool has.
-    for (const { name } of (await admin.client.listTools()).tools) {
-      const words = line("argument");
-      await call(name, { id: words, mappingId: words, environment: words, [words]: words });
-      await call(name, { id: WORD, mappingId: WORD, environment: "test", version: 1 });
+    // Arguments that speak too: each text a tool takes, one at a time, the others as its examples
+    // have them; and an argument no tool has.
+    for (const { name, inputSchema } of (await both.client.listTools()).tools) {
+      const properties = Object.entries((inputSchema.properties ?? {}) as Record<string, Argument>);
+      const needed = Object.fromEntries(
+        properties
+          .filter(([argument]) => inputSchema.required?.includes(argument))
+          .map(([argument, schema]) => [argument, schema.examples?.[0] ?? schema.enum?.[0]]),
+      );
+      const dry = "dry_run" in (inputSchema.properties ?? {}) ? [{ dry_run: true }, {}] : [{}];
+      for (const [argument, { type, anyOf, maxLength }] of properties) {
+        const kinds = [type, ...(anyOf ?? []).map((one) => one.type)];
+        if (!kinds.includes("string")) continue;
+        const words = line("argument").slice(0, maxLength ?? 64);
+        for (const more of dry) await call(name, { ...needed, [argument]: words, ...more }, both);
+      }
+      await call(name, { ...needed, [line("unknown")]: 1 }, both);
     }
     const silent = answers.filter(({ text }) => own(text).includes(WORD));
     expect(silent.map(({ tool, text }) => `${tool}: ${own(text)}`)).toEqual([]);

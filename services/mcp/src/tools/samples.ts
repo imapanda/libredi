@@ -216,7 +216,7 @@ export function registerSampleTools(tools: Toolbox): void {
     name: "delete_specification",
     title: "Delete a kept specification or sample",
     description:
-      "Deletes for good a specification or sample kept in a test environment: its content goes from the database and cannot be read again. Use it when the user asks, or before keeping another content under the same name.",
+      "Deletes for good a specification or sample kept in a test environment: its content goes from the database and cannot be read again. Use it only when the user asks, or before keeping another content under the same name.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the specification or sample, from list_specifications."),
