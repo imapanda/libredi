@@ -50,7 +50,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | Role | Schema | May |
 | --- | --- | --- |
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
-| `libredi_api` | `api` | Read and write configuration, record messages, read the counters, add to the audit log ([the whole list](#the-rights-the-api-uses-0099)) |
+| `libredi_api` | `api` | Read and write configuration, record messages, read the counters, add to the audit log ([the whole list](#the-rights-the-api-uses-0040)) |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
 | `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
 
@@ -405,7 +405,7 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### The rights the api uses ([`0099`](migrations/0099_rights_in_use.sql))
+### The rights the api uses ([`0040`](migrations/0040_rights_in_use.sql))
 
 The api's role keeps what its code writes, and no other right. What it no longer may:
 
