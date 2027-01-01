@@ -30,8 +30,8 @@ const MIB = 1024 * 1024;
 export const MAX_REQUEST_BYTES = MIB;
 
 /**
- * The longest a limit of time may be set to. The worker gives a call up after 30 s and sends it
- * again: a document that could run for longer would be running twice, then three times.
+ * The longest a limit of time may be set to, for one step of a call. The worker gives a call up after
+ * 30 s and sends it again: a step that could last longer would be running twice, then three times.
  */
 const LONGEST_MS = 25_000;
 const MOST_WORKERS = 64;

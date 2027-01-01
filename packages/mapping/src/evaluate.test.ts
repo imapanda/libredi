@@ -378,6 +378,15 @@ describe("compileMapping", () => {
     });
   });
 
+  it("quotes at most 500 characters of what an expression failed on", async () => {
+    const long = { v: "x".repeat(100_000) };
+    const failed = await compileMapping({ fields: { n: { expression: "$number(v)" } } })
+      .run(long)
+      .catch((error: unknown) => error);
+    expect(failed).toMatchObject({ code: "EXPRESSION_FAILED", field: "n" });
+    expect((failed as Error).message.length).toBeLessThan(520);
+  });
+
   it("says which field of which item failed, and keeps nothing", async () => {
     const mapping: Mapping = {
       fields: {

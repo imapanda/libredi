@@ -93,8 +93,9 @@ closes the gap: each worker is a child process with its own `--max-old-space-siz
 the heap (the text that a built-in function encodes, the stack of a regular expression, the nesting of a
 JSON file) is bounded too: the pool looks at the resident memory of a worker every 25 ms while it
 has a document, and stops it past `residentMb`; and the kernel, if the container runs out of memory
-first, stops a worker rather than the service. A worker that reaches a limit of memory after other
-documents may hold what they left: its document runs again, once, in a new worker. It costs memory:
+first, stops a worker rather than the service. When a worker
+reaches a limit of memory after other documents, or ends by itself, its document may not be the
+cause: it runs again, once, in a new worker. It costs memory:
 about 100 MiB of resident memory per process against about 55 MiB per thread once a worker has
 mapped a few hundred orders of 80 lines, and 0 to 13 % of the throughput (see [the
 translator](../../docs/translator.md#workers-in-processes)).

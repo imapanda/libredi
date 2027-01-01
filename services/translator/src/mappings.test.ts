@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { fileURLToPath } from "node:url";
 import { ArchiveError, sha256Of } from "@libredi/archive";
+import { MappingError } from "@libredi/mapping";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { archiveWith, json, memoryArchive, post, type Replica, startReplica } from "./testing.ts";
@@ -185,7 +186,21 @@ describe("POST /v1/mappings/run", () => {
       expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({
         type: "urn:libredi:problem:invalid-request",
-        errors: [{ path: "(request)", message: "nests more than 512 lists and objects" }],
+        detail: "The request nests more than 512 lists and objects.",
+      });
+    });
+
+    it("is a 400 when its mapping has more fields than a worker takes, wherever they are", async () => {
+      const field = { expression: "1" };
+      const many = (count: number) =>
+        Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, field]));
+      const { sha256 } = await archive.put(encode({}));
+      const ask = (fields: unknown) =>
+        post(replica, json({ mapping: { fields }, input: { sha256 } }));
+      const refused = await ask({ ...many(1000), group: { fields: many(1000) } });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({
+        detail: "The mapping has more than 2000 fields.",
       });
     });
 
@@ -497,6 +512,27 @@ describe("a replica that cannot do the work", () => {
       expect(lines[1]).toMatchObject({ msg: "request failed", error: "price 12.50" });
     } finally {
       vi.unstubAllEnvs();
+      await replica.stop();
+    }
+  });
+
+  it("answers 503 when too many documents wait for its workers", async () => {
+    const archive = memoryArchive();
+    const replica = await startReplica(archive);
+    try {
+      const busy = {
+        code: "BUSY" as const,
+        message: "3 documents are waiting.",
+        field: null,
+        position: null,
+      };
+      vi.spyOn(replica.app.pool, "runJson").mockRejectedValue(new MappingError(busy));
+      const { sha256 } = await archive.put(encode({}));
+      const response = await post(replica, body(sha256));
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("1");
+      expect(await response.json()).toMatchObject({ type: "urn:libredi:problem:overloaded" });
+    } finally {
       await replica.stop();
     }
   });

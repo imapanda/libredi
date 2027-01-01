@@ -105,6 +105,9 @@ export function overLimit(
   return new MappingError({ code, message, field, position: null, limit });
 }
 
+/** Most characters of the message of an expression that failed. */
+const MAX_MESSAGE = 500;
+
 /** JSONata throws plain objects with a code (`D1011`) and a message, not `Error`s. */
 interface JsonataError {
   code?: unknown;
@@ -151,8 +154,10 @@ export function toMappingError(
   if (limit !== undefined) {
     return new MappingError({ ...overLimit(limit, limits, field).toData(), position });
   }
-  const message =
+  const text =
     typeof error.message === "string" && error.message !== "" ? error.message : String(thrown);
+  // JSONata quotes the value it could not read, which can be a whole file.
+  const message = text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE)}...` : text;
   return new MappingError({
     code: code.startsWith("S") ? "INVALID_EXPRESSION" : "EXPRESSION_FAILED",
     message: code === "" ? message : `${message} (${code})`,

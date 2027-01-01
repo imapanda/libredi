@@ -170,6 +170,18 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
         },
       };
     }
+    if (error.code === "BUSY") {
+      return {
+        unexpected: false,
+        problem: {
+          type: "overloaded",
+          title: "Overloaded",
+          status: 503,
+          detail: error.message,
+          retryAfter: 1,
+        },
+      };
+    }
     if (error.code === "INVALID_INPUT") {
       return {
         unexpected: false,
@@ -236,8 +248,8 @@ async function runMapping(
       type: "invalid-request",
       title: "Invalid request",
       status: 400,
-      detail: "The request does not match the schema of the contract.",
-      errors: parsed.errors,
+      detail: parsed.detail,
+      ...(parsed.errors === undefined ? {} : { errors: parsed.errors }),
     });
   }
 

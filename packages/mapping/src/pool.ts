@@ -138,8 +138,8 @@ export interface MappingPool {
 interface Pending {
   readonly job: Job;
   /**
-   * The worker that ran it reached its memory limit after other documents: whose memory it was is not
-   * known, so the document runs again, in a worker that has done nothing else.
+   * It was in a worker that ended, and it is not known whether the document was the cause: it runs
+   * again, once, in a worker that has done nothing else.
    */
   alone?: true;
   readonly resolve: (output: Output) => void;
@@ -346,9 +346,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     clearTimeout(slot.idleTimer);
     clearTimeout(slot.startTimer);
     const pending = settle(slot);
-    // A document fails for its memory only, which the documents before it may have left behind: a
-    // caller that is told OUT_OF_MEMORY does not send the document again.
-    if (error.code === "OUT_OF_MEMORY" && slot.given > 1 && pending !== undefined && !closed) {
+    // A document fails for its own doing only. The memory may be what the documents before it left,
+    // and a caller that is told OUT_OF_MEMORY does not send the document again; a worker that ended by
+    // itself may have been killed from outside.
+    const doubt =
+      error.code === "WORKER_FAILED" || (error.code === "OUT_OF_MEMORY" && slot.given > 1);
+    if (doubt && pending !== undefined && !pending.alone && !closed) {
       pending.alone = true;
       queue.unshift(pending);
     } else {
@@ -592,8 +595,8 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         try {
           slot = start();
         } catch {
-          // The system refuses a worker (no memory, too many processes or files). The document is
-          // given back, to be sent again later; the next one tries again.
+          // The system refuses a worker (no memory, too many processes or files): the caller is told
+          // to send the document again later. The next one tries again.
           queue.splice(i, 1);
           pending.reject(failure("WORKER_FAILED", "The system could not start a worker."));
           continue;

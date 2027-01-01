@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import type { Mapping } from "@libredi/mapping";
+import { DEFAULT_LIMITS, type Mapping } from "@libredi/mapping";
 import { type MappingSource, mappingSource } from "@libredi/mapping/pool";
 import { z } from "zod";
 
@@ -35,7 +35,12 @@ export interface RunMappingRequest {
 
 export type Parsed =
   | { readonly ok: true; readonly value: RunMappingRequest }
-  | { readonly ok: false; readonly errors: { path: string; message: string }[] };
+  | {
+      readonly ok: false;
+      /** What is wrong, in a sentence. */
+      readonly detail: string;
+      readonly errors?: { path: string; message: string }[];
+    };
 
 const MOST_ERRORS = 20;
 
@@ -66,17 +71,41 @@ export function nestsDeeperThan(json: Uint8Array, most: number): boolean {
   return false;
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** Whether the mapping of a request has more than `most` fields, at every depth, counted so far. */
+function hasMoreFieldsThan(request: unknown, most: number): boolean {
+  const mapping = isObject(request) ? request["mapping"] : undefined;
+  const groups = [isObject(mapping) ? mapping["fields"] : undefined];
+  let count = 0;
+  for (let group = groups.pop(); isObject(group); group = groups.pop()) {
+    for (const name in group) {
+      count += 1;
+      if (count > most) return true;
+      const field = group[name];
+      if (isObject(field) && isObject(field["fields"])) groups.push(field["fields"]);
+    }
+  }
+  return false;
+}
+
 /** Reads the body of a request: see the contract for what it must be. */
 export function parseRunMappingRequest(body: Uint8Array): Parsed {
   if (nestsDeeperThan(body, MAX_REQUEST_NESTING)) {
-    const message = `nests more than ${MAX_REQUEST_NESTING} lists and objects`;
-    return { ok: false, errors: [{ path: "(request)", message }] };
+    const detail = `The request nests more than ${MAX_REQUEST_NESTING} lists and objects.`;
+    return { ok: false, detail };
   }
   let json: unknown;
   try {
     json = JSON.parse(Buffer.from(body.buffer, body.byteOffset, body.length).toString("utf8"));
   } catch {
-    return { ok: false, errors: [{ path: "(request)", message: "is not valid JSON" }] };
+    return { ok: false, detail: "The request is not valid JSON." };
+  }
+  // Before the schema, which takes its time over each: a mapping of more is refused by the workers.
+  const { maxFields } = DEFAULT_LIMITS;
+  if (hasMoreFieldsThan(json, maxFields)) {
+    return { ok: false, detail: `The mapping has more than ${maxFields} fields.` };
   }
   const result = runMappingRequest.safeParse(json);
   if (result.success) {
@@ -91,6 +120,7 @@ export function parseRunMappingRequest(body: Uint8Array): Parsed {
   }
   return {
     ok: false,
+    detail: "The request does not match the schema of the contract.",
     errors: result.error.issues.slice(0, MOST_ERRORS).map((issue) => ({
       path: issue.path.map(String).join(".") || "(request)",
       message: issue.message,

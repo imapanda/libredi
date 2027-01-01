@@ -170,6 +170,22 @@ describe("the whole memory of a worker process", () => {
     expect(second.pid).not.toBe(first.pid);
   });
 
+  it("does not end a document whose worker was killed from outside: it runs again, once", async () => {
+    const killed = poolOf(
+      "if (job.source.includes('crash')) process.abort(); else if (given === 1 && job.source.includes('hold')) setTimeout(() => answer(job), 300); else answer(job);",
+      { size: 1 },
+    );
+    const held = killed.run(one("'hold'"), {});
+    await vi.waitFor(() => expect(started).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    process.kill(started[0] as number, "SIGKILL");
+    expect(await held).toMatchObject({ given: 1, pid: started[1] });
+    // A document that ends every worker it is given to ends two, and is given up.
+    await expect(killed.run(one("'crash'"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
+    expect(started.length).toBeLessThanOrEqual(4);
+    expect(await killed.run(one("1"), {})).toMatchObject({ given: 1 });
+  });
+
   it.runIf(linux)("makes it the first process the kernel stops when memory runs out", async () => {
     const some = poolOf("answer(job);", { size: 1 });
     const { pid } = (await some.run(one("1"), {})) as { pid: number };

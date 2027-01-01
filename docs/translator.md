@@ -89,9 +89,10 @@ in a 422 that says not to send it again.
 | is a small file that is huge once read, such as megabytes of brackets | The same limits: the worker reads the file and writes the output. The service only carries their bytes | as above, or `input-not-json` |
 | is larger than `TRANSLATOR_MAX_INPUT_BYTES` | The service, which stops reading there | `input-too-large` |
 
-Two rules keep that answer true. A worker that reaches a memory limit after other documents may be
-holding what they left: the document runs again, in a new worker, and only fails if it reaches the limit
-there. And a worker that is stopped keeps its place until it has exited, so that a replica never
+Two rules keep that answer true. When it is not sure that the document is the cause, it runs again,
+once, in a new worker that has done nothing else: a worker that reaches a memory limit after other
+documents may be holding what they left, and one that ends by itself may have been killed from
+outside. And a worker that is stopped keeps its place until it has exited, so that a replica never
 runs more workers than its pool has places, whatever it has to stop.
 
 `services/translator/src/hostile.process.test.ts` gives the service, as the image runs it, one of
