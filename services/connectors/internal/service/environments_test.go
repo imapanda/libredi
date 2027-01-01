@@ -320,7 +320,7 @@ func TestTheWaitOfAJobForAnotherDeploymentGrows(t *testing.T) {
 		{2 * time.Minute, time.Minute, 2 * time.Minute}, // a base over the bound is kept
 	} {
 		for range 50 {
-			if got := foreignBackoff(c.base, c.waited); got < c.from || got >= 2*c.from {
+			if got := giveBackDelay(c.base, c.waited); got < c.from || got >= 2*c.from {
 				t.Fatalf("base %v, waited %v: %v, want from %v to twice that", c.base, c.waited, got, c.from)
 			}
 		}
