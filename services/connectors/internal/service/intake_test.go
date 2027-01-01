@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -16,13 +17,15 @@ import (
 )
 
 // A file received at an endpoint reaches the intake with the endpoint, its remote name, the
-// partner of the endpoint, an idempotency key made of the endpoint and the content, and the
+// partner of the endpoint, an idempotency key made of the endpoint and the file, and the
 // trace of the poll; the answer decides whether the file is tried again.
 func TestReceiveRecordsTheFileAndClassifiesTheAnswer(t *testing.T) {
 	ref := archive.Ref(strings.Repeat("cd", 32))
 	for status, permanent := range map[int]bool{
 		http.StatusCreated: false, http.StatusOK: false,
-		http.StatusUnprocessableEntity: true, http.StatusBadRequest: true,
+		http.StatusRequestEntityTooLarge: true,
+		// Not the file's (#648): it stays, and the poll stops at it.
+		http.StatusUnprocessableEntity: false, http.StatusBadRequest: false, http.StatusUnauthorized: false, http.StatusForbidden: false,
 		http.StatusTooManyRequests: false, http.StatusServiceUnavailable: false,
 	} {
 		var got api.ArchivedFile
@@ -34,12 +37,13 @@ func TestReceiveRecordsTheFileAndClassifiesTheAnswer(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"msg-1"}`))
 		}))
 		in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
-			func(string) string { return "tok" })
+			func(string) string { return "tok" }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		trace := obs.NewTrace()
-		err = receive(obs.WithTrace(t.Context(), trace), in, "", "sftp-acme", "p-1", "orders.edi", ref, 12)
+		file := receivedFile{"orders.edi", writtenAt(time.Unix(1_800_000_000, 0)), ref, 12}
+		recorded, err := receive(obs.WithTrace(t.Context(), trace), in, "", "sftp-acme", "p-1", file)
 		srv.Close()
 
 		if status >= 400 {
@@ -50,11 +54,11 @@ func TestReceiveRecordsTheFileAndClassifiesTheAnswer(t *testing.T) {
 			if _, stops := retry.AfterOf(err); stops == permanent {
 				t.Errorf("status %d: got %v, stopping the poll should be %v", status, err, !permanent)
 			}
-		} else if err != nil {
-			t.Errorf("status %d: %v", status, err)
+		} else if err != nil || recorded.MessageID != "msg-1" || recorded.Earlier != (status == http.StatusOK) {
+			t.Errorf("status %d: %+v, %v", status, recorded, err)
 		}
 		if got.Environment != "test" || got.ArchiveSha256 != string(ref) || got.Size != 12 ||
-			got.IdempotencyKey != "connectors:sftp-acme:"+string(ref) ||
+			got.IdempotencyKey != file.key("sftp-acme") ||
 			got.EndpointId == nil || *got.EndpointId != "sftp-acme" ||
 			got.RemoteName == nil || *got.RemoteName != "orders.edi" ||
 			got.PartnerId == nil || *got.PartnerId != "p-1" || got.ReceivedAt.IsZero() {
@@ -78,11 +82,11 @@ func TestReceiveWithoutPartnerSendsNone(t *testing.T) {
 	}))
 	defer srv.Close()
 	in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
-		func(string) string { return "tok" })
+		func(string) string { return "tok" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := receive(t.Context(), in, "", "erp-out", "", "a.csv", archive.Ref(strings.Repeat("ef", 32)), 1); err != nil {
+	if _, err := receive(t.Context(), in, "", "erp-out", "", receivedFile{"a.csv", "", archive.Ref(strings.Repeat("ef", 32)), 1}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(body, "partnerId") {
@@ -115,11 +119,11 @@ func TestReceiveHonoursRetryAfterAndRefusesFor413(t *testing.T) {
 			w.WriteHeader(c.status)
 		}))
 		in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
-			func(string) string { return "tok" })
+			func(string) string { return "tok" }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = receive(t.Context(), in, "test", "erp-out", "", "a.csv", ref, 1)
+		_, err = receive(t.Context(), in, "test", "erp-out", "", receivedFile{"a.csv", "", ref, 1})
 		srv.Close()
 		wait, later := retry.AfterOf(err)
 		if later != c.later || wait != c.wait || retry.IsPermanent(err) != c.end {
@@ -127,3 +131,38 @@ func TestReceiveHonoursRetryAfterAndRefusesFor413(t *testing.T) {
 		}
 	}
 }
+
+// #579: the key is the same each time a source offers a file, and another for the same file sent
+// again: written at another time, in another mail, or under another name.
+func TestTheKeyOfAFileTellsItFromTheSameFileSentAgain(t *testing.T) {
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	ref := archive.Ref(strings.Repeat("cd", 32))
+	file := receivedFile{"in/orders.edi", writtenAt(at), ref, 12}
+	if again := (receivedFile{"in/orders.edi", writtenAt(at.In(time.FixedZone("", 3600))), ref, 12}); again.key("acme") != file.key("acme") {
+		t.Error("the same file offered again has another key")
+	}
+	keys := map[string]string{file.key("acme"): "the file"}
+	for what, f := range map[string]receivedFile{
+		"written a second later":     {"in/orders.edi", writtenAt(at.Add(time.Second)), ref, 12},
+		"under another name":         {"in/orders-2.edi", writtenAt(at), ref, 12},
+		"of another content":         {"in/orders.edi", writtenAt(at), archive.Ref(strings.Repeat("ab", 32)), 12},
+		"in a mail":                  {"in/orders.edi", "mail:a@example", ref, 12},
+		"in another mail":            {"in/orders.edi", "mail:b@example", ref, 12},
+		"fields that run together":   {"in/orders.edif", strings.TrimPrefix(writtenAt(at), "f"), ref, 12},
+		"from an endpoint unwritten": {"in/orders.edi", "", ref, 12},
+	} {
+		if same, ok := keys[f.key("acme")]; ok {
+			t.Errorf("the file %s has the key of %s", what, same)
+		}
+		keys[f.key("acme")] = what
+	}
+	if file.key("globex") == file.key("acme") {
+		t.Error("two endpoints share a key")
+	}
+	if key := (receivedFile{strings.Repeat("é", 500) + "\n", "mail:<a b>", ref, 12}).key("acme"); !idempotencyKey.MatchString(key) {
+		t.Errorf("key %q is not one the api takes", key)
+	}
+}
+
+// idempotencyKey is the pattern of contracts/openapi/api.yaml (ArchivedFile).
+var idempotencyKey = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,255}$`)
