@@ -158,13 +158,16 @@ docker compose up --wait
    no file they do not list (the signature covers that list: a file added beside it is refused,
    not restored), then every file is decrypted once, and every object of the archive is unpacked
    beside the archive, by the `tar` of a container that sees nothing else, and checked: only
-   folders and objects at their place, each with the hash it is named by. The wrong key, a dump
-   that PostgreSQL cannot read, or a damaged or forged backup is refused before anything changes.
+   folders and objects at their place, each with the hash it is named by. The wrong key, or a
+   damaged or forged backup, is refused before anything changes. (A dump that was cut or damaged
+   already when the backup was made passes the checksums: it is refused here or at step 4, whose
+   transaction then changes no data.)
    - **Every object the database of the backup refers to** must be in the backup, or intact in the
      folder of `--archive` already. Otherwise the restore is refused and names the missing ones:
      their messages could be neither read, sent again nor replayed. Put them back from another
-     backup, or give `--allow-missing-objects` to restore the rest without them. Without
-     `--archive`, the script says that nothing checks them.
+     backup, or give `--allow-missing-objects` to restore the rest without them (the way too for
+     files that the retention removed while the backup ran). `verify-backup.sh` tells of them
+     first. Without `--archive`, the script says that nothing checks them.
 2. **Without `--yes`**, the script stops there and says what it would do. With it, it still refuses
    while the `api`, the `worker` or the `connectors` run: what they write during the restore would
    be lost, or stay beside the restored rows.

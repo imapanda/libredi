@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { BackupOptions, Run, Tree } from "./backup-stub.testing.ts";
 import {
   createWorld,
@@ -36,6 +36,9 @@ import {
  * its calls and keeps what the database tools received: each refusal is checked by its exit
  * status, its message, and that nothing reached the database or the archive folder.
  */
+
+// Each test starts some twenty processes.
+vi.setConfig({ testTimeout: 30_000 });
 
 const w = createWorld("libredi-restore-refusals-");
 afterAll(() => w.remove());

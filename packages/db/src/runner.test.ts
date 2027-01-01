@@ -226,7 +226,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the migrate command, on PostgreSQL", 
       }
       expect(output).toContain("login role libredi_api_login ready");
       expect(output).not.toContain(password);
-      expect(output.indexOf("applied 1 ")).toBeLessThan(output.indexOf("login role"));
+      expect(output).toMatch(/^applied 1 [\s\S]*login role /);
     });
   }, 90_000);
 });

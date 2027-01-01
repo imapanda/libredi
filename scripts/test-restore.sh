@@ -1,6 +1,6 @@
 #!/bin/sh
-# What scripts/restore.sh and scripts/verify-backup.sh do with a backup that cannot be restored, with
-# the real tools: PostgreSQL of the Compose stack alone, its pg_dump and pg_restore, age and
+# What scripts/restore.sh and scripts/verify-backup.sh do with a backup that cannot be restored
+# (and scripts/check-upgrade.sh with a check that writes), with the real tools: PostgreSQL of the Compose stack alone, its pg_dump and pg_restore, age and
 # ssh-keygen. Each backup is broken in one way, and restored over a database that holds other data:
 # the script must refuse it, and leave that database and the archive byte for byte as they were.
 # Then a good backup restores into a half-filled archive, with the same bytes as the one backed up.
@@ -24,7 +24,7 @@ cleanup() {
   status=$?
   docker rm --force "$COMPOSE_PROJECT_NAME-writer" >/dev/null 2>&1 || true
   (cd "$stack" && docker compose down --volumes --rmi local --timeout 2) >/dev/null 2>&1 || true
-  chmod -R u+w "$work"
+  chmod -R u+w "$work" || true
   rm -rf "$work"
   exit "$status"
 }
@@ -56,6 +56,11 @@ CREATE SCHEMA libredi_migrations;
 CREATE TABLE libredi_migrations.applied (version integer PRIMARY KEY, name text NOT NULL);
 INSERT INTO libredi_migrations.applied VALUES (1, 'fictitious');
 INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
+INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Retail' FROM api.environments;
+INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value)
+  SELECT environment_id, id, 'interchange', 41 FROM api.partners;
+-- Most of the dump, and incompressible: the middle of the file is among its data.
+CREATE TABLE public.large AS SELECT sha512(i::text::bytea) AS noise FROM generate_series(1, 40000) i;
 SQL
 archive="$stack/data/archive"
 # Puts a file in the archive, and tells the database of it; prints its SHA-256.
@@ -75,9 +80,12 @@ sql --command="INSERT INTO api.messages (environment_id, direction, file_sha256)
 # Everything a restore may change: the whole database as SQL, the roles, and the archive. The
 # \restrict lines of pg_dump hold a key drawn at each run.
 fingerprint() {
-  (cd "$stack" && docker compose exec -T postgres pg_dump --username=libredi --dbname=libredi) |
-    grep -v -E '^\\(un)?restrict ' | sha256sum
-  sql --command="SELECT rolname, rolpassword FROM pg_authid ORDER BY 1" | sha256sum
+  (cd "$stack" && docker compose exec -T postgres pg_dump --username=libredi --dbname=libredi) \
+    >"$work/now.sql" || fail "the fingerprint: pg_dump failed"
+  grep -v -E '^\\(un)?restrict ' "$work/now.sql" | sha256sum
+  sql --command="SELECT rolname, rolpassword FROM pg_authid ORDER BY 1" >"$work/now.roles" ||
+    fail "the fingerprint: the roles"
+  sha256sum <"$work/now.roles"
   (cd "$archive" && find . ! -name objects -printf '%p %m ' -type f -exec sha256sum {} \; -o ! -name objects -printf '\n') | sort
 }
 
@@ -152,18 +160,28 @@ rewrite() {
   tool age --encrypt --recipients-file /keys/mine.pub.txt <"$work/changed" >"$file"
 }
 half() { head -c "$(($(wc -c <"$work/plain") / 2))"; }
-# Sixteen bytes near the end, in the data of a table.
+# Sixteen bytes in the middle, in the data of public.large.
 scratched() {
   size=$(wc -c <"$work/plain")
-  head -c $((size - 3000)) "$work/plain"
+  head -c $((size / 2)) "$work/plain"
   printf 'XXXXXXXXXXXXXXXX'
-  tail -c 2984 "$work/plain"
+  tail -c $((size - size / 2 - 16)) "$work/plain"
 }
+# The tar of an archive, after the command has changed its folder objects/.
+changed_archive() {
+  rm -rf "$work/cut"
+  mkdir "$work/cut"
+  (cd "$work/cut" && tar -x && chmod -R u+w . && "$@" && tar -cf - objects)
+}
+within() { echo "objects/$(echo "$1" | cut -c1-2)/$(echo "$1" | cut -c3-4)/$1"; }
+altered() { printf 'altered' >"$(within "$1")"; }
+misplaced() { mkdir -p objects/00/00 && mv "$(within "$1")" objects/00/00/; }
+linked() { ln -s ../../../../outside objects/00-link; }
 
 # 3. Where the backup comes from, and its key.
 refused "a backup signed by another server" "the signature does not match" \
   restore "$good" --signer "$work/keys/sign-other.pub" --yes
-refused "the private key of someone else" "nothing was changed" \
+refused "the private key of someone else" "decrypting roles.sql" \
   restore "$good" --identity "$work/keys/other.txt" --yes
 refused "the same, checked" "decrypting" verify "$good" --identity "$work/keys/other.txt"
 
@@ -174,17 +192,25 @@ head -c "$(($(wc -c <"$good/database.dump.age") / 2))" "$good/database.dump.age"
 refused "an encrypted dump cut, its checksums as they were" "the backup is damaged" \
   restore "$work/broken" --yes
 seal
-refused "an encrypted dump cut before it was signed" "nothing was changed" restore "$work/broken" --yes
+refused "an encrypted dump cut before it was signed" "decrypting database.dump" restore "$work/broken" --yes
 refused "the same, checked" "decrypting database.dump" verify "$work/broken"
+# Cut among the list of its contents, which the restore reads first; then among the data.
+broken
+rewrite database.dump head -c 5000
+seal
+refused "a dump cut at its start, before it was encrypted" \
+  "reading the dump of the database failed: nothing was changed" restore "$work/broken" --yes
 broken
 rewrite database.dump half
 seal
-refused "a dump cut before it was encrypted" "nothing was changed" restore "$work/broken" --yes
+refused "a dump cut in the middle, before it was encrypted" "the data is as it was before" \
+  restore "$work/broken" --yes
 refused "the same, checked" "pg_restore" verify "$work/broken"
 broken
 rewrite archive.tar head -c 2000 # among its entries: half of it is in the zeros that end a tar
 seal
-refused "an archive cut before it was encrypted" "nothing was changed" restore "$work/broken" --yes
+refused "an archive cut before it was encrypted" "unpacking the archive failed: nothing was changed" \
+  restore "$work/broken" --yes
 broken
 rewrite database.dump scratched
 seal
@@ -206,10 +232,23 @@ mv "$work/before-view" "$work/before"
 
 # 6. A file that the database refers to and nothing has.
 broken
-rewrite archive.tar sh -c "mkdir '$work/cut' && tar -x -C '$work/cut' && rm -f '$work/cut/objects/'*/*/$second && tar -C '$work/cut' -cf - objects"
+rewrite archive.tar changed_archive rm "$(within "$second")"
 seal
 refused "an object that neither the backup nor the archive has" "$second" restore "$work/broken" --yes
 refused "the same, checked" "1 objects the database refers to are not in the backup" verify "$work/broken"
+
+for change in altered misplaced; do
+  broken
+  rewrite archive.tar changed_archive "$change" "$first"
+  seal
+  refused "an object $change" "damaged or misplaced objects in the backup" restore "$work/broken" --yes
+  [ "$change" != altered ] ||
+    refused "the same, checked" "1 damaged archive objects" verify "$work/broken"
+done
+broken
+rewrite archive.tar changed_archive linked
+seal
+refused "a link among the objects" "links or special files" restore "$work/broken" --yes
 
 # 7. A service that writes.
 docker run --detach --name "$COMPOSE_PROJECT_NAME-writer" --network none \
@@ -239,4 +278,22 @@ sed 's/ [0-7][0-7][0-7] / /' "$work/backed-up" | diff - "$work/after" >&2 ||
   fail "the restored stack is not the one backed up (< backed up, > restored)"
 verify "$good" >/dev/null 2>&1 || fail "the good backup does not verify"
 echo "ok: a good backup, into a damaged archive"
+
+# 10. The numbering past what was sent since the backup.
+restore "$good" --yes --advance-numbering 1000 >"$work/out" 2>&1 ||
+  { cat "$work/out" >&2; fail "a good backup does not restore with --advance-numbering"; }
+next=$(sql --command="SELECT next_value FROM api.reference_counters")
+[ "$next" = 1041 ] || fail "the next reference is $next, not 1041"
+echo "ok: the numbering advanced"
+
+# 11. A check of an upgrade cannot write, whatever its SQL says.
+printf -- '-- Title: a check that writes\nDELETE FROM api.messages;\n' >"$stack/scripts/upgrade-checks/zz-writes.sql"
+status=0
+"$stack/scripts/check-upgrade.sh" >"$work/out" 2>&1 || status=$?
+if [ "$status" != 2 ] || ! grep -q "read-only transaction" "$work/out"; then
+  cat "$work/out" >&2
+  fail "a check that writes: exit status $status, not 2"
+fi
+[ "$(sql --command='SELECT count(*) FROM api.messages')" = 1 ] || fail "a check deleted the messages"
+echo "ok: a check of an upgrade that writes"
 echo "OK: every broken backup refused with nothing changed, and the good one restored"

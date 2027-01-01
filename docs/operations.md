@@ -813,7 +813,7 @@ accident. None is needed to run Libredi.
 | --- | --- |
 | `docker compose down --volumes`, `docker volume rm`, `docker system prune --volumes` | The database, and the SFTP gateway's host keys and folders: partners refuse a server whose host key changed, and cannot log in without their folder. Restore them from a backup ([backup](backup.md#restore)) |
 | Deleting files under `./data/archive` | Files the database refers to: messages that can no longer be read, replayed or delivered again |
-| `scripts/restore.sh` with the wrong backup | Everything since that backup. It refuses while the services that write run (`api worker connectors`, and the `sftp-gateway` when the backup has it), not when the backup is an old one |
+| `scripts/restore.sh` with an old backup | Everything since that backup: nothing stops it, if the backup is sound. It does refuse while the `api`, the `worker` or the `connectors` run, whose writes would be lost |
 | Restoring over an upgraded database to roll back | Nothing at once, but the tables of the newer migrations stay and the next upgrade fails: roll back into a fresh database ([upgrades](upgrades.md)) |
 | Two stacks on one database or one archive folder | Each takes the other's jobs: one stack per database |
 

@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { Run } from "./backup-stub.testing.ts";
 import {
   createWorld,
@@ -34,6 +34,9 @@ import {
  * before anything is written, the failures half-way that remove what was written, and what a
  * backup that succeeds holds. Real folders for --archive, --config and --metrics.
  */
+
+// Each test starts some twenty processes.
+vi.setConfig({ testTimeout: 30_000 });
 
 const w = createWorld("libredi-backup-script-");
 afterAll(() => w.remove());
