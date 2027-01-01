@@ -13,6 +13,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/service-kit/package.json packages/service-kit/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
+COPY packages/mcp-text/package.json packages/mcp-text/
 COPY services/mcp/package.json services/mcp/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/mcp...
@@ -21,6 +22,7 @@ COPY tsconfig.base.json ./
 COPY packages/service-kit packages/service-kit
 COPY packages/contracts packages/contracts
 COPY packages/api-client packages/api-client
+COPY packages/mcp-text packages/mcp-text
 COPY services/mcp services/mcp
 RUN pnpm --filter @libredi/mcp build
 

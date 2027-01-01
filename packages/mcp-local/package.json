@@ -19,6 +19,7 @@
   "dependencies": {
     "@libredi/cli": "workspace:*",
     "@libredi/edifact": "workspace:*",
+    "@libredi/mcp-text": "workspace:*",
     "@modelcontextprotocol/server": "catalog:",
     "pdfjs-dist": "catalog:",
     "yaml": "catalog:",
