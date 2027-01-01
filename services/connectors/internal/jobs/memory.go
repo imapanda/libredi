@@ -145,6 +145,19 @@ func (m *Memory) Release(_ context.Context, c Claim, delay time.Duration) (bool,
 	return true, nil
 }
 
+// Defer implements Queue.
+func (m *Memory) Defer(_ context.Context, c Claim, delay time.Duration) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, e := m.held(c)
+	if e == nil || e.attempts == 0 {
+		return false, nil
+	}
+	e.attempts--
+	e.visibleAt = m.now().Add(delay)
+	return true, nil
+}
+
 // DeadLetter implements Queue.
 func (m *Memory) DeadLetter(_ context.Context, c Claim, reason string, then ...Outgoing) (bool, error) {
 	m.mu.Lock()
