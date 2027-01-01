@@ -1096,12 +1096,14 @@ describe("promotion screen", () => {
         number: { expression: "documentNumber", confidence: "high" },
         date: { expression: "issueDate" },
       },
+      lookups: { units: { PCE: "EA" } },
     });
     api.config.versions.set("7@3", {
       fields: {
         number: { expression: "documentNumber", confidence: "medium" },
         buyer: { expression: "buyer" },
       },
+      lookups: { units: { PCE: "BOX" } },
     });
     // The check and the promotion wait as long as the api allows them (#590), not 10 seconds.
     const timeouts = vi.spyOn(AbortSignal, "timeout");
@@ -1119,6 +1121,13 @@ describe("promotion screen", () => {
       "buyerAddedbuyernot stated",
       "dateRemovedissueDatenot stated",
     ]);
+    // A table that changes changes what the ERP gets, without a field that does (#688).
+    const parts = screen.getByRole("table", {
+      name: "Tables, fixtures and the rest of the mapping “orders in”",
+    });
+    expect(within(parts).getAllByRole("row").at(-1)?.textContent).toBe(
+      "Lookup tableunits.PCEChangedEABOX",
+    );
     expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
     expect(screen.getByText("Differences with production: 2.")).toBeTruthy();
     const table = screen.getByRole("table", { name: "Differences between test and production" });

@@ -186,3 +186,114 @@ export function compareMappingFields(
   }
   return changes;
 }
+
+/** What else than the fields a promotion changes in a mapping (#688). */
+export const MAPPING_PARTS = ["lookup", "fixture", "annotation", "other"] as const;
+export interface PartChange {
+  readonly part: (typeof MAPPING_PARTS)[number];
+  /** The entry of a table (`units.PCE`), the fixture, the field annotated, or the key. */
+  readonly name: string;
+  readonly change: FieldChange["change"];
+  readonly before?: string | undefined;
+  readonly after?: string | undefined;
+}
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const written = (value: unknown) => (typeof value === "string" ? value : canonical(value));
+
+/** What differs between two sets of named values: in the order of the second, then what it lost. */
+function compareNamed(
+  part: PartChange["part"],
+  before: ReadonlyMap<string, unknown>,
+  after: ReadonlyMap<string, unknown>,
+  /** Whether the values are short enough to be shown: a fixture is a whole document. */
+  shown = true,
+): PartChange[] {
+  const values = (old: unknown, next: unknown) =>
+    shown
+      ? {
+          ...(old === undefined ? {} : { before: written(old) }),
+          ...(next === undefined ? {} : { after: written(next) }),
+        }
+      : {};
+  const changes: PartChange[] = [];
+  for (const [name, next] of after) {
+    const old = before.get(name);
+    if (!before.has(name))
+      changes.push({ part, name, change: "added", ...values(undefined, next) });
+    else if (canonical(old) !== canonical(next)) {
+      changes.push({ part, name, change: "changed", ...values(old, next) });
+    }
+  }
+  for (const [name, old] of before) {
+    if (!after.has(name))
+      changes.push({ part, name, change: "removed", ...values(old, undefined) });
+  }
+  return changes;
+}
+
+/** The entries of the lookup tables, each by its table and its key. */
+function lookupEntries(document: Readonly<Record<string, unknown>>): Map<string, unknown> {
+  const entries = new Map<string, unknown>();
+  for (const [table, values] of Object.entries(
+    isRecord(document["lookups"]) ? document["lookups"] : {},
+  )) {
+    if (!isRecord(values)) entries.set(table, values);
+    else for (const [key, value] of Object.entries(values)) entries.set(`${table}.${key}`, value);
+  }
+  return entries;
+}
+
+function namedFixtures(document: Readonly<Record<string, unknown>>): Map<string, unknown> {
+  const fixtures = Array.isArray(document["fixtures"]) ? document["fixtures"] : [];
+  return new Map(
+    fixtures.map((fixture: unknown, index) => [
+      isRecord(fixture) && typeof fixture["name"] === "string" ? fixture["name"] : `#${index + 1}`,
+      fixture,
+    ]),
+  );
+}
+
+/** What the specification and the note say of each field: they change no output. */
+function annotations(document: Readonly<Record<string, unknown>>): Map<string, unknown> {
+  const fields = flatten(document["fields"] as Record<string, MappingField> | undefined);
+  return new Map(
+    [...fields].flatMap(([path, field]) => {
+      const { specRef, note } = field as { specRef?: unknown; note?: unknown };
+      return specRef === undefined && note === undefined
+        ? []
+        : [
+            [
+              path,
+              {
+                ...(note === undefined ? {} : { note }),
+                ...(specRef === undefined ? {} : { specRef }),
+              },
+            ],
+          ];
+    }),
+  );
+}
+
+/** Compared apart, or always different. */
+const COMPARED = new Set(["fields", "lookups", "fixtures", "version"]);
+
+/**
+ * What a promotion changes in a mapping besides its fields: each entry of a lookup table, the
+ * fixtures, the notes, and any other key of the document, so that nothing that differs is left out
+ * of what a person reviews.
+ */
+export function compareMappingParts(
+  production: Readonly<Record<string, unknown>>,
+  test: Readonly<Record<string, unknown>>,
+): PartChange[] {
+  const rest = (document: Readonly<Record<string, unknown>>) =>
+    new Map(Object.entries(document).filter(([key]) => !COMPARED.has(key)));
+  return [
+    ...compareNamed("lookup", lookupEntries(production), lookupEntries(test)),
+    ...compareNamed("fixture", namedFixtures(production), namedFixtures(test), false),
+    ...compareNamed("other", rest(production), rest(test)),
+    ...compareNamed("annotation", annotations(production), annotations(test)),
+  ];
+}
