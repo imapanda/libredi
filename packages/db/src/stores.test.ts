@@ -685,6 +685,44 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await of("test", partner, ["IC000951"])).toEqual([]);
     });
 
+    it("counts the partners a sender could be in its environment, and names none (#sender)", async () => {
+      const count = (value: string, qualifier: string, key = "test") =>
+        as("libredi_worker", (client) => store.senderPartners(client, key, value, qualifier));
+      const partnerWith = async (name: string, qualifier: string, where = environment) => {
+        const id = (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, $2) RETURNING id",
+            [where, name],
+          )
+        ).id;
+        await pool.query(
+          "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'other', $3, 'SENDER-X')",
+          [where, id, qualifier],
+        );
+      };
+      await partnerWith("Sender One", "14");
+      expect(await count("SENDER-X", "14")).toBe(1);
+      // A qualifier that no identifier of that value has, and none without a qualifier.
+      expect(await count("SENDER-X", "ZZ")).toBe(0);
+      // An identifier recorded without a qualifier takes any: two partners could be the sender.
+      await partnerWith("Sender Two", "");
+      expect(await count("SENDER-X", "14")).toBe(2);
+      expect(await count("SENDER-X", "ZZ")).toBe(1);
+      expect(await count("SENDER-X", "")).toBe(1);
+      // Another environment's partners are not counted.
+      const other = Number(
+        (
+          await one(
+            "INSERT INTO api.environments (key, name) VALUES ('staging', 'Staging') RETURNING id",
+          )
+        ).id,
+      );
+      await partnerWith("Sender Three", "14", other);
+      expect(await count("SENDER-X", "14")).toBe(2);
+      expect(await count("SENDER-X", "14", "staging")).toBe(1);
+      expect(await count("SENDER-X", "14", "nowhere")).toBe(0);
+    });
+
     it("gives the identifiers of a partner, and only its own", async () => {
       await pool.query(
         "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000011'), ($1, $2, 'edifact', 'ZZ', 'RETAIL')",

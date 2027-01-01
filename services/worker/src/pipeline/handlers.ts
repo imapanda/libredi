@@ -31,7 +31,13 @@ import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
-import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
+import {
+  DELIVER_QUEUE,
+  deliverJobs,
+  deliveryNameProblem,
+  MESSAGES_QUEUE,
+  pipelineJobs,
+} from "./jobs.ts";
 import {
   type Archive,
   type DocumentRecord,
@@ -469,24 +475,48 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     message: StoredMessage,
     interchanges: Iterable<{ readonly index: number; readonly sender: readonly string[] | null }>,
-  ): Promise<string | null> {
+  ): Promise<{ code: "SENDER_NOT_PARTNER" | "SENDER_AMBIGUOUS"; message: string } | null> {
+    const notPartner = (message: string) => ({ code: "SENDER_NOT_PARTNER" as const, message });
     if (message.partner === undefined) {
-      return "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.";
+      return notPartner(
+        "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.",
+      );
     }
     const identifiers = await store.partnerIdentifiers(client, message.partner);
     if (identifiers.length === 0) {
-      return "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed. Add to the partner the identifier its interchanges give as sender (UNB).";
+      return notPartner(
+        "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed. Add to the partner the identifier its interchanges give as sender (UNB).",
+      );
     }
+    const counted = new Map<string, number>();
     for (const interchange of interchanges) {
       if (interchange.sender === null) continue;
       const [id, qualifier = ""] = interchange.sender;
-      const known = identifiers.some(
-        (identifier) =>
-          identifier.value === id &&
-          (identifier.qualifier === "" || identifier.qualifier === qualifier),
-      );
-      if (!known) {
-        return `The sender of interchange ${interchange.index + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`;
+      if (
+        id === undefined ||
+        !identifiers.some(
+          (identifier) =>
+            identifier.value === id &&
+            (identifier.qualifier === "" || identifier.qualifier === qualifier),
+        )
+      ) {
+        return notPartner(
+          `The sender of interchange ${interchange.index + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`,
+        );
+      }
+      // One partner only may own a sender: an identifier recorded without a qualifier takes any,
+      // so that, with identifiers recorded before the api refused it (#485), two partners could
+      // each pass for the other. Neither is named: the operator has both.
+      const key = JSON.stringify([id, qualifier]);
+      const owners =
+        counted.get(key) ??
+        (await store.senderPartners(client, message.environment, id, qualifier));
+      counted.set(key, owners);
+      if (owners > 1) {
+        return {
+          code: "SENDER_AMBIGUOUS",
+          message: `The sender of interchange ${interchange.index + 1} of the file (UNB) is one that more than one partner of the environment could own: the file is not processed, and gets no acknowledgement. Give each partner identifiers of its own, each with its qualifier where two partners share a value.`,
+        };
       }
     }
     return null;
@@ -663,10 +693,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (refusal === null) {
         await tooManyMessages(client, message);
       } else {
-        await moved(client, message.id, "received", "failed", {
-          component,
-          error: { code: "SENDER_NOT_PARTNER", message: refusal },
-        });
+        await moved(client, message.id, "received", "failed", { component, error: refusal });
       }
       return "refused";
     }
@@ -677,10 +704,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // that a damaged file from another sender gets no acknowledgement either.
     const refusal = await notFromPartner(client, message, report.interchanges);
     if (refusal !== null) {
-      await moved(client, message.id, "received", "failed", {
-        component,
-        error: { code: "SENDER_NOT_PARTNER", message: refusal },
-      });
+      await moved(client, message.id, "received", "failed", { component, error: refusal });
       return "refused";
     }
     const errors = report.issues.filter((issue) => issue.severity === "error");
@@ -832,15 +856,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
-  /** Sends one archived file to the endpoint of a flow, by the connectors. */
-  const deliver = (
+  /**
+   * Sends one archived file to the endpoint of a flow, by the connectors. The contract checks the
+   * name (#472); its length in bytes is checked here, as the contract only counts characters.
+   */
+  const deliver = async (
     client: SqlClient,
     job: Job,
     endpoint: string,
     output: OutputFile,
     contentType?: string,
-  ) =>
-    sendJob(client, deliverJobs, DELIVER_QUEUE, {
+  ) => {
+    // Trying again gives the same name: the message fails, and says which rule the name breaks,
+    // never the name, which can hold values of the document (#435). The handler's transaction
+    // rolls back, so none of the files of a set is sent.
+    const problem = deliveryNameProblem(output.name);
+    if (problem !== undefined) throw new PermanentError(problem);
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -855,6 +887,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ...(contentType === undefined ? {} : { contentType }),
       },
     });
+  };
 
   /**
    * Outbound: the documents of the partner's mapping as one interchange with the envelope of the
@@ -1062,6 +1095,26 @@ export function createPipeline(dependencies: PipelineDependencies) {
         },
       });
       return;
+    }
+    // One partner only may own the sender, as for an inbound file (SENDER_AMBIGUOUS).
+    for (const sender of new Map(senders.map((s) => [JSON.stringify(s), s])).values()) {
+      const owners = await store.senderPartners(
+        client,
+        contrlMessage.environment,
+        sender.value,
+        sender.qualifier,
+      );
+      if (owners > 1) {
+        await moved(client, contrlMessage.id, "parsed", "failed", {
+          component,
+          error: {
+            code: "CONTRL_SENDER_AMBIGUOUS",
+            message:
+              "The sender of the CONTRL (UNB) is one that more than one partner of the environment could own: it is not read. Give each partner identifiers of its own, each with its qualifier where two partners share a value, then replay the CONTRL.",
+          },
+        });
+        return;
+      }
     }
     // Only the interchanges the CONTRL names (#426): the cost does not grow with the history.
     const awaiting = await store.sentTo(
