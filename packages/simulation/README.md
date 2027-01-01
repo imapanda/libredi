@@ -41,12 +41,13 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 
 | Part | In a run |
 | --- | --- |
-| The worker | Its code: the pipeline and its handlers, the results of deliveries, the handler of dead letters, the stored flows, the wake-ups; `consume` of `@libredi/queue` with its leases, heartbeats and retries; the stores of `@libredi/db`; the EDIFACT engine, the mappings and the ERP formats, on the reference flows `orders-to-csv` and `csv-to-ordrsp` |
-| The api | Its intake (`IntakeService`) and its PostgreSQL adapters for the messages and their jobs, for `POST /messages/archived` |
+| The worker | Its code: the pipeline and its handlers, the results of deliveries, the handler of dead letters, the stored flows and the news of a promotion, the wake-ups; `consume` of `@libredi/queue` with its leases, heartbeats and retries; the stores of `@libredi/db`; the EDIFACT engine, the mappings and the ERP formats, on the reference flows `orders-to-csv` and `csv-to-ordrsp` |
+| The api | Its intake (`IntakeService`) and its PostgreSQL adapters for the messages and their jobs, for `POST /messages/archived` and `POST /messages/{id}/replay` |
 | PostgreSQL and pgmq | A model (`src/postgres`): READ COMMITTED, row locks and who waits for them, unique indexes, savepoints, deadlocks, aborted transactions, and the functions of the migrations that the pipeline calls. `conformance.test.ts` compares it with PostgreSQL, statement by statement |
 | The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the SFTP gateway's hook and sweeper, the watcher of a drop folder. A bug of the Go code is not found here; a bug of the protocol between the services is |
 | The archive, the translator | In memory, behind calls that can fail. The translator runs the real evaluator |
 | The partners and the ERP | Two partners and one ERP, which send files, sometimes twice or damaged, take what they receive, and acknowledge it |
+| The people | One who replays messages, sometimes too early or with two clicks, with the versions of today or the first ones, and who sends a delivery that was given up again (`redrive` of `@libredi/queue`); one who promotes a second version of a mapping |
 
 ### The faults
 
@@ -74,8 +75,9 @@ what a paused process still does.
 | `partner-gets-each-interchange` | The partner gets one interchange for each file of the ERP | end |
 | `numbering` | The references a partner receives follow each other, with no gap and no repeat | end |
 | `acknowledgements` | An interchange that asks for a CONTRL gets one, accepted if and only if its orders reach the ERP; its repeats are rejected | end |
-| `no-dead-letter` | No job is given up | end |
-| `no-unexplained-repeat` | A file is written a second time at its destination only once its receiver has taken the first, by the same delivery tried again after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | end |
+| `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; a promotion is heard by every worker within a minute | end |
+| `no-dead-letter` | No job is given up, or a person sent it again | end |
+| `no-unexplained-repeat` | The worker hands each file to the connectors once. A file is written a second time at its destination only once its receiver has taken the first, after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | each commit, end |
 
 The last one is the limit of "nothing sent twice": over SFTP, a delivery whose answer is lost is
 made again, and only the receiver can tell, by the name, that it has the file already
@@ -90,7 +92,7 @@ that name.
 - **PostgreSQL and the connectors are models.** The simulation is right about them as far as the
   models are. `scripts/chaos-queue.sh` and `e2e/chaos.sh` kill the real services on a real
   database.
-- **Not in the model yet:** replay, promotion and any change of configuration during a run;
+- **Not in the model yet:** a change of configuration other than the promotion of a mapping;
   retention; alerts and scheduled jobs; a CONTRL that comes before the delivery is known
   ([#607](https://github.com/imapanda/libredi/issues/607)) or comes twice
   ([#606](https://github.com/imapanda/libredi/issues/606)), or that is in a file with orders
@@ -101,9 +103,10 @@ that name.
 - **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename
   and polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files
   of a drop folder, or a file read while it is being written.
-- **Short outages of what a delivery needs.** A delivery is given up within half a minute
-  ([#664](https://github.com/imapanda/libredi/issues/664)), so the archive is never out for longer
-  than half a second, and a partner's server fails one call at a time. No fault strikes the reading
+- **Short outages of the archive.** A delivery is given up within half a minute
+  ([#664](https://github.com/imapanda/libredi/issues/664)). A partner's server may be down for
+  longer, as a person then sends the delivery again; the archive is never out for longer than half a
+  second. No fault strikes the reading
   of the archive for a partner's server, which gives the delivery up at once
   ([#808](https://github.com/imapanda/libredi/issues/808)).
 - **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or
