@@ -1,9 +1,16 @@
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { compare } from "./compare.ts";
-import { compareEdifact } from "./compare-edifact.ts";
+import { compare, type ErpReport } from "./compare.ts";
+import { compareEdifact, type EdifactReport } from "./compare-edifact.ts";
 import { type CliContext, EXIT } from "./context.ts";
+import { loadFlow } from "./flow.ts";
 import { dayOf, isWorkingDay, previous } from "./pilot-days.ts";
+import {
+  edifactDifferences,
+  erpDifferences,
+  type FoundDifference,
+  keepDifferences,
+} from "./pilot-differences.ts";
 import type { Pilot, PilotFlow } from "./pilot-file.ts";
 import { reason } from "./plain.ts";
 import { writeWhole } from "./write-whole.ts";
@@ -83,6 +90,11 @@ export interface FlowSummary {
   /** Entries of the day that were not compared (see gather): said, never left out in silence. */
   readonly skipped: { readonly ours: number; readonly theirs: number };
   readonly summary?: Readonly<Record<string, number>>;
+  /**
+   * The messages compared, by type: those both sides have, and those that one only has. A file of
+   * the ERP counts as one message.
+   */
+  readonly types?: Readonly<Record<string, { readonly both: number; readonly oneSide: number }>>;
   /** Why it is no surprise that the flow is empty: the pilot file says so, or nobody works. */
   readonly emptyBecause?: string;
   readonly error?: string;
@@ -108,6 +120,8 @@ export interface DaySummary {
   readonly flows: readonly FlowSummary[];
   /** The files compared, both sides and every flow. */
   readonly files: number;
+  /** The differences of the day, and those of its earlier comparisons that are gone since. */
+  readonly differences: { readonly present: number; readonly gone: number };
   /** The working days in a row, this one included, whose result is identical (criterion 5). */
   readonly cleanWorkingDays: number;
   /** The working day before them that is not clean, and what it is. */
@@ -168,23 +182,37 @@ function detailsOf(report: Record<string, unknown>, pilot: Pilot, flow: PilotFlo
   };
 }
 
+/** The messages of a report by their type: see FlowSummary. */
+function typesOf(reports: Iterable<{ type: string; result: string }>) {
+  // By a text of the files: without a prototype, so that `constructor` is a type as another.
+  const types: Record<string, { both: number; oneSide: number }> = Object.create(null);
+  for (const { type, result } of reports) {
+    const counts = types[type] ?? { both: 0, oneSide: 0 };
+    types[type] = counts;
+    if (result === "identical" || result === "different") counts.both++;
+    else counts.oneSide++;
+  }
+  return types;
+}
+
+/** What the comparison of a flow gives: its summary, and its differences unless it failed. */
+interface Compared {
+  readonly summary: FlowSummary;
+  readonly differences?: Iterable<FoundDifference>;
+}
+
 /** Compares one flow on one day, on the files gathered. */
 async function compareFlow(
   pilot: Pilot,
   flow: PilotFlow,
   day: string,
   context: CliContext,
-): Promise<FlowSummary> {
+): Promise<Compared> {
   const folder = join(pilot.reports, day, flow.name);
   const rules = flow.rules.map(({ rule, reason }) => ({ rule, reason }));
   const none = { ours: 0, theirs: 0 };
-  const failed = (error: string, files = none, skipped = none): FlowSummary => ({
-    name: flow.name,
-    result: "failed",
-    files,
-    skipped,
-    error,
-    rules,
+  const failed = (error: string, files = none, skipped = none): Compared => ({
+    summary: { name: flow.name, result: "failed", files, skipped, error, rules },
   });
   let files: { ours: number; theirs: number };
   let skipped: { ours: number; theirs: number };
@@ -234,7 +262,7 @@ async function compareFlow(
     await writeFile(join(pilot.reports, day, `${flow.name}.json`), report);
     // What was compared, not the files: two folders may hold files, and no message of the flow.
     const nothing = COUNTS.every((key) => summary[key] === 0);
-    return {
+    const compared = {
       name: flow.name,
       result: nothing ? "empty" : status === EXIT.ok ? "identical" : "different",
       files,
@@ -242,6 +270,19 @@ async function compareFlow(
       summary,
       rules,
       ...detailsOf(parsed, pilot, flow),
+    } as const;
+    if ("edifact" in flow.files) {
+      const edifact = parsed as unknown as EdifactReport;
+      return {
+        summary: { ...compared, types: typesOf(edifact.messages) },
+        differences: edifactDifferences(edifact),
+      };
+    }
+    const erp = parsed as unknown as ErpReport;
+    const { type } = (await loadFlow(flow.files.flow)).message;
+    return {
+      summary: { ...compared, types: typesOf(erp.files.map(({ result }) => ({ type, result }))) },
+      differences: erpDifferences(erp),
     };
   } catch (error) {
     return failed(`the report cannot be kept: ${reason(error)}`, files, skipped);
@@ -395,11 +436,11 @@ export function summaryText(summary: DaySummary): string {
       ...absorbed,
     );
   }
-  if (summary.result === "different") {
+  const { present, gone } = summary.differences;
+  if (present + gone > 0) {
     lines.push(
       "",
-      "Each difference goes in the log of differences today, with its category and decision",
-      "(docs/pilot-exit-criteria.md). The reports of each flow are next to this file.",
+      `Differences: ${present}${gone === 0 ? "" : `, and ${gone} of earlier comparisons of this day that are gone`}. Each goes in the log of differences today, with its category and decision (docs/pilot-exit-criteria.md): \`libredi pilot differences\` lists those that are not settled.`,
     );
   }
   return `${lines.join("\n")}\n`;
@@ -430,6 +471,7 @@ export async function compareDay(
   pilot: Pilot,
   day: string,
   context: CliContext,
+  now: Date,
 ): Promise<DaySummary> {
   await mkdir(pilot.reports, { recursive: true });
   const lock = join(pilot.reports, `.run-${day}`);
@@ -440,7 +482,7 @@ export async function compareDay(
     throw error;
   }
   try {
-    return await compareDayAlone(pilot, day, context);
+    return await compareDayAlone(pilot, day, context, now);
   } finally {
     await rm(lock, { recursive: true, force: true });
   }
@@ -450,16 +492,22 @@ async function compareDayAlone(
   pilot: Pilot,
   day: string,
   context: CliContext,
+  now: Date,
 ): Promise<DaySummary> {
   const folder = join(pilot.reports, day);
   await rm(join(folder, "summary.json"), { force: true });
   await rm(join(folder, "summary.md"), { force: true });
   const flows: FlowSummary[] = [];
+  const found = new Map<string, Iterable<FoundDifference>>();
   for (const flow of pilot.flows) {
-    const summary = await compareFlow(pilot, flow, day, context);
+    const { summary, differences } = await compareFlow(pilot, flow, day, context);
+    if (differences !== undefined) found.set(flow.name, differences);
     const because = summary.result === "empty" ? emptyBecause(flow, day) : undefined;
     flows.push(because === undefined ? summary : { ...summary, emptyBecause: because });
   }
+  await mkdir(folder, { recursive: true });
+  const differences = await keepDifferences(pilot.reports, day, found, now.toISOString());
+  const present = differences.filter((difference) => difference.present).length;
   const some = (result: FlowResult) => flows.some((flow) => flow.result === result);
   const result: DaySummary["result"] = some("failed")
     ? "failed"
@@ -475,9 +523,9 @@ async function compareDayAlone(
     result,
     flows,
     files: flows.reduce((sum, flow) => sum + flow.files.ours + flow.files.theirs, 0),
+    differences: { present, gone: differences.length - present },
     ...(await cleanStreak(pilot.reports, day, result)),
   };
-  await mkdir(folder, { recursive: true });
   await writeWhole(join(folder, "summary.md"), summaryText(summary));
   // summary.json last: it is what the next days read.
   await writeWhole(join(folder, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);

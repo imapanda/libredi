@@ -508,13 +508,26 @@ async function compareFolders(
   return entries;
 }
 
-function jsonReport(
-  entries: readonly Entry[],
-  skipped: readonly Skipped[],
-  empty: boolean,
-): object {
+/** A file of the report, or a pair of them; the last four are there when both were compared. */
+interface ReportedFile {
+  readonly result: Result;
+  readonly file?: string;
+  readonly reference?: string;
+  readonly ours: string | null;
+  readonly theirs: string | null;
+  readonly problem?: string;
+  readonly unreadable?: Pick<
+    Extract<FileComparison, { result: "unreadable" }>,
+    "side" | "message" | "position"
+  >;
+  readonly records?: { readonly ours: number; readonly theirs: number };
+  readonly aligned?: boolean;
+  readonly differences?: readonly Difference[];
+}
+
+function jsonReport(entries: readonly Entry[], skipped: readonly Skipped[], empty: boolean) {
   const summary = { identical: 0, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 };
-  const files = entries.map((entry) => {
+  const files = entries.map((entry): ReportedFile => {
     const result = resultOf(entry);
     summary[result]++;
     const comparison = entry.comparison;
@@ -549,6 +562,9 @@ function jsonReport(
       : "different";
   return { result, summary: { ...summary, skipped: skipped.length }, files, skipped };
 }
+
+/** The report of `libredi compare --json`. */
+export type ErpReport = ReturnType<typeof jsonReport>;
 
 const quote = (value: string) => JSON.stringify(plain(value));
 

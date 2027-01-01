@@ -31,8 +31,9 @@ export function addDays(day: string, count: number): string {
 }
 export const previous = (day: string) => addDays(day, -1);
 
+export const WEEKDAYS = "sunday monday tuesday wednesday thursday friday saturday".split(" ");
+export const weekdayOf = (day: string) =>
+  WEEKDAYS[new Date(`${day}T12:00:00Z`).getUTCDay()] as string;
+
 /** Monday to Friday. */
-export const isWorkingDay = (day: string) => {
-  const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
-  return weekday !== 0 && weekday !== 6;
-};
+export const isWorkingDay = (day: string) => !["saturday", "sunday"].includes(weekdayOf(day));

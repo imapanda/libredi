@@ -29,9 +29,9 @@ Commands:
   test <mapping>
     Run the fixtures of a mapping in the sandbox, and show how the output differs from what
     each fixture expects.
-  pilot day <pilot.yaml> [--date <day>]
-    Compare the ERP files that Libredi and the EDI provider wrote on one day, for each flow of
-    the shadow pilot, and write the reports of the day.
+  pilot day | differences | report <pilot.yaml>
+    The shadow pilot: compare what Libredi and the EDI provider wrote on one day, list the
+    differences that are not explained, and say whether the pilot may end.
   recheck --api <url>
     Run the fixtures of every promoted and retired mapping version of an instance on this
     release's engine, before upgrading it.

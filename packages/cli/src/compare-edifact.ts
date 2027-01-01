@@ -190,6 +190,9 @@ interface Skipped {
   readonly reason: string;
 }
 
+/** Counts by a text of a file: without a prototype, so that `constructor` is a key as another. */
+const counts = (): Record<string, number> => Object.create(null);
+
 /** What a side holds. */
 interface Side {
   readonly messages: Found[];
@@ -280,7 +283,7 @@ function messagesOf(
         messagesInInterchange: messages.length,
         lineBreak: gap === "" || gap === undefined ? "nothing" : JSON.stringify(gap),
         problems: [],
-        otherErrors: {},
+        otherErrors: counts(),
       });
     }
   }
@@ -331,7 +334,7 @@ export interface NamedFile {
 }
 
 function sideOf(files: readonly NamedFile[], name: SideName, scope: Scope): Side {
-  const side: Side = { messages: [], unreadable: [], others: {} };
+  const side: Side = { messages: [], unreadable: [], others: counts() };
   for (const file of files) {
     const read = messagesOf(file.bytes, file.name, scope.pairBy);
     if (typeof read === "string") {

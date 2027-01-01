@@ -149,7 +149,7 @@ describe("libredi compare-edifact", () => {
               .replaceAll(":", ";")
               .replaceAll("+", "*")
               .replaceAll(/\.(?=[0-9])/g, ",")
-              .replace("'", "|"),
+              .replace(/'$/, "|"),
           ),
         "UNZ*1*000000000000877|",
       ],
@@ -714,6 +714,34 @@ describe("libredi compare-edifact", () => {
     // By another reference, the same documents are paired.
     const byOrder = await compare(text(numberless), text(numberless), "--pair-by", "RFF+ON.1.2");
     expect([byOrder.status, byOrder.report.messages[0]?.document]).toEqual([0, "PO-0100"]);
+  });
+
+  it("counts a type that has the name of something else in the language", async () => {
+    const odd = contrl("IC8", "9520000000011", "8").replace("CONTRL", "constructor");
+    const files = { "1.edi": text(invoice), "2.edi": odd };
+    const { report } = await compare(files, files, "--type", "INVOIC");
+    expect(report.otherTypes).toEqual({ ours: { constructor: 1 }, theirs: { constructor: 1 } });
+  });
+
+  it("says that it took an empty repetition at the end as equal", async () => {
+    const syntax4 = (end: string) =>
+      text(
+        changed(invoice, {
+          "UNB+UNOA:3+9520000000035:14+9520000000011:14+301030:1000+IC000950'":
+            "UNB+UNOC:4+9520000000035:14+9520000000011:14+20301030:1000+IC000950'",
+          "FTX+AAI+++SAMPLE TEXT'": `FTX+AAI+++SAMPLE TEXT${end}'`,
+        }),
+      );
+    const { status, report } = await compare(syntax4(""), syntax4("*"));
+    expect(status).toBe(0);
+    expect(absorbed(report)).toEqual([
+      expect.objectContaining({
+        rule: "trailing-separators",
+        segment: "FTX",
+        ours: "0",
+        theirs: "1",
+      }),
+    ]);
   });
 
   it("compares the types asked for, and counts the others", async () => {

@@ -1,9 +1,9 @@
-import { readFile } from "node:fs/promises";
-import { dirname, resolve, sep } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { parse } from "yaml";
 import { parseTarget, TargetError } from "./edifact-compare.ts";
 import { isRule, RULE_NAMES } from "./edifact-rules.ts";
-import { isDay } from "./pilot-days.ts";
+import { isDay, WEEKDAYS } from "./pilot-days.ts";
 import { reason } from "./plain.ts";
 
 /*
@@ -23,6 +23,8 @@ export interface PilotRule {
 
 export interface PilotFlow {
   readonly name: string;
+  /** The partner whose messages they are: a name of `criteria.partners`. */
+  readonly partner?: string;
   /** ERP files, in the format of a flow file, or EDIFACT messages of these types. */
   readonly files: { readonly flow: string } | { readonly edifact: readonly string[] };
   readonly ours: string;
@@ -37,7 +39,30 @@ export interface PilotFlow {
   readonly quiet: readonly { readonly date: string; readonly reason: string }[];
 }
 
+/** What the exit criteria are computed with, besides the figures that were decided. */
+export interface Criteria {
+  /** The first day of the pilot. */
+  readonly start: string;
+  readonly busiestWeekday: string;
+  /** The types of messages in scope. */
+  readonly types: readonly string[];
+  readonly partners: readonly {
+    readonly name: string;
+    /** The types it exchanges: at least one message of each must have been compared. */
+    readonly exchanges: readonly string[];
+    /** Why no acknowledgement of this partner is compared. */
+    readonly noAcknowledgements?: string;
+  }[];
+  /** The folders that the copies of the partners' files come into. */
+  readonly inbound: readonly string[];
+  /** The one person who may agree with their own explanation, when they work alone. */
+  readonly alone?: string;
+}
+
 export interface Pilot {
+  /** The log of differences, and what the exit criteria are computed with: for the report. */
+  readonly log?: string;
+  readonly criteria?: Criteria;
   readonly reports: string;
   readonly timeZone: string;
   readonly flows: readonly PilotFlow[];
@@ -90,7 +115,9 @@ function known(entry: Record<string, unknown>, keys: readonly string[], where: s
 const RESERVED = new Set(["summary"]);
 
 const FLOW_KEYS =
-  "name flow edifact ours theirs pairBy sort ignore rules notCompared mayBeEmpty quiet".split(" ");
+  "name partner flow edifact ours theirs pairBy sort ignore rules notCompared mayBeEmpty quiet".split(
+    " ",
+  );
 
 /** The place of an EDIFACT value, as `compare-edifact` takes it. */
 function place(value: unknown, where: string): string {
@@ -148,6 +175,87 @@ function erpRules(flow: Record<string, unknown>, where: string): PilotRule[] {
 const isType = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Z]{6}$/.test(value);
 
+const types = (value: unknown, where: string): string[] => {
+  if (!Array.isArray(value) || value.length === 0 || !value.every(isType)) {
+    throw new PilotError(`${where} is a list of message types, such as [INVOIC]`);
+  }
+  return value;
+};
+
+/** Names, of a folder or of a partner: nothing that a report or a path has to escape. */
+const named = (value: unknown, where: string) => {
+  const name = text(value, where);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) {
+    throw new PilotError(`${where} is lowercase letters, digits and dashes`);
+  }
+  return name;
+};
+
+function criteriaOf(value: unknown, folder: string): Criteria {
+  const where = "criteria";
+  if (!isObject(value)) throw new PilotError(`${where} is a mapping`);
+  known(value, ["start", "busiestWeekday", "types", "partners", "inbound", "alone"], where);
+  const start = text(value["start"], `${where}.start`);
+  if (!isDay(start)) throw new PilotError(`${where}.start is a day such as 2030-10-01`);
+  const busiestWeekday = text(value["busiestWeekday"], `${where}.busiestWeekday`);
+  if (!WEEKDAYS.includes(busiestWeekday)) {
+    throw new PilotError(`${where}.busiestWeekday is a day such as monday`);
+  }
+  const { partners, inbound } = value;
+  if (!Array.isArray(partners) || partners.length === 0) {
+    throw new PilotError(`${where}.partners is a list of at least one partner`);
+  }
+  if (!Array.isArray(inbound) || inbound.length === 0) {
+    throw new PilotError(
+      `${where}.inbound is a list of the folders the partners' copies come into`,
+    );
+  }
+  const names = new Set<string>();
+  return {
+    start,
+    busiestWeekday,
+    types: types(value["types"], `${where}.types`),
+    partners: partners.map((partner, i) => {
+      const at = `${where}.partners[${i}]`;
+      if (!isObject(partner)) throw new PilotError(`${at} is { name, exchanges }`);
+      known(partner, ["name", "exchanges", "noAcknowledgements"], at);
+      const name = named(partner["name"], `${at}.name`);
+      if (names.has(name)) throw new PilotError(`two partners are named ${name}`);
+      names.add(name);
+      const without = partner["noAcknowledgements"];
+      return {
+        name,
+        exchanges: types(partner["exchanges"], `${at}.exchanges`),
+        ...(without === undefined
+          ? {}
+          : { noAcknowledgements: text(without, `${at}.noAcknowledgements`) }),
+      };
+    }),
+    inbound: inbound.map((path, i) => resolve(folder, text(path, `${where}.inbound[${i}]`))),
+    ...(value["alone"] === undefined ? {} : { alone: text(value["alone"], `${where}.alone`) }),
+  };
+}
+
+/**
+ * Refuses a folder of the pilot in a Git checkout: what it holds is real, and one `git add` away
+ * from being public (docs/pilot.md, "Rules for real data").
+ */
+async function outsideGit(path: string, where: string): Promise<void> {
+  for (let folder = path; ; folder = dirname(folder)) {
+    // A file in a linked worktree, a folder in any other checkout.
+    const found = await stat(join(folder, ".git")).then(
+      () => true,
+      () => false,
+    );
+    if (found) {
+      throw new PilotError(
+        `${where} is in a Git checkout (${folder}): the files of a pilot are real, and stay out of any`,
+      );
+    }
+    if (dirname(folder) === folder) return;
+  }
+}
+
 /** The types an EDIFACT flow leaves out: never one that it compares. */
 function notCompared(value: unknown, where: string, compared: readonly string[]) {
   return reasoned(value, where, ["type"]).map(({ entry, where, reason }) => {
@@ -174,8 +282,10 @@ export async function readPilot(path: string): Promise<Pilot> {
     throw new PilotError(`cannot read the pilot file: ${reason(error)}`);
   }
   if (!isObject(document)) throw new PilotError("the pilot file is not a YAML mapping");
-  known(document, ["reports", "timeZone", "quiet", "flows"], "the pilot file");
+  known(document, ["reports", "timeZone", "log", "criteria", "quiet", "flows"], "the pilot file");
   const folder = dirname(path);
+  const criteria =
+    document["criteria"] === undefined ? undefined : criteriaOf(document["criteria"], folder);
   const timeZone =
     document["timeZone"] === undefined ? "UTC" : text(document["timeZone"], "timeZone");
   try {
@@ -198,17 +308,18 @@ export async function readPilot(path: string): Promise<Pilot> {
     }
     return path;
   };
-  return {
+  const pilot: Pilot = {
     reports,
     timeZone,
+    ...(document["log"] === undefined
+      ? {}
+      : { log: resolve(folder, text(document["log"], "log")) }),
+    ...(criteria === undefined ? {} : { criteria }),
     flows: flows.map((flow, i) => {
       const where = `flows[${i}]`;
       if (!isObject(flow)) throw new PilotError(`${where} is not a mapping`);
       known(flow, FLOW_KEYS, where);
-      const name = text(flow["name"], `${where}.name`);
-      if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) {
-        throw new PilotError(`${where}.name is lowercase letters, digits and dashes`);
-      }
+      const name = named(flow["name"], `${where}.name`);
       if (RESERVED.has(name)) {
         throw new PilotError(`${where}.name ${name} is the name of the summary of each day`);
       }
@@ -217,44 +328,43 @@ export async function readPilot(path: string): Promise<Pilot> {
       const ours = source(flow["ours"], `${where}.ours`);
       const theirs = source(flow["theirs"], `${where}.theirs`);
       if (ours === theirs) throw new PilotError(`${where}.ours and .theirs are the same folder`);
-      const types = flow["edifact"];
-      if ((types === undefined) === (flow["flow"] === undefined)) {
+      const edifact =
+        flow["edifact"] === undefined ? undefined : types(flow["edifact"], `${where}.edifact`);
+      if ((edifact === undefined) === (flow["flow"] === undefined)) {
         throw new PilotError(
           `${where} has a flow (ERP files) or edifact (the types of EDIFACT messages), one of them`,
         );
       }
-      if (
-        types !== undefined &&
-        !(Array.isArray(types) && types.length > 0 && types.every(isType))
-      ) {
-        throw new PilotError(`${where}.edifact is a list of message types, such as [INVOIC]`);
+      const partner = flow["partner"];
+      if (criteria !== undefined || partner !== undefined) {
+        const name = named(partner, `${where}.partner`);
+        if (criteria !== undefined && !criteria.partners.some((other) => other.name === name)) {
+          throw new PilotError(`${where}.partner ${name} is not one of criteria.partners`);
+        }
       }
-      if (types === undefined && flow["notCompared"] !== undefined) {
+      if (edifact === undefined && flow["notCompared"] !== undefined) {
         throw new PilotError(`${where}.notCompared is for EDIFACT messages`);
       }
       const pairBy = flow["pairBy"];
       return {
         name,
+        ...(partner === undefined ? {} : { partner: partner as string }),
         files:
-          types === undefined
+          edifact === undefined
             ? { flow: resolve(folder, text(flow["flow"], `${where}.flow`)) }
-            : { edifact: types as string[] },
+            : { edifact },
         ours,
         theirs,
         ...(pairBy === undefined
           ? {}
           : {
               pairBy:
-                types === undefined
+                edifact === undefined
                   ? text(pairBy, `${where}.pairBy`)
                   : place(pairBy, `${where}.pairBy`),
             }),
-        rules: types === undefined ? erpRules(flow, where) : edifactRules(flow, where),
-        notCompared: notCompared(
-          flow["notCompared"],
-          `${where}.notCompared`,
-          (types as string[] | undefined) ?? [],
-        ),
+        rules: edifact === undefined ? erpRules(flow, where) : edifactRules(flow, where),
+        notCompared: notCompared(flow["notCompared"], `${where}.notCompared`, edifact ?? []),
         ...(flow["mayBeEmpty"] === undefined
           ? {}
           : { mayBeEmpty: text(flow["mayBeEmpty"], `${where}.mayBeEmpty`) }),
@@ -262,4 +372,11 @@ export async function readPilot(path: string): Promise<Pilot> {
       };
     }),
   };
+  await outsideGit(reports, "reports");
+  for (const [i, { ours, theirs }] of pilot.flows.entries()) {
+    await outsideGit(ours, `flows[${i}].ours`);
+    await outsideGit(theirs, `flows[${i}].theirs`);
+  }
+  if (pilot.log !== undefined) await outsideGit(dirname(pilot.log), "log");
+  return pilot;
 }

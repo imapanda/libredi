@@ -11,7 +11,8 @@ messages, with every difference understood. This page says what "long enough", "
 "understood" mean, how [`libredi compare`](../packages/cli/README.md#libredi-compare) checks it,
 and what is done with a difference.
 
-How to set the pilot up and run it day to day is in the [shadow pilot](pilot.md) kit. The real
+How to set the pilot up is in the [shadow pilot](pilot.md) kit, and how to run it day to day in the
+[runbook](pilot-runbook.md). The real
 messages, the files of both sides and the reports stay in the private pilot environment
 ([#160](https://github.com/imapanda/libredi/issues/160)): never on GitHub, never on a shared
 server. What reaches GitHub is counts and decisions, without a partner name, a number or a value
@@ -32,6 +33,9 @@ All of them must hold at the same time, at the end of the pilot.
 
 The figures are sized for a small business with a few partners. For more traffic, the duration
 stays and the volume grows; for less, the duration grows until the volume is reached.
+
+`libredi pilot report` computes all six from the reports of the days, the log of differences and
+the pilot file, and its exit status is 0 only when they are all met ([the report](#the-report)).
 
 ## Checking with `libredi compare`
 
@@ -150,30 +154,76 @@ folder.
 
 ## What is done with a difference
 
-Each difference goes in the log of differences of the private environment, the day it appears,
-with: the date, the flow, the reference of the file, the record, the column, the two values, the
-category below, the decision, and who decided.
+`libredi pilot day` keeps every difference it finds in `reports/<date>/differences.json`, with an
+id, the date, the flow, the document, the place and the two values, and keeps it still when the day
+is compared again and it is gone. Each one goes in the log of differences of the private environment
+(`log` in the pilot file) the day it appears: a YAML file, whose entries name the differences they
+explain by their ids, with the category below, the reason, who wrote it and who agreed. `libredi
+pilot differences` lists those that are not settled, and writes the entries to fill in.
+
+```yaml
+- ids: [d-0123456789ab, d-0f1e2d3c4b5a]
+  category: provider    # libredi, provider, convention, timing or open
+  reason: it rounds the tax of each line; the sum of the lines is ours
+  author: A. Example
+  agreedBy: B. Example
+```
 
 | Category | What it means | Decision |
 | --- | --- | --- |
-| **Libredi is wrong** | A mapping, a format or the engine gives a wrong value | Fixed in Libredi, with a regression fixture made of **fictitious** data that shows the case; the day is compared again after the fix |
-| **The provider is wrong** | The provider's value is the wrong one (a rounding, a truncated name) | Explained and accepted, with the evidence (the EDIFACT value); the business is told if it matters |
-| **A convention** | Both values are right, written differently (a code list, an empty column against a zero) | Either Libredi follows the provider's convention, or a rule is written in the pilot file with its reason |
-| **Timing** | The two sides did not process the same messages that day (a late file) | The day is compared again once both sides have the message; not a difference if it then matches |
-| **Not understood** | None of the above, yet | Stays open: the pilot cannot end while one is open |
+| **Libredi is wrong** (`libredi`) | A mapping, a format or the engine gives a wrong value | Fixed in Libredi, with a regression fixture made of **fictitious** data that shows the case; the day is compared again after the fix |
+| **The provider is wrong** (`provider`) | The provider's value is the wrong one (a rounding, a truncated name) | Explained and accepted, with the evidence (the EDIFACT value); the business is told if it matters |
+| **A convention** (`convention`) | Both values are right, written differently (a code list, an empty column against a zero) | Either Libredi follows the provider's convention, or a rule is written in the pilot file with its reason |
+| **Timing** (`timing`) | The two sides did not process the same messages that day (a late file) | The day is compared again once both sides have the message; not a difference if it then matches |
+| **Not understood** (`open`) | None of the above, yet | Stays open: the pilot cannot end while one is open |
 
 A difference is **explained** when its category and decision are written and someone other than
 the person who wrote them agreed. "Explained" is not "accepted" for the category "Libredi is
 wrong": that one is fixed.
 
+## The report
+
+```bash
+libredi pilot report pilot.yaml; echo $?     # 0: every criterion is met; 1: one is not
+```
+
+It reads what the pilot file says under `criteria`:
+
+```yaml
+log: differences.yaml
+criteria:
+  start: 2030-10-01              # the first day; those before do not count
+  busiestWeekday: monday
+  types: [ORDERS, INVOIC]        # the message types in scope
+  partners:                      # each with the types it exchanges, in either direction
+    - { name: retail, exchanges: [ORDERS, INVOIC] }
+    - { name: wholesale, exchanges: [ORDERS], noAcknowledgements: it reads none }
+  inbound: [inbound/retail, inbound/wholesale]   # the folders the copies come into
+  alone: C. Example              # only for who works alone: may agree with their own explanations
+```
+
+and, for each flow, its `partner`. For each criterion it says met or not met, why, and which files
+show it. Nothing is taken for granted: what cannot be established is not met.
+
+| # | How it is computed |
+| --- | --- |
+| 1 | The days from `start` to the last one compared (or `--until`): at least 28, each working day compared, files on the last working day of a month that ended, and on one of the busiest weekdays |
+| 2 | The messages that both sides have, by type: a file of the ERP counts as one message. A type with fewer than 50 is met when no message of it is on one side only |
+| 3 | For each partner, at least one message of each type of `exchanges`; those with fewer than 10 in all are named |
+| 4 | No day has a file or a message on one side only, an entry that could not be compared, a type that no flow compares, or a flow with nothing to compare that nobody explained |
+| 5 | Every difference ever reported is settled (above), every entry of the log is about one of them, and the last 10 working days are identical. A day with a difference of the category "Libredi is wrong" is not one of them, even fixed since |
+| 6 | For each partner, acknowledgements were compared (or `noAcknowledgements` says why not) and their differences are settled; no copy waits in the folders of `inbound`, nor is in their `error/` |
+
+It is written in `reports/end/`: `report.md` and `report.json` for the private environment, and
+`outside.md`, with counts only.
+
 ## Recording the end of the pilot
 
-At the end, a short record goes in the private environment: the dates, the counts per message type
-and per partner, the list of rules (`--sort`, `--ignore`, conventions), the differences by
-category, and whether each criterion holds. A summary without any real data (counts, criteria
-met or not, the number of differences per category) goes in
-[#162](https://github.com/imapanda/libredi/issues/162). The switch itself is decided by the
-founder from it.
+At the end, `reports/end/` is the record, in the private environment: the dates, the counts per
+message type and per partner, the rules, the differences by category, and whether each criterion
+holds. `outside.md`, without any real data, goes in
+[#162](https://github.com/imapanda/libredi/issues/162), read once more by the person who pastes it.
+The switch itself is decided by the founder from it.
 
 ## Decisions
 
