@@ -246,3 +246,61 @@ func TestIMAPTakesOnlyAMessageThatArrivedWhole(t *testing.T) {
 		})
 	}
 }
+
+// pollBadIMAP starts a badIMAP and a poller of it, which records what it delivers.
+func pollBadIMAP(t *testing.T, size int, bodies ...func(conn net.Conn) bool) (b *badIMAP, delivered []string, err error) {
+	t.Helper()
+	tlsConfig, caFile := testTLS(t)
+	ln, port := listen(t, tlsConfig)
+	b = &badIMAP{size: size, bodies: bodies}
+	script(t, ln, b.serve)
+	p, err := NewPoller("mailbox-1", IMAPConfig{Server: Server{Host: "127.0.0.1", Port: port, User: "edi",
+		Password: secret.Ref{Env: "MAIL_PASSWORD"}, CAFile: caFile, Timeout: config.Duration(10 * time.Second)},
+		AllowedSenders: []string{"@partner.test"}, AuthServID: testMX, MoveTo: "Processed"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(_ context.Context, r Received) error { delivered = append(delivered, r.MessageID); return nil }
+	_, err = p.PollOnce(t.Context())
+	return b, delivered, err
+}
+
+func (b *badIMAP) connections() (n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, c := range b.commands {
+		if strings.HasPrefix(c, "LOGIN") {
+			n++
+		}
+	}
+	return n
+}
+
+// A server that cuts every message is not connected to again and again: a poll stops after
+// maxCutsPerPoll, and the next one goes on.
+func TestIMAPConnectsAgainSoManyTimesAPoll(t *testing.T) {
+	cut := func(c net.Conn) bool { _, _ = io.WriteString(c, "{100}\r\nFrom: "); return false }
+	b, delivered, err := pollBadIMAP(t, 100, slices.Repeat([]func(net.Conn) bool{cut}, maxCutsPerPoll+4)...)
+	if !errors.Is(err, errConnectionLost) || len(delivered) != 0 {
+		t.Fatalf("delivered %v, %v; want the connections lost", delivered, err)
+	}
+	if n := b.connections(); n != maxCutsPerPoll+1 {
+		t.Fatalf("%d connections, want %d", n, maxCutsPerPoll+1)
+	}
+}
+
+// A message the server answers for without its body is an error of that message, on a connection
+// that works: the next one goes through it.
+func TestIMAPKeepsAConnectionThatAnsweredWithoutABody(t *testing.T) {
+	whole := string(mime822("orders@partner.test", "2@partner.test", "Content-Type: application/edifact; name=po.edi", "UNH+1+ORDERS'"))
+	b, delivered, err := pollBadIMAP(t, len(whole),
+		func(c net.Conn) bool { _, _ = io.WriteString(c, "NIL"); return true },
+		func(c net.Conn) bool { _, _ = fmt.Fprintf(c, "{%d}\r\n%s", len(whole), whole); return true })
+	if !errors.Is(err, errNoBody) || errors.Is(err, errConnectionLost) || !slices.Equal(delivered, []string{"2@partner.test"}) {
+		t.Fatalf("delivered %v, %v; want the second message, and the first without a body", delivered, err)
+	}
+	if n := b.connections(); n != 1 || b.received(`MOVE 1 "Processed"`) {
+		t.Fatalf("%d connections, want one, and the first message left: %q", n, b.commands)
+	}
+}

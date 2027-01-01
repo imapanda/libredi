@@ -83,7 +83,7 @@ func results(t *testing.T, q Queue) []string {
 // is stopped, as the TypeScript queue stops its own after HEARTBEAT_TRIES failures, instead of
 // sending the file next to the other one.
 func TestConsumerStopsAHandlerWhoseLeaseCouldNotBeRenewed(t *testing.T) {
-	const lease = 300 * time.Millisecond
+	const lease = time.Second
 	for name, down := range map[string]func(*outage){
 		"the renewals fail":            func(q *outage) { q.renewalsFail.Store(true) },
 		"the database stops answering": func(q *outage) { q.renewalsHang.Store(true) },
@@ -111,7 +111,7 @@ func TestConsumerStopsAHandlerWhoseLeaseCouldNotBeRenewed(t *testing.T) {
 			defer c.Stop(time.Second)
 			select {
 			case after := <-stopped:
-				if after < lease*3/4 {
+				if after < lease/2 { // the lease counts from the claim, a little before
 					t.Errorf("stopped after %v: a blip shorter than the lease of %v must not stop a delivery", after, lease)
 				}
 				if err := <-cause; !errors.Is(err, errLost) {
@@ -131,7 +131,7 @@ func TestConsumerStopsAHandlerWhoseLeaseCouldNotBeRenewed(t *testing.T) {
 // Renewals that fail for less than the lease change nothing: each one that succeeds starts the
 // count again.
 func TestConsumerRidesOutABlipShorterThanItsLease(t *testing.T) {
-	const lease = time.Second
+	const lease = 2 * time.Second
 	q := &outage{Memory: &Memory{}}
 	send(t, q, `{}`)
 	var runs atomic.Int32
@@ -176,6 +176,7 @@ func TestConsumerKeepsCompletingADeliveredJobPastItsLease(t *testing.T) {
 		})
 	c.Start()
 	defer c.Stop(time.Second)
+	eventually(t, "the delivery", func() bool { return runs.Load() == 1 })
 	time.Sleep(3 * lease)
 	if runs.Load() != 1 || c.Running() != 1 {
 		t.Fatalf("ran %d times, %d running: the delivered job was given up", runs.Load(), c.Running())
@@ -184,6 +185,33 @@ func TestConsumerKeepsCompletingADeliveredJobPastItsLease(t *testing.T) {
 	eventually(t, "the job completed", func() bool { return c.Running() == 0 })
 	if got := results(t, q); len(got) != 1 || got[0] != "delivered" || runs.Load() != 1 {
 		t.Fatalf("results %v after %d runs, want one delivery", got, runs.Load())
+	}
+}
+
+// A delivery that ends well as its lease is given up (its answer was on its way) is completed with
+// its claim when nobody else took it, instead of being sent a second time.
+func TestConsumerCompletesADeliveryThatEndedAsItsLeaseDid(t *testing.T) {
+	q := &outage{Memory: &Memory{}}
+	q.renewalsFail.Store(true)
+	send(t, q, `{}`)
+	var runs atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		runs.Add(1)
+		<-ctx.Done() // the lease is given up, and the partner had answered
+		return nil
+	}, func(o *Options) {
+		oneResult(o)
+		o.Concurrency = 1
+		o.Lease, o.Heartbeat = 200*time.Millisecond, 50*time.Millisecond
+	})
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the completion", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return s.Depth == 0 && s.InFlight == 0
+	})
+	if got := results(t, q); runs.Load() != 1 || len(got) != 1 || got[0] != "delivered" {
+		t.Fatalf("%d runs, results %v; want one delivery", runs.Load(), got)
 	}
 }
 

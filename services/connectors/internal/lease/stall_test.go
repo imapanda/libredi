@@ -19,9 +19,11 @@ func TestPostgresAcquireGivesUpOnASilentDatabase(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	go func() {
 		for {
-			if _, err := ln.Accept(); err != nil { // and nothing more
+			conn, err := ln.Accept() // and nothing more
+			if err != nil {
 				return
 			}
+			defer func() { _ = conn.Close() }()
 		}
 	}()
 	cfg, err := pgx.ParseConfig("postgres://u:pw@" + ln.Addr().String() + "/x?sslmode=disable")

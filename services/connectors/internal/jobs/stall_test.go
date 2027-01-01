@@ -127,26 +127,62 @@ func TestStopEndsWhileTheDatabaseDoesNotAnswer(t *testing.T) {
 	for range 4 {
 		send(t, q, `{}`)
 	}
-	var running atomic.Int32
+	var running, cancelled atomic.Int32
 	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
 		running.Add(1)
 		<-ctx.Done()
+		cancelled.Add(1)
 		return ctx.Err()
-	}, func(o *Options) { o.Heartbeat = -1 })
+	}, func(o *Options) { o.Heartbeat, o.Lease = -1, time.Minute })
 	c.Start()
 	eventually(t, "four jobs running", func() bool { return running.Load() == 4 })
 	q.mu.Lock()
 	q.times["claim"] = -1
 	q.mu.Unlock()
+	time.Sleep(20 * time.Millisecond) // a claim is under way, which has 20 s to answer otherwise
 	stopped := make(chan StopReport, 1)
 	go func() { stopped <- c.Stop(50 * time.Millisecond) }()
+	// No delivery goes on while the jobs are given back, one by one, to a database that is away.
+	eventually(t, "the four deliveries cancelled", func() bool { return cancelled.Load() == 4 })
 	select {
 	case report := <-stopped:
-		if report.Released != 0 {
-			t.Errorf("report %+v: nothing could be given back", report)
+		if report.Released != 0 || report.Left != 4 {
+			t.Errorf("report %+v, want the four jobs left to their leases", report)
 		}
-	case <-time.After(4 * time.Second): // a claim and one release for the four jobs: 1 s each
+	case <-time.After(stopRelease + 3*time.Second):
 		t.Fatal("Stop still waits for the database")
+	}
+}
+
+// The jobs of a claim that answers just after the stop are given back, not left to their lease.
+func TestStopGivesBackTheJobsOfAClaimUnderWay(t *testing.T) {
+	q := &late{Memory: &Memory{}, claiming: make(chan struct{})}
+	send(t, q, `{}`)
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { t.Error("the job ran"); return nil },
+		func(o *Options) { o.Lease = time.Minute })
+	c.Start()
+	<-q.claiming
+	c.Stop(5 * time.Second)
+	if got, err := q.Memory.Claim(t.Context(), "deliver", 1, time.Minute); err != nil || len(got) != 1 {
+		t.Fatalf("claimed %v, %v; want the job ready at once", got, err)
+	}
+}
+
+// late is a queue whose claims take a tenth of a second.
+type late struct {
+	*Memory
+	once     sync.Once
+	claiming chan struct{}
+}
+
+func (q *late) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
+	q.once.Do(func() { close(q.claiming) })
+	select {
+	case <-ctx.Done():
+		_, _ = q.Memory.Claim(ctx, queue, limit, lease) // the database took them, and nobody knows
+		return nil, ctx.Err()
+	case <-time.After(100 * time.Millisecond):
+		return q.Memory.Claim(ctx, queue, limit, lease)
 	}
 }
 
@@ -230,6 +266,7 @@ func TestAJobSurvivesAPartitionOfPostgreSQL(t *testing.T) {
 		return &Postgres{Pool: p}
 	}
 	admin, q := pool(direct), pool(&through)
+	t.Cleanup(func() { proxy.partition(false) }) // before the pools close
 	const queue, results = "t_partition", "t_partition_results"
 	for _, name := range []string{queue, queue + DeadLetterSuffix, results, results + DeadLetterSuffix} {
 		_, _ = admin.Pool.Exec(t.Context(), "select pgmq.drop_queue($1)", name)

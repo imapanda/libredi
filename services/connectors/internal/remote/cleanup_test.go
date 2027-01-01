@@ -123,6 +123,28 @@ func TestPollLeavesAFileWhoseLeaseIsLostBeforeItsCleanUp(t *testing.T) {
 	}
 }
 
+// unsure is a lease store that can no longer tell who holds a lease.
+type unsure struct{ lease.Memory }
+
+func (*unsure) Renew(context.Context, string, string, time.Duration) (bool, error) {
+	return false, errors.New("the database does not answer")
+}
+
+// A lease that cannot be confirmed is no lease: the file stays, and the error says why.
+func TestPollLeavesAFileWhenItCannotConfirmItsLease(t *testing.T) {
+	f := newFake(map[string]string{"/out/a.edi": "UNA"})
+	var delivered []Received
+	p := fakePoller(f, &delivered)
+	p.Leases, p.TakeUnstable = &unsure{}, true
+	got, err := p.PollOnce(t.Context())
+	if !errors.Is(err, lease.ErrLost) || !strings.Contains(err.Error(), "the database does not answer") || len(got) != 1 {
+		t.Fatalf("took %v, %v; want the lease that could not be confirmed", got, err)
+	}
+	if !f.has("/out/a.edi") {
+		t.Fatal("the file was removed without a lease")
+	}
+}
+
 // The partner writes the file again while the intake records it: what is there now is another
 // file, which nobody took. It stays, and is taken once it is stable.
 func TestPollKeepsAFileWrittenAgainWhileTheIntakeRecordedIt(t *testing.T) {

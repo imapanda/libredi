@@ -362,9 +362,18 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		p.cut = append(p.cut, uid)
 		return nil, fmt.Errorf("%w: %w", errConnectionCut, err)
 	}
+	if errors.Is(err, errNoBody) {
+		// Nothing was being read: the end of the fetch says whether the server answered so.
+		closeErr := fetch.Close()
+		if closeErr == nil {
+			return nil, fmt.Errorf("fetch body: %w", err)
+		}
+		err = closeErr
+	}
 	if err != nil {
 		// The connection failed in the middle of the message. The client goes first: until its
 		// reader has stopped, closing the fetch would read the rest of the message next to it.
+		// (Above, that reader waits for a literal that nobody reads any more: the fetch goes first.)
 		_ = conn.Close()
 		_ = client.Close()
 		_ = fetch.Close()
@@ -468,7 +477,7 @@ func (r refusedFile) Code() string { return "FILE_REFUSED" }
 // archive.ErrTooLarge, read no further than the limit.
 func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 	if msg == nil {
-		return nil, errors.New("no message")
+		return nil, errNoBody
 	}
 	for item := msg.Next(); item != nil; item = msg.Next() {
 		b, ok := item.(imapclient.FetchItemDataBodySection)
@@ -476,7 +485,7 @@ func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 			continue
 		}
 		if b.Literal == nil {
-			return nil, errors.New("no body")
+			return nil, errNoBody
 		}
 		if b.Literal.Size() > limit {
 			return nil, fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, b.Literal.Size(), limit)
@@ -487,8 +496,11 @@ func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 		}
 		return raw, err
 	}
-	return nil, errors.New("no body")
+	return nil, errNoBody
 }
+
+// errNoBody is a fetch that ended without the body of the message.
+var errNoBody = errors.New("the server sent no body for the message")
 
 func (p *Poller) tooLarge(what string, size int64) {
 	if p.TooLarge != nil {
