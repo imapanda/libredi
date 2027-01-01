@@ -78,7 +78,9 @@ flowchart LR
   (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
   typecheck and tests of the shared packages, including the checks of the files in
   `contracts/`, of the examples against the sample corpus, and the tokenizer tests against
-  `samples/`.
+  `samples/`. Among them, the [compatibility tests](../packages/compatibility/README.md) fail on what
+  would break a user of the last release, whose commit the job fetches, or of `main` before the
+  change, the first parent of the commit it checks.
 - **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for

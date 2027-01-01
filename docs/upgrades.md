@@ -262,6 +262,27 @@ by the version before and after it ([contracts](../contracts/README.md)):
   variable is missing; it is added to `.env.example`.
 - A removed or renamed setting is still read, with a warning, for one minor version.
 
+### Contracts changed since 1.0.0-rc.1
+
+A script, a dashboard, a flow or a configuration written for 1.0.0-rc.1 works as it is with this
+version, except for what follows. The list is complete as far as the
+[compatibility tests](../packages/compatibility/README.md) see: they compare every contract with that
+release and run its example flows, and a pull request that breaks something else fails until it is
+added here.
+
+| What changed | What to do |
+| --- | --- |
+| `POST /messages` needs the partner the file counts for, `partnerId` ([#480](https://github.com/imapanda/libredi/issues/480)) | Add it to the scripts that post files |
+| In production, only an admin token sends a file as a partner, with `POST /messages` or `POST /messages/archived` without an endpoint | Give those scripts an admin token of production, or send the files through an endpoint |
+| A replay (`POST .../messages/{id}/replay`) needs an `Idempotency-Key` | Send one that is the same for every retry of one replay, such as a UUID made once |
+| `GET /messages` refuses a `cursor` that is not one it gave | Pass back the `nextCursor` of the page before, and nothing else |
+| The channels of the alert settings name an `endpoint` of the connectors, which holds the mail server or the secret of the webhook; `secret` and `secretSet` are gone | Write the settings again, in the console or the api. 1.0.0-rc.1 kept them in memory: none are stored |
+| The names of delivered files follow the rules of [the connectors](connectors.md): at most 200 bytes, none of `/ \ : * ? " < > |`, no space or dot at an end ([#654](https://github.com/imapanda/libredi/issues/654)) | Before the upgrade, change the `outputName` or the format of the flows whose names break them, and let the queue `connectors_deliver` empty |
+| `LIBREDI_MASTER_KEYS` is replaced by `LIBREDI_SEAL_PRIVATE_KEYS` (the connectors) and `LIBREDI_SEAL_PUBLIC_KEY` (the api) | `scripts/init-env.sh` adds both. Then store the secrets of the endpoints again ([the sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
+| The metric `libredi_acknowledgements_overdue`, which the shipped alert read and no service wrote, is gone | In your own alerts, read `libredi_acknowledgement_oldest_wait_seconds` |
+| The fixtures of a mapping must be valid canonical documents to promote it ([#537](https://github.com/imapanda/libredi/issues/537)); two of `examples/flows/csv-to-desadv` were not | A mapping already promoted keeps running. Run `libredi test` on your mapping files and complete the fixtures it names |
+| `libredi inspect --json` gives the position of the element a CONTRL blames one lower than before: it counted one too many | Nothing, unless a script corrected it |
+
 ### Flows from files to the database (#452)
 
 Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
