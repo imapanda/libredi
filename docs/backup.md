@@ -43,6 +43,12 @@ with `ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the
   `restore.sh` only when they run.
 - **Rotation**: add the new public key to the file, then remove the old one once you no longer need
   the backups made with it. Old backups still open with the old private key.
+- **Post-quantum keys**: since age 1.4 (the image of PostgreSQL from January 2027), `age-keygen`
+  makes post-quantum keys (`age1pq1...`, a longer line), and `age` warns each time it encrypts to
+  a key made before (`age1...` without `pq`), as `backup.sh` then does: a backup that such a key
+  protects could be opened in the future by a quantum computer. Make a new key pair as above and
+  rotate to it. Backups made with the old key still open with the old private key
+  ([age and post-quantum cryptography](https://age-encryption.org/pq-warning)).
 
 age proves who can **read** a backup, not who **wrote** it: anyone with the public key can make a
 file it decrypts. A restore runs the SQL of the backup as the superuser, so a backup that someone
