@@ -65,8 +65,9 @@ Where the text of a document may appear:
 - Finding a bug in production may need `LOG_LEVEL=debug` for a while; those lines are kept as
   customer data, and the level goes back to `info` after.
 - New code that logs an error uses `errorFields`, never the error itself; a reviewer checks it.
-- A retention of the messages, of their dead-letter rows and of the archive is to run as the
-  scheduled job `retention.sweep` (#241, declared, not run by a service yet); until then they are
-  kept until deleted by hand.
+- The retention of the messages and of the archive runs as the scheduled job `retention.sweep` of
+  the worker, every hour (#241, since #496). It only reports what is past its retention until
+  `LIBREDI_RETENTION_APPLY=on`. The dead-letter rows are not part of it: they stay until a person
+  sends them again or removes them ([operations](../operations.md#what-is-kept-and-for-how-long)).
 - The worker writes no line under `LOG_LEVEL` any more: its `debug` line for each job done is
   written only with `LOG_LEVEL=debug` (a note for the release).
