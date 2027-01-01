@@ -157,25 +157,38 @@ func TestBusyEndpointsAreLeftOutUntilTheyAreStuck(t *testing.T) {
 	s := &Service{perEndpoint: 2, now: func() time.Time { return now }, senders: map[string]sender{
 		"test/slow": nil, "test/quick": nil}}
 	running := map[string]int{"test/slow": 2, "test/quick": 1, "": 4, "test/unknown": 3}
-	busy := func() []string { return s.busyGroups(running) }
-	if got := busy(); !slices.Equal(got, []string{"test/slow"}) {
-		t.Fatalf("busy: %q", got)
+	expect := func(when string, want ...string) {
+		t.Helper()
+		if got := s.busyGroups(running); !slices.Equal(got, want) {
+			t.Fatalf("%s: busy %q, want %q", when, got, want)
+		}
 	}
+	take := func() (release func()) {
+		t.Helper()
+		release, _, ok := s.slot("test/slow")
+		if !ok {
+			t.Fatal("no slot")
+		}
+		return release
+	}
+	expect("two deliveries taken, not started yet", "test/slow")
+	first, second := take(), take()
+	expect("its two slots taken", "test/slow")
 	now = now.Add(MaxBusyWait)
-	if got := busy(); !slices.Equal(got, []string{"test/slow"}) {
-		t.Fatalf("after %v: %q", MaxBusyWait, got)
-	}
+	expect("for as long as it may", "test/slow")
 	now = now.Add(time.Second)
-	if got := busy(); len(got) != 0 {
-		t.Fatalf("stuck, and still left in the queue: %q", got)
-	}
-	// A delivery to it ends: it is busy again, not stuck.
-	release, _, ok := s.slot("test/slow")
-	if !ok {
-		t.Fatal("no slot")
-	}
-	release()
-	if got := busy(); !slices.Equal(got, []string{"test/slow"}) {
-		t.Fatalf("once a slot was freed: %q", got)
+	expect("for longer: it is stuck")
+
+	// One ends. Its job still runs for a moment, to be completed.
+	first()
+	expect("once a slot was freed", "test/slow")
+	second()
+	expect("and the other", "test/slow")
+	// Quiet for an hour, then a burst: a healthy endpoint, whose third delivery only has to wait.
+	now = now.Add(time.Hour)
+	_, _ = take(), take()
+	expect("full again, for a moment", "test/slow")
+	if _, fullFor, ok := s.slot("test/slow"); ok || fullFor > time.Minute {
+		t.Fatalf("a third delivery: %v, the endpoint full for %v", ok, fullFor)
 	}
 }

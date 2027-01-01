@@ -268,7 +268,7 @@ func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	var s Stats
 	err = p.Pool.QueryRow(ctx, `select state.ready, state.oldest_seconds::bigint, (select count(*) from (
 			select from `+q+` where read_ct > 0 and vt > (select clock_timestamp())
-			order by `+jobGroup+`, vt limit $2) as held)
+			order by `+jobGroup+`, vt limit `+strconv.Itoa(countCap)+`) as held)
 		from connectors.queue_state($1, $2) as state`, queue, countCap).
 		Scan(&s.Depth, &s.OldestAgeSeconds, &s.InFlight)
 	if err != nil || checkWithDeadLetter(queue) != nil {

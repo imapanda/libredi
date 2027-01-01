@@ -66,10 +66,9 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
   waits for at most one job of each other group per consumer before the first of its group is
   taken, not for the 100,000 of another partner. With a batch, a claim takes up to `batch` jobs,
   from the next group first. The jobs sent without a group make one group together. Who
-  they are for: the partner on `messages` (`<environment>/<partner id>`, or
-  `<environment>/endpoint/<id>` for a file of the ERP, whose partner is known once it is
-  read), the endpoint on `connectors_deliver` and `worker_events`
-  (`<environment>/<endpoint>`) (#811). `consume`
+  they are for: the partner on `messages` (`<environment>/<partner id>`; for a file whose partner
+  is not known, `<environment>/endpoint/<id>` at the intake, then `<environment>/flow/<id>`), the
+  endpoint on `connectors_deliver` and `worker_events` (`<environment>/<endpoint>`) (#811). `consume`
   remembers the last group served; a caller of `processJobs` keeps a `Claims` from a call to the
   next (`claims`).
 - **The state of a queue** (`queueState(client, queue, { cap, group })`, on `api.queue_state` of

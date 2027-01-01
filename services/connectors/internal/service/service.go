@@ -927,19 +927,22 @@ func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, 
 // busyGroups are the endpoints whose deliveries stay in the queue for now: those with as many
 // running as they may have at once (the worker names the group of a delivery as senderKey does).
 // One that has freed no slot for MaxBusyWait is stuck: its deliveries are taken again, to fail as
-// any other, so that a person sees it.
+// any other, so that a person sees it. A job still counts as running for a moment after it freed
+// its slot: the time an endpoint has been full is counted by its slots only.
 func (s *Service) busyGroups(running map[string]int) []string {
 	s.slotsMu.Lock()
 	defer s.slotsMu.Unlock()
 	var busy []string
 	for group, n := range running {
-		if _, endpoint := s.senders[group]; !endpoint || n < cmp.Or(s.perEndpoint, DefaultPerEndpoint) {
+		most := cmp.Or(s.perEndpoint, DefaultPerEndpoint)
+		if _, endpoint := s.senders[group]; !endpoint || n < most {
+			continue
+		}
+		if s.busy[group] < most {
+			busy = append(busy, group)
 			continue
 		}
 		now := s.clock()
-		if s.fullSince == nil {
-			s.busy, s.fullSince = map[string]int{}, map[string]time.Time{}
-		}
 		since, full := s.fullSince[group]
 		if !full {
 			s.fullSince[group], since = now, now

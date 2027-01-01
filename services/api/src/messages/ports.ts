@@ -205,8 +205,8 @@ export interface ProcessingQueue {
 }
 
 /**
- * The group of a message's job (#811), as the worker names it for the steps that follow: its
- * partner, or its endpoint for a file of the ERP, whose partner is not known yet. One partner's
+ * The group of a message's job (#811): its partner, as the worker names it for the steps that
+ * follow, or its endpoint for a file of the ERP, whose partner is not known yet. One partner's
  * 100,000 files then take turns with the others' instead of going first.
  */
 export const processingGroup = (message: {

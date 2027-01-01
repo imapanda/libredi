@@ -25,11 +25,15 @@ export const EVENTS_QUEUE = "worker_events";
  * files, or one slow server, do not hold the others back.
  */
 
-/** The group of a job of MESSAGES_QUEUE: its partner, as the api names it at the intake. */
+/**
+ * The group of a job of MESSAGES_QUEUE: its partner, as the api names it at the intake, or its flow
+ * when no partner is known (the api, which does not know the flow yet, names the endpoint then).
+ */
 export const partnerGroup = (message: {
   readonly environment: string;
   readonly partner?: string;
-}): string => `${message.environment}/${message.partner ?? ""}`;
+  readonly flowId: string;
+}): string => `${message.environment}/${message.partner ?? `flow/${message.flowId}`}`;
 
 /** The group of a job of DELIVER_QUEUE: its endpoint, as the connectors name it (senderKey). */
 export const endpointGroup = (environment: string, endpoint: string): string =>

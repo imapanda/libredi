@@ -103,7 +103,7 @@ func TestConsumerSaysWhenAJobCouldNotBeGivenBackWhileStopping(t *testing.T) {
 }
 
 func TestStretchesGoThroughEveryGroupOnceButThoseLeftOut(t *testing.T) {
-	groups := []string{"", "a", "a\x01", "ab", "b", "test/9", "z", "é"}
+	groups := []string{"", "a", "a\x01", "ab", "b", "test/9", "é", strings.Repeat("\U0010FFFF", maxGroup/4)}
 	for _, after := range append(groups, "aa", "zz") {
 		for mask := range 1 << len(groups) {
 			var leaveOut, want []string
