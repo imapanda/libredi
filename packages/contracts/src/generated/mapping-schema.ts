@@ -77,7 +77,10 @@ export const mappingSchema: { readonly [key: string]: unknown } = {
                 "despatchAdvice",
                 "invoice",
                 "receivingAdvice",
-                "orderChange"
+                "orderChange",
+                "priceCatalogue",
+                "inventoryReport",
+                "salesReport"
               ]
             },
             "schemaVersion": {

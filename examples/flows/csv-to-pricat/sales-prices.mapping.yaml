@@ -1,0 +1,168 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP sales prices (CSV) to canonical price catalogue
+description: >-
+  Reads one price list of the ERP (its H row, its L rows and its P rows) and builds the canonical
+  price catalogue. Prices are copied as the ERP computed them. A P row whose product is not in the
+  list is refused, and so is a product without a price, unless it is withdrawn or unchanged. A
+  VAT rate above zero is the standard category in France; the others are refused.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: sales-prices
+    version: "1"
+  canonical:
+    documentType: priceCatalogue
+    schemaVersion: 1
+lookups:
+  kinds:
+    FULL: full
+    CHANGES: changes
+  actions:
+    ADD: added
+    CHG: changed
+    DEL: withdrawn
+    NOP: unchanged
+  priceKinds:
+    NET: net
+    GROSS: gross
+    PROMO: promotional
+    RETAIL: suggestedRetail
+fields:
+  documentType:
+    expression: '"priceCatalogue"'
+  schemaVersion:
+    expression: "1"
+  catalogueKind:
+    expression: '$lookup($lookups.kinds, header.kind) ?? $error("unknown kind of price list " & header.kind)'
+  documentNumber:
+    expression: >-
+      ($lost := prices[$not(line in $root.lines.line)];
+      $exists($lost)
+        ? $error("price list " & header.catalogueNumber & " has a P row for line " & $lost[0].line & ", which has no L row")
+        : header.catalogueNumber)
+  issueDate:
+    expression: header.issueDate
+  validFrom:
+    expression: header.validFrom
+  validTo:
+    expression: header.validTo
+  currency:
+    expression: header.currency
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: header.supplierGln }
+      buyer:
+        fields:
+          gln: { expression: header.buyerGln }
+  lines:
+    forEach: lines
+    fields:
+      lineNumber: { expression: line }
+      action:
+        expression: >-
+          action
+            ? $lookup($lookups.actions, action) ?? $error("line " & line & ": unknown action " & action)
+            : $root.header.kind = "CHANGES"
+              ? $error("line " & line & " of a list of changes has no action")
+      product:
+        fields:
+          gtin: { expression: gtin }
+          supplierItemId: { expression: supplierItem }
+          buyerItemId: { expression: buyerItem }
+          description: { expression: description }
+      validFrom: { expression: validFrom }
+      validTo: { expression: validTo }
+      prices:
+        forEach: >-
+          ($line := line; $unit := unit; $prices := $root.prices[line = $line];
+          $exists($prices) or action in ["DEL", "NOP"]
+            ? $prices.{"item": $, "unit": $unit}
+            : $error("line " & line & " has no price"))
+        fields:
+          kind:
+            expression: '$lookup($lookups.priceKinds, item.kind) ?? $error("unknown kind of price " & item.kind)'
+          amount: { expression: item.price }
+          basisQuantity: { expression: item.per }
+          unit: { expression: 'item.per ? unit' }
+          minimumQuantity:
+            fields:
+              value: { expression: item.fromQuantity }
+              unit: { expression: 'item.fromQuantity ? unit' }
+          validFrom: { expression: item.validFrom }
+          validTo: { expression: item.validTo }
+      tax:
+        fields:
+          category:
+            expression: >-
+              vatRate
+                ? $number(vatRate) > 0 ? "standard" : $error("line " & line & ": no VAT category for the rate " & vatRate)
+            confidence: medium
+            note: The ERP gives a rate only; at 0 % the category is the partner's to agree on.
+          rate: { expression: vatRate }
+      ordering:
+        fields:
+          minimumQuantity:
+            fields:
+              value: { expression: minimumOrder }
+              unit: { expression: 'minimumOrder ? unit' }
+          unitsPerPackage:
+            fields:
+              value: { expression: unitsPerPackage }
+              unit: { expression: 'unitsPerPackage ? unit' }
+      countryOfOrigin: { expression: origin }
+      netWeight:
+        fields:
+          value: { expression: netWeight }
+          unit: { expression: 'netWeight ? "KGM"' }
+      grossWeight:
+        fields:
+          value: { expression: grossWeight }
+          unit: { expression: 'grossWeight ? "KGM"' }
+fixtures:
+  - name: a product with a price by quantity
+    input:
+      header:
+        kind: FULL
+        catalogueNumber: CAT-2030-21
+        issueDate: "2030-10-15"
+        validFrom: "2030-11-01"
+        currency: EUR
+        supplierGln: "9520000000035"
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          supplierItem: SUP-001
+          unit: PCE
+          minimumOrder: "12"
+          grossWeight: "0.23"
+          vatRate: "5.5"
+      prices:
+        - { line: 1, kind: NET, price: "1.00", per: "1" }
+        - { line: 1, kind: NET, price: "0.95", per: "1", fromQuantity: "120" }
+    expected:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: full
+      documentNumber: CAT-2030-21
+      issueDate: "2030-10-15"
+      validFrom: "2030-11-01"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010", supplierItemId: SUP-001 }
+          prices:
+            - { kind: net, amount: "1.00", basisQuantity: "1", unit: PCE }
+            - kind: net
+              amount: "0.95"
+              basisQuantity: "1"
+              unit: PCE
+              minimumQuantity: { value: "120", unit: PCE }
+          tax: { category: standard, rate: "5.5" }
+          ordering: { minimumQuantity: { value: "12", unit: PCE } }
+          grossWeight: { value: "0.23", unit: KGM }

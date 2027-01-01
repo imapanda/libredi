@@ -7,7 +7,15 @@
  */
 
 export type CanonicalDocument =
-  Order | OrderResponse | DespatchAdvice | Invoice | ReceivingAdvice | OrderChange;
+  | Order
+  | OrderResponse
+  | DespatchAdvice
+  | Invoice
+  | ReceivingAdvice
+  | OrderChange
+  | PriceCatalogue
+  | InventoryReport
+  | SalesReport;
 /**
  * Whether a document is the first one, replaces an earlier one with the same number or cancels it. Absent means original.
  */
@@ -447,5 +455,168 @@ export interface OrderChangeLine {
   previousQuantity?: Quantity;
   unitPrice?: UnitPrice;
   requestedDeliveryDate?: CalendarDate;
+  notes?: Notes;
+}
+/**
+ * The products a supplier sells to a buyer, with their prices and ordering conditions (canonical document, version 1). `catalogueKind` says whether it replaces what the buyer knew (`full`) or only says what changes (`changes`).
+ */
+export interface PriceCatalogue {
+  documentType: "priceCatalogue";
+  schemaVersion: 1;
+  catalogueKind: "full" | "changes";
+  documentNumber: Identifier;
+  issueDate: Moment;
+  validFrom?: CalendarDate;
+  validTo?: CalendarDate;
+  currency: CurrencyCode;
+  /**
+   * `buyer` is absent from a catalogue that is the same for every buyer.
+   */
+  parties: {
+    supplier: Party;
+    buyer?: Party;
+  };
+  references?: Reference[];
+  notes?: Notes;
+  /**
+   * @minItems 1
+   */
+  lines: [CatalogueLine, ...CatalogueLine[]];
+}
+/**
+ * A product. `action` says what happens to it in a catalogue of changes (`withdrawn`: no longer sold) and is absent from a full one. `validFrom` and `validTo` are those of the product when they differ from the catalogue's.
+ */
+export interface CatalogueLine {
+  lineNumber: LineNumber;
+  action?: "added" | "changed" | "withdrawn" | "unchanged";
+  product: Product;
+  brand?: Text;
+  validFrom?: CalendarDate;
+  validTo?: CalendarDate;
+  prices?: CataloguePrice[];
+  tax?: Tax;
+  ordering?: OrderingConditions;
+  countryOfOrigin?: CountryCode;
+  netWeight?: Quantity;
+  grossWeight?: Quantity;
+  notes?: Notes;
+}
+/**
+ * A price of `basisQuantity` units (one when absent) in the currency of the catalogue: `net` is what the buyer pays before tax, `gross` the price before its discounts, `promotional` a net price for a time, `suggestedRetail` the price advised to the consumer, tax included. `minimumQuantity` is the quantity from which it applies.
+ */
+export interface CataloguePrice {
+  kind: "net" | "gross" | "promotional" | "suggestedRetail";
+  amount: UnsignedDecimal;
+  basisQuantity?: UnsignedDecimal;
+  unit?: UnitCode;
+  minimumQuantity?: Quantity;
+  validFrom?: CalendarDate;
+  validTo?: CalendarDate;
+}
+/**
+ * How the product is ordered: the least quantity of an order, and how many consumer units one ordered unit holds.
+ */
+export interface OrderingConditions {
+  minimumQuantity?: Quantity;
+  unitsPerPackage?: Quantity;
+}
+/**
+ * The stock someone holds, product by product, at a moment (canonical document, version 1): a retailer to its supplier, a supplier to its retailer, a warehouse keeper to the owner of the goods.
+ */
+export interface InventoryReport {
+  documentType: "inventoryReport";
+  schemaVersion: 1;
+  documentFunction?: DocumentFunction;
+  documentNumber: Identifier;
+  issueDate: Moment;
+  stockDate: Moment;
+  /**
+   * `reporter` counted the stock and `recipient` is told. `supplier` and `buyer` say which of the two sells to the other, when the message does.
+   */
+  parties: {
+    reporter: Party;
+    recipient: Party;
+    supplier?: Party;
+    buyer?: Party;
+  };
+  references?: Reference[];
+  notes?: Notes;
+  /**
+   * @minItems 1
+   */
+  lines: [InventoryLine, ...InventoryLine[]];
+}
+/**
+ * The stock of one product at one location; a product at two locations is two lines. Without `location`, the stock is that of the reporter as a whole.
+ */
+export interface InventoryLine {
+  lineNumber: LineNumber;
+  product: Product;
+  location?: Party;
+  /**
+   * @minItems 1
+   */
+  quantities: [StockQuantity, ...StockQuantity[]];
+  notes?: Notes;
+}
+/**
+ * A quantity of the product in one state. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.
+ */
+export interface StockQuantity {
+  kind:
+    | "onHand"
+    | "available"
+    | "reserved"
+    | "blocked"
+    | "damaged"
+    | "inTransit"
+    | "onOrder"
+    | "minimum"
+    | "maximum";
+  quantity: Quantity;
+  batchNumber?: Identifier;
+  expiryDate?: CalendarDate;
+}
+/**
+ * What was sold over a period, by point of sale and product (canonical document, version 1).
+ */
+export interface SalesReport {
+  documentType: "salesReport";
+  schemaVersion: 1;
+  documentFunction?: DocumentFunction;
+  documentNumber: Identifier;
+  issueDate: Moment;
+  periodStart: CalendarDate;
+  periodEnd: CalendarDate;
+  currency?: CurrencyCode;
+  /**
+   * `reporter` sold the products and `recipient` is told. `supplier` and `buyer` say which of the two sells to the other, when the message does.
+   */
+  parties: {
+    reporter: Party;
+    recipient: Party;
+    supplier?: Party;
+    buyer?: Party;
+  };
+  references?: Reference[];
+  notes?: Notes;
+  /**
+   * @minItems 1
+   */
+  lines: [SalesLine, ...SalesLine[]];
+}
+/**
+ * The sales of one product at one point of sale. `periodStart` and `periodEnd` narrow the period of the report, for a report by day. `returnedQuantity` is not deducted from `soldQuantity`, and both are positive. `retailPrice` is the price of one unit to the consumer and `salesAmount` the sum of what was sold, both tax included and in the `currency` of the document.
+ */
+export interface SalesLine {
+  lineNumber: LineNumber;
+  location?: Party;
+  product: Product;
+  periodStart?: CalendarDate;
+  periodEnd?: CalendarDate;
+  soldQuantity: Quantity;
+  returnedQuantity?: Quantity;
+  retailPrice?: UnsignedDecimal;
+  salesAmount?: Decimal;
   notes?: Notes;
 }

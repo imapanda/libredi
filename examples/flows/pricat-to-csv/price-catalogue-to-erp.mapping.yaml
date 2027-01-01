@@ -1,0 +1,137 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical price catalogue to the supplier prices file of the ERP
+description: >-
+  Turns a canonical price catalogue into what the ERP of the buyer imports: a header, one line per
+  product, and one line per price with the number of its product. The weights of this ERP are in
+  kilograms and its quantities in one unit per product: another unit is refused. So are notes and
+  references, which this file has no column for.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: supplier-prices
+    version: "1"
+  canonical:
+    documentType: priceCatalogue
+    schemaVersion: 1
+lookups:
+  kinds:
+    full: FULL
+    changes: CHANGES
+  actions:
+    added: ADD
+    changed: CHG
+    withdrawn: DEL
+    unchanged: NOP
+  priceKinds:
+    net: NET
+    gross: GROSS
+    promotional: PROMO
+    suggestedRetail: RETAIL
+fields:
+  header:
+    fields:
+      kind: { expression: "$lookup($lookups.kinds, catalogueKind)" }
+      catalogueNumber:
+        expression: >-
+          $exists(notes) or $exists(lines.notes) or $exists(references)
+            ? $error("catalogue " & documentNumber & " has notes or references, which this file has no column for")
+            : documentNumber
+      issueDate: { expression: "$substring(issueDate, 0, 10)" }
+      validFrom: { expression: validFrom }
+      validTo: { expression: validTo }
+      currency: { expression: currency }
+      supplierGln: { expression: parties.supplier.gln }
+      buyerGln: { expression: parties.buyer.gln }
+  lines:
+    forEach: lines
+    fields:
+      action: { expression: 'action ? $lookup($lookups.actions, action)' }
+      line: { expression: lineNumber }
+      gtin: { expression: product.gtin }
+      supplierItem: { expression: product.supplierItemId }
+      buyerItem: { expression: product.buyerItemId }
+      description: { expression: product.description }
+      validFrom: { expression: validFrom }
+      validTo: { expression: validTo }
+      unit:
+        expression: >-
+          ($units := $distinct([ordering.*.unit, prices.unit, prices.minimumQuantity.unit]);
+          $count($units) > 1
+            ? $error("line " & lineNumber & " is in several units (" & $join($units, ", ") & "), and this file has one per product")
+            : $units[0])
+      minimumOrder: { expression: ordering.minimumQuantity.value }
+      unitsPerPackage: { expression: ordering.unitsPerPackage.value }
+      origin: { expression: countryOfOrigin }
+      netWeight:
+        expression: >-
+          netWeight.unit != "KGM" and $exists(netWeight)
+            ? $error("line " & lineNumber & ": a weight in " & netWeight.unit & ", and this file is in kilograms")
+            : netWeight.value
+      grossWeight:
+        expression: >-
+          grossWeight.unit != "KGM" and $exists(grossWeight)
+            ? $error("line " & lineNumber & ": a weight in " & grossWeight.unit & ", and this file is in kilograms")
+            : grossWeight.value
+      vatRate: { expression: tax.rate }
+  prices:
+    forEach: 'lines.($line := lineNumber; prices.{"line": $line, "item": $})'
+    fields:
+      line: { expression: line }
+      kind: { expression: "$lookup($lookups.priceKinds, item.kind)" }
+      price: { expression: item.amount }
+      per: { expression: item.basisQuantity }
+      fromQuantity: { expression: item.minimumQuantity.value }
+      validFrom: { expression: item.validFrom }
+      validTo: { expression: item.validTo }
+fixtures:
+  - name: a product with a net price and a price by quantity
+    input:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: full
+      documentNumber: CAT-2030-11
+      issueDate: "2030-10-15"
+      validFrom: "2030-11-01"
+      currency: EUR
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      lines:
+        - lineNumber: 1
+          product:
+            { gtin: "9520000010010", supplierItemId: SUP-001, description: SAMPLE BISCUITS 200G }
+          prices:
+            - { kind: net, amount: "1.00" }
+            - { kind: net, amount: "0.95", minimumQuantity: { value: "120", unit: PCE } }
+          tax: { category: standard, rate: "5.5" }
+          ordering:
+            minimumQuantity: { value: "12", unit: PCE }
+            unitsPerPackage: { value: "12", unit: PCE }
+          countryOfOrigin: FR
+          grossWeight: { value: "0.23", unit: KGM }
+    expected:
+      header:
+        kind: FULL
+        catalogueNumber: CAT-2030-11
+        issueDate: "2030-10-15"
+        validFrom: "2030-11-01"
+        currency: EUR
+        supplierGln: "9520000000035"
+        buyerGln: "9520000000011"
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          supplierItem: SUP-001
+          description: SAMPLE BISCUITS 200G
+          unit: PCE
+          minimumOrder: "12"
+          unitsPerPackage: "12"
+          origin: FR
+          grossWeight: "0.23"
+          vatRate: "5.5"
+      prices:
+        - { line: 1, kind: NET, price: "1.00" }
+        - { line: 1, kind: NET, price: "0.95", fromQuantity: "120" }

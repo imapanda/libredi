@@ -14,6 +14,9 @@ export const MESSAGE_TYPE_NAMES_EN = {
   DESADV: "despatch advice",
   RECADV: "receiving advice",
   INVOIC: "invoice or credit note",
+  PRICAT: "price catalogue",
+  INVRPT: "inventory report",
+  SLSRPT: "sales report",
   CONTRL: "acknowledgement",
 } as const;
 

@@ -8,5 +8,8 @@ export const MESSAGE_TYPE_NAMES_FR: Readonly<Record<NamedMessageType, string>> =
   DESADV: "avis d’expédition",
   RECADV: "avis de réception",
   INVOIC: "facture ou avoir",
+  PRICAT: "catalogue de prix",
+  INVRPT: "état des stocks",
+  SLSRPT: "rapport de ventes",
   CONTRL: "accusé de réception technique",
 };

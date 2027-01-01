@@ -69,6 +69,7 @@ const GROUPS = 99;
 const dataElements: Record<string, DataElementView> = {
   "0000": element("position left empty", "an", 1, AN),
   "0081": element("section code", "a", 1, AN),
+  "1000": element("document name", "an", 1, AN),
   "1001": element("document name code", "an", 1, AN),
   "1004": element("document identifier", "an", 1, AN),
   "1082": element("line number", "n", 1, 6),
@@ -89,6 +90,9 @@ const dataElements: Record<string, DataElementView> = {
   "3155": element("communication channel", "an", 1, AN),
   "3164": element("city", "an", 1, AN),
   "3207": element("country", "an", 1, AN),
+  "3225": element("place identifier", "an", 1, AN),
+  "3227": element("place qualifier", "an", 1, AN),
+  "3239": element("country of origin", "an", 1, AN),
   "3251": element("postal code", "an", 1, AN),
   "3412": element("contact name", "an", 1, AN),
   "3413": element("contact code", "an", 1, AN),
@@ -105,13 +109,21 @@ const dataElements: Record<string, DataElementView> = {
   "5153": element("tax type", "an", 1, AN),
   "5278": element("tax rate", "n", 1, N),
   "5283": element("duty function", "an", 1, AN),
+  "5284": element("price basis", "n", 1, N),
   "5305": element("tax category", "an", 1, AN),
   "5375": element("price type", "an", 1, AN),
+  "5379": element("product group type", "an", 1, AN),
+  "5387": element("price type qualifier", "an", 1, AN),
   "6060": element("quantity", "an", 1, AN),
   "6063": element("quantity qualifier", "an", 1, AN),
   "6064": element("quantity variance", "n", 1, N),
   "6066": element("control value", "an", 1, AN),
   "6069": element("control qualifier", "an", 1, AN),
+  "6162": element("range minimum", "n", 1, N),
+  "6167": element("range qualifier", "an", 1, AN),
+  "6311": element("measurement purpose", "an", 1, AN),
+  "6313": element("measured dimension", "an", 1, AN),
+  "6314": element("measurement value", "an", 1, AN),
   "6343": element("currency type", "an", 1, AN),
   "6345": element("currency", "an", 1, AN),
   "6347": element("currency usage", "an", 1, AN),
@@ -130,7 +142,10 @@ const dataElements: Record<string, DataElementView> = {
 
 // Only the components the samples fill, up to the last one they fill.
 const composites: RegistryView["composites"] = {
-  C002: { name: "Test document name", components: [C("1001")] },
+  C002: {
+    name: "Test document name",
+    components: [C("1001"), C("0000"), C("0000"), C("1000")],
+  },
   C056: { name: "Test contact", components: [C("3413"), C("3412")] },
   C059: { name: "Test street", components: [M("3042")] },
   C076: { name: "Test communication contact", components: [M("3148"), M("3155")] },
@@ -141,6 +156,7 @@ const composites: RegistryView["composites"] = {
     name: "Test text literal",
     components: [M("4440"), C("4440"), C("4440"), C("4440")],
   },
+  C174: { name: "Test measured value", components: [M("6411"), C("6314")] },
   C186: { name: "Test quantity details", components: [M("6063"), M("6060"), C("6411")] },
   C202: { name: "Test package type", components: [C("7065")] },
   C208: { name: "Test identity numbers", components: [M("7402")] },
@@ -151,20 +167,27 @@ const composites: RegistryView["composites"] = {
     components: [C("0000"), C("0000"), C("0000"), C("7008")],
   },
   C279: { name: "Test quantity variance", components: [M("6064"), C("6063")] },
+  C280: { name: "Test range", components: [M("6411"), C("6162")] },
+  C502: { name: "Test measurement details", components: [C("6313")] },
   C504: { name: "Test currency details", components: [M("6347"), C("6345"), C("6343")] },
   C506: { name: "Test reference", components: [M("1153"), C("1154")] },
   C507: { name: "Test date and time", components: [M("2005"), C("2380"), C("2379")] },
   C241: { name: "Test tax type", components: [C("5153")] },
   // The INVOIC fixture sends the rate as the fourth component; the three before it stay empty.
   C243: { name: "Test tax rate", components: [C("0000"), C("0000"), C("0000"), C("5278")] },
-  C509: { name: "Test price information", components: [M("5125"), C("5118"), C("5375")] },
+  C509: {
+    name: "Test price information",
+    components: [M("5125"), C("5118"), C("5375"), C("5387"), C("5284"), C("6411")],
+  },
   C516: { name: "Test monetary amount", components: [M("5025"), C("5004")] },
+  C517: { name: "Test place", components: [C("3225"), C("0000"), C("3055")] },
 };
 
 type Release = "96A" | "01B";
 
 // Only the elements the samples fill, up to the last one they fill.
 const segments = (release: Release): RegistryView["segments"] => ({
+  ALI: { name: "Test additional information", elements: [C("3239")] },
   BGM: {
     name: "Test beginning of message",
     // The document number: a simple element in D.96A, a composite from D.97A on.
@@ -184,6 +207,8 @@ const segments = (release: Release): RegistryView["segments"] => ({
   GIN: { name: "Test identity", elements: [M("7405"), M("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("0000"), C("C273")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212")] },
+  LOC: { name: "Test place", elements: [M("3227"), C("C517")] },
+  MEA: { name: "Test measurement", elements: [M("6311"), C("C502"), C("C174")] },
   MOA: { name: "Test monetary amount", elements: [M("C516")] },
   NAD: {
     name: "Test party",
@@ -201,11 +226,14 @@ const segments = (release: Release): RegistryView["segments"] => ({
   },
   PAC: { name: "Test package", elements: [C("7224"), C("0000"), C("C202")] },
   PCI: { name: "Test marking", elements: [C("4233")] },
-  PIA: { name: "Test additional product id", elements: [M("4347"), M("C212")] },
+  PGI: { name: "Test product group", elements: [M("5379")] },
+  PIA: { name: "Test additional product id", elements: [M("4347"), M("C212"), C("C212")] },
   PRI: { name: "Test price", elements: [C("C509")] },
   QTY: { name: "Test quantity", elements: [M("C186")] },
+  ...(release === "96A" ? {} : { INV: { name: "Test stock details", elements: [C("0000")] } }),
   QVR: { name: "Test quantity variances", elements: [C("C279"), C("4221")] },
   RFF: { name: "Test reference", elements: [M("C506")] },
+  RNG: { name: "Test range details", elements: [M("6167"), C("C280")] },
   TAX: {
     name: "Test duty or tax",
     elements: [M("5283"), C("C241"), C("0000"), C("0000"), C("C243"), C("5305")],
@@ -219,6 +247,9 @@ const codeLists: RegistryView["codeLists"] = {
     codes: {
       BY: { name: "Test buyer" },
       DP: { name: "Test delivery party" },
+      GY: { name: "Test inventory reporting party" },
+      MR: { name: "Test message recipient" },
+      MS: { name: "Test message sender" },
       SU: { name: "Test supplier" },
     },
   },
@@ -340,6 +371,69 @@ const messages = (release: Release): RegistryView["messages"] => {
           group(d96a ? "SG30" : "SG32", "PRI", GROUPS),
         ]),
         ...trailer,
+      ],
+    },
+    PRICAT: {
+      nodes: [
+        ...header,
+        seg("FTX", "C", SEGMENTS),
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        ...parties("SG2", "SG3"),
+        group("SG6", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        group(d96a ? "SG16" : "SG17", "PGI", GROUPS, [
+          group(d96a ? "SG33" : "SG36", "LIN", GROUPS, [
+            seg("PIA", "C", SEGMENTS),
+            seg("IMD", "C", SEGMENTS),
+            seg("MEA", "C", SEGMENTS),
+            seg("QTY", "C", SEGMENTS),
+            seg("ALI", "C", SEGMENTS),
+            seg("DTM", "C", SEGMENTS),
+            seg("FTX", "C", SEGMENTS),
+            group(d96a ? "SG35" : "SG38", "TAX", GROUPS),
+            group(d96a ? "SG37" : "SG40", "PRI", GROUPS, [
+              seg("RNG", "C"),
+              seg("DTM", "C", SEGMENTS),
+            ]),
+          ]),
+        ]),
+      ],
+    },
+    INVRPT: {
+      nodes: [
+        ...header,
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        ...parties("SG2", "SG3"),
+        group("SG9", "LIN", GROUPS, [
+          seg("PIA", "C", SEGMENTS),
+          seg("IMD", "C", SEGMENTS),
+          seg("LOC", "C", SEGMENTS),
+          // A quantity opens its group in D.96A, and follows an INV that does in D.01B.
+          group("SG11", d96a ? "QTY" : "INV", GROUPS, [
+            ...(d96a ? [] : [seg("QTY", "M")]),
+            seg("GIN", "C", SEGMENTS),
+            seg("DTM", "C", SEGMENTS),
+          ]),
+        ]),
+      ],
+    },
+    SLSRPT: {
+      nodes: [
+        ...header,
+        ...(d96a
+          ? [group("SG1", "NAD", GROUPS), group("SG3", "RFF", GROUPS)]
+          : [group("SG1", "RFF", GROUPS), group("SG2", "NAD", GROUPS)]),
+        group(d96a ? "SG4" : "SG5", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        group(d96a ? "SG5" : "SG6", "LOC", GROUPS, [
+          seg("DTM", "C", SEGMENTS),
+          group(d96a ? "SG7" : "SG8", "LIN", GROUPS, [
+            seg("PIA", "C", SEGMENTS),
+            seg("IMD", "C", SEGMENTS),
+            seg("MOA", "C", SEGMENTS),
+            ...(d96a ? [seg("PRI", "C", SEGMENTS)] : [group("SG9", "PRI", GROUPS)]),
+            group(d96a ? "SG8" : "SG10", "QTY", GROUPS),
+          ]),
+        ]),
+        ...(d96a ? [] : [seg("UNS", "M")]),
       ],
     },
   };
