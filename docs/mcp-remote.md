@@ -4,8 +4,8 @@ The `mcp` service lets an AI assistant read a running Libredi instance: its mess
 flows, with an API token. It is the remote counterpart of the [local MCP server](mcp-local.md),
 which works on files on your computer. Like it, it only reads, or tries things in a test
 environment (a sample file, a mapping on an input) without keeping anything. The one thing it
-keeps is a partner's specification that you give it, in a test environment, until you delete it.
-Nothing is sent, replayed or promoted, and nothing runs in production.
+keeps is a partner's specification or sample that you give it, in a test environment, until you
+delete it. Nothing is sent, replayed or promoted, and nothing runs in production.
 
 ## Connect
 
