@@ -38,6 +38,7 @@ flowchart LR
 | [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
 | [`bundle.yml`](../.github/workflows/bundle.yml)               | on demand, before a release    | The signed files of a release                 |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
+| [`upgrade.yml`](../.github/workflows/upgrade.yml)             | migrations, weekly, on demand  | The previous release upgraded to the change   |
 
 `ci.yml` runs these jobs in parallel:
 
@@ -127,6 +128,17 @@ The report, with the transitions of the messages, goes to the summary of the job
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
 [the first measurements](research/measurements-2026-12.md)). The chaos test of #101 runs by hand
 only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
+
+### Upgrade drill
+
+[`upgrade.yml`](../.github/workflows/upgrade.yml) runs
+[`scripts/upgrade-drill.sh`](../scripts/upgrade-drill.sh) every week, by hand (with **from**, a
+tag or a commit), and on a pull request that adds a migration. The previous release (the latest
+`v*` tag, or `6175c0b` until there is one) runs its own end-to-end test, a job waits in a queue,
+and the commit's stack starts on the same volumes and archive, after a backup. The messages and
+archive files of before must be unchanged, every migration applied, and the job that waited
+delivered ([upgrades](upgrades.md#the-upgrade-drill)). About twenty minutes: two versions are
+built.
 
 ### Container images
 
