@@ -356,12 +356,15 @@ describe("format configurations", () => {
   it("refuses what it would write and could not read, or never write", () => {
     const at = "/files/0/records/0/columns/0";
     const date = (options: object) => ({ name: "A", field: "a", type: "date", ...options });
-    expect(problems(loadCsvFormat, csv([lineFile([date({ datePattern: "dd/MM/yyyy " })])]))).toEqual([
-      `${at}/datePattern starts or ends with a space, which a reader takes for padding`,
-    ]);
+    expect(
+      problems(loadCsvFormat, csv([lineFile([date({ datePattern: "dd/MM/yyyy " })])])),
+    ).toEqual([`${at}/datePattern starts or ends with a space, which a reader takes for padding`]);
     // The pattern of the format is checked once, used or not.
     expect(
-      problems(loadCsvFormat, csv([lineFile([date({}), { name: "B", field: "b" }])], { datePattern: "dd/mm" })),
+      problems(
+        loadCsvFormat,
+        csv([lineFile([date({}), { name: "B", field: "b" }])], { datePattern: "dd/mm" }),
+      ),
     ).toEqual(["/datePattern gives no year"]);
     expect(
       problems(
@@ -373,7 +376,11 @@ describe("format configurations", () => {
     const never = { quoting: "none", separator: "," };
     const amount = { name: "A", field: "a", type: "decimal" };
     const cases: [object, object, string][] = [
-      [amount, { decimalMark: "," }, "decimalMark writes the separator, and the format never quotes"],
+      [
+        amount,
+        { decimalMark: "," },
+        "decimalMark writes the separator, and the format never quotes",
+      ],
       [
         amount,
         { thousandsSeparator: "," },

@@ -115,7 +115,8 @@ export function compileDatePattern(text: string, twoDigitYearsFrom?: number): Da
 /** The most characters a date written with the pattern has. */
 export const widthOf = (pattern: DatePattern): number =>
   pattern.parts.reduce(
-    (total, part) => total + (typeof part === "string" ? part.length : part.variable ? 2 : part.width),
+    (total, part) =>
+      total + (typeof part === "string" ? part.length : part.variable ? 2 : part.width),
     0,
   );
 

@@ -433,10 +433,20 @@ describe("large files", () => {
 
   it("are compared whether few of their lines differ, all of them, or their order", () => {
     const ours = file(() => "a");
-    const few = compareFiles(format, "f.csv", ours, file((i) => (i % 10_000 === 0 ? "b" : "a")));
+    const few = compareFiles(
+      format,
+      "f.csv",
+      ours,
+      file((i) => (i % 10_000 === 0 ? "b" : "a")),
+    );
     expect(few).toMatchObject({ result: "different", aligned: true });
     expect(few.result === "different" && few.differences).toHaveLength(13);
-    const all = compareFiles(format, "f.csv", ours, file(() => "b"));
+    const all = compareFiles(
+      format,
+      "f.csv",
+      ours,
+      file(() => "b"),
+    );
     expect(all.result === "different" && all.differences).toHaveLength(lines);
     const sorted = compareFiles(format, "f.csv", ours, ours, { sortKeys: { line: ["V", "N"] } });
     expect(sorted).toMatchObject({ result: "identical" });

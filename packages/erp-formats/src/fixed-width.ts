@@ -1,4 +1,5 @@
 import type { RenderedFile } from "./csv.ts";
+import { widthOf } from "./dates.ts";
 import {
   decode,
   describeCharacter,
@@ -7,7 +8,6 @@ import {
   refuseBomLike,
   type TextEncoding,
 } from "./encoding.ts";
-import { widthOf } from "./dates.ts";
 import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
 import {
   type Column,
@@ -132,7 +132,8 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
           if (column.pad !== " ") {
             problems.push({
               path: `${at}/pad`,
-              message: "a date is padded with spaces: a digit it starts with would be taken for padding",
+              message:
+                "a date is padded with spaces: a digit it starts with would be taken for padding",
             });
           }
           if (column.date && widthOf(column.date) > column.width) {

@@ -175,10 +175,7 @@ describe("emptyAs, what the file holds for no value", () => {
 
 describe("amounts in cents and emptyAs", () => {
   it("do not make nothing of a zero", () => {
-    const format = csv([
-      A,
-      { ...N, scale: 2, impliedDecimals: true, emptyAs: "000" },
-    ]);
+    const format = csv([A, { ...N, scale: 2, impliedDecimals: true, emptyAs: "000" }]);
     expect(format.write([{ a: "x" }, { a: "y", n: "10.00" }])).toBe("x;000\ny;1000\n");
     for (const zero of ["0", "0.00"]) {
       expect(message(() => format.write([{ a: "x", n: zero }]))).toBe(
@@ -226,7 +223,14 @@ describe("lines of a CSV export", () => {
   it("shortRecords: accept still refuses a last line that stops early without a line end", () => {
     const format = csv([A, B], { shortRecords: "accept" });
     expect(format.read("1;2\n3\n")).toEqual([{ lines: [{ a: "1", b: "2" }, { a: "3" }] }]);
-    expect(format.read("1;2\n3;4")).toEqual([{ lines: [{ a: "1", b: "2" }, { a: "3", b: "4" }] }]);
+    expect(format.read("1;2\n3;4")).toEqual([
+      {
+        lines: [
+          { a: "1", b: "2" },
+          { a: "3", b: "4" },
+        ],
+      },
+    ]);
     expect(message(() => format.read("1;2\n3"))).toBe(
       "file f.csv, line 2, character 2, byte 5, record line: has 1 values of 2 and no line end: the file may be cut",
     );
@@ -515,7 +519,12 @@ describe("fixed width", () => {
     const amount = { name: "N", field: "n", type: "decimal", scale: 2, sign: "trailing", width: 7 };
     const format = fixed([{ ...A, width: 1 }, amount], { shortRecords: "accept" });
     expect(format.read("x  1.50\ny  1.50-\n")).toEqual([
-      { lines: [{ a: "x", n: "1.50" }, { a: "y", n: "-1.50" }] },
+      {
+        lines: [
+          { a: "x", n: "1.50" },
+          { a: "y", n: "-1.50" },
+        ],
+      },
     ]);
     // The same line cut before its sign, at the end of a file that was cut.
     expect(message(() => format.read("x  1.50-\ny  1.50"))).toBe(
@@ -648,6 +657,27 @@ describe("records of the file and at the end of a document", () => {
     expect(edited((lines) => lines.splice(6, 0, "T;3;"))).toContain(
       "record total: comes after the total",
     );
+  });
+
+  it("are written from documents that are read one at a time", () => {
+    // What the worker gives: a list whose items are parsed when they are asked for.
+    const files = [order, second, order].map((document, index) =>
+      JSON.stringify({ ...document, documentNumber: `PO-${index}` }),
+    );
+    let asked = 0;
+    const lazy = new Proxy(files, {
+      get(target, key) {
+        if (typeof key === "string" && /^[0-9]+$/.test(key)) {
+          asked++;
+          return JSON.parse(target[Number(key)] as string);
+        }
+        return Reflect.get(target, key);
+      },
+    }) as readonly unknown[];
+    const all = files.map((text) => JSON.parse(text));
+    expect(renderCsv(control, lazy)).toEqual(renderCsv(control, all));
+    // Once to write it, once to count its records, and once for each value of the file.
+    expect(asked).toBe(files.length * 4);
   });
 
   it("hold one value for all the documents of a file", () => {

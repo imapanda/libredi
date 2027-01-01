@@ -472,11 +472,7 @@ function* parseRows(
   }
 }
 
-function matchRecord(
-  file: CsvFile,
-  cells: readonly string[],
-  where: () => Position,
-): RecordType {
+function matchRecord(file: CsvFile, cells: readonly string[], where: () => Position): RecordType {
   const records = file.records;
   if (records.length === 1) return records[0] as RecordType;
   const found = records.find((record) =>

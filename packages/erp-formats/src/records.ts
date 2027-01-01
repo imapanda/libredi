@@ -105,36 +105,56 @@ function itemsOf(document: JsonObject, source: string, at: Position): [unknown, 
   return (list ?? []).map((item, i): [unknown, string] => [item, `${source}[${i}]`]);
 }
 
-/** How many records of each type some documents give in `file`, those of the file included. */
-function countRecords(
+/** A document, which a renderer takes from its list each time: the list may read it then. */
+function documentAt(documents: readonly unknown[], index: number, file: string): JsonObject {
+  const document = documents[index];
+  if (isObject(document)) return document;
+  throw new FormatError(`is ${kind(document)}, not an object`, { file, document: index + 1 });
+}
+
+/** Adds the number of records of each type that a document gives in `file` to `counts`. */
+function countDocument(
   file: RecordFile,
-  documents: readonly JsonObject[],
-  first: number,
-): Map<string, number> {
-  return new Map(
-    file.records.map((record) => {
-      if (isFileRecord(record)) return [record.name, 1];
-      if (record.source === undefined) return [record.name, documents.length];
-      let total = 0;
-      for (const [d, document] of documents.entries()) {
-        const at = { file: file.name, document: first + d };
-        total += itemsOf(document, record.source, at).length;
-      }
-      return [record.name, total];
-    }),
+  document: JsonObject,
+  at: Position,
+  counts: Map<string, number>,
+): void {
+  for (const record of file.records) {
+    if (isFileRecord(record)) continue;
+    const records =
+      record.source === undefined ? 1 : itemsOf(document, record.source, at).length;
+    counts.set(record.name, (counts.get(record.name) ?? 0) + records);
+  }
+}
+
+/** The records of each type in the whole file, those of the file included. */
+function countFile(file: RecordFile, documents: readonly unknown[]): Map<string, number> {
+  const counts = new Map(
+    file.records.filter(isFileRecord).map((record): [string, number] => [record.name, 1]),
   );
+  for (let d = 0; d < documents.length; d++) {
+    const at = { file: file.name, document: d + 1 };
+    countDocument(file, documentAt(documents, d, file.name), at, counts);
+  }
+  return counts;
 }
 
 const sumOf = (counts: ReadonlyMap<string, number>, names: readonly string[]) =>
   names.reduce((total, name) => total + (counts.get(name) ?? 0), 0);
 
 /** The value that every document has at `path`: a record of the file holds one for all. */
-function sharedValue(documents: readonly JsonObject[], path: string, where: Position): unknown {
-  const first = getPath(documents[0] ?? {}, path, { ...where, document: 1 });
-  for (const [d, document] of documents.entries()) {
+function sharedValue(
+  documents: readonly unknown[],
+  path: string,
+  where: Position,
+  file: string,
+): unknown {
+  let first: unknown;
+  for (let d = 0; d < documents.length; d++) {
     const at = { ...where, document: d + 1, path };
-    const value = getPath(document, path, at);
-    if ((value ?? "") !== (first ?? "")) {
+    const value = getPath(documentAt(documents, d, file), path, at);
+    if (d === 0) first = value;
+    else if ((value ?? "") !== (first ?? "")) {
       throw new FormatError(
         `is ${JSON.stringify(value) ?? "missing"}, and ${JSON.stringify(first) ?? "missing"} in document 1: the ${where.record} record holds one value for the whole file`,
         at,
@@ -146,37 +166,32 @@ function sharedValue(documents: readonly JsonObject[], path: string, where: Posi
 
 /**
  * Every record that `documents` give in `file`, in order: the one that starts the file, then per
- * document, per record type, and the one that ends the file.
+ * document, per record type, and the one that ends the file. The documents are gone through one
+ * at a time, more than once when a record of the file speaks of them all, and none is kept: a list
+ * that reads each one when it is asked for never holds them together.
  */
 export function* renderRecords<C extends Column>(
   file: RecordFile<C>,
   documents: readonly unknown[],
 ): Generator<RenderedRecord<C>> {
-  const objects = documents.map((document, d): JsonObject => {
-    if (isObject(document)) return document;
-    throw new FormatError(`is ${kind(document)}, not an object`, {
-      file: file.name,
-      document: d + 1,
-    });
-  });
   const counting = (of: (record: RecordType<C>) => boolean) =>
     file.records.some((record) => of(record) && record.columns.some((column) => column.count));
-  const fileRecord = (record: RecordType<C>): RenderedRecord<C> => {
-    const where: Position = { file: file.name, record: record.name };
-    const counts = counting(isFileRecord) ? countRecords(file, objects, 1) : new Map();
-    return cellsOf(record, where, (column, at) => {
-      if (column.count !== undefined) return [sumOf(counts, column.count), at];
+  const fileCounts = counting(isFileRecord) ? countFile(file, documents) : new Map();
+  const fileRecord = (record: RecordType<C>): RenderedRecord<C> =>
+    cellsOf(record, { file: file.name, record: record.name }, (column, at) => {
+      if (column.count !== undefined) return [sumOf(fileCounts, column.count), at];
       const path = column.field ?? "";
-      return [sharedValue(objects, path, at), { ...at, path }];
+      return [sharedValue(documents, path, at, file.name), { ...at, path }];
     });
-  };
   for (const record of file.records) {
     if (record.placement === "file-start") yield fileRecord(record);
   }
   const counted = counting((record) => !isFileRecord(record));
-  for (const [d, document] of objects.entries()) {
+  for (let d = 0; d < documents.length; d++) {
     const at: Position = { file: file.name, document: d + 1 };
-    const counts = counted ? countRecords(file, [document], d + 1) : new Map<string, number>();
+    const document = documentAt(documents, d, file.name);
+    const counts = new Map<string, number>();
+    if (counted) countDocument(file, document, at, counts);
     for (const record of file.records) {
       if (isFileRecord(record)) continue;
       const items: [unknown, string][] =
@@ -269,7 +284,7 @@ export interface ReadRecord<C extends Column> {
 }
 
 /** The most records that a file may have, unless the one who reads it says another number. */
-export const MAX_RECORDS = 250_000;
+export const MAX_RECORDS = 200_000;
 
 /** What a reader refuses to go beyond, whatever the format. */
 export interface ReadLimits {

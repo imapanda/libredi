@@ -196,7 +196,10 @@ export function readDecimal(text: string, style: NumberStyle): string | undefine
 export function parseDecimal(text: string, style: NumberStyle, where: Position): string {
   const value = readDecimal(text, style);
   if (value === undefined) {
-    throw new FormatError(`${shown(text)} is not a decimal number${describeStyle(style, true)}`, where);
+    throw new FormatError(
+      `${shown(text)} is not a decimal number${describeStyle(style, true)}`,
+      where,
+    );
   }
   return value;
 }
@@ -210,7 +213,10 @@ export function formatInteger(value: unknown, style: NumberStyle, where: Positio
         ? value
         : undefined;
   if (text === undefined) {
-    throw new FormatError(`${typeof value === "string" ? shown(value) : JSON.stringify(value)} is not a whole number`, where);
+    throw new FormatError(
+      `${typeof value === "string" ? shown(value) : JSON.stringify(value)} is not a whole number`,
+      where,
+    );
   }
   const negative = text.startsWith("-");
   return styled(negative ? text.slice(1) : text, "", negative, style);
@@ -252,7 +258,10 @@ export function withMark(
   if (!column.impliedDecimals) return text;
   const number = unstyled(text, column, true);
   if (number === undefined) {
-    throw new FormatError(`${shown(asWritten)} is not a number written with implied decimals`, where());
+    throw new FormatError(
+      `${shown(asWritten)} is not a number written with implied decimals`,
+      where(),
+    );
   }
   const scale = column.scale ?? 0;
   const digits = number.whole.padStart(scale + 1, "0");
