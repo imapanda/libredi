@@ -80,6 +80,40 @@ describe("the test indicator of a CONTRL (UNB 0035)", () => {
   });
 });
 
+describe("what a CONTRL read says of an interchange", () => {
+  const read = (...segments: string[]) =>
+    readContrl(
+      bytesOf(
+        `UNB+UNOA:3+A+B+301015:0830+1'UNH+1+CONTRL:D:3:UN'${segments.join("")}UNT+${segments.length + 2}+1'UNZ+1+1'`,
+      ),
+    );
+  const outcome = (...segments: string[]) =>
+    read(...segments).acknowledgements.map((acknowledgement) => acknowledgement.outcome);
+
+  it("is a rejection when a message of it is rejected, though the interchange was only received", () => {
+    expect(outcome("UCI+I1+A+B+8'")).toEqual(["received"]);
+    expect(outcome("UCI+I1+A+B+8'", "UCM+1+ORDERS:D:96A:UN+4+12'")).toEqual(["partially_rejected"]);
+    expect(outcome("UCI+I1+A+B+8'", "UCM+1+ORDERS:D:96A:UN+7'")).toEqual(["received"]);
+  });
+
+  it("is unknown when an action, of the interchange or of a message, is not one of the standard", () => {
+    expect(outcome("UCI+I1+A+B+5'")).toEqual(["unknown"]);
+    expect(outcome("UCI+I1+A+B'")).toEqual(["unknown"]);
+    expect(outcome("UCI+I1+A+B+7'", "UCM+1+ORDERS:D:96A:UN+5'")).toEqual(["unknown"]);
+    // What is rejected is known, whatever else is not.
+    expect(
+      outcome("UCI+I1+A+B+7'", "UCM+1+ORDERS:D:96A:UN+5'", "UCM+2+ORDERS:D:96A:UN+4+12'"),
+    ).toEqual(["partially_rejected"]);
+    expect(outcome("UCI+I1+A+B+4'", "UCM+1+ORDERS:D:96A:UN+5'")).toEqual(["rejected"]);
+  });
+
+  it("is not whole when a part of it names no interchange", () => {
+    expect(read("UCI+I1+A+B+7'").complete).toBe(true);
+    expect(read("UCM+1+ORDERS:D:96A:UN+4+12'", "UCI+I1+A+B+7'").complete).toBe(false);
+    expect(read().complete).toBe(false);
+  });
+});
+
 describe("a CONTRL written from what a validation found", () => {
   it.each(ANSWERS)(
     "%s is what is written for the interchange it answers",

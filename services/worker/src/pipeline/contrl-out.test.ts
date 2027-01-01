@@ -180,6 +180,51 @@ describe("the CONTRL the worker sends back", () => {
     ]);
   });
 
+  it.each(["first", "last", "between"] as const)(
+    "loses no order of a file whose CONTRL comes %s: the file fails, and its orders are rejected (#651)",
+    async (place) => {
+      const contrl = (await read("samples/edifact/valid/contrl-s3-unoa-accepted.edi"))
+        .toString("latin1")
+        // From the partner, as an interchange that asks for an answer itself, which it never gets.
+        .replace(
+          "UNB+UNOA:3+9520000000035:14+9520000000011:14",
+          "UNB+UNOA:3+9520000000011:14+9520000000035:14",
+        )
+        .replace("+IC000119'", "+IC000119++++1'");
+      const order = (await read(ASKS)).toString("latin1");
+      const bare = (text: string) => text.slice(text.indexOf("UNB+"));
+      const again = bare(order).replaceAll("IC000112", "IC000113");
+      const text = {
+        first: contrl + bare(order),
+        last: order + bare(contrl),
+        between: order + bare(contrl) + again,
+      }[place];
+      const id = await receive(new TextEncoder().encode(text));
+      const moves = store.transitions.get(id) ?? [];
+      expect(moves.map((move) => `${move.from}>${move.to}`)).toEqual([
+        "received>parsed",
+        "parsed>failed",
+      ]);
+      expect(moves.at(-1)?.error?.code).toBe("CONTRL_MIXED");
+      expect(moves.at(-1)?.error?.message).toContain(
+        place === "first"
+          ? "interchange 1 of the file is an acknowledgement (CONTRL) and interchange 2 is not"
+          : "interchange 2 of the file is an acknowledgement (CONTRL) and interchange 1 is not",
+      );
+      expect(store.documents.get(id)).toBeUndefined();
+      // The partner knows that its orders were not taken; no CONTRL answers a CONTRL.
+      const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+      expect(answers.map((a) => [a.reference, a.outcome])).toEqual(
+        (place === "between" ? ["IC000112", "IC000113"] : ["IC000112"]).map((r) => [r, "rejected"]),
+      );
+      expect((await contrls()).map(({ job }) => job.payload["fileName"])).toEqual(
+        place === "between"
+          ? ["CT000001.contrl.edi", "CT000002.contrl.edi"]
+          : ["CT000001.contrl.edi"],
+      );
+    },
+  );
+
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
     const damaged = new TextDecoder()
       .decode(await read(ASKS))
