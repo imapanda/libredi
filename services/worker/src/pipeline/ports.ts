@@ -145,6 +145,17 @@ export interface MessageStore {
   ): Promise<StoredMessage[]>;
   /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
   partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
+  /**
+   * How many partners of the environment could own a sender: those with an identifier of its value
+   * whose qualifier is the same or empty (which takes any). More than one: the sender is
+   * ambiguous. A count, never who they are.
+   */
+  senderPartners(
+    client: SqlClient,
+    environment: string,
+    value: string,
+    qualifier: string,
+  ): Promise<number>;
 }
 
 /** An identifier of a partner, as its settings give it: what its interchanges say it is. */

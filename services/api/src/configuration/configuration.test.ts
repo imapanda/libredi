@@ -153,6 +153,55 @@ export function describeConfigurationService(
       }
     });
 
+    it("keeps a version's fields in the order written, through the store and over HTTP (#533)", async () => {
+      const service = await makeService();
+      const tokens = new TokenService(new InMemoryTokenRepository());
+      const admin = (await tokens.create({ name: "admin", role: "admin", environments: ["test"] }))
+        .secret;
+      const app = buildApp({ tokens, configuration: service });
+      onTestFinished(() => app.close());
+      const mapping = await service.createMapping({ name: "ordered" });
+      // jsonb puts the shortest keys first: name, flow, fields... and lines before number.
+      const document = mappingDocument();
+      const written = [Object.keys(document), Object.keys(document.fields)];
+      expect(written).toEqual([
+        ["formatVersion", "name", "version", "flow", "fields", "fixtures"],
+        ["number", "lines"],
+      ]);
+      await service.createVersion(mapping.id, document);
+      const keys = (found: Record<string, unknown> | undefined) => [
+        Object.keys(found ?? {}),
+        Object.keys((found?.["fields"] ?? {}) as Record<string, unknown>),
+      ];
+      expect(keys((await service.getVersion(mapping.id, 1)).document)).toEqual(written);
+      expect(keys((await service.listVersions(mapping.id))[0]?.document)).toEqual(written);
+      const response = await app.inject({
+        url: `/mappings/${mapping.id}/versions/1`,
+        headers: { authorization: `Bearer ${admin}` },
+      });
+      expect(keys(response.json().document)).toEqual(written);
+    });
+
+    it("gives two versions whose fields only moved the same sha256, each with its own order (review)", async () => {
+      const service = await makeService();
+      const mapping = await service.createMapping({ name: "moved" });
+      const document = mappingDocument();
+      const moved = {
+        ...document,
+        fields: { lines: document.fields.lines, number: document.fields.number },
+      };
+      const first = await service.createVersion(mapping.id, document);
+      const second = await service.createVersion(mapping.id, moved);
+      // The hash is of the document with its keys sorted: it names the content, not its order.
+      expect(second.sha256).toBe(first.sha256);
+      expect(
+        Object.keys((await service.getVersion(mapping.id, 1)).document["fields"] as object),
+      ).toEqual(["number", "lines"]);
+      expect(
+        Object.keys((await service.getVersion(mapping.id, 2)).document["fields"] as object),
+      ).toEqual(["lines", "number"]);
+    });
+
     it("refuses an identifier that already names another partner", async () => {
       const service = await makeService();
       const identifiers = [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }];

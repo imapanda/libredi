@@ -123,6 +123,26 @@ What to do: If the partner sends under an identifier it was not given, add it to
 scheme, qualifier and value) and replay the message. Otherwise find out where the file came from
 before anything else.
 
+### \`SENDER_AMBIGUOUS\`
+
+**Another partner could own the sender of the interchange too.** Severity: error.
+
+A sender is a partner's when one of the partner's identifiers has its value and the same qualifier,
+or no qualifier (which takes any). One partner only of an environment may own a sender, or a file
+of one could pass for the other's: the api refuses to register two identifiers that one sender
+could carry. When identifiers recorded before it did name a sender for two partners (active or
+not), a file that gives that sender is refused, whichever of the two it came from, as a CONTRL is
+(\`CONTRL_SENDER_AMBIGUOUS\`). It sends no acknowledgement for the file, the audit log records the
+refusal (\`message.sender-refused\`), and neither partner is named.
+
+Message: The sender of interchange 1 of the file (UNB) is one that more than one partner of the
+environment could own: the file is not processed, and gets no acknowledgement. Give each partner
+identifiers of its own, each with its qualifier where two partners share a value.
+
+What to do: In *Partners*, find the partners with an identifier of that value: give each the
+qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
+the message.
+
 ### \`TOO_MANY_MESSAGES\`
 
 **The file holds more messages than the worker processes in one file.** Severity: error.

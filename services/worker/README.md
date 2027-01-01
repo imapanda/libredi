@@ -190,9 +190,11 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 - it answers for its own partner: the partner of the message, as the intake gave it (that of the
   endpoint it came through). The sender (UNB) of each of its interchanges must be one of that
   partner's identifiers (with their qualifier, when they have one), or it fails with
-  `CONTRL_SENDER_NOT_PARTNER`; a CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In both
-  cases nothing else is touched. A partner that sends under an identifier it does not have yet
-  gets it added, then its CONTRL replayed;
+  `CONTRL_SENDER_NOT_PARTNER`, and no other partner of the environment may own it too, or it fails
+  with `CONTRL_SENDER_AMBIGUOUS`, as an inbound file fails with `SENDER_AMBIGUOUS`
+  (`api.worker_sender_partners`, migration 0034); a CONTRL with no partner fails with
+  `CONTRL_NO_PARTNER`. In all these cases nothing else is touched. A partner that sends under an
+  identifier it does not have yet gets it added, then its CONTRL replayed;
 - it is matched only with the delivered messages sent to that partner that wait for one
   ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
   interchanges it names are read, in one query on an index of their control references

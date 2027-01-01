@@ -132,8 +132,9 @@ sandboxes and limits time, depth and memory.
   empty array.
 - A leaf may give an array of values. JSONata turns an array of one into its single element, so
   write `rows.note[]` to always get an array. An array of objects is a `forEach` group.
-- The properties of an object come out in the order written. Fixtures compare JSON values, in
-  which only the order of arrays counts.
+- The properties of an object come out in the order written, and the api keeps a version as
+  written. Fields named like integers (`"10"`) are the exception: JavaScript puts them first, in
+  their numeric order. Fixtures compare JSON values, in which only the order of arrays counts.
 - The result depends on the input alone: `$now()`, `$millis()`, `$random()`, `$shuffle()` and
   `$eval()` are not available. Pass a date in through the input if a mapping needs it.
 - To refuse an unknown code instead of dropping the field, write
