@@ -141,6 +141,12 @@ describe("a stored flow", () => {
     expect(
       refusal({ ...record, settings: { ...record.settings, format: { ...format, files } } }),
     ).toContain("its files could not be delivered: settings.format.files[0].name cannot name");
+    const json = { formatVersion: 1, format: "json", name: "Orders" };
+    const named = (outputName: unknown) => ({
+      ...record,
+      settings: { ...record.settings, format: json, outputName },
+    });
+    expect(refusal(named("orders."))).toContain("settings.outputName cannot name");
   });
 
   it("refuses, with what to fix, a flow that cannot run", async () => {

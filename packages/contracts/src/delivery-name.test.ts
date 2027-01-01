@@ -78,6 +78,7 @@ describe("the files of an inbound flow (#637)", () => {
     ["a JSON format and its name", { format: { format: "json" }, outputName: "orders.json" }],
     ["a JSON format without a name", { format: { format: "json" } }],
     ["a name that is only reserved without the id", csv("CON.csv")],
+    ["an outputName that is not a text, which the worker leaves out", { outputName: null }],
     ["an outputName the format does not use", { ...csv("orders.csv"), outputName: "a:b" }],
     ["settings of another shape, for other checks", { format: "csv" }],
     ["files of another shape", { format: { format: "csv", files: [null, { name: 4 }] } }],
@@ -90,11 +91,6 @@ describe("the files of an inbound flow (#637)", () => {
       "an outputName with a colon",
       { format: { format: "json" }, outputName: "orders: daily.json" },
       /^settings\.outputName cannot .*a character that not every system keeps/,
-    ],
-    [
-      "an outputName that is not a text",
-      { format: { format: "json" }, outputName: 4 },
-      /^settings\.outputName is not a text/,
     ],
     [
       "the second file of a format",

@@ -357,7 +357,6 @@ export function describeConfigurationService(
       const csv = { format: { format: "csv", files: [{ name: "orders.csv" }, { name: "a/b" }] } };
       for (const [settings, problem] of [
         [json("orders: daily.json"), "settings.outputName cannot name a file that is delivered"],
-        [json(4), "settings.outputName is not a text."],
         [csv, "settings.format.files[1].name cannot name a file that is delivered"],
       ] as const) {
         const refusal = { statusCode: 400, message: expect.stringContaining(problem) };
@@ -370,6 +369,22 @@ export function describeConfigurationService(
       }
       const saved = await service.updateFlow("test", flow.id, { settings: json("orders.json") });
       expect(saved.settings).toEqual(json("orders.json"));
+    });
+
+    it("lets a flow saved before the rule be renamed or turned off, not turned on or promoted (#637)", async () => {
+      const repository = new InMemoryConfigurationRepository();
+      const service = new ConfigurationService({ repository });
+      const { flow } = await testFlow(service);
+      const settings = { format: { format: "json" }, outputName: "orders: daily.json" };
+      await repository.saveFlow({ ...flow, settings });
+      const refusal = expect.stringContaining("settings.outputName cannot name a file");
+      expect((await service.checkPromotion("test", flow.id)).problems).toEqual([refusal]);
+      await service.updateFlow("test", flow.id, { name: "renamed", enabled: true });
+      await service.updateFlow("test", flow.id, { enabled: false });
+      await expect(service.updateFlow("test", flow.id, { enabled: true })).rejects.toMatchObject({
+        statusCode: 400,
+        message: refusal,
+      });
     });
 
     it("refuses the promotion when production lacks an endpoint of the flow", async () => {

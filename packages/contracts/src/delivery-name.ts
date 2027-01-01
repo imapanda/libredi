@@ -62,9 +62,6 @@ export function flowFileNamesProblem(
   settings: Readonly<Record<string, unknown>>,
 ): string | undefined {
   const { format, outputName, fileNames } = settings;
-  if (outputName !== undefined && typeof outputName !== "string") {
-    return "settings.outputName is not a text.";
-  }
   const names: [where: string, name: string][] = [];
   if (isObject(format) && Array.isArray(format["files"])) {
     for (const [index, file] of format["files"].entries()) {
@@ -72,8 +69,8 @@ export function flowFileNamesProblem(
         names.push([`settings.format.files[${index}].name`, file["name"]]);
       }
     }
-  } else if (outputName !== undefined) {
-    names.push(["settings.outputName", outputName]);
+  } else if (typeof outputName === "string") {
+    names.push(["settings.outputName", outputName]); // without one, the worker's own, output.json
   }
   for (const [where, name] of names) {
     const perMessage = fileNames !== "as-configured"; // as the worker reads it

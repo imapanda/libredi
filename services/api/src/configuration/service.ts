@@ -586,7 +586,7 @@ export class ConfigurationService {
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
       await this.#checkFlow(updated);
       // A flow saved before the rule can still be renamed or turned off, not turned on.
-      if (input.settings !== undefined || input.enabled === true) {
+      if (input.settings !== undefined || (updated.enabled && !flow.enabled)) {
         checkFileNames(updated);
       }
       await this.#repository.saveFlow(updated);
