@@ -686,6 +686,10 @@ export const Problem = z.looseObject({
   type: z.string(),
   title: z.string(),
   status: z.int().min(400).max(599),
+  code: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
+    .optional(),
   detail: z.string().optional(),
   instance: z.string().optional(),
   requestId: z.string().optional(),

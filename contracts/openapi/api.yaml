@@ -387,12 +387,14 @@ paths:
         Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
         configured in each environment, production included: promotion finds them by name.
         A setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,
-        `secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not
-        `publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a
+        `secret`, `token`, `credential(s)`, `authorization`, `bearer`, `hmac`, `pw`, `auth` (but for
+        an object, whose own settings are checked) or `key` (`apiKey`, `privateKey`, not
+        `publicKey` or `hostKey`), split on camelCase, `_` and `-`, and before a word that says how
+        it is written (`Pem`, `Base64`, `Hex`, `Value`, `Text`), at any depth, must be a
         reference, `{"stored": "<field>"}`, `{"env": "NAME"}` or `{"file": "/path"}`, null or a
         boolean: anything else is refused with 400, which names the setting and never its value.
         So are settings nested deeper than 16 levels, and an address that holds a password
-        (`sftp://user:password@host`). Every reader of the endpoint, a viewer included, reads its
+        (`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its
         settings, but for the path and the query of their web addresses, which only an admin reads.
       x-libredi-role: admin
       x-libredi-audit: endpoint.create
@@ -1368,7 +1370,8 @@ paths:
         file is safe (archive first). The body is the file as received, of any content type.
 
         - A retry with the same `Idempotency-Key` (same environment) returns the message recorded
-          the first time, with 200, and records nothing. The same key with other bytes is 409.
+          the first time, with 200, and records nothing. The same key with other bytes, or for
+          another partner, is 409.
         - A file already received as an original (same environment, partner and bytes) is
           recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
         - The file is the partner's `partnerId`, which must be one of the environment (422
@@ -1376,6 +1379,7 @@ paths:
           checks it against the partner's identifiers. In a production environment, only an
           administrator may send a file as a partner (403); a partner's files come through its
           endpoints. Each file is in the audit log (`message.receive`), with its partner.
+        - A file of a partner that is not active is refused (409, `PARTNER_INACTIVE`).
       x-libredi-role: operator
       x-libredi-production-role: admin
       x-libredi-audit: message.receive
@@ -1451,6 +1455,11 @@ paths:
         production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
         come is recorded as the time the api received the file. Files of one partner that wait
         more than 5 seconds for each other get 503 with `Retry-After`.
+
+        A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+        (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+        about the configuration, not the file, which the connectors leave at its source and send
+        again at a later poll. The `code` of a 422 says which reference is wrong.
       x-libredi-role: operator
       x-libredi-production-role: admin
       x-libredi-environment-scope: "The one of the body (403 when the token does not have it)."
@@ -3774,6 +3783,15 @@ components:
           type: integer
           minimum: 400
           maximum: 599
+        code:
+          type: string
+          pattern: "^[A-Z][A-Z0-9_]{0,63}$"
+          description: |
+            A stable code, for programs, of a refusal they have to tell from the others of its status.
+            The intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),
+            `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
+            (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+            `PARTNER_DAILY_BYTES_REACHED` (429).
         detail:
           type: string
         instance:

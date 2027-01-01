@@ -89,6 +89,24 @@ const entryOf = (row: Row): AuditEntry => ({
   details: row.details.details,
 });
 
+/**
+ * Whether a reader sees an entry `a` of the environment `e`, as visibleTo of audit/log.ts says it:
+ * `environments` are those of its token (null: all), `every` whether it has them all, and
+ * `tokenActions` the actions on tokens, which name their environments.
+ */
+const visible = (environments: string, every: string, tokenActions: string) =>
+  `(${environments}::text[] IS NULL OR CASE
+      WHEN coalesce(e.key, a.details->>'environment') IS NOT NULL
+        THEN coalesce(e.key, a.details->>'environment') = ANY(${environments}::text[])
+      WHEN a.action = ANY(${tokenActions}::text[])
+        AND jsonb_typeof(a.details->'details'->'environments') = 'array'
+        THEN NOT EXISTS (
+          SELECT FROM jsonb_array_elements_text(a.details->'details'->'environments') t(key)
+          WHERE t.key <> ALL(${environments}::text[]))
+      WHEN a.action = 'mcp.call' THEN ${every}::boolean
+      ELSE true
+    END)`;
+
 export class PgAuditLog implements AuditLog {
   readonly #pool: pg.Pool;
 
@@ -163,22 +181,26 @@ export class PgAuditLog implements AuditLog {
    * every admin.
    */
   async list(query: AuditQuery): Promise<AuditPage> {
+    const environments = query.visibleEnvironments;
+    const everyEnvironment =
+      environments === undefined || TOKEN_ENVIRONMENTS.every((key) => environments.includes(key));
+    const seen = environments === undefined ? null : [...environments];
     if (query.cursor !== undefined) {
+      // An entry the reader does not see is no cursor of its: the answer does not tell it is there.
       const known =
         CURSOR.test(query.cursor) &&
         (
           await this.#pool.query(
-            "SELECT 1 FROM api.audit_log WHERE id = $1::bigint AND details->>'recordedBy' = 'api'",
-            [query.cursor],
+            `SELECT 1 FROM api.audit_log a LEFT JOIN api.environments e ON e.id = a.environment_id
+              WHERE a.id = $1::bigint AND a.details->>'recordedBy' = 'api'
+                AND a.action = ANY($5::text[]) AND ${visible("$2", "$3", "$4")}`,
+            [query.cursor, seen, everyEnvironment, [...TOKEN_ACTIONS], [...AUDIT_ACTIONS]],
           )
         ).rowCount === 1;
       if (!known) {
         throw new UnknownAuditCursor("The cursor is not an entry of the audit log: start over.");
       }
     }
-    const visible = query.visibleEnvironments;
-    const everyEnvironment =
-      visible === undefined || TOKEN_ENVIRONMENTS.every((key) => visible.includes(key));
     const { rows } = await this.#pool.query<Row>(
       `SELECT a.id::text AS id, a.at, coalesce(e.key, a.details->>'environment') AS environment,
           a.actor, a.action, a.entity_type, a.entity_id, a.details
@@ -190,17 +212,7 @@ export class PgAuditLog implements AuditLog {
           AND ($4::text IS NULL OR coalesce(e.key, a.details->>'environment') = $4)
           AND ($5::text IS NULL OR a.details->>'via' = $5)
           AND ($6::bigint IS NULL OR a.id < $6::bigint)
-          AND ($7::text[] IS NULL OR CASE
-            WHEN coalesce(e.key, a.details->>'environment') IS NOT NULL
-              THEN coalesce(e.key, a.details->>'environment') = ANY($7::text[])
-            WHEN a.action = ANY($10::text[])
-              AND jsonb_typeof(a.details->'details'->'environments') = 'array'
-              THEN NOT EXISTS (
-                SELECT FROM jsonb_array_elements_text(a.details->'details'->'environments') t(key)
-                WHERE t.key <> ALL($7::text[]))
-            WHEN a.action = 'mcp.call' THEN $8::boolean
-            ELSE true
-          END)
+          AND ${visible("$7", "$8", "$10")}
         ORDER BY a.id DESC
         LIMIT $9`,
       [
@@ -210,7 +222,7 @@ export class PgAuditLog implements AuditLog {
         query.environment ?? null,
         query.via ?? null,
         query.cursor ?? null,
-        visible === undefined ? null : [...visible],
+        seen,
         everyEnvironment,
         query.limit + 1,
         [...TOKEN_ACTIONS],

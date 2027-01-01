@@ -302,6 +302,17 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     return (await this.#endpoints("WHERE e.key = $1 AND en.id = $2::bigint", [environment, id]))[0];
   }
 
+  /** One row by the primary key or by the name, which is unique in an environment. */
+  async findEndpoint(environment: string, idOrName: string) {
+    return (
+      await this.#endpoints("WHERE e.key = $1 AND (en.id = $2::bigint OR en.name = $3)", [
+        environment,
+        isRowId(idOrName) ? idOrName : null,
+        idOrName,
+      ])
+    ).sort((a, b) => Number(b.id === idOrName) - Number(a.id === idOrName))[0];
+  }
+
   async saveEndpoint(endpoint: Endpoint) {
     const saved = await this.#db().query(
       `INSERT INTO api.endpoints (id, environment_id, partner_id, name, kind, settings, enabled, created_at, updated_at)

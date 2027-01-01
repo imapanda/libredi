@@ -21,7 +21,7 @@ export function sendProblem(
   request: FastifyRequest,
   reply: FastifyReply,
   status: number,
-  fields: Partial<Pick<Problem, "detail" | "errors" | "promotion">> = {},
+  fields: Partial<Pick<Problem, "code" | "detail" | "errors" | "promotion">> = {},
 ): FastifyReply {
   const problem: Problem = {
     type: "about:blank",
@@ -54,6 +54,12 @@ export function refusePath(error: FastifyError, request: FastifyRequest, reply: 
         ? "A part of the path is longer than any id of the api."
         : "The path is not a URL the api reads.",
   });
+}
+
+/** The code of a problem that programs tell apart, when the error gives one (`problemCode`). */
+function codeOf(error: unknown): Pick<Problem, "code"> {
+  const code = (error as { problemCode?: unknown }).problemCode;
+  return typeof code === "string" ? { code } : {};
 }
 
 /** Every error leaves the service as a problem document; server errors hide their details. */
@@ -91,7 +97,7 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     }
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {
-      return sendProblem(request, reply, status, { detail: error.message });
+      return sendProblem(request, reply, status, { ...codeOf(error), detail: error.message });
     }
     // A refusal that says what to do (the translator is down, too many promotions at once) is not a
     // fault of the api: its message is for the caller, and it is logged as a warning.

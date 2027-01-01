@@ -31,6 +31,8 @@ export interface ConfigurationRepository {
 
   listEndpoints(environment: string): Promise<Endpoint[]>;
   getEndpoint(environment: string, id: string): Promise<Endpoint | undefined>;
+  /** The endpoint of an environment with this id or, when there is none, this name. */
+  findEndpoint(environment: string, idOrName: string): Promise<Endpoint | undefined>;
   saveEndpoint(endpoint: Endpoint): Promise<void>;
 
   /** Every mapping, each with its newest version's number: no version is read for it (#581). */
@@ -101,6 +103,12 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   async getEndpoint(environment: string, id: string) {
     const endpoint = this.#endpoints.get(id);
     return endpoint?.environment === environment ? endpoint : undefined;
+  }
+  async findEndpoint(environment: string, idOrName: string) {
+    return (
+      (await this.getEndpoint(environment, idOrName)) ??
+      (await this.listEndpoints(environment)).find((endpoint) => endpoint.name === idOrName)
+    );
   }
   async saveEndpoint(endpoint: Endpoint) {
     this.#endpoints.set(endpoint.id, endpoint);

@@ -162,7 +162,12 @@ export class MemoryAuditLog implements AuditLog {
     let start = this.#entries.length - 1;
     if (query.cursor !== undefined) {
       const index = this.#entries.findIndex((entry) => entry.id === query.cursor);
-      if (index === -1) {
+      const seen = query.visibleEnvironments;
+      // An entry the reader does not see is no cursor of its: the answer does not tell it is there.
+      if (
+        index === -1 ||
+        (seen !== undefined && !visibleTo(this.#entries[index] as AuditEntry, seen))
+      ) {
         throw new UnknownAuditCursor("The cursor is not an entry of the audit log: start over.");
       }
       start = index - 1;

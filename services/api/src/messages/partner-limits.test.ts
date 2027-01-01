@@ -137,9 +137,9 @@ describe("the intake, for what a partner may send (#398)", () => {
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7"
-          ? { id: "7", partnerId: "p1", maxFileBytes: 40 }
+          ? { id: "7", partnerId: "p1", maxFileBytes: 40, enabled: true }
           : idOrName === "8"
-            ? { id: "8", partnerId: null }
+            ? { id: "8", partnerId: null, enabled: true }
             : undefined,
     };
     const audit = new MemoryAuditLog();

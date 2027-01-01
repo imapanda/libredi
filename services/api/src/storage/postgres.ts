@@ -9,7 +9,6 @@ import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
 import {
-  endpointMaxFileBytes,
   PartnerBusy,
   type PartnerUsage,
 } from "../messages/partner-limits.ts";
@@ -17,11 +16,9 @@ import type {
   DuplicateCheck,
   DuplicateIntake,
   DuplicateVerdict,
-  EndpointDirectory,
   IntakeArchive,
   IntakePorts,
   IntakeUnitOfWork,
-  KnownEndpoint,
   ProcessingQueue,
 } from "../messages/ports.ts";
 import {
@@ -942,54 +939,6 @@ export class PgMessageFigures implements MessageFiguresSource {
   }
 }
 
-/**
- * The endpoints of api.endpoints, for the intake to take a file's direction and partner from the
- * endpoint it came through (#326): named as the connectors name them, or by id. A disabled endpoint
- * is unknown: a file from it is refused (422) rather than guessed.
- */
-export class PgEndpointDirectory implements EndpointDirectory {
-  readonly #pool: pg.Pool;
-
-  constructor(pool: pg.Pool) {
-    this.#pool = pool;
-  }
-
-  async endpoint(environment: string, endpointId: string): Promise<KnownEndpoint | undefined> {
-    const [row] = (
-      await this.#pool.query<{
-        id: string;
-        partner_id: string | null;
-        kind: string;
-        settings: Record<string, unknown> | null;
-      }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.kind, en.settings
-          FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
-          WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
-          ORDER BY en.name = $2 DESC LIMIT 1`,
-        [environment, endpointId],
-      )
-    ).rows;
-    return row === undefined
-      ? undefined
-      : {
-          id: row.id,
-          partnerId: row.partner_id,
-          kind: row.kind,
-          maxFileBytes: endpointMaxFileBytes(row.settings ?? {}),
-        };
-  }
-
-  async partner(environment: string, id: string): Promise<boolean> {
-    if (!isRowId(id)) return false;
-    const { rowCount } = await this.#pool.query(
-      `SELECT FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
-        WHERE e.key = $1 AND p.id = $2::bigint`,
-      [environment, id],
-    );
-    return (rowCount ?? 0) > 0;
-  }
-}
-
 /** Jobs to the worker: pgmq.send on the queue (api.grant_send lets the api send to `messages`). */
 export class PgProcessingQueue implements ProcessingQueue {
   readonly #pool: Db;
@@ -1109,7 +1058,6 @@ export interface PostgresStorage {
   readonly duplicates: DuplicateCheck;
   readonly queue: ProcessingQueue;
   readonly archive: IntakeArchive;
-  readonly endpoints: EndpointDirectory;
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
@@ -1171,7 +1119,6 @@ export async function postgresStorage(
     messages: new PgMessageRepository(pool),
     duplicates: new PgDuplicateCheck(pool),
     queue: new PgProcessingQueue(pool),
-    endpoints: new PgEndpointDirectory(pool),
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),

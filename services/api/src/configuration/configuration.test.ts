@@ -183,13 +183,49 @@ export function describeConfigurationService(
     it("finds no partner or endpoint for an id that can name no row (#480)", async () => {
       const service = await makeService();
       const partner = await service.createPartner("test", { name: "Sample Retail" });
-      expect(await service.partner("test", partner.id)).toBe(true);
+      expect(await service.partner("test", partner.id)).toEqual({ active: true });
       // Past a bigint, or the same number written another way: no query, no 500, and never the
       // partner under a second string (the intake locks and counts a partner by its id).
       for (const id of ["99999999999999999999", "9223372036854775808", `0${partner.id}`, "0", ""]) {
-        expect(await service.partner("test", id), id).toBe(false);
+        expect(await service.partner("test", id), id).toBeUndefined();
         expect(await service.endpoint("test", id), id).toBeUndefined();
       }
+    });
+
+    it("gives the intake an endpoint by its id, else by its name, and what is turned off", async () => {
+      const service = await makeService();
+      const partner = await service.createPartner("test", { name: "Sample Retail" });
+      const drop = await service.createEndpoint("test", {
+        name: "drop",
+        kind: "sftp-remote",
+        partnerId: partner.id,
+        settings: { maxFileBytes: 2048 },
+      });
+      const known = {
+        id: drop.id,
+        partnerId: partner.id,
+        kind: "sftp-remote",
+        enabled: true,
+        maxFileBytes: 2048,
+      };
+      expect(await service.endpoint("test", drop.id)).toEqual(known);
+      expect(await service.endpoint("test", "drop")).toEqual(known);
+      // Named like the id of another one: an id is an id first.
+      const erp = await service.createEndpoint("test", { name: drop.id, kind: "local-folder" });
+      expect((await service.endpoint("test", drop.id))?.id).toBe(drop.id);
+      expect(await service.endpoint("test", erp.id)).toMatchObject({ partnerId: null });
+      for (const [environment, name] of [
+        ["test", "nowhere"],
+        ["production", "drop"],
+        ["nowhere", "drop"],
+      ] as const) {
+        expect(await service.endpoint(environment, name), name).toBeUndefined();
+      }
+      expect(await service.partner("production", partner.id)).toBeUndefined();
+      await service.updateEndpoint("test", drop.id, { enabled: false });
+      await service.updatePartner("test", partner.id, { active: false });
+      expect(await service.endpoint("test", "drop")).toMatchObject({ enabled: false });
+      expect(await service.partner("test", partner.id)).toEqual({ active: false });
     });
 
     it("keeps a version's fields in the order written, through the store and over HTTP (#533)", async () => {

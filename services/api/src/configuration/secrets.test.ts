@@ -356,6 +356,15 @@ describe("the settings of an endpoint", () => {
     { bearer_token: VALUE },
     { pass: VALUE },
     { tokens: [VALUE] },
+    { privateKeyPem: VALUE },
+    { secretBase64: VALUE },
+    { bearer: VALUE },
+    { auth: VALUE },
+    { auth: { password: VALUE } },
+    { hmac: VALUE },
+    { pw: VALUE },
+    { apikeys: [VALUE] },
+    { headers: { "X-Auth": VALUE } },
   ];
   const accepted = [
     { password: { stored: "password" } },
@@ -368,6 +377,8 @@ describe("the settings of an endpoint", () => {
     { tokenUrl: "https://auth.example.com/token", passwordFile: "/run/secrets/pw" },
     { passive: true, bypass: "proxy" },
     { url: "sftp://edi@example.com/in", note: "password: ask the partner" },
+    { auth: { type: "basic", user: "edi", password: { stored: "password" } } },
+    { certificatePem: "-----BEGIN CERTIFICATE-----", publicKeyPem: "-----BEGIN PUBLIC KEY-----" },
   ];
 
   it("never hold a secret's value, at any depth: viewers read them", async () => {
@@ -388,6 +399,7 @@ describe("the settings of an endpoint", () => {
     for (const settings of [
       { url: `https://edi:${VALUE}@example.com/in` },
       { servers: [{ at: ` sftp://edi:${VALUE}@example.com` }] },
+      { url: `https://${VALUE}@example.com/in` },
     ]) {
       const created = configuration.createEndpoint("test", {
         name: "refused",

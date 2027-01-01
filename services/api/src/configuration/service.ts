@@ -1,7 +1,7 @@
 import { partiesProblem } from "@libredi/edifact";
 import { documentSha256 } from "@libredi/mapping/digest";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
-import type { KnownEndpoint } from "../messages/ports.ts";
+import type { KnownEndpoint, KnownPartner } from "../messages/ports.ts";
 import {
   checkMappingDocument,
   type FixtureResult,
@@ -86,8 +86,15 @@ const SECRET_WORDS = new Set([
   "authorization",
   "key",
   "apikey",
+  "apikeys",
   "privatekey",
+  "bearer",
+  "hmac",
+  "pw",
+  "auth",
 ]);
+/** What may follow the name of a secret and says how it is written: `privateKeyPem`. */
+const FORMATS = new Set(["pem", "base64", "hex", "value", "text"]);
 /** Names ending with `key` that name no secret. */
 const PUBLIC_KEYS = new Set(["publickey", "hostkey"]);
 /** Deeper settings are refused: no endpoint needs them, and a check must not exhaust the stack. */
@@ -104,6 +111,7 @@ const words = (name: string) =>
 /** Whether a setting's name says it holds a secret. */
 export function namesASecret(name: string): boolean {
   const all = words(name);
+  while (all.length > 1 && FORMATS.has(all.at(-1) ?? "")) all.pop();
   return SECRET_WORDS.has(all.at(-1) ?? "") && !PUBLIC_KEYS.has(all.slice(-2).join(""));
 }
 
@@ -119,11 +127,14 @@ function isSecretReference(value: unknown): boolean {
   );
 }
 
-/** Whether a text is an address with a password in it, such as `sftp://edi:secret@example.com`. */
+/**
+ * Whether a text is an address with a password in it, such as `sftp://edi:secret@example.com`, or a
+ * web address with a user, which is often a token.
+ */
 function holdsCredentials(text: string): boolean {
-  return (
-    /^\s*[a-z][a-z0-9+.-]*:\/\//i.test(text) && URL.canParse(text) && new URL(text).password !== ""
-  );
+  if (!/^\s*[a-z][a-z0-9+.-]*:\/\//i.test(text) || !URL.canParse(text)) return false;
+  const url = new URL(text);
+  return url.password !== "" || (/^https?:$/.test(url.protocol) && url.username !== "");
 }
 
 /**
@@ -151,7 +162,10 @@ export function checkSettings(settings: Readonly<Record<string, unknown>>): void
     if (typeof value !== "object" || value === null || isSecretReference(value)) return;
     for (const [name, inner] of Object.entries(value)) {
       const path = at === "" ? name : `${at}.${name}`;
-      const plain = inner === null || typeof inner === "boolean" || isSecretReference(inner);
+      // `auth` may also open the settings of a login, each checked by its own name.
+      const group = words(name).at(-1) === "auth" && typeof inner === "object";
+      const plain =
+        group || inner === null || typeof inner === "boolean" || isSecretReference(inner);
       if (namesASecret(name) && !plain) {
         throw new ConfigurationError(
           400,
@@ -258,23 +272,26 @@ export class ConfigurationService {
     const known = this.#environments.find((candidate) => candidate.key === environment);
     if (known === undefined) return undefined;
     // By id first; else by name, which is unique in an environment, as the connectors name it.
-    const endpoint =
-      (await this.#repository.getEndpoint(known.key, idOrName)) ??
-      (await this.#repository.listEndpoints(known.key)).find((e) => e.name === idOrName);
+    const endpoint = await this.#repository.findEndpoint(known.key, idOrName);
     return endpoint === undefined
       ? undefined
       : {
           id: endpoint.id,
           partnerId: endpoint.partnerId,
           kind: endpoint.kind,
+          enabled: endpoint.enabled,
           maxFileBytes: endpointMaxFileBytes(endpoint.settings),
         };
   }
 
-  /** Whether a partner is one of an environment: the intake refuses a file of another (#480). */
-  async partner(environment: string, id: string): Promise<boolean> {
-    if (!this.#environments.some((candidate) => candidate.key === environment)) return false;
-    return (await this.#repository.getPartner(environment, id)) !== undefined;
+  /**
+   * A partner of an environment, for the intake, which refuses a file of another one (#480) and of
+   * one that is not active; undefined when there is none.
+   */
+  async partner(environment: string, id: string): Promise<KnownPartner | undefined> {
+    if (!this.#environments.some((candidate) => candidate.key === environment)) return undefined;
+    const partner = await this.#repository.getPartner(environment, id);
+    return partner === undefined ? undefined : { active: partner.active };
   }
 
   /** Stops the workers that run fixtures; the app calls it when it closes. */

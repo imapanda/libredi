@@ -34,7 +34,6 @@ import { EnvironmentMissing } from "./configuration.ts";
 import {
   PARTNER_USAGE_SQL,
   PgDuplicateCheck,
-  PgEndpointDirectory,
   PgIntakeUnitOfWork,
   PgMessageRepository,
   PgProcessingQueue,
@@ -1094,65 +1093,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         .catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(ContentTaken);
       expect((error as ContentTaken).existingId).toBe(original.id);
-    });
-  });
-
-  describe("PgEndpointDirectory", () => {
-    it("gives the partner and the kind of an endpoint by name or id, null for the ERP's partner, and nothing for an unknown or disabled one", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      const idOf = async (name: string) =>
-        String(
-          (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
-        );
-      const id = await idOf("partner-drop");
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
-        id,
-        partnerId: partner,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
-        id: await idOf("erp-despatch"),
-        partnerId: null,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", id)).toEqual({
-        id,
-        partnerId: partner,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
-      expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
-      await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");
-      try {
-        expect(await endpoints.endpoint("test", "erp-despatch")).toBeUndefined();
-      } finally {
-        await owner.query("UPDATE api.endpoints SET enabled = true WHERE name = 'erp-despatch'");
-      }
-    });
-
-    it("gives the largest file an endpoint takes, when its settings say (#398)", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      await owner.query(
-        `UPDATE api.endpoints SET settings = '{"maxFileBytes": 2048}' WHERE name = 'partner-drop'`,
-      );
-      try {
-        expect(await endpoints.endpoint("test", "partner-drop")).toMatchObject({
-          partnerId: partner,
-          maxFileBytes: 2048,
-        });
-      } finally {
-        await owner.query(`UPDATE api.endpoints SET settings = '{}' WHERE name = 'partner-drop'`);
-      }
-      expect((await endpoints.endpoint("test", "partner-drop"))?.maxFileBytes).toBeUndefined();
-    });
-
-    it("says whether a partner is one of an environment (#480)", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      expect(await endpoints.partner("test", partner)).toBe(true);
-      expect(await endpoints.partner("production", partner)).toBe(false);
-      expect(await endpoints.partner("test", "9999999")).toBe(false);
-      expect(await endpoints.partner("test", "p1")).toBe(false);
-      expect(await endpoints.partner("test", "99999999999999999999")).toBe(false);
     });
   });
 
