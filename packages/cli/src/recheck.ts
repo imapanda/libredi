@@ -25,8 +25,7 @@ Exit status:
   0  the fixtures of every promoted and retired version pass
   1  a fixture of such a version fails, or a version is no longer a valid mapping
   2  the command line is wrong
-  3  the API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted
-     version: nothing was checked
+  3  the API cannot be read (wrong URL, no token, a refused token), or has no promoted version
   4  something else went wrong, such as the API failing (5xx) or asking to wait (408, 429)
 `;
 
