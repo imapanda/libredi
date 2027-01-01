@@ -143,12 +143,13 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `services`, `database`, `queues`, `messages`, `scheduler`, `alerts`, `backups` | What `check-stack.sh` reports. A message that `failed` is a warning here: it waits for a person, and the installation works |
 | `postgresql`, `storage` | A volume past 90 %, or that cannot be measured; connections, transactions, transaction ids and WAL past their bounds, and a volume past 80 %, are warnings |
 | `migrations` | A migration of this version is not applied, was applied with another text, or the database has one of a newer version |
+| `databases set aside` | A warning: a restore left the databases it replaced, or did not end. They take disk until you drop them |
 | `role api`, `role worker`, `role connectors`, `role sftp-gateway` | The role of a service cannot log in with the password of its settings, or lost its rights: a service keeps its open connections for a while after its password stopped working |
 | `clocks` | A container's clock is more than 2 seconds from the machine's (the machine's clock not synchronised: a warning) |
 | `proxy`, `https` | A route does not answer; the certificate of `LIBREDI_DOMAIN` is refused, or has less than a tenth of its life left (a quarter: a warning; Caddy renews at a third) |
 | `sftp` | The gateway does not answer on its port, or does not present a host key of `config/sftp-host-keys`, [which you record once](install.md#first-partner-over-sftp) (no record: a warning) |
 | `endpoint <environment>/<name>` | The connectors cannot use one of their endpoints: name, connection, certificate or host key, login, folder. They test each with its own secrets and from their own network, and send nothing. A mailbox without `authServId`, which is not polled, fails; a certificate that ends within 30 days is a warning |
-| `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning) |
+| `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning); or the api has no endpoint of the name those files come through, and refuses them |
 | `alert channels` | The alerts of an environment go through an endpoint that the connectors do not have (no channel at all: a warning) |
 
 It exits 1 when a check failed, 0 otherwise. `--quiet` prints only the warnings and the failures,

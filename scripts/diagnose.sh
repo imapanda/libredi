@@ -407,6 +407,13 @@ if [ -n "$database" ]; then
     report fail migrations "cannot read the migrations (libredi_migrations.applied)" "docker compose logs migrate"
   fi
 
+  # What a restore leaves beside the databases in use: the ones it replaced, kept until someone
+  # drops them, and the ones of a restore that did not end. They take as much disk as the others.
+  kept=$(echo "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database WHERE datname ~ '^(libredi|sftpgo)_(before_[0-9]{14}|restoring)\$' ORDER BY datname" |
+    query | awk -F '|' '{ printf " %s (%s)", $1, $2 }')
+  [ -z "$kept" ] || report warn "databases set aside" "left by a restore, and no longer used:$kept" \
+    "once the restored data is checked: docker compose exec postgres dropdb --username=libredi <name> (docs/backup.md#restore)"
+
   # Each service's own role and password, over the network as the service connects: a password
   # changed in .env and not in the database shows here, not in a health check. The password goes
   # through the environment of the command, never on a command line.

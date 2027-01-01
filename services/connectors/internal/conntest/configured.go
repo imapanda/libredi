@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -268,72 +270,136 @@ func (t *Tester) smtp(ctx context.Context, e service.SMTPEndpoint, id string) (R
 }
 
 // checkIntake asks the api who the intake token is, for each environment the connectors record
-// files in: a token that expired, was revoked, or may not act on one of them loses nothing at
-// the source, but takes nothing in.
+// files in, and whether it has the endpoints those files come through: a token that expired, was
+// revoked or may not act on an environment, and an endpoint the api does not have, take no file in.
 func checkIntake(ctx context.Context, cfg *service.Config, getenv func(string) string, now time.Time) []Check {
 	if cfg.Intake == nil {
 		return nil
 	}
-	environments := []string{cfg.Intake.Environment}
-	for _, e := range cfg.Endpoints {
-		if e.Poll != nil {
-			environments = append(environments, cfg.EndpointEnvironment(e))
-		}
+	sources := intakeSources(cfg)
+	environments := slices.Sorted(maps.Keys(sources))
+	client, failure := newIntakeClient(cfg.Intake, getenv)
+	var token *api.ApiToken
+	if failure == nil {
+		token = &api.ApiToken{}
+		failure = client.get(ctx, "/auth/me", token)
 	}
-	if g := cfg.SFTPGateway; g != nil {
-		for _, env := range g.Environments {
-			environments = append(environments, env)
-		}
-	}
-	slices.Sort(environments)
-	environments = slices.Compact(environments)
-	token, err := askIntake(ctx, cfg.Intake, getenv)
 	checks := make([]Check, 0, len(environments))
 	for _, env := range environments {
-		c := err
+		c := failure
 		if c == nil {
 			c = intakeToken(token, env, now)
 		}
-		c.Name = "intake/" + env
-		checks = append(checks, *c)
+		if c.Level != Fail && len(sources[env]) > 0 {
+			if missing := client.missingEndpoints(ctx, env, sources[env]); missing != nil {
+				c = missing
+			}
+		}
+		found := *c
+		found.Name = "intake/" + env
+		checks = append(checks, found)
 	}
 	return checks
+}
+
+// intakeSources gives, for each environment the connectors record files in, the endpoints of the
+// api those files come through: the endpoints that poll, and those of the SFTP gateway's users.
+func intakeSources(cfg *service.Config) map[string][]string {
+	sources := map[string][]string{cfg.Intake.Environment: nil}
+	add := func(env, name string) {
+		if !slices.Contains(sources[env], name) {
+			sources[env] = append(sources[env], name)
+		}
+	}
+	for _, e := range cfg.Endpoints {
+		if e.Poll != nil {
+			add(cfg.EndpointEnvironment(e), e.Name)
+		}
+	}
+	if g := cfg.SFTPGateway; g != nil {
+		for user, name := range g.Endpoints {
+			add(cfg.GatewayEnvironment(user), name)
+		}
+		for user, env := range g.Environments {
+			if _, named := g.Endpoints[user]; !named && sources[env] == nil {
+				sources[env] = nil
+			}
+		}
+	}
+	return sources
 }
 
 const newToken = "create a token of the role operator for it, put it in the file or variable intake.token names, and restart the connectors " +
 	"(docs/operations.md#api-tokens)"
 
-// askIntake is the api's answer about the intake token, or the Check that says why there is none.
-func askIntake(ctx context.Context, in *service.IntakeConfig, getenv func(string) string) (*api.ApiToken, *Check) {
-	secretValue, err := in.Token.Resolve(getenv)
+// intakeClient reads the api with the intake token.
+type intakeClient struct {
+	url, token string
+	http       *http.Client
+}
+
+// newIntakeClient reads the intake token, or returns the Check that says it cannot be read.
+func newIntakeClient(in *service.IntakeConfig, getenv func(string) string) (*intakeClient, *Check) {
+	token, err := in.Token.Resolve(getenv)
 	if err != nil {
 		return nil, &Check{Level: Fail, Message: "the connectors cannot read their intake token", Next: newToken}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
-	defer cancel()
-	unreachable := &Check{Level: Fail, Message: "the api does not answer the connectors", Next: "docker compose ps api; docker compose logs --tail 50 api"}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(in.URL, "/")+"/auth/me", nil)
+	// The token goes to the api alone, wherever an answer points.
+	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &intakeClient{url: strings.TrimSuffix(in.URL, "/"), token: string(token),
+		http: &http.Client{Timeout: 9 * time.Second, CheckRedirect: stay}}, nil
+}
+
+// maxAnswer bounds what is read of an answer of the api: the endpoints of an environment take
+// about a kilobyte each.
+const maxAnswer = 16 << 20
+
+// get reads a path of the api into v, or returns the Check that says why it cannot.
+func (c *intakeClient) get(ctx context.Context, path string, v any) *Check {
+	const look = "docker compose ps api; docker compose logs --tail 50 api"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+path, nil)
 	if err != nil {
-		return nil, unreachable
+		return &Check{Level: Fail, Message: "intake.url is not the address of an api", Next: "set it to http://api:8080 (docs/connectors.md#configuration)"}
 	}
-	req.Header.Set("Authorization", "Bearer "+string(secretValue))
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, unreachable
+		return &Check{Level: Fail, Message: "the api does not answer the connectors", Next: look}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
-		return nil, &Check{Level: Fail, Message: "the api refuses the intake token: it expired or was revoked, and no file is taken in", Next: newToken}
+		return &Check{Level: Fail, Message: "the api refuses the intake token: it expired or was revoked, and no file is taken in", Next: newToken}
 	case resp.StatusCode != http.StatusOK:
-		return nil, &Check{Level: Fail, Message: fmt.Sprintf("the api answers %d about the intake token", resp.StatusCode), Next: unreachable.Next}
+		return &Check{Level: Fail, Message: fmt.Sprintf("the api answers %d to the connectors", resp.StatusCode), Next: look}
 	}
-	var token api.ApiToken
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&token); err != nil {
-		return nil, &Check{Level: Fail, Message: "the api's answer about the intake token cannot be read", Next: unreachable.Next}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(v); err != nil {
+		return &Check{Level: Fail, Message: "the api's answer to the connectors cannot be read", Next: look}
 	}
-	return &token, nil
+	return nil
+}
+
+// missingEndpoints is the Check of the endpoints of names that the api does not have in env, or
+// nil: the api refuses the files that come through them.
+func (c *intakeClient) missingEndpoints(ctx context.Context, env string, names []string) *Check {
+	var list struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	if failure := c.get(ctx, "/environments/"+url.PathEscape(env)+"/endpoints", &list); failure != nil {
+		return failure
+	}
+	known := make(map[string]bool, len(list.Items))
+	for _, e := range list.Items {
+		known[e.Name] = true
+	}
+	missing := slices.DeleteFunc(slices.Sorted(slices.Values(names)), func(name string) bool { return known[name] })
+	if len(missing) == 0 {
+		return nil
+	}
+	return &Check{Level: Fail, Message: "the api has no endpoint of these names in " + env + ", and refuses their files: " + strings.Join(missing, ", "),
+		Next: "create them there under the same names (the console, Endpoints), or correct the names in connectors.json (docs/connectors.md#endpoints)"}
 }
 
 // intakeToken says whether the token records files in env, and for how long.

@@ -65,6 +65,7 @@ case "$*" in
     case "\${STUB_NOT_MEMBER:-}" in "$role") echo f ;; *) echo t ;; esac ;;
   *" psql "*)
     case "$(cat)" in
+      *pg_database_size*) cat "$WORLD/databases" ;;
       *libredi_migrations.applied*) cat "$WORLD/applied" ;;
       *jsonb_array_elements*) cat "$WORLD/channels" ;;
       *api.alert_settings*) cut -d'|' -f1 "$WORLD/channels" | sort -u ;;
@@ -105,7 +106,9 @@ const SERVICES: Record<string, string[]> = {
   worker: ["db", "work"],
 };
 const image = (service: string, version = "1.2.3") =>
-  service === "sftp-gateway" ? "drakkan/sftpgo:v2" : `ghcr.io/imapanda/libredi-${service}:${version}`;
+  service === "sftp-gateway"
+    ? "drakkan/sftpgo:v2"
+    : `ghcr.io/imapanda/libredi-${service}:${version}`;
 
 /** The stack as `docker compose config` writes it. */
 function stackYaml(): string {
@@ -204,7 +207,10 @@ beforeEach(() => {
     "check-storage.sh",
     "check-storage: the database volume is 12% full, 40960 MiB free\ncheck-storage: the archive volume is 12% full, 40960 MiB free",
   );
-  writeFileSync(join(install, ".env"), "LIBREDI_VERSION=1.2.3\nLIBREDI_ARCHIVE_PATH=/srv/archive\n");
+  writeFileSync(
+    join(install, ".env"),
+    "LIBREDI_VERSION=1.2.3\nLIBREDI_ARCHIVE_PATH=/srv/archive\n",
+  );
   writeFileSync(
     join(install, ".libredi-install"),
     "version=v1.2.3\nfrom=release\nstate=complete\n",
@@ -229,6 +235,7 @@ beforeEach(() => {
     ...Object.entries(PASSWORDS).map(([service, p]) => `libredi_${service}_login ${p}`),
     `sftpgo ${SFTPGO_PASSWORD}`,
   ]);
+  write("databases", []);
   write("endpoints", ENDPOINTS);
   write("channels", ["production|ops-mail"]);
   containers();
@@ -511,10 +518,21 @@ describe("scripts/diagnose.sh", () => {
     expect(of(diagnose().out, "migrations")[0]).toMatch(/^fail migrations: the folder .* is empty/);
   });
 
+  it("names the databases that a restore left behind, with their size", () => {
+    write("databases", ["libredi_before_20270102031500|9 GB", "sftpgo_restoring|12 MB"]);
+    const run = diagnose();
+    expect(of(run.out, "databases set aside")[0]).toMatch(
+      /^warn .*: libredi_before_20270102031500 \(9 GB\) sftpgo_restoring \(12 MB\) -> once the restored/,
+    );
+    expect(run.status).toBe(0);
+  });
+
   it("logs in to the database with the role and the password of each service", () => {
     write("passwords", [`libredi_api_login ${PASSWORDS.api}`, "sftpgo another"]);
     const run = diagnose({ STUB_NOT_MEMBER: "libredi_api_login" });
-    expect(of(run.out, "role api")[0]).toMatch(/^fail role api: libredi_api_login logs in, and is not/);
+    expect(of(run.out, "role api")[0]).toMatch(
+      /^fail role api: libredi_api_login logs in, and is not/,
+    );
     expect(of(run.out, "role worker")[0]).toMatch(
       /^fail role worker: libredi_worker_login cannot log in: .*password authentication failed.* -> docker compose up --detach --wait: migrate sets/,
     );
@@ -582,7 +600,9 @@ describe("scripts/diagnose.sh", () => {
     expect(of(run.out, "alert channels")[0]).toMatch(/^pass/);
 
     write("endpoints", []);
-    expect(of(diagnose().out, "endpoints")[0]).toMatch(/^warn endpoints: .* no endpoint and no intake/);
+    expect(of(diagnose().out, "endpoints")[0]).toMatch(
+      /^warn endpoints: .* no endpoint and no intake/,
+    );
     // The connectors of an earlier version do not know the command: they log, and stop.
     write("endpoints", ['{"level":"error","msg":"cannot listen"}']);
     expect(of(diagnose({ STUB_ENDPOINTS_EXIT: "1" }).out, "endpoints")[0]).toMatch(
@@ -615,7 +635,9 @@ describe("scripts/diagnose.sh", () => {
     expect(down.out).toMatch(/^fail {2}docker: Docker does not answer: permission denied/);
     expect(down.out).toContain("1 failed, 0 warnings, 0 passed");
     expect(down.status).toBe(1);
-    const settings = diagnose({ STUB_BAD_ENV: "required variable LIBREDI_UID is missing" }, ["--json"]);
+    const settings = diagnose({ STUB_BAD_ENV: "required variable LIBREDI_UID is missing" }, [
+      "--json",
+    ]);
     expect(JSON.parse(settings.out)).toMatchObject({
       status: "fail",
       checks: [{ check: "settings", status: "fail", next: expect.stringContaining("init-env.sh") }],

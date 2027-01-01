@@ -254,6 +254,49 @@ func TestTheIntakeTokenIsChecked(t *testing.T) {
 	})
 }
 
+// The api refuses a file that comes through an endpoint it does not have (422), and the connectors
+// set it aside: the names must match before the first file.
+func TestTheEndpointsFilesComeThroughMustBeInTheAPI(t *testing.T) {
+	asked := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked[r.URL.Path]++
+		switch r.URL.Path {
+		case "/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"role": "operator", "environments": []string{"test", "production"}})
+		case "/environments/test/endpoints":
+			_, _ = w.Write([]byte(`{"items": [{"name": "sftp-gateway"}, {"name": "erp-out"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"items": []}`))
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	folder := func(name, env string, poll bool) service.Endpoint {
+		e := service.Endpoint{Name: name, Kind: service.KindFolder, Environment: env, Folder: &dropfolder.Config{Dir: dir}}
+		if poll {
+			e.Poll = &service.PollConfig{Interval: service.Duration(time.Minute)}
+		}
+		return e
+	}
+	found := byName(t, &service.Config{
+		Intake: &service.IntakeConfig{URL: srv.URL + "/", Token: secret.Ref{Env: "PW"}, Environment: "test"},
+		SFTPGateway: &service.SFTPGatewayConfig{
+			Endpoints:    map[string]string{"retail": "sftp-gateway", "wholesale": "sftp-wholesale", "erp": "sftp-wholesale"},
+			Environments: map[string]string{"wholesale": "production", "erp": "production"},
+		},
+		// Only an endpoint that polls records files: erp-in is a destination.
+		Endpoints: []service.Endpoint{folder("erp-out", "test", true), folder("erp-in", "test", false)},
+	}, nil)
+	want(t, found, "intake/test", Pass, "takes the connectors' token")
+	want(t, found, "intake/production", Fail, "no endpoint of these names in production, and refuses their files: sftp-wholesale")
+	// One question for each environment, whatever the number of endpoints.
+	for path, n := range asked {
+		if n != 1 {
+			t.Errorf("%s asked %d times", path, n)
+		}
+	}
+}
+
 func TestACheckThatIsStoppedEnds(t *testing.T) {
 	ln := listen(t) // accepts, and never answers
 	ctx, cancel := context.WithCancel(t.Context())
