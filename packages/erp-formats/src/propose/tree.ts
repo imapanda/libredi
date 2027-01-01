@@ -136,6 +136,7 @@ export const signsOf = (shape: Shape): ReturnType<typeof numberSigns> =>
 /** Drafts the fields and the records of a shape. `at` is where they go in the description. */
 export function describeShape(
   shape: Shape,
+  syntax: "xml" | "json",
   signs: NumberSigns,
   at: string,
   choices: Choices,
@@ -149,7 +150,15 @@ export function describeShape(
       path,
       field: unique.take(fieldName(path.replace(/[@/:.]+/g, " ").trim(), "value")),
     };
-    const options = valueOptions(path, values, kinds, signs, `${at}/fields/${index}`, choices);
+    const options = valueOptions(
+      path,
+      values,
+      kinds,
+      syntax,
+      signs,
+      `${at}/fields/${index}`,
+      choices,
+    );
     fields.push({ ...draft, ...options });
   };
   const walk = (node: Shape, path: string) => {
@@ -193,7 +202,7 @@ export function describeShape(
       );
       const place = records.length;
       records.push({});
-      const described = describeShape({ ...child, repeats: false }, signs, own, choices);
+      const described = describeShape({ ...child, repeats: false }, syntax, signs, own, choices);
       records[place] = {
         path: inner,
         source,
@@ -211,6 +220,7 @@ function valueOptions(
   path: string,
   values: readonly string[],
   kinds: ReadonlySet<string>,
+  syntax: "xml" | "json",
   signs: NumberSigns,
   at: string,
   choices: Choices,
@@ -221,8 +231,8 @@ function valueOptions(
       "guess",
       at,
       `${path} is a text`,
-      `it is a ${[...real].join(" and a ")} in the sample, and a format reads one of them`,
-      "the type it should have, with a file where it always has it",
+      `it is a ${[...real].join(" here and a ")} there, and a format reads one of them: the sample is not read until the export always writes the same`,
+      "type: decimal, integer or boolean, if that is the one it keeps",
     );
     return {};
   }
@@ -233,6 +243,18 @@ function valueOptions(
   const filled = values.filter((value) => value !== "");
   if (real.has("number")) {
     const shown = quoted(filled[0] as string);
+    const large = filled.find(
+      (value) => !Number.isSafeInteger(Number(value)) && /^-?[0-9]+$/.test(value),
+    );
+    if (large !== undefined) {
+      choices.add(
+        "likely",
+        at,
+        `${path} is a decimal number`,
+        `${quoted(large)} is larger than a whole number can be without losing digits`,
+      );
+      return { type: "decimal" };
+    }
     const whole = filled.every((value) => /^-?[0-9]+$/.test(value));
     if (whole) {
       choices.add(
@@ -253,6 +275,7 @@ function valueOptions(
     return { type: "decimal" };
   }
   if (
+    syntax === "xml" &&
     kinds.has("string") &&
     filled.length > 0 &&
     filled.every((value) => value === "true" || value === "false")
@@ -262,7 +285,9 @@ function valueOptions(
   }
   const guess = guessColumn(values, signs);
   choices.add(guess.confidence, at, `${path} is ${guess.choice}`, guess.because, guess.otherwise);
-  return guess.options;
+  const number = guess.options.type === "decimal" || guess.options.type === "integer";
+  // In JSON, a number between quotes is a text that holds one.
+  return number && syntax === "json" ? { ...guess.options, numbers: "string" } : guess.options;
 }
 
 /** Rows: items without lists, several of which have the same value in a field at the start. */

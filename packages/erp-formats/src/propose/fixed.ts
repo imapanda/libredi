@@ -23,8 +23,12 @@ export function looksFixed(lines: readonly string[]): boolean {
   const filled = lines.filter((line) => !isBlank(line));
   if (filled.length < 2) return false;
   const lengths = new Set(filled.map((line) => [...line].length));
+  if (largest([...lengths]) < 10) return false;
   return (
-    lengths.size <= Math.max(1, Math.min(10, filled.length / 2)) && largest([...lengths]) >= 10
+    lengths.size <= Math.max(1, Math.min(10, filled.length / 2)) ||
+    codesOf(filled) !== undefined ||
+    // Lines whose spaces at the end are left out still have columns that spaces keep apart.
+    filled.every((line) => / {2}/.test(line.trim()))
   );
 }
 
@@ -34,7 +38,7 @@ function codesOf(lines: readonly string[]): { codes: string[]; firsts: string[] 
   for (const width of [2, 1, 3]) {
     const firsts = lines.map((line) => line.slice(0, width));
     const codes = recordCodes(firsts, shapes);
-    if (codes?.every((code) => /^[A-Za-z0-9]+$/.test(code))) return { codes, firsts };
+    if (codes?.every((code) => /^[A-Z0-9]+$/.test(code))) return { codes, firsts };
   }
   return undefined;
 }
@@ -133,12 +137,15 @@ export function proposeFixedWidth(
     );
     const code =
       role.code === "" ? [] : [{ name: "RECORD", value: role.code, width: role.code.length }];
-    const columns = cuts.map((cut, c) => {
-      const width = (cuts[c + 1] ?? length) - cut;
-      const cells = own.map((line) => line.slice(cut, cut + width));
+    /** Where the next column goes in the description: fillers take places too. */
+    let place = code.length;
+    const columns = cuts.flatMap((cut, c): Record<string, unknown>[] => {
+      const whole = (cuts[c + 1] ?? length) - cut;
+      let width = whole;
+      let cells = own.map((line) => line.slice(cut, cut + width));
       const values = cells.map((cell) => cell.trim());
       const title = `COLUMN_${c + 1}`;
-      const columnAt = `${at}/columns/${c + code.length}`;
+      const columnAt = `${at}/columns/${place++}`;
       const counted = countOf(
         role,
         values.map((value) => value.replace(/^0+(?=[0-9])/, "")),
@@ -154,25 +161,37 @@ export function proposeFixedWidth(
           counted.because,
           "a value like the others, if it is equal by chance",
         );
-        return { name: title, count: counted.count, width, ...padding(cells, true) };
+        return [{ name: title, count: counted.count, width, ...padding(cells, true) }];
       }
       const guess = zerosInFront(guessColumn(values, signs), values);
+      const number = guess.options.type === "integer" || guess.options.type === "decimal";
+      // Spaces after every number are not in its column: numbers end where they are aligned.
+      const after = number ? spacesAfter(cells) : 0;
+      if (after > 0) {
+        place++;
+        width -= after;
+        cells = cells.map((cell) => cell.slice(0, width));
+      }
+      const sides = padding(cells, number);
+      const side = sides.align ?? (number ? "right" : "left");
       choices.add(
         guess.confidence,
         columnAt,
-        `${title} of ${name} is ${guess.choice}`,
+        `${title} of ${name} is ${guess.choice}, on the ${side} of ${width} characters${sides.pad === undefined ? "" : ", with zeros in front"}`,
         guess.because,
         guess.otherwise,
       );
-      const number = guess.options.type === "integer" || guess.options.type === "decimal";
       const field = `column_${c + 1}`;
-      return {
-        name: title,
-        field: role.repeats ? field : `${name}.${field}`,
-        ...guess.options,
-        width,
-        ...padding(cells, number),
-      };
+      return [
+        {
+          name: title,
+          field: role.repeats ? field : `${name}.${field}`,
+          ...guess.options,
+          width,
+          ...sides,
+        },
+        ...(after > 0 ? [{ name: `FILLER_${c + 1}`, value: "", width: after }] : []),
+      ];
     });
     return {
       name,
@@ -204,6 +223,16 @@ function zerosInFront(guess: ColumnGuess, values: readonly string[]): ColumnGues
     otherwise:
       'type: decimal with pad: "0", if the zeros are padding; with scale and impliedDecimals: true too, if its last digits are decimals',
   };
+}
+
+/** How many spaces end every value of a column of numbers that has spaces in front of some. */
+function spacesAfter(cells: readonly string[]): number {
+  const filled = cells.filter((cell) => cell.trim() !== "");
+  if (!filled.some((cell) => cell.startsWith(" "))) return 0;
+  return filled.reduce(
+    (least, cell) => Math.min(least, cell.length - cell.trimEnd().length),
+    Number.MAX_SAFE_INTEGER,
+  );
 }
 
 /** The side of the values in a column, and the character that fills the other one. */

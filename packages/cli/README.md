@@ -264,7 +264,7 @@ libredi format propose <sample> [--kind <kind>] [--document <path>] [--output <p
 ```
 
 Drafts the description of an ERP file ([`contracts/erp-formats`](../../contracts/erp-formats/README.md))
-from a sample: CSV, fixed width, XML, JSON or JSON Lines, of up to 10 MiB. The draft is YAML, on
+from a sample: CSV, fixed width, XML, JSON or JSON Lines, of up to 2 MiB. The draft is YAML, on
 standard output or in the file of `--output`, which is never written over. Every choice is listed on
 standard error, the least sure first:
 

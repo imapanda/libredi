@@ -1,7 +1,7 @@
 import { SaxesParser } from "saxes";
 import { trimBlanks } from "../values.ts";
 import { MAX_DEPTH } from "../xml-read.ts";
-import { ProposalError } from "./choices.ts";
+import { MAX_COLUMNS, ProposalError, refuseLarge } from "./choices.ts";
 
 /*
  * A sample in XML or JSON as one kind of tree: an element, or a property and its value. An array
@@ -146,6 +146,8 @@ export function jsonNode(name: string, value: unknown, inList = false, depth = 0
         `The sample has a property named ${JSON.stringify(key)}, which the path of a field cannot write.`,
       );
     }
+    // An empty list is a list still: one item that holds nothing stands for it.
+    if (Array.isArray(item) && item.length === 0) return [jsonNode(key, null, true, depth + 1)];
     return Array.isArray(item)
       ? item.map((each) => jsonNode(key, each, true, depth + 1))
       : [jsonNode(key, item, false, depth + 1)];
@@ -184,6 +186,7 @@ export function shapeOf(nodes: readonly SampleNode[], repeats: boolean): Shape {
       children.set(child.name, known);
     }
   }
+  refuseLarge(children.size + attributes.size, MAX_COLUMNS, "names in one place");
   const leaves = nodes.filter((node) => node.children.length === 0 || trimBlanks(node.text) !== "");
   return {
     name: nodes[0]?.name ?? "",

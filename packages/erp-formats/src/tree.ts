@@ -1,7 +1,7 @@
 // The description of a file that is a tree, shared by XML and JSON: which elements or properties
 // hold the values of a document, and which repeat. The syntax of a path, and reading and writing
 // the characters, are the business of each format.
-import { FormatError, type LayoutProblem, type Position, shown } from "./errors.ts";
+import { FormatError, type LayoutProblem, type Position, shown, TooLargeError } from "./errors.ts";
 import {
   type Column,
   type ColumnConfig,
@@ -401,27 +401,27 @@ export class ItemCounter {
   add(where: () => Position): void {
     this.#count++;
     if (this.#count <= this.#most) return;
-    throw new FormatError(
-      `is record ${this.#count}, and a file may have ${this.#most}: split it`,
-      where(),
-    );
+    throw new TooLargeError("maxRecords", this.#most, where());
   }
 }
 
 /** Puts the items that a file repeats together into documents. */
 export class DocumentCollector<F extends TreeField> {
   readonly documents: JsonObject[] = [];
+  readonly #most: number;
   readonly #layout: TreeLayout<F>;
   readonly #seen = new Map<string, number>();
   #key: string | undefined;
 
-  constructor(layout: TreeLayout<F>) {
+  constructor(layout: TreeLayout<F>, { maxDocuments = Number.POSITIVE_INFINITY }: ReadLimits = {}) {
+    this.#most = maxDocuments;
     this.#layout = layout;
   }
 
   add(item: JsonObject, where: () => Position): void {
     const { rows } = this.#layout;
     if (rows === undefined) {
+      this.#refuseMore(where);
       this.documents.push(item);
       return;
     }
@@ -438,11 +438,17 @@ export class DocumentCollector<F extends TreeField> {
         where(),
       );
     }
+    this.#refuseMore(where);
     const document: JsonObject = {};
     setPath(document, rows.source, [item]);
     this.documents.push(document);
     this.#seen.set(key, this.documents.length);
     this.#key = key;
+  }
+
+  #refuseMore(where: () => Position): void {
+    if (this.documents.length < this.#most) return;
+    throw new TooLargeError("maxDocuments", this.#most, where());
   }
 
   /** Gives each document what the file says once for all. */

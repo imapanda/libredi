@@ -19,7 +19,7 @@ export {
 } from "./csv.ts";
 export type { TextEncoding } from "./encoding.ts";
 export type { LayoutProblem, Position } from "./errors.ts";
-export { FormatError, LayoutError } from "./errors.ts";
+export { FormatError, LayoutError, TooLargeError } from "./errors.ts";
 export type { FixedColumn, FixedWidthFormat } from "./fixed-width.ts";
 export {
   loadFixedWidthFormat,
@@ -36,7 +36,7 @@ export type { Column, RecordFile, RecordType } from "./layout.ts";
 export type { Choice, Confidence } from "./propose/choices.ts";
 export { ProposalError } from "./propose/choices.ts";
 export type { FormatKind, Proposal, ProposeOptions, Trial } from "./propose/propose.ts";
-export { proposeFormat } from "./propose/propose.ts";
+export { MAX_SAMPLE, proposeFormat } from "./propose/propose.ts";
 export type { ReadLimits, ReadRecord } from "./records.ts";
 export { MAX_RECORDS } from "./records.ts";
 export type { JsonObject, JsonValue } from "./values.ts";

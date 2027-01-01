@@ -50,6 +50,18 @@ describe("libredi format propose", () => {
     expect(await readFile(output, "utf8")).toBe(draft);
   });
 
+  it("refuses a whole export given by mistake, and an output that exists, before reading", async () => {
+    const large = join(work, "large.csv");
+    await writeFile(large, Buffer.alloc(3 * 1024 * 1024, "a;b\n"));
+    const ran = await cli(["format", "propose", large]);
+    expect([ran.status, ran.out]).toEqual([3, ""]);
+    expect(ran.err).toContain("larger than 2 MiB: a file of a few documents is enough");
+    // The sample is not there either: the output is what is said, since it is looked at first.
+    const taken = await cli(["format", "propose", join(work, "missing"), "--output", large]);
+    expect(taken.status).toBe(4);
+    expect(taken.err).toContain("exists already");
+  });
+
   it("gives the draft, the choices and the trial as JSON", async () => {
     const ran = await cli(["format", "propose", "-", "--json"], {
       stdin: new TextEncoder().encode('[{"a":1},{"a":"x"}]'),

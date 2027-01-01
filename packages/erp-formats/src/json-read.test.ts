@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { FormatError, LayoutError } from "./errors.ts";
+import { FormatError, LayoutError, TooLargeError } from "./errors.ts";
 import { isDescribedJson, loadJsonFormat, renderJson } from "./json.ts";
 import { MAX_DEPTH, readJson } from "./json-read.ts";
 import { bytes, formatExample, text } from "./test-support.ts";
@@ -632,6 +632,20 @@ describe("the size of a file", () => {
     expect(message(() => readJson(format, file, "f.json", { maxRecords: 3 }))).toBe(
       "file f.json, line 2, character 1, byte 36: is record 4, and a file may have 3: split it",
     );
+  });
+
+  it("is limited in documents for a caller that takes so many", () => {
+    const format = loadJsonFormat({
+      formatVersion: 1,
+      format: "json",
+      layout: "lines",
+      rows: { source: "rows", groupBy: ["a"] },
+      fields: [A],
+    });
+    if (!isDescribedJson(format)) throw new Error("the format describes its documents");
+    const file = bytes('{"a":"1"}\n{"a":"1"}\n{"a":"2"}\n');
+    expect(readJson(format, file, "f.json", { maxDocuments: 2 })).toHaveLength(2);
+    expect(() => readJson(format, file, "f.json", { maxDocuments: 1 })).toThrow(TooLargeError);
   });
 
   it("does not make a writer hold all its documents", () => {

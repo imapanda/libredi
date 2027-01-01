@@ -63,7 +63,7 @@ class JsonReader {
     this.#text = text;
     this.#offsetOf = offsetOf;
     this.#file = file;
-    this.#collector = new DocumentCollector(format.tree);
+    this.#collector = new DocumentCollector(format.tree, limits);
     this.#ignores = format.tree.unknown === "ignore";
   }
 

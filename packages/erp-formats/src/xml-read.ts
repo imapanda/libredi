@@ -64,7 +64,7 @@ export function readXml(
   const { text, offsetOf } = decode(bytes, format.encoding, file);
   const { tree, plan } = format;
   const open: Open[] = [];
-  const collector = new DocumentCollector(tree);
+  const collector = new DocumentCollector(tree, limits);
   const counter = new ItemCounter(limits);
   const fileItem = new ItemReader(plan);
 

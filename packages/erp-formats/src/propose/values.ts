@@ -187,10 +187,24 @@ export function guessColumn(all: readonly string[], signs: NumberSigns): ColumnG
     asNumber(values, signs, agree) ?? {
       options: {},
       choice: "a text",
-      because: `${quoted(values.find((value) => !DIGITS.test(value)) ?? (values[0] as string))} is neither a number nor a date`,
-      confidence: "sure",
+      ...whyText(values),
     }
   );
+}
+
+/** Why a column is a text: a word settles it, and digits with marks may be a date after all. */
+function whyText(
+  values: readonly string[],
+): Pick<ColumnGuess, "because" | "confidence" | "otherwise"> {
+  const word = values.find((value) => /\p{L}{2}|^\p{L}/u.test(value));
+  if (word !== undefined) {
+    return { because: `${quoted(word)} is neither a number nor a date`, confidence: "sure" };
+  }
+  return {
+    because: `${quoted(values.find((value) => !DIGITS.test(value)) ?? (values[0] as string))} is not a number, nor a date between ${YEARS.from} and ${YEARS.to}, in a form that is tried here`,
+    confidence: "likely",
+    otherwise: "type: date or decimal, with the options that describe how it is written",
+  };
 }
 
 /** A column of dates or numbers but for one text that stands for no value, such as 00000000. */
@@ -311,6 +325,7 @@ function asNumber(
       otherwise: "type: integer, if it never has decimals",
     };
   }
+  const other = values.find((value) => /^[+-]?0[0-9]/.test(value) || value.startsWith("+"));
   if (known) {
     const decimalMark = mark ?? (thousands === "." ? "," : ".");
     const style = thousands === undefined ? {} : { thousandsSeparator: thousands };
@@ -320,7 +335,15 @@ function asNumber(
       choice: "a decimal number",
       because: `${agree("a number", "numbers")}, such as ${quoted(values.find((v) => !DIGITS.test(v)) as string)}`,
       confidence:
-        own.decimalMark === undefined && own.thousandsSeparator === undefined ? "likely" : "sure",
+        other !== undefined ||
+        (own.decimalMark === undefined && own.thousandsSeparator === undefined)
+          ? "likely"
+          : "sure",
+      ...(other === undefined
+        ? {}
+        : {
+            otherwise: `a text, to keep ${quoted(other)} as it is: a number loses the zeros and the plus sign in front`,
+          }),
     };
   }
   const [only] = marks;

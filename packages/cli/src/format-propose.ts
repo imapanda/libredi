@@ -1,9 +1,10 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   type Choice,
   type FormatKind,
+  MAX_SAMPLE,
   type Proposal,
   ProposalError,
   proposeFormat,
@@ -17,7 +18,7 @@ const PROPOSE_USAGE = `Usage: libredi format propose <sample> [options]
 Drafts the description of an ERP file (contracts/erp-formats) from a sample of it: CSV, fixed width,
 XML, JSON or JSON Lines. It is a draft to correct. Each choice is listed with its reason and how
 sure it is: "sure" when the sample can be read no other way, "likely" when the sample speaks for
-it, "guess" when the sample does not say. What is a guess is also a comment in the draft, next to
+it, "guess" when the sample does not say. What is not sure is also a comment in the draft, next to
 what it is about. The draft is then used to read the sample and to write it again, and the command
 says what came of it.
 
@@ -26,8 +27,8 @@ Both quote values of the sample: take one with fictitious data, or delete the co
 share the draft.
 
 Arguments:
-  <sample>              A file that the ERP writes or reads, with a few documents. "-" is standard
-                        input.
+  <sample>              A file that the ERP writes or reads, with a few documents, of 2 MiB at
+                        most. "-" is standard input.
 
 Options:
   --kind <kind>         csv, fixed-width, xml or json, when the file is taken for something else.
@@ -117,8 +118,14 @@ async function propose(argv: readonly string[], context: CliContext): Promise<nu
   }
   const at = (path: string) => resolve(context.cwd ?? context.env["INIT_CWD"] ?? ".", path);
 
+  const exists = (path: string) => fail(EXIT.failed, `${path} exists already: it is not replaced`);
+  if (args.output !== undefined && (await isThere(at(args.output)))) return exists(args.output);
   let bytes: Uint8Array;
   try {
+    // A whole export given by mistake is refused before it is read into memory.
+    if (args.sample !== "-" && (await stat(at(args.sample))).size > MAX_SAMPLE) {
+      return fail(EXIT.unreadable, TOO_LARGE);
+    }
     bytes =
       args.sample === "-" && context.stdin
         ? await context.stdin()
@@ -146,7 +153,7 @@ async function propose(argv: readonly string[], context: CliContext): Promise<nu
       await writeFile(at(args.output), text, { flag: "wx" });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        return fail(EXIT.failed, `${args.output} exists already: it is not replaced`);
+        return exists(args.output);
       }
       return fail(EXIT.failed, `cannot write ${args.output}: ${reason(error)}`);
     }
@@ -154,6 +161,18 @@ async function propose(argv: readonly string[], context: CliContext): Promise<nu
   if (!args.json) context.stderr(report(name, proposal));
   return proposal.trial.reads ? EXIT.ok : EXIT.invalid;
 }
+
+const TOO_LARGE = `The sample is larger than ${MAX_SAMPLE / 1024 / 1024} MiB: a file of a few documents is enough.`;
+
+const isThere = async (path: string): Promise<boolean> => {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    // Whatever keeps it from being seen is said when the draft is written there.
+    return false;
+  }
+};
 
 const ORDER = { guess: 0, likely: 1, sure: 2 } as const;
 

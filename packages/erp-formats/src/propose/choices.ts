@@ -25,6 +25,21 @@ export interface Choice {
 /** A sample that no description can be drafted from, and why. */
 export class ProposalError extends Error {}
 
+/**
+ * The most lines, and the most values on a line or different names in a tree, of a sample. A few
+ * documents are enough to draft from, and some of the checks compare every column with the others.
+ */
+export const MAX_LINES = 50_000;
+export const MAX_COLUMNS = 1_000;
+
+/** Refuses a sample that is not one: it would take minutes, and say no more. */
+export function refuseLarge(count: number, most: number, what: string): void {
+  if (count <= most) return;
+  throw new ProposalError(
+    `The sample has more than ${most} ${what}: take a file of a few documents.`,
+  );
+}
+
 /** Collects the choices of a proposal. */
 export class Choices {
   readonly list: Choice[] = [];

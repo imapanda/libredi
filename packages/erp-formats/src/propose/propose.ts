@@ -1,6 +1,6 @@
 import { FormatError, LayoutError } from "../errors.ts";
 import { type ErpFormat, loadFormat, readFiles, renderFiles } from "../formats.ts";
-import { type Choice, Choices, ProposalError } from "./choices.ts";
+import { type Choice, Choices, MAX_LINES, ProposalError, refuseLarge } from "./choices.ts";
 import { addSigns, cutCsv, proposeCsv } from "./csv.ts";
 import { looksFixed, proposeFixedWidth } from "./fixed.ts";
 import { jsonNode, parseJsonSample, parseXmlSample, type SampleNode } from "./sample-tree.ts";
@@ -39,7 +39,7 @@ export interface Proposal {
 }
 
 /** A sample larger than this is not read: a few documents say as much as a year of them. */
-const MAX_SAMPLE = 10 * 1024 * 1024;
+export const MAX_SAMPLE = 2 * 1024 * 1024;
 
 /**
  * Proposes a description of the format of a file from a sample. `name` is the name of the file.
@@ -52,7 +52,7 @@ export function proposeFormat(
 ): Proposal {
   if (bytes.length > MAX_SAMPLE) {
     throw new ProposalError(
-      "The sample is larger than 10 MiB: a file of a few documents is enough.",
+      "The sample is larger than 2 MiB: a file of a few documents is enough.",
     );
   }
   const choices = new Choices();
@@ -95,6 +95,7 @@ function draft(
   if (document !== undefined)
     throw new ProposalError("Where the documents are is for an XML or a JSON sample.");
   const lines = linesOf(sample.text);
+  refuseLarge(lines.length, MAX_LINES, "lines");
   const cut = said("csv") ? cutCsv(sample.text) : undefined;
   if (cut !== undefined) {
     if (kind === undefined)
@@ -122,7 +123,7 @@ function draft(
     return proposeFixedWidth(name, sample, lines, choices);
   }
   throw new ProposalError(
-    "The sample looks like none of CSV, fixed width, XML and JSON. If it is one of them, say which with its kind.",
+    "The sample looks like none of CSV, fixed width, XML and JSON. If it is one of them, say which: --kind fixed-width, for instance.",
   );
 }
 
@@ -141,7 +142,7 @@ function proposeXml(
   const shape = shapeOf(nodes, false);
   const options: Record<string, unknown> = {};
   addSigns(signsOf(shape), options, choices);
-  const drafted = describeShape(shape, signsOf(shape), "", choices);
+  const drafted = describeShape(shape, "xml", signsOf(shape), "", choices);
   const rows = around.length > 0 ? groupRows(nodes, drafted.fields, choices) : undefined;
   if (around.length > 0) {
     choices.add(
@@ -227,7 +228,7 @@ function jsonOf(content: string): Json | undefined {
     }
   };
   const lines = linesOf(content).filter((line) => line.trim() !== "");
-  if (lines.length > 1) {
+  if (lines.length > 1 && lines.length <= MAX_LINES) {
     const parsed = lines.map(parse);
     if (parsed.every((line) => typeof line?.value === "object" && line.value !== null)) {
       return { values: parsed.map((line) => line?.value), lines: true };
@@ -286,7 +287,9 @@ function proposeJson(
   }
   const shape = shapeOf(nodes, false);
   const signs = signsOf(shape);
-  const drafted = describeShape(shape, signs, "", choices);
+  const options: Record<string, unknown> = {};
+  addSigns(signs, options, choices);
+  const drafted = describeShape(shape, "json", signs, "", choices);
   const rows = layout === "document" ? undefined : groupRows(nodes, drafted.fields, choices);
   if (rows === undefined && around.length === 0 && layout !== "document") {
     const one = lines ? "line" : "item";
@@ -316,6 +319,7 @@ function proposeJson(
     ...(sample.bom ? { bom: true } : {}),
     ...(layout === "lines" ? { lineEnding: sample.lineEnding } : layoutOf(sample, choices)),
     ...(around.length === 0 ? {} : { wrapper: around.join("/"), unknown: "ignore" }),
+    ...options,
     ...(rows === undefined ? {} : { rows }),
     ...nonEmpty(drafted),
   };
@@ -343,13 +347,19 @@ function tryOn(config: Record<string, unknown>, name: string, bytes: Uint8Array)
   }
 }
 
-/** The line where two files first differ, from 1. */
+/** The line where two files first differ, from 1. A line end after the last line does not count. */
 function firstDifference(a: Uint8Array, b: Uint8Array): number | undefined {
+  const end = (bytes: Uint8Array) => {
+    let length = bytes.length;
+    if (bytes[length - 1] === 0x0a) length--;
+    if (length < bytes.length && bytes[length - 1] === 0x0d) length--;
+    return length;
+  };
+  const [endOfA, endOfB] = [end(a), end(b)];
   let line = 1;
-  const length = Math.min(a.length, b.length);
-  for (let index = 0; index < length; index++) {
+  for (let index = 0; index < Math.min(endOfA, endOfB); index++) {
     if (a[index] !== b[index]) return line;
     if (a[index] === 0x0a) line++;
   }
-  return a.length === b.length ? undefined : line;
+  return endOfA === endOfB ? undefined : line;
 }

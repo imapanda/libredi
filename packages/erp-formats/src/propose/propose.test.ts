@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { loadFormat, readFiles } from "../formats.ts";
 import { bytes } from "../test-support.ts";
 import { type Choice, ProposalError } from "./choices.ts";
+import { UniqueNames } from "./names.ts";
 import { type Proposal, type ProposeOptions, proposeFormat } from "./propose.ts";
 
 const flows = fileURLToPath(new URL("../../../../examples/flows/", import.meta.url));
@@ -336,6 +337,89 @@ describe("the lines of a file", () => {
   });
 });
 
+describe("what a sample has that no description can have", () => {
+  it("is a title above the names, which the draft says instead of taking it for a name", () => {
+    const proposal = propose("Export 2030\nnum;day\n1;2030-10-15\n2;2030-10-16\n");
+    expect(choiceAt(proposal, "/files/0")).toMatchObject({
+      confidence: "guess",
+      because: expect.stringContaining("no place for it"),
+    });
+    expect(column(proposal, 0)).toMatchObject({ name: "num" });
+    expect(proposal.trial).toMatchObject({ reads: false });
+  });
+
+  it("is a column without a name", () => {
+    const proposal = propose("a;;c\n1;x;2\n3;y;4\n");
+    expect(proposal.choices).toContainEqual(
+      expect.objectContaining({
+        at: "/files/0/header",
+        confidence: "guess",
+        choice: "column 2 is called COLUMN_2",
+      }),
+    );
+  });
+
+  it("is lines of several widths, whose separator is then not sure", () => {
+    const proposal = propose("num,day,amount\n1,10/11/2030,1,500\n2,11/11/2030,12\n");
+    expect(choiceAt(proposal, "/separator")?.confidence).toBe("likely");
+    expect(choiceAt(propose("a;b\n1;2\n"), "/separator")?.confidence).toBe("sure");
+  });
+});
+
+describe("what the draft would change", () => {
+  it("is said of zeros and plus signs in front of a number", () => {
+    const proposal = propose("a;b\nx;007,50\ny;12,5\n");
+    expect(choiceAt(proposal, "/files/0/records/0/columns/1")).toMatchObject({
+      confidence: "likely",
+      otherwise: expect.stringContaining('to keep "007,50" as it is'),
+    });
+    expect(proposal.trial).toMatchObject({ same: false, differsAtLine: 2 });
+  });
+
+  it.each(["15/03/1975", "10:30", "2030-10-15T10:30:00Z", "5%", "1e3"])(
+    "is nothing for %s, a text that may be more, and that is not sure",
+    (value) => {
+      const choice = choiceAt(propose(`a;b\nx;${value}\n`), "/files/0/records/0/columns/1");
+      expect(choice).toMatchObject({ confidence: "likely", otherwise: expect.any(String) });
+    },
+  );
+});
+
+describe("lines told apart by a code", () => {
+  it("that all have as many values are one kind, which is a guess", () => {
+    const proposal = propose("1;H;A\n2;L;5\n3;H;B\n4;L;6\n");
+    expect(choiceAt(proposal, "/files/0/records")).toMatchObject({
+      confidence: "guess",
+      otherwise: expect.stringContaining('COLUMN_2 ("H", "L")'),
+    });
+  });
+
+  it("are found in fixed width when the sample has one document only", () => {
+    const proposal = propose(
+      "01PO-0001   2030101520301022\n020001SAMPLE BISCUITS     000012000\n020002SAMPLE JUICE 1L     000002500\n9900010002\n",
+    );
+    expect(proposal.format).toMatchObject({ format: "fixed-width" });
+    expect(proposal.trial).toMatchObject({ reads: true, documents: 1, same: true });
+  });
+
+  it("or not at all, in lines whose spaces at the end are left out", () => {
+    const proposal = propose("AB001   X\nAB002   XYZ\nAB003   XY\n");
+    expect(proposal.format).toMatchObject({ format: "fixed-width", shortRecords: "accept" });
+    expect(proposal.trial).toMatchObject({ reads: true });
+  });
+
+  it("keep the numbers of a fixed-width file on the side they are on", () => {
+    const proposal = propose("ABCDEF   12.50  Y\nGHIJKL    3.25  N\n");
+    expect(column(proposal, 1)).toMatchObject({ type: "decimal", width: 5 });
+    expect(column(proposal, 1)).not.toHaveProperty("align");
+    expect(column(proposal, 2)).toMatchObject({ value: "", width: 2 });
+    expect(proposal.choices.map(({ choice }) => choice)).toContainEqual(
+      expect.stringContaining("on the right of 5 characters"),
+    );
+    expect(proposal.trial).toEqual({ reads: true, documents: 1, same: true });
+  });
+});
+
 describe("a tree", () => {
   it("is one document when its list holds no list of its own, and the author can say otherwise", () => {
     const file = "<Export><Date>2030-10-15</Date><Item no='1'/><Item no='2'/></Export>";
@@ -371,11 +455,24 @@ describe("a tree", () => {
     expect(proposal.trial).toMatchObject({ reads: true, documents: 2 });
   });
 
+  it("of JSON says what its texts, its large numbers and its empty lists are", () => {
+    const proposal = propose(
+      '{"price":"12,50","id":12345678901234567890,"ok":"true","lines":[]}\n{"price":"3","id":1,"ok":"false","lines":[]}\n',
+    );
+    expect(proposal.format).toMatchObject({
+      decimalMark: ",",
+      fields: [{ type: "decimal", numbers: "string" }, { type: "decimal" }, { path: "ok" }],
+      records: [{ path: "lines", source: "lines" }],
+    });
+    expect((proposal.format["fields"] as object[])[2]).not.toHaveProperty("type");
+    expect(proposal.trial).toMatchObject({ reads: true, documents: 2 });
+  });
+
   it("whose value is a number here and a text there is said to have no one type", () => {
     const proposal = propose('[{"a":1},{"a":"x"}]');
     expect(choiceAt(proposal, "/fields/0")).toMatchObject({
       confidence: "guess",
-      because: expect.stringContaining("a number and a string"),
+      because: expect.stringContaining("a number here and a string there"),
     });
     expect(proposal.trial).toMatchObject({ reads: false });
   });
@@ -400,12 +497,33 @@ describe("a sample that no draft can come from", () => {
     expect(refusal(() => propose("a;b\n1;2\n", { document: "x" }))).toContain(
       "for an XML or a JSON sample",
     );
-    expect(refusal(() => proposeFormat("f", new Uint8Array(11 * 1024 * 1024)))).toContain(
-      "larger than 10 MiB",
+    expect(refusal(() => proposeFormat("f", new Uint8Array(3 * 1024 * 1024)))).toContain(
+      "larger than 2 MiB",
     );
     expect(refusal(() => proposeFormat("f", new Uint8Array([0xff, 0xfe, 0x41, 0x00])))).toContain(
       "UTF-16",
     );
+  });
+
+  it("is refused when it has more lines or columns than a sample needs, and quickly", () => {
+    expect(refusal(() => propose("a\n".repeat(500_000), { kind: "fixed-width" }))).toContain(
+      "more than 50000 lines",
+    );
+    expect(refusal(() => propose(`${"a;".repeat(5_000)}a\n`.repeat(3)))).toContain(
+      "more than 1000 values on a line",
+    );
+    const names = Array.from({ length: 5_000 }, (_, i) => `"n${i}":1`).join(",");
+    expect(refusal(() => propose(`{${names}}`))).toContain("more than 1000 names in one place");
+    const elements = Array.from({ length: 5_000 }, (_, i) => `<n${i}/>`).join("");
+    expect(refusal(() => propose(`<a>${elements}</a>`))).toContain("more than 1000 names");
+  });
+
+  it("gives a thousand columns of the same name a name each", () => {
+    const names = new UniqueNames();
+    const given = Array.from({ length: 1_000 }, () => names.take("a"));
+    expect(new Set(given).size).toBe(1_000);
+    expect(given.at(-1)).toBe("a_1000");
+    expect(names.take("a_7")).toBe("a_7_2");
   });
 
   it("whatever it holds, gives a draft that loads or a reason, and never another error", () => {

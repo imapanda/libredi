@@ -3,7 +3,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
-import { FormatError } from "./errors.ts";
+import { FormatError, TooLargeError } from "./errors.ts";
 import { loadFixedWidthFormat, readFixedWidth, renderFixedWidth } from "./fixed-width.ts";
 import { MAX_RECORDS } from "./records.ts";
 import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
@@ -315,6 +315,27 @@ describe("lines of a CSV export", () => {
     expect(message(() => read("1\n".repeat(MAX_RECORDS + 1)))).toContain(
       `a file may have ${MAX_RECORDS}`,
     );
+  });
+
+  it("stops at the document after the most that its caller takes, and says so in an error of its own", () => {
+    const columns = [{ ...A, groupBy: true }, B];
+    const format = loadCsvFormat({
+      formatVersion: 1,
+      format: "csv",
+      files: [{ name: "f.csv", records: [{ name: "line", source: "lines", columns }] }],
+    });
+    // The third document would be refused for its rows that come back: it is not reached.
+    const file = { "f.csv": bytes("1,x\n1,y\n2,z\n3,x\n1,x\n") };
+    expect(() => readCsv(format, file)).toThrow("continues the document that started at line 1");
+    try {
+      readCsv(format, file, { maxDocuments: 2 });
+      throw new Error("did not fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(TooLargeError);
+      expect(error).toBeInstanceOf(FormatError);
+      expect(error).toMatchObject({ limit: "maxDocuments", most: 2, position: { line: 4 } });
+      expect((error as Error).message).toContain("is document 3, and a file may have 2: split it");
+    }
   });
 
   it("quotes no more than the start of a long value in an error", () => {

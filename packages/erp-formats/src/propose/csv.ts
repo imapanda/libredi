@@ -1,5 +1,5 @@
 import { isBlank as isEmpty, trimSpaces } from "../values.ts";
-import { type Choices, largest, quoted } from "./choices.ts";
+import { type Choices, largest, MAX_COLUMNS, quoted, refuseLarge } from "./choices.ts";
 import { fieldName, UniqueNames } from "./names.ts";
 import { type RecordRole, recordCodes, recordRoles } from "./records.ts";
 import type { SampleText } from "./text.ts";
@@ -82,17 +82,20 @@ function usual(rows: readonly (readonly string[])[]): { width: number; share: nu
   return { width, share: rows.length === 0 ? 0 : count / rows.length };
 }
 
+/** The codes in the first column that tell several kinds of records apart, if it holds some. */
+const kindsOf = (rows: readonly (readonly string[])[]): string[] | undefined =>
+  recordCodes(
+    rows.map((row) => row[0] ?? ""),
+    rows.map((row) => row.length),
+  );
+
 /** How well a separator cuts a sample: 0 when it does not. */
 function score(found: Cut): number {
   const rows = found.rows.filter((row) => !isBlank(row));
   const { width, share } = usual(rows);
   if (width > 1) return share * Math.min(width, 20);
   // Records of several kinds have several widths: the codes say so.
-  const codes = recordCodes(
-    rows.map((row) => row[0] ?? ""),
-    rows.map((row) => row.length),
-  );
-  return codes === undefined ? 0 : codes.length;
+  return kindsOf(rows)?.length ?? 0;
 }
 
 /** The best way to cut a sample into values, or undefined when no separator cuts it evenly. */
@@ -128,13 +131,19 @@ export function proposeCsv(
   choices: Choices,
 ): Record<string, unknown> {
   const { separator, quoting } = best;
+  refuseLarge(largest(best.rows.map((row) => row.length)), MAX_COLUMNS, "values on a line");
+  const filled = best.rows.filter((row) => !isBlank(row));
+  const { width, share } = usual(filled);
+  const even = share === 1 || kindsOf(filled) !== undefined;
   choices.add(
-    others.length === 0 ? "sure" : "likely",
+    even && others.length === 0 ? "sure" : "likely",
     "/separator",
     `${NAMES[separator]} between values`,
-    others.length === 0
-      ? "no other separator cuts the lines into the same number of values"
-      : "it cuts the lines into the most even values",
+    even
+      ? others.length === 0
+        ? "no other separator cuts the lines evenly"
+        : "it cuts the lines into the most values, evenly"
+      : `it cuts most lines into ${width} values, and ${Math.round((1 - share) * filled.length)} of ${filled.length} into another number`,
     others.length === 0 ? undefined : others.map((other) => NAMES[other]).join(" or "),
   );
   if (quoting === "none") {
@@ -191,10 +200,7 @@ export function proposeCsv(
   addSigns(signs, options, choices);
 
   const firsts = rows.map((row) => row[0] ?? "");
-  const codes = recordCodes(
-    firsts,
-    rows.map((row) => row.length),
-  );
+  const codes = kindsOf(rows);
   const files =
     codes === undefined
       ? [oneKind(file, rows, signs, options, choices)]
@@ -243,6 +249,13 @@ export function addSigns(
   }
 }
 
+/** How many lines at the start hold one value, when the others hold several: titles of a report. */
+function titleLines(rows: readonly (readonly string[])[]): number {
+  const alone = (row: readonly string[]) => row.filter((cell) => cell !== "").length === 1;
+  const first = rows.findIndex((row) => !alone(row));
+  return first > 0 && first <= 5 && rows.length > first + 1 ? first : 0;
+}
+
 /** A file whose lines are all of one kind, with a line of names or without one. */
 function oneKind(
   file: string,
@@ -252,9 +265,19 @@ function oneKind(
   choices: Choices,
 ): Record<string, unknown> {
   const width = largest(all.map((row) => row.length));
-  const [first = [], ...rest] = all;
+  const titles = titleLines(all);
+  if (titles > 0) {
+    choices.add(
+      "guess",
+      "/files/0",
+      `${titles === 1 ? "the first line is a title" : `the first ${titles} lines are titles`}, and not described here`,
+      `${quoted(all[0]?.find((cell) => cell !== "") ?? "")} is alone on its line, and a format has no place for it: the sample is not read until it is taken out of the export`,
+      "a record of its own, if the ERP needs the line",
+    );
+  }
+  const [first = [], ...rest] = all.slice(titles);
   const named = looksLikeNames(first, rest);
-  const rows = named === undefined ? all : rest;
+  const rows = named === undefined ? [first, ...rest] : rest;
   const short = rows.filter((row) => row.length < width).length;
   if (short > 0) {
     options["shortRecords"] = "accept";
@@ -288,6 +311,17 @@ function oneKind(
   const columns = Array.from({ length: width }, (_, index): ColumnDraft => {
     const written = named === undefined ? "" : (first[index] ?? "");
     const name = headers.take(written === "" ? `COLUMN_${index + 1}` : written);
+    if (named !== undefined && name !== written) {
+      choices.add(
+        "guess",
+        "/files/0/header",
+        `column ${index + 1} is called ${name}`,
+        written === ""
+          ? "the line of names has none for it, and a column needs one: the sample is not read until it has"
+          : `the line of names has ${quoted(written)} twice, and a column needs a name of its own`,
+        "columnsByName: true without that column, if nobody needs it",
+      );
+    }
     const guess = guessColumn(
       rows.map((row) => row[index] ?? ""),
       signs,
@@ -295,6 +329,16 @@ function oneKind(
     describe(guess, `/files/0/records/0/columns/${index}`, name, choices);
     return { name, field: names.take(fieldName(written, `column_${index + 1}`)), ...guess.options };
   });
+  const kinds = codeColumn(rows);
+  if (kinds !== undefined) {
+    choices.add(
+      "guess",
+      "/files/0/records",
+      "every line is of the same kind",
+      "they have the same number of values",
+      `a kind for each value of ${columns[kinds.column]?.name} (${kinds.codes.map(quoted).join(", ")}), if it is a code that says what the line is`,
+    );
+  }
   const key = groupingColumn(rows, columns);
   if (key === undefined) {
     choices.add(
@@ -323,6 +367,19 @@ function oneKind(
 
 const describe = (guess: ColumnGuess, at: string, name: string, choices: Choices): void =>
   choices.add(guess.confidence, at, `${name} is ${guess.choice}`, guess.because, guess.otherwise);
+
+/** A column near the start that may hold the code of the record: a few short ones that come back. */
+function codeColumn(
+  rows: readonly (readonly string[])[],
+): { column: number; codes: string[] } | undefined {
+  for (const column of [0, 1, 2]) {
+    const values = rows.map((row) => row[column] ?? "");
+    const codes = [...new Set(values)];
+    if (codes.length < 2 || codes.length > 6 || codes.length === values.length) continue;
+    if (codes.every((code) => /^[A-Z][A-Z0-9]{0,2}$/.test(code))) return { column, codes };
+  }
+  return undefined;
+}
 
 /** Whether the first line names the columns: texts, all different, unlike what is under them. */
 function looksLikeNames(

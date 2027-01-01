@@ -14,10 +14,14 @@ export function fieldName(name: string, otherwise: string): string {
 /** Gives each name once: a second one gets a number. */
 export class UniqueNames {
   readonly #used = new Set<string>();
+  /** The last number each name was given, so that a thousand of the same are not counted again. */
+  readonly #last = new Map<string, number>();
 
   take(name: string): string {
     let unique = name;
-    for (let n = 2; this.#used.has(unique); n++) unique = `${name}_${n}`;
+    let number = this.#last.get(name) ?? 1;
+    while (this.#used.has(unique)) unique = `${name}_${++number}`;
+    this.#last.set(name, number);
     this.#used.add(unique);
     return unique;
   }

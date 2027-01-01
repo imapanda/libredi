@@ -39,7 +39,7 @@ function describe(position: Position): string {
  * `message` starts with the position in words; `reason` is the same message without it.
  */
 export class FormatError extends Error {
-  override readonly name = "FormatError";
+  override readonly name: string = "FormatError";
   readonly reason: string;
   readonly position: Position;
 
@@ -47,6 +47,22 @@ export class FormatError extends Error {
     super(`${describe(position)}${reason}`);
     this.reason = reason;
     this.position = position;
+  }
+}
+
+/**
+ * A file that may be right, and holds more records or documents than whoever reads it takes. It is
+ * an error of its own, so that a caller can tell it from a file that does not follow its format.
+ */
+export class TooLargeError extends FormatError {
+  readonly limit: "maxRecords" | "maxDocuments";
+  readonly most: number;
+
+  constructor(limit: "maxRecords" | "maxDocuments", most: number, position: Position) {
+    const what = limit === "maxRecords" ? "record" : "document";
+    super(`is ${what} ${most + 1}, and a file may have ${most}: split it`, position);
+    this.limit = limit;
+    this.most = most;
   }
 }
 

@@ -1,7 +1,7 @@
 // The record model shared by CSV and fixed width: which records a document gives, what text each
 // column holds, and, when reading, how records become documents again.
 import { formatDate, parseDate } from "./dates.ts";
-import { FormatError, type Position, shown } from "./errors.ts";
+import { FormatError, type Position, shown, TooLargeError } from "./errors.ts";
 import {
   type Column,
   documentPaths,
@@ -310,6 +310,11 @@ export const MAX_RECORDS = 200_000;
 export interface ReadLimits {
   /** Records in one file, the header line and blank lines left out. Default: MAX_RECORDS. */
   maxRecords?: number;
+  /**
+   * Documents in one file. The reader stops at the first one too many, before it makes an object of
+   * it. Default: as many as there are records.
+   */
+  maxDocuments?: number;
 }
 
 /** How many records of some types a file says it holds, to check once they are all read. */
@@ -370,10 +375,15 @@ export class FileAssembler<C extends Column> {
   /** Whether the format counts the records of each document. */
   readonly #countsDocuments: boolean;
   readonly #maxRecords: number;
+  readonly #maxDocuments: number;
   #records = 0;
 
-  constructor(file: RecordFile<C>, { maxRecords = MAX_RECORDS }: ReadLimits = {}) {
+  constructor(
+    file: RecordFile<C>,
+    { maxRecords = MAX_RECORDS, maxDocuments = Number.POSITIVE_INFINITY }: ReadLimits = {},
+  ) {
     this.#maxRecords = maxRecords;
+    this.#maxDocuments = maxDocuments;
     this.#countsDocuments = file.records.some(
       (record) => !isFileRecord(record) && record.columns.some((column) => column.count),
     );
@@ -386,10 +396,7 @@ export class FileAssembler<C extends Column> {
     const { record } = read;
     this.#records++;
     if (this.#records > this.#maxRecords) {
-      throw new FormatError(
-        `is record ${this.#records}, and a file may have ${this.#maxRecords}: split it`,
-        read.where,
-      );
+      throw new TooLargeError("maxRecords", this.#maxRecords, read.where);
     }
     this.#checkPlace(record, read);
     increment(this.#counts, record.name);
@@ -528,6 +535,9 @@ export class FileAssembler<C extends Column> {
     where: Position,
   ): Part {
     this.#endPart();
+    if (this.parts.length >= this.#maxDocuments) {
+      throw new TooLargeError("maxDocuments", this.#maxDocuments, where);
+    }
     const document: JsonObject = {};
     for (const [path, value] of values) setPath(document, path, value);
     if (!this.#documentRecord) {

@@ -302,6 +302,7 @@ have the shape of the CSV example above, so the same mapping could read both.
 | `has 8 values, record type row has 7 columns` | Every line ends with the separator, or a column was added | `trailingSeparator: true`, or `columnsByName: true` with a header line |
 | `"1,250.00" is not a decimal number with "," as decimal mark` | The export follows other conventions than the sample | Ask for one export setting; a format has one way to write numbers |
 | `byte 0x80 is not a character in iso-8859-1` | The file is in Windows-1252, where that byte is the euro sign | `encoding: windows-1252` |
+| `the header has "Export 2030" where the format expects "INVOICE"` | The export starts with a title or the date of the report | Take it out of the export: a format has no place for lines of prose |
 | `is missing at the end of the file, which may be incomplete` | The last record is not there: the file was sent before it was whole, or cut | Nothing in the description: find out why |
 | `is not described by the format` | An element or a property that the description does not name | Describe it, or `unknown: ignore` |
 | `a file may have 200000 records` | One file for a whole year | Export by period |
