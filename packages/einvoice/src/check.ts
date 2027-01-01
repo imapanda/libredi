@@ -3,6 +3,7 @@ import {
   amount,
   CATEGORY,
   cents,
+  digits,
   EInvoiceError,
   type EInvoiceErrorCode,
   type EInvoiceProblem,
@@ -34,6 +35,9 @@ const RULE: Record<TaxCategory, string> = {
 
 const sum = (values: readonly bigint[]) => values.reduce((a, b) => a + b, 0n);
 
+const all = <T>(values: readonly (T | undefined)[]): values is readonly T[] =>
+  !values.includes(undefined);
+
 /** What the lines and the adjustments of one category and rate add up to. */
 interface Group {
   readonly category: TaxCategory;
@@ -57,6 +61,30 @@ function taxOf(base: bigint, rate: string): bigint {
   const product = (base < 0n ? -base : base) * BigInt(whole + fraction);
   const rounded = (product * 2n + scale) / (scale * 2n);
   return base < 0n ? -rounded : rounded;
+}
+
+const abs = (value: bigint) => (value < 0n ? -value : value);
+
+/**
+ * Whether an amount, in cents and before the discounts and charges of the line, is the quantity
+ * times the price. Partners send a price with the decimals their system shows, and an amount
+ * computed with more: the two agree when a price that is written so could give the amount, to the
+ * cent. A price written without cents is taken as exact to the cent.
+ */
+function explains(
+  amountGiven: bigint,
+  quantity: string,
+  { amount: price, basisQuantity = "1" }: Invoice["lines"][0]["unitPrice"],
+): boolean {
+  const q = digits(quantity);
+  const p = digits(price.includes(".") ? price : `${price}.00`);
+  const b = digits(basisQuantity);
+  const scale = (n: number) => 10n ** BigInt(n);
+  // Everything times twice the denominator of quantity * price / basis, so that nothing is divided.
+  const denominator = 2n * scale(q.scale + p.scale) * b.digits;
+  const exact = 2n * 100n * q.digits * p.digits * scale(b.scale);
+  const halfDigitOfPrice = 100n * abs(q.digits) * scale(b.scale);
+  return abs(amountGiven * denominator - exact) <= halfDigitOfPrice + denominator;
 }
 
 /**
@@ -227,12 +255,30 @@ export function checkEn16931(
     }
   };
   const net = invoice.lines.map((line, i) => {
-    for (const [j, adjustment] of (line.adjustments ?? []).entries()) {
-      read(adjustment.amount, `lines[${i}].adjustments[${j}].amount`);
-    }
+    const own = (line.adjustments ?? []).map((adjustment, j) => {
+      const value = read(adjustment.amount, `lines[${i}].adjustments[${j}].amount`);
+      return adjustment.kind === "charge" || value === undefined ? value : -value;
+    });
     needsRate(line.tax, `lines[${i}].tax.rate`, "BR-S-05");
     const value = read(line.lineAmount, `lines[${i}].lineAmount`);
     count(line.tax, value);
+    if (digits(line.unitPrice.basisQuantity ?? "1").digits === 0n) {
+      add(
+        "LINE_AMOUNT_MISMATCH",
+        `lines[${i}].unitPrice.basisQuantity`,
+        "a price is for a quantity above zero",
+      );
+    } else if (
+      value !== undefined &&
+      all(own) &&
+      !explains(value - sum(own), line.quantity.value, line.unitPrice)
+    ) {
+      add(
+        "LINE_AMOUNT_MISMATCH",
+        `lines[${i}].lineAmount`,
+        `the quantity times the price${own.length > 0 ? ", with the discounts and charges of the line," : ""} does not give the ${amount(value)} given`,
+      );
+    }
     return value;
   });
   const amounts: Record<Adjustment["kind"], bigint[]> = { allowance: [], charge: [] };
@@ -363,8 +409,6 @@ export function checkEn16931(
     rounding: total("roundingAmount"),
     payable: total("payableAmount"),
   };
-  const all = <T>(values: readonly (T | undefined)[]): values is readonly T[] =>
-    !values.includes(undefined);
   const check = (path: string, what: string, expected: bigint, found: bigint, rule: string) => {
     if (expected === found) return;
     add(
@@ -449,6 +493,20 @@ export function checkEn16931(
       payable: given.payable as bigint,
     },
   };
+}
+
+/** What the syntax CII D16B has no place for, where EN 16931 and UBL have one. */
+export function checkCii(invoice: Invoice): EInvoiceProblem[] {
+  const corrected = (invoice.references ?? []).filter(({ type }) => type === "invoice");
+  return corrected.length <= 1
+    ? []
+    : [
+        {
+          code: "CORRECTED_INVOICES_NOT_WRITABLE",
+          path: "references",
+          message: `a credit note in CII names one corrected invoice, and this one corrects ${corrected.length}: write it in UBL, which names them all`,
+        },
+      ];
 }
 
 /**

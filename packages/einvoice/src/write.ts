@@ -1,5 +1,5 @@
 import type { Invoice } from "@libredi/contracts/canonical/v1";
-import { checkEn16931 } from "./check.ts";
+import { checkCii, checkEn16931 } from "./check.ts";
 import { toCii } from "./cii.ts";
 import { type Addition, completeInvoice } from "./complete.ts";
 import { type EInvoiceFormat, invoiceSchemaProblem } from "./format.ts";
@@ -30,6 +30,7 @@ export function writeEInvoice(format: EInvoiceFormat, document: unknown): Writte
     ...completed.problems,
     ...checkEn16931(completed.invoice).problems,
     ...(france ? checkFrance(completed.invoice) : []),
+    ...(format.syntax === "cii" ? checkCii(completed.invoice) : []),
   ].map((problem) => {
     // The format has the address and it was not used: the operator looks there, not for a datum
     // that is missing.

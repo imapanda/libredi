@@ -1,4 +1,4 @@
-export { checkEn16931, checkInvoice } from "./check.ts";
+export { checkCii, checkEn16931, checkInvoice } from "./check.ts";
 export { toCii } from "./cii.ts";
 export { type Addition, type Completed, completeInvoice } from "./complete.ts";
 export {

@@ -12,6 +12,7 @@
 # The downloads are checked against their SHA-256 and cached; nothing of them is committed.
 #
 #   scripts/en16931-validate.sh
+#   EN16931_RANDOM=2000 EN16931_SEED=7 scripts/en16931-validate.sh   # more random invoices
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -65,6 +66,8 @@ unzip -q -o -j "$cache/en16931-cii-$artefacts.zip" xslt/EN16931-CII-validation.x
 
 node packages/einvoice/scripts/write-examples.ts "$work/out"
 node packages/cli/scripts/write-einvoices.ts "$work/out"
+# Random invoices that the checks of the package accept: the official rules must accept them too.
+node packages/einvoice/scripts/write-random.ts "$work/out" "${EN16931_RANDOM:-150}" "${EN16931_SEED:-16931}"
 
 java() {
   docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint java \

@@ -1,16 +1,18 @@
 import type { Adjustment, Party, Tax } from "@libredi/contracts/canonical/v1";
-import { checkInvoice } from "./check.ts";
+import { checkCii, checkInvoice } from "./check.ts";
 import {
   amount,
   CATEGORY,
   cents,
   dateOf,
+  EInvoiceError,
   exemptionReason,
   type Invoice,
   idsOf,
   legalIdOf,
   number,
   rate,
+  referencesOf,
   unit,
   vatOf,
 } from "./model.ts";
@@ -109,14 +111,11 @@ function allowanceCharge(a: Adjustment, withTax: boolean): string {
  */
 export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
   const totals = checkInvoice(invoice);
+  const [problem] = checkCii(invoice);
+  if (problem !== undefined) throw new EInvoiceError([problem]);
   const credit = invoice.invoiceKind === "creditNote";
   const currency = invoice.currency;
-  const refs = invoice.references ?? [];
-  const ref = (type: string) => refs.find((r) => r.type === type);
-  const order = ref("order");
-  const despatch = ref("despatchAdvice");
-  const contract = ref("contract");
-  const corrected = refs.filter((r) => r.type === "invoice");
+  const { order, corrected, despatchAdvice: despatch, contract, others } = referencesOf(invoice);
   const { supplier, buyer, shipTo } = invoice.parties;
   const adjustments = invoice.adjustments ?? [];
   const accounting = invoice.accountingTax;
@@ -218,6 +217,16 @@ export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
         contract === undefined
           ? ""
           : el("ram:ContractReferencedDocument", {}, text("ram:IssuerAssignedID", contract.value)),
+        // 916: a document that supports the invoice, and is not with it.
+        others.map(({ id, description }) =>
+          el(
+            "ram:AdditionalReferencedDocument",
+            {},
+            text("ram:IssuerAssignedID", id),
+            text("ram:TypeCode", "916"),
+            text("ram:Name", description),
+          ),
+        ),
       ),
       // The delivery is required by the schema, even empty.
       `<ram:ApplicableHeaderTradeDelivery>${[
