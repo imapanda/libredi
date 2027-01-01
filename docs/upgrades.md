@@ -53,7 +53,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, four changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -67,6 +67,13 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Canonical documents** (#638): a message whose canonical document breaks its schema now fails
+  with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate or a
+  date the ERP writes `25/10/2030`. A mapping that gives such documents today stops working on them
+  after the upgrade, and its fixtures may not show it. `libredi recheck` (step 2 of a git checkout)
+  runs the last messages of the instance through their mappings again and lists those this version
+  would refuse. Correct the mappings it names, promote them, and run it until it passes. There is
+  no setting to keep the former behaviour.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -115,7 +122,10 @@ the folder of the stack:
    of `jsonata` is in the release notes, and each mapped message records the engine of the
    worker's release (`engine` in the `detail` of its move to `mapped`, in `api.transitions`).
    Every version must pass: one that fails would map its messages differently after the upgrade;
-   fix it in test and promote it again first. A release that changes the engine is best upgraded
+   fix it in test and promote it again first. The command then runs the last messages of each
+   environment (50 in each state; `--messages` changes it) through the promoted versions that
+   mapped them, up to their canonical document, and lists those this version would refuse, and the
+   versions none of these messages used. A release that changes the engine is best upgraded
    all at once, not one service at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which

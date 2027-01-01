@@ -37,6 +37,7 @@ limit, and cannot reach the network, the clock or the file system.
 | 404 | `archive-object-not-found` | The archive has no file with that SHA-256 | No, unless the file is still being written |
 | 405, 413, 415 | `method-not-allowed`, `payload-too-large`, `unsupported-media-type` | Not POST, more than 1 MiB, not `application/json` | No |
 | 422 | `mapping-failed` | The mapping failed on this document: `code`, `field`, `position` say how (see `@libredi/mapping`) | No: same answer every time |
+| 422 | `mapping-failed`, `code` `CANONICAL_INVALID` | The mapping ran, and what it gave is not the valid canonical document its `flow` names: `field` is the place, `detail` the rule and the schema ([canonical documents](../contracts/canonical/README.md#where-a-document-is-checked)) | No |
 | 422 | `input-not-json`, `input-too-large` | The input is not a UTF-8 JSON document, or is larger than the replica reads | No |
 | 500 | `archive-corrupted`, `internal-error` | A file of the archive does not match its name, or a bug | Another replica will not help |
 | 503 | `overloaded`, `worker-failed`, `archive-unavailable`, `archive-not-configured` | Not now: `Retry-After` says when | Yes, on another replica if there is one |

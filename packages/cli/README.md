@@ -219,13 +219,10 @@ promotion to production; they do not change the exit status.
 | 3 | The file cannot be read, is not YAML, does not follow the schema, has an expression that does not parse or calls an unavailable function such as `$eval`: nothing is run |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
 
-The canonical side of the fixtures is not checked against the canonical schemas here; the tests of
-`@libredi/contracts` do it for the examples.
-
 ## `libredi recheck`
 
 ```text
-libredi recheck --api <url> [--timeout <ms>]
+libredi recheck --api <url> [--messages <n>] [--timeout <ms>]
 ```
 
 Runs again the fixtures of every **promoted** mapping version an instance stores, and of every
@@ -238,6 +235,16 @@ nothing. Drafts are left out: they run in test only. A fixture fails as with `li
 when the fixture itself is invalid (`FIXTURE_INVALID`). An instance with no promoted version is
 not a pass: nothing was checked (3).
 
+Then it runs real documents, which take paths that fixtures do not (#638): in each environment the
+token has, the newest `--messages` messages (50 by default, 0 for none, 100 at most) of each state
+of a mapped message (`mapped`, `delivered`, `acknowledged`). Each of their documents goes again
+through the promoted versions that mapped it, up to its
+[canonical document](../../contracts/canonical/README.md#where-a-document-is-checked), which must be
+valid. A message that fails here would fail in production after the upgrade. Left out, and said so:
+messages mapped by a version since replaced or by a draft, documents that retention removed, and the
+promoted versions that none of these messages used. The lines quote at most 32 characters of a value
+of a document: keep them as you keep the messages.
+
 ```text
 Engine: jsonata 2.3.1. 2 promoted and 0 retired mapping versions.
 pass mapping 1 version 1 (Order to CSV): 3 fixtures
@@ -245,13 +252,16 @@ FAIL mapping 2 version 1 (Order to CSV):
   FAIL first order
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
+Messages: 61 documents of 58 messages mapped lately by promoted versions went through them again.
+FAIL message 5b0c7a52-3f0e-4c43-9d53-1d8f5a0c7e11 (production), document 1: CANONICAL_INVALID in issueDate: it is "25/10/2030", and must be a date written YYYY-MM-DD, or a date and a time with its UTC offset (RFC 3339) (contracts/canonical/v1/invoice.schema.json, rule anyOf)
 Result: 1 of 2 versions fail on jsonata 2.3.1: do not upgrade before they are fixed and promoted again.
+Result: 1 messages mapped lately would fail on this release: do not upgrade before their mappings are corrected and promoted again.
 ```
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The fixtures of every promoted and retired version pass |
-| 1 | A fixture of such a version fails, or a version is no longer a valid mapping |
+| 0 | The fixtures of every promoted and retired version pass, and the messages checked |
+| 1 | A fixture or a message fails, or a version is no longer a valid mapping |
 | 2 | The command line is wrong |
 | 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
@@ -265,6 +275,9 @@ libredi convert <input>... --flow <flow> --registry <path> [--output <path>]
 
 Converts a file through a [flow](../../examples/README.md#flow-files): the mappings, the ERP format
 and, outbound, the envelope it names. The direction is that of the flow.
+
+The canonical document between the mappings is checked against its schema as in production: an invalid
+one stops the conversion (`CANONICAL_INVALID`, status 1).
 
 - **Inbound**, an EDIFACT file (or `-` for standard input) becomes the files of the ERP format.
   The file is validated against the registry first, as `inspect` does: a file with errors is not
