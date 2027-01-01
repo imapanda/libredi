@@ -35,7 +35,7 @@ correct its call.
 
 ## Install
 
-You need a clone of the repository with its dependencies installed, and Node.js 26.13.1 (see
+You need a clone of the repository with its dependencies installed, and Node.js 26.14.0 (see
 [Development](development.md#prerequisites)):
 
 ```bash

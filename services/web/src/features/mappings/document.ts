@@ -121,6 +121,7 @@ export function fieldRows(data: Record<string, unknown>): FieldRow[] {
       const at = [...path, name];
       const confidence = value["confidence"];
       const specRef = value["specRef"];
+      const link = isRecord(specRef) ? webAddress(text(specRef["url"])) : undefined;
       const forEach = text(value["forEach"]);
       const expression = text(value["expression"]);
       const note = text(value["note"]);
@@ -140,9 +141,7 @@ export function fieldRows(data: Record<string, unknown>): FieldRow[] {
                 ...(text(specRef["location"]) === undefined
                   ? {}
                   : { location: text(specRef["location"]) as string }),
-                ...(text(specRef["url"]) === undefined
-                  ? {}
-                  : { url: text(specRef["url"]) as string }),
+                ...(link === undefined ? {} : { url: link }),
               },
             }
           : {}),
@@ -265,4 +264,18 @@ export function fixtures(
     input: fixture["input"],
     expected: fixture["expected"],
   }));
+}
+
+/**
+ * A link a page may follow: an http or https address, else nothing. A mapping comes from a person
+ * or an assistant; the contract asks for such an address, and the console does not rely on it.
+ */
+export function webAddress(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 }

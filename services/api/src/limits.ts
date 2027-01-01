@@ -99,6 +99,27 @@ export function limitsFromEnv(env: NodeJS.ProcessEnv): ApiLimits {
   return limits;
 }
 
+/** The api's connections to PostgreSQL per replica, by default and at most. */
+export const DEFAULT_DATABASE_CONNECTIONS = 10;
+export const MAX_DATABASE_CONNECTIONS = 100;
+
+/**
+ * The size of the api's pool of PostgreSQL connections (LIBREDI_API_DATABASE_CONNECTIONS): each
+ * counts against max_connections with those of the other services (docs/operations.md#connections).
+ * Empty keeps the default; anything but a whole number from 1 to 100 stops the api at start-up.
+ */
+export function databaseConnectionsFromEnv(env: NodeJS.ProcessEnv): number {
+  const value = env["LIBREDI_API_DATABASE_CONNECTIONS"];
+  if (value === undefined || value === "") return DEFAULT_DATABASE_CONNECTIONS;
+  const parsed = /^[1-9][0-9]{0,2}$/.test(value) ? Number(value) : Number.NaN;
+  if (!(parsed <= MAX_DATABASE_CONNECTIONS)) {
+    throw new Error(
+      `LIBREDI_API_DATABASE_CONNECTIONS must be a whole number from 1 to ${MAX_DATABASE_CONNECTIONS}, got "${value}"`,
+    );
+  }
+  return parsed;
+}
+
 /**
  * Bounds the time a route takes to answer, from the moment its request is received: an expensive
  * query or a stuck dependency cannot hold a connection longer than that. The caller gets 503 and

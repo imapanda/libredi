@@ -22,7 +22,7 @@ this page takes one path through them.
 
 ## 1. Install the command line
 
-You need Git, Node.js 26.13.1 and pnpm 12.15.0, on Linux, macOS or Windows. The versions are
+You need Git, Node.js 26.14.0 and pnpm 12.15.0, on Linux, macOS or Windows. The versions are
 pinned: pnpm refuses another major version of Node.js.
 
 ```bash
