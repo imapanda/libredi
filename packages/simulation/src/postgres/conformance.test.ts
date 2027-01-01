@@ -295,8 +295,10 @@ function storyOf(
         ),
       () =>
         statement(
-          `UPDATE pgmq."q_messages" SET vt = clock_timestamp() + make_interval(secs => $3)
-      WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+          `UPDATE pgmq."q_messages" SET vt = clock_timestamp() + make_interval(secs => $3)${pick(
+            "reading",
+            ["", ", read_ct = read_ct - 1"],
+          )} WHERE msg_id = $1::bigint AND read_ct = $2${pick("reading", ["", " AND read_ct > 0"])} RETURNING msg_id`,
           [`job ${jobId}`, pick("read", [0, 1, 2]), pick("put off", [0, 600])],
         ),
     ];

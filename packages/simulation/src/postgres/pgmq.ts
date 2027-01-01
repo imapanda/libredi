@@ -108,6 +108,7 @@ export async function delay(
   seconds: number,
   uncount = false,
 ): Promise<boolean> {
+  if (uncount && readCount < 1) return false;
   const job = await held(tx, queue, id, readCount);
   if (job === undefined) return false;
   tx.put(jobsOf(queue), id, {
@@ -123,8 +124,9 @@ const SEND =
   /^SELECT pgmq\.send\(\$1, \$2::jsonb(, \$3::jsonb)?(?:, \$[34]::integer)?\)(?:::text AS (\w+))?$/;
 const FENCED_DELETE =
   /^DELETE FROM pgmq\."q_(\w+)" WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
+/** With the reading given back, or not: a job put off because what it needs is down (#807). */
 const FENCED_DELAY =
-  /^UPDATE pgmq\."q_(\w+)" SET vt = clock_timestamp\(\) \+ make_interval\(secs => \$3\) WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
+  /^UPDATE pgmq\."q_(\w+)" SET vt = clock_timestamp\(\) \+ make_interval\(secs => \$3\)(, read_ct = read_ct - 1)? WHERE msg_id = \$1::bigint AND read_ct = \$2(?: AND read_ct > 0)? RETURNING msg_id$/;
 
 const DELETE = /^SELECT pgmq\.delete\(\$1, \$2::bigint\)(?: AS done)?$/;
 const PUT_BACK = /^SELECT pgmq\.set_vt\(\$1, \$2::bigint, clock_timestamp\(\)\)$/;
@@ -183,7 +185,8 @@ export async function pgmqStatement(
   if (delaying !== null) {
     const queue = delaying[1] as string;
     const id = String(values[0]);
-    const done = await delay(tx, queue, id, Number(values[1]), Number(values[2]));
+    const uncount = delaying[2] !== undefined;
+    const done = await delay(tx, queue, id, Number(values[1]), Number(values[2]), uncount);
     return rows(done ? [{ msg_id: id }] : []);
   }
   return undefined;
