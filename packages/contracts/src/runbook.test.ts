@@ -26,8 +26,11 @@ const anchor = (heading: string) =>
 const doc = read("docs/runbook.md");
 /** Each entry (### heading) and its text, up to the next heading. */
 const entries = new Map<string, { heading: string; text: string }>();
+/** Headings whose anchor another has: GitHub would give them `-1`, and a link the first. */
+const repeated: string[] = [];
 for (const section of doc.split(/^### /m).slice(1)) {
   const [heading = "", ...rest] = section.split("\n");
+  if (entries.has(anchor(heading))) repeated.push(heading);
   entries.set(anchor(heading), { heading, text: rest.join("\n").split(/^## /m)[0] ?? "" });
 }
 
@@ -74,9 +77,12 @@ describe("docs/runbook.md", () => {
   );
 
   it.each(kinds)("has an entry for the in-app alert %s", (kind) => {
+    // Its email links it: packages/alerts/src/runbook.test.ts.
     expect(entries.has(`in-app-${kind}`)).toBe(true);
-    // The email of the alert links it.
-    expect(read("packages/alerts/src/email.ts")).toContain("#in-app-${kind}");
+  });
+
+  it("has one entry of each name", () => {
+    expect(repeated).toEqual([]);
   });
 
   it("says, in each entry, what the alert means and what to do", () => {

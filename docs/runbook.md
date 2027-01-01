@@ -83,7 +83,8 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: the console, *Messages*, state `failed`: each with its error in plain language.
 - **Do**: [a failed message, and replay](operations.md#a-failed-message-and-replay): fix the cause
   (the partner's file, a mapping, an endpoint), then replay; or close it with the partner.
-- **Resolved when**: no message of the environment is `failed`.
+- **Resolved when**: every failed message of the environment has been replayed; those closed with
+  the partner stay `failed`: silence the alert for them, or replay them.
 
 ### LibrediMessagesStuck
 
@@ -323,9 +324,23 @@ The section [PostgreSQL](operations.md#postgresql) of operations has the queries
 ### LibrediPostgresConnectionsHigh
 
 - **Means**: more than 80 % of the connections are used: the next replicas cannot connect.
-- **Confirm**: `scripts/check-postgres.sh --verbose`.
-- **Do**: fewer replicas, or a larger `max_connections` ([PostgreSQL](operations.md#postgresql)).
+- **Confirm**: `scripts/check-postgres.sh --verbose`, and who holds them with the query of
+  [connections](operations.md#connections).
+- **Do**: fewer replicas, or a larger `LIBREDI_POSTGRES_MAX_CONNECTIONS`, within the memory of the
+  postgres service ([connections](operations.md#connections)).
 - **Resolved when**: under 80 %.
+
+### LibrediPostgresConnectionsNearLimit
+
+- **Means**: more than 95 % of the connections are used: PostgreSQL refuses the next sessions
+  (`53300`). A worker replica that starts restarts in a loop, the api's pool cannot grow (500s at
+  intake), a connector cannot poll.
+- **Confirm**: as for `LibrediPostgresConnectionsHigh`; the worker's start-up line
+  `PostgreSQL has fewer connections free than this replica takes`.
+- **Do**: at once, scale a service down (`docker compose up -d --scale worker=<n>`), or end
+  connections that are not given back (`pg_terminate_backend`). Then size the budget
+  ([connections](operations.md#connections)).
+- **Resolved when**: under 95 %; `LibrediPostgresConnectionsHigh` may still fire.
 
 ### LibrediPostgresLongTransaction
 

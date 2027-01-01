@@ -6,6 +6,52 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: a probe that goes through every 15 minutes fires nothing
+    interval: 1m
+    input_series:
+      - series: 'libredi_probe_first_run_timestamp_seconds{instance="node-exporter:9100"}'
+        values: '0x75'
+      - series: 'libredi_probe_last_run_timestamp_seconds{instance="node-exporter:9100"}'
+        values: '0x14 900x15 1800x15 2700x15 3600x15'
+      - series: 'libredi_probe_last_success_timestamp_seconds{instance="node-exporter:9100"}'
+        values: '0x14 900x15 1800x15 2700x15 3600x15'
+      - series: 'libredi_probe_success{instance="node-exporter:9100"}'
+        values: '1x75'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LibrediProbeFailing
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LibrediProbeNotRunning
+        exp_alerts: []
+
+  - name: a probe that went through, then stopped running, is not running, not failing
+    interval: 1m
+    input_series:
+      - series: 'libredi_probe_first_run_timestamp_seconds{instance="node-exporter:9100"}'
+        values: '0x60'
+      - series: 'libredi_probe_last_run_timestamp_seconds{instance="node-exporter:9100"}'
+        values: '0x14 900x45'
+      - series: 'libredi_probe_last_success_timestamp_seconds{instance="node-exporter:9100"}'
+        values: '0x14 900x45'
+      - series: 'libredi_probe_success{instance="node-exporter:9100"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LibrediProbeNotRunning
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: LibrediProbeNotRunning
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediprobenotrunning"
+              summary: "scripts/probe.sh has not run for 30 minutes"
+              description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: the chain is not proved meanwhile."
+      - eval_time: 55m
+        alertname: LibrediProbeFailing
+        exp_alerts: []
+
   - name: the probe says when the chain stops delivering, and when it stops running
     interval: 1m
     input_series:
@@ -535,6 +581,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresconnectionshigh"
               summary: "PostgreSQL has used 86.29% of its connections"
               description: "New connections will be refused: too many replicas, or connections that are not given back. See docs/operations.md#connections."
       - eval_time: 25m
@@ -542,5 +589,6 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical }
             exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresconnectionsnearlimit"
               summary: "PostgreSQL has used 97.46% of its connections"
               description: "The next sessions are refused (53300): a worker replica that starts restarts in a loop, the api's pool cannot grow (500s at intake), a connector cannot poll. See docs/operations.md#connections."

@@ -345,6 +345,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresconnectionsnearlimit"
           summary: "PostgreSQL has used {{ $value | humanizePercentage }} of its connections"
           description: "The next sessions are refused (53300): a worker replica that starts restarts in a loop, the api's pool cannot grow (500s at intake), a connector cannot poll. See docs/operations.md#connections."
 
