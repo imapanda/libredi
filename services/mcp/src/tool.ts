@@ -80,7 +80,8 @@ export const ERRORS = {
   TOKEN_REFUSED: "The token was revoked or has expired.",
   CONFLICT: "What is already there stops it.",
   REJECTED: "The api refuses what was asked: a value it does not take, or a state that forbids it.",
-  DRAFT_REFUSED: "A draft does not say how sure its fields are, or where they come from, or a field of low confidence would no longer be low.",
+  DRAFT_REFUSED:
+    "A draft does not say how sure its fields are, or where they come from, or a field of low confidence would no longer be low.",
   MAPPING_STOPPED: "The mapping stopped on this input; the data has the code, the field and why.",
   OUT_OF_RANGE: "`start` is past the end.",
   TOO_LARGE: "The file is too large to be read or sent through this server.",

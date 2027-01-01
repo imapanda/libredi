@@ -353,19 +353,35 @@ const problem = (status: number, title: string, detail: string) => ({
   detail,
 });
 
-async function readBody(request: IncomingMessage, within: number): Promise<Buffer | undefined> {
-  const slow = setTimeout(
-    () => request.destroy(new DOMException("the body came too slowly", "AbortError")),
-    within,
-  );
+const SLOW = Symbol("too slow");
+
+/** What a client sends, or SLOW when it takes longer than it may. */
+async function inTime<T>(sent: Promise<T>, within: number): Promise<T | typeof SLOW> {
+  // Given up, it fails later, when its connection is closed: nobody waits for it any more.
+  sent.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  const slow = new Promise<typeof SLOW>((resolve) => {
+    timer = setTimeout(resolve, within, SLOW);
+  });
   try {
-    return await wholeBody(request);
+    return await Promise.race([sent, slow]);
   } finally {
-    clearTimeout(slow);
+    clearTimeout(timer);
   }
 }
 
-async function wholeBody(request: IncomingMessage): Promise<Buffer | undefined> {
+/** Gives an answer at the pace its client reads it, for so long at most: then it is cut. */
+export async function relay(
+  body: ReadableStream<Uint8Array>,
+  response: ServerResponse,
+  within: number,
+): Promise<void> {
+  await pipeline(Readable.fromWeb(body as NodeReadableStream<Uint8Array>), response, {
+    signal: AbortSignal.timeout(within),
+  });
+}
+
+async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
   // A request that says it is over the limit is refused before a byte of it is held.
   const declared = Number(request.headers["content-length"]);
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return undefined;
@@ -645,7 +661,19 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     // Once, however the request ends: answered, failed, or its client gone.
     response.once("close", place);
 
-    const body = request.method === "POST" ? await readBody(request, options.bodyMs ?? BODY_MS) : undefined;
+    const body =
+      request.method === "POST"
+        ? await inTime(readBody(request), options.bodyMs ?? BODY_MS)
+        : undefined;
+    if (body === SLOW) {
+      sendJson(
+        response,
+        408,
+        problem(408, "Request Timeout", "The body of the request did not arrive in time."),
+        { "content-type": "application/problem+json", connection: "close" },
+      );
+      return;
+    }
     if (request.method === "POST" && body === undefined) {
       sendJson(
         response,
@@ -690,11 +718,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       response.end();
       return;
     }
-    // At the pace the client reads it, for as long as an answer may take; a client that leaves ends
-    // it (and the error is the catch's).
-    await pipeline(Readable.fromWeb(answer.body as NodeReadableStream<Uint8Array>), response, {
-      signal: AbortSignal.timeout(options.answerMs ?? ANSWER_MS),
-    });
+    // A client that leaves, or reads too slowly, ends it (and the error is the catch's).
+    await relay(answer.body, response, options.answerMs ?? ANSWER_MS);
   }
   server.requestTimeout = 60_000;
   server.headersTimeout = 10_000;

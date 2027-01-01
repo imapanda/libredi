@@ -8,7 +8,9 @@ describe("the folder read when none is given", () => {
     }
     for (const cwd of ["/home/edi", "/home", "/"]) {
       expect(() => defaultFolder(cwd, "/home/edi")).toThrow(ToolProblem);
-      expect(() => defaultFolder(cwd, "/home/edi")).toThrow(/name the folder of your EDIFACT files/);
+      expect(() => defaultFolder(cwd, "/home/edi")).toThrow(
+        /name the folder of your EDIFACT files/,
+      );
     }
     expect(() => defaultFolder("/", "/root")).toThrow(ToolProblem);
   });

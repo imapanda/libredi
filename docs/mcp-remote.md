@@ -122,11 +122,15 @@ The arguments in bold are required; `environment` is `test` by default for the t
 - **A draft says where it comes from.** `create_mapping_version` refuses a version where a field
   that reads the input, and that the assistant added or changed, has no `confidence` or no
   `specRef` with a source and a location. A field of `low` confidence blocks the promotion until a
-  person raises it: through this server, it stays where it is, and low.
+  person raises it: through this server, it stays where it is, and low. `update_flow` and
+  `create_flow` keep to it too: a flow is not moved from a version with such a field to another
+  mapping, or to an earlier version, that says nothing of the doubt, unless a person has promoted
+  that version.
 - **Secrets stay a person's.** The settings of an endpoint name a secret as
   `{"stored": "<field>"}`, which a person stores in the console; a reference to a variable or a file
-  of the connectors is refused. Of an alert webhook, the assistant reads where it goes, never the
-  whole address.
+  of the connectors is refused. Of an address (an alert webhook, the `url` of an endpoint), the
+  assistant reads where it goes, `https://host/…#<digest>`, never its path, which is often its
+  credential; given back as it was read, the address is kept.
 - **A flow's settings are checked by name and shape**: the ERP format and the envelope, as
   [contracts/flow](../contracts/flow/README.md#in-the-database) has them.
 - **Sizes**: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the
@@ -155,7 +159,7 @@ follows, as data.
 | `TOKEN_REFUSED` | The token was revoked or has expired. |
 | `CONFLICT` | What is already there stops it. |
 | `REJECTED` | The api refuses what was asked: a value it does not take, or a state that forbids it. |
-| `DRAFT_REFUSED` | A draft does not say how sure its fields are, or where they come from. |
+| `DRAFT_REFUSED` | A draft does not say how sure its fields are, or where they come from, or a field of low confidence would no longer be low. |
 | `MAPPING_STOPPED` | The mapping stopped on this input; the data has the code, the field and why. |
 | `OUT_OF_RANGE` | `start` is past the end. |
 | `TOO_LARGE` | The file is too large to be read or sent through this server. |
@@ -183,7 +187,7 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
 - A replica serves 8 requests of one token at once, and 48 in all: each may hold a body of 1.5 MiB
   and the answers of the api. Beyond, 429 for the token or 503 for the replica, with
   `Retry-After: 1`, before the body is read; more replicas serve more. A body has 20 seconds to
-  arrive, and an answer 60 to be read. A client that leaves stops what was asked of the api for it.
+  arrive (408 after that), and an answer 60 to be read. A client that leaves stops what was asked of the api for it.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;

@@ -308,7 +308,10 @@ describe("mappings and flows", () => {
     // A doubt is a person's to remove: not by another version, another mapping or another flow.
     const copy = idIn(await ok(admin, "create_mapping", { name: "Sample orders, again" }));
     await ok(admin, "create_mapping_version", { mappingId: copy, document: withDate("high") });
-    const chains = [{ mappingId, version: 1 }, { mappingId: copy, version: 1 }];
+    const chains = [
+      { mappingId, version: 1 },
+      { mappingId: copy, version: 1 },
+    ];
     const flow = { ...wanted, name: "Another", messageVersion: "D.01B" };
     for (const dry_run of [true, false]) {
       for (const step of chains) {
@@ -317,7 +320,9 @@ describe("mappings and flows", () => {
         expect(kept).toContain(`${DATE}: its confidence is low in version 2`);
       }
       const other = { ...flow, mappings: chains.slice(1), dry_run };
-      expect(await refused(admin, "create_flow", other)).toContain(`${DATE}: its confidence is low`);
+      expect(await refused(admin, "create_flow", other)).toContain(
+        `${DATE}: its confidence is low`,
+      );
     }
     expect(dataOf(await ok(operator, "get_flow", { environment: "test", id }))).toMatchObject({
       mappings: [{ mappingId, version: 2 }],

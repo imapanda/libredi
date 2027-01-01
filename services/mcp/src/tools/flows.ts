@@ -18,7 +18,6 @@ import {
   pageOf,
   refusal,
   result,
-  type Said,
   SLOW_API_TIMEOUT_MS,
   say,
   searched,
@@ -247,7 +246,9 @@ export function registerFlowTools(tools: Toolbox): void {
       const wanted = patch.mappings ?? [];
       const steps = await chainOf(wanted, api);
       const lost =
-        patch.mappings === undefined ? [] : doubtsLost(present(await chainOf(flow.mappings, api)), present(steps));
+        patch.mappings === undefined
+          ? []
+          : doubtsLost(present(await chainOf(flow.mappings, api)), present(steps));
       return {
         would: say`change ${namesOf(changes)} of flow ${id} in ${environment}`,
         details: lost.length === 0 ? changes : { ...changes, lowConfidenceLost: lost },
@@ -271,7 +272,10 @@ export function registerFlowTools(tools: Toolbox): void {
         const { items } = await api.listFlows({ params: { environment } });
         const now = items.find((known) => known.id === id);
         if (now === undefined) return notThere(say`flow ${id} in ${environment}`, "list_flows");
-        const [runs, wanted] = [await chainOf(now.mappings, api), await chainOf(patch.mappings, api)];
+        const [runs, wanted] = [
+          await chainOf(now.mappings, api),
+          await chainOf(patch.mappings, api),
+        ];
         const lost = doubtsLost(present(runs), present(wanted));
         if (lost.length > 0) return doubtsRefused(lost);
       }

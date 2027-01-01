@@ -1,4 +1,5 @@
-import type { IncomingMessage, Server } from "node:http";
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import { type AddressInfo, connect, type Socket } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
@@ -14,6 +15,7 @@ import {
   type McpHttpOptions,
   REFUSALS_PER_MINUTE,
   REFUSED_TOKEN_MS,
+  relay,
 } from "./http.ts";
 
 const GOOD = `libredi_0000000000000001_${"v".repeat(43)}`;
@@ -487,8 +489,12 @@ describe("a client that is slow on purpose", () => {
       onError: (error) => errors.push(error),
     });
     try {
-      const sockets = await Promise.all(Array.from({ length: AT_ONCE_PER_TOKEN }, () => open(base)));
+      const sockets = await Promise.all(
+        Array.from({ length: AT_ONCE_PER_TOKEN }, () => open(base)),
+      );
+      const said = Promise.all(sockets.map((socket) => once(socket, "data")));
       for (const socket of sockets) socket.write(`${head(1_000_000)}{`);
+      for (const [answer] of await said) expect(String(answer)).toMatch(/^HTTP\/1\.1 408 /);
       await Promise.all(sockets.map(gone));
       expect((await post(GOOD)).status).toBe(200);
       expect(errors).toEqual([]);
@@ -498,23 +504,32 @@ describe("a client that is slow on purpose", () => {
   });
 
   it("does not keep a place by not reading its answer", async () => {
-    const partners = Array.from({ length: 100 }, (_, n) => ({ id: `${n}`, name: "x".repeat(900) }));
-    const api = (async (input: string | URL | Request) =>
-      String(input).includes("/auth/me")
-        ? Response.json({ id: "1", name: "assistant", role: "viewer" })
-        : Response.json({ items: partners })) as typeof globalThis.fetch;
-    const { base, post, close } = await serve(api, undefined, { answerMs: 300 });
+    // More than the system keeps for a connection: an answer without an end.
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)),
+    });
+    let relayed: Promise<unknown> | undefined;
+    const server = createServer((_request, response) => {
+      relayed = Promise.all([
+        relay(endless, response, 200).then(
+          () => "ended",
+          (error: { code?: string }) => error.code,
+        ),
+        once(response, "close"),
+      ]);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const socket = await open(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
     try {
-      const call = { name: "list_mappings", arguments: { limit: 100 } };
-      // As many answers as it takes to fill what the system keeps for a connection.
-      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call });
-      const socket = await open(base);
       socket.pause();
-      for (let n = 0; n < 200; n++) socket.write(`${head(Buffer.byteLength(body))}${body}`);
-      await gone(socket.resume().pause());
-      expect((await post(GOOD)).status).toBe(200);
+      socket.write("GET / HTTP/1.1\r\nhost: mcp\r\n\r\n");
+      await once(server, "request");
+      // Cut, in one of the two ways the server takes for a client that left: not a fault of its own.
+      const [how] = (await relayed) as [string, unknown[]];
+      expect(["ABORT_ERR", "ERR_STREAM_PREMATURE_CLOSE"]).toContain(how);
     } finally {
-      await close();
+      socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

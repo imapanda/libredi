@@ -126,7 +126,9 @@ export function doubtsLost(runs: readonly Step[], wanted: readonly Step[]): stri
     if (instead.length > 0 && instead.every((step) => step.status !== "draft")) return [];
     const low = new Set(instead.flatMap((step) => lowIn(step).map(([path]) => path)));
     return lowIn(now).flatMap(([path]) =>
-      low.has(path) ? [] : [`${whereLow(path, now)}, which the flow runs, and not in what you give`],
+      low.has(path)
+        ? []
+        : [`${whereLow(path, now)}, which the flow runs, and not in what you give`],
     );
   });
 }
@@ -146,8 +148,7 @@ export function doubtsCopied(others: readonly Step[], wanted: readonly Step[]): 
       ? []
       : [...fieldsOf(step.document)].flatMap(([path, field]) => {
           const from = doubts.get(`${path} ${reads(field)}`);
-          const raised =
-            from?.mappingId === step.mappingId && step.version >= from.version;
+          const raised = from?.mappingId === step.mappingId && step.version >= from.version;
           return from === undefined || raised || field.confidence === "low"
             ? []
             : [`${whereLow(path, from)}, which another flow of this partner runs`];

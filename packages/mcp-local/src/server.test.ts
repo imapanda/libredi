@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dataIn } from "@libredi/mcp-text";
+import { dataIn, MOST_DATA } from "@libredi/mcp-text";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
@@ -206,6 +206,17 @@ describe("the local MCP server", () => {
     expect(id).toBeDefined();
     expect(report.text.trimEnd().endsWith(`</untrusted-content id="${id}">`)).toBe(true);
     expect((await call("validate_edifact", { content: forged })).text).not.toContain(id);
+  });
+
+  it("cuts the segments of a large file, and says so", async () => {
+    const line = "LIN+1++09506000134352:SRV'";
+    const count = 20_000;
+    const content = `UNB+UNOA:3+A+B+301015:0800+1'UNH+1+ORDERS:D:96A:UN'${line.repeat(count)}UNT+${count + 2}+1'UNZ+1+1'`;
+    const { text, isError } = await call("inspect_edifact", { content, segments: true });
+    expect(isError).toBe(false);
+    expect(text).toMatch(/^Result: /);
+    expect(text.length).toBeLessThan(MOST_DATA + 1_000);
+    expect(text).toMatch(/cut|left out|more/i);
   });
 
   it("gives the name of a file, which a partner chose, as data only", async () => {

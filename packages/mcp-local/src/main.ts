@@ -26,7 +26,9 @@ try {
     throw new ToolProblem(say`--drafts needs the folder where drafts may be written.`);
   }
   const folders = await Folders.open(
-    args.length > 0 ? args : [defaultFolder(await realpath(process.cwd()), await realpath(homedir()))],
+    args.length > 0
+      ? args
+      : [defaultFolder(await realpath(process.cwd()), await realpath(homedir()))],
     process.cwd(),
   );
   const drafts =

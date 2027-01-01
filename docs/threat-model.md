@@ -217,19 +217,19 @@ On `main`:
 - **Queues**: jobs are taken with leases and fenced by the attempt read, poison and stuck jobs are
   given up to a dead-letter queue (#300, #312), and the chaos test kills consumers of the queue
   under load and checks that no job is lost or applied twice (#293, closing #101).
-- **Remote MCP server** (#334): tools over Streamable HTTP, behind an API token checked with the
-  api on every request, so the api's role and environments decide what is read; requests whose
-  `Origin` is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
-  untrusted-content markers. The api takes 300 requests a minute per token from it (#344). The
-  tools that act (try a sample or a mapping, configure a partner and its flows, send a test file,
-  replay) work in test only, with a dry run (#366, #372, #513): the api refuses (403) and records
-  every call of the MCP server that is not a read and acts on a production environment, a promotion
-  included, whatever the role of the token. The rule rests on a header that the MCP server sends, so it
-  bounds the tools and not the token: an assistant that can also call the api itself has the token's
-  rights, which is why its token is given no production it does not need. No tool manages a token, takes a secret, or names one
-  by a variable or a file of the connectors; the addresses of a webhook and of an endpoint are
-  given without their path; and a draft keeps the fields of low confidence for a person, also when a
-  flow is given another mapping.
+- **Remote MCP server** (#334): tools over Streamable HTTP, behind an API token checked with the api
+  on every request, so the api's role and environments decide what is read; requests whose `Origin`
+  is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
+  untrusted-content markers. The api takes 300 requests a minute per token from it (#344). The tools
+  that act (try a sample or a mapping, configure a partner and its flows, send a test file, replay)
+  work in test only, with a dry run (#366, #372, #513): the api refuses (403) and records every call
+  of the MCP server that is not a read and acts on a production environment, a promotion included,
+  whatever the role of the token. The rule rests on a header that the MCP server sends, so it bounds
+  the tools and not the token: an assistant that can also call the api itself has the token's
+  rights, which is why its token is given no production it does not need. No tool manages a token,
+  takes a secret, or names one by a variable or a file of the connectors; the addresses of a webhook
+  and of an endpoint are given without their path; and a draft keeps the fields of low confidence
+  for a person, also when a flow is given another mapping.
 - **The local MCP server only reads**, inside the folders it is given (the current one without
   any), unless it is started with `--drafts`: then it also writes, in that folder only, draft
   mappings and flows, the files converted from samples, and the partner's specification and samples

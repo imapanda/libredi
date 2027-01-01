@@ -2,6 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { dataIn, MOST_DATA } from "@libredi/mcp-text";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -27,13 +28,14 @@ let draftsRoot: string;
 let client: Client;
 let readOnlyClient: Client;
 
-/** The example mapping of the contract, with every field that reads the input citing a page. */
+/** An example mapping, the contract's unless another is named, with every field that reads the input citing a page. */
 async function draft(
   overrides: (fields: Record<string, Record<string, unknown>>) => void = () => {},
+  file = "contracts/mapping/examples/csv-to-order-response.mapping.yaml",
 ): Promise<string> {
-  const mapping = parse(
-    await readFile(`${repo}contracts/mapping/examples/csv-to-order-response.mapping.yaml`, "utf8"),
-  ) as { fields: Record<string, Record<string, unknown>> };
+  const mapping = parse(await readFile(`${repo}${file}`, "utf8")) as {
+    fields: Record<string, Record<string, unknown>>;
+  };
   const walk = (group: Record<string, Record<string, unknown>>) => {
     for (const field of Object.values(group)) {
       const expression = field["expression"];
@@ -321,5 +323,37 @@ describe("drafting a mapping from a specification", () => {
     expect(refused.text).toContain("The flow cannot be used:");
     expect(await exists(join(draftsRoot, "erp-side", "flow.yaml"))).toBe(false);
     expect(await exists(join(draftsRoot, "erp-side", "orders.csv.yaml"))).toBe(false);
+  });
+
+  it("quotes what is wrong with an ERP format as data, cut to a bounded size", async () => {
+    const content = await draft(
+      () => {},
+      "examples/onboarding/fictitious-grocer/draft/mapping.yaml",
+    );
+    const name = "partner-side";
+    const kept = await call(client, "draft_mapping", { name, specification: SPEC, content });
+    expect(kept).toMatchObject({ isError: false });
+    const columns = Array.from({ length: 10_000 }, (_, n) => ({
+      name: `C${n}`,
+      field: `OBEY_${n}_${"x".repeat(20)}`,
+    }));
+    const csv = { formatVersion: 1, format: "csv", name: "OBEY", separator: ";" };
+    const files = [{ name: "orders.csv", records: [{ name: "header", columns }] }];
+    for (const format of [
+      "a: [OBEY",
+      "OBEY: {",
+      stringify({ ...csv, format: "OBEY" }),
+      stringify({ ...csv, OBEY: 1 }),
+      stringify({ ...csv, files: [{ name: "orders.csv", records: [{ name: "OBEY" }] }] }),
+      stringify({ ...csv, files }),
+    ]) {
+      await writeFile(join(inputs, "hostile.yaml"), format);
+      const args = { name, title: "Orders", format: "hostile.yaml" };
+      const { text, isError } = await call(client, "draft_flow", args);
+      expect(isError, format.slice(0, 80)).toBe(true);
+      expect(text).toMatch(/^Error NOT_POSSIBLE: The flow cannot be used: the data says why\.\n/);
+      expect(text.replace(dataIn(text) ?? "", ""), text.slice(0, 500)).not.toContain("OBEY");
+      expect(text.length).toBeLessThan(MOST_DATA + 1_000);
+    }
   });
 });
