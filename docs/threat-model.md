@@ -168,9 +168,9 @@ On `main`:
   `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
   `Authentication-Results` headers it writes at the top with its configured authserv-id, one or one
   per check; a forged header lower down is ignored. The server has to report the check for every
-  mail and to remove incoming headers that carry its id. The authserv-id is required; turning the check off takes an explicit
-  `"requireAuthentication": "none"`, which the service warns about at start. Refused mail stays
-  visible, in the error mailbox when its sender is not authenticated.
+  mail and to remove incoming headers that carry its id. The authserv-id is required; turning the
+  check off takes an explicit `"requireAuthentication": "none"`, which the service warns about at
+  start. Refused mail stays visible, in the error mailbox when its sender is not authenticated.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
   characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
