@@ -73,6 +73,8 @@ export const ParseErrorCode = {
   SegmentTooLong: "SEGMENT_TOO_LONG",
   /** A file has more interchanges and messages than are read, or kept to answer it, of one file. */
   TooManyRecords: "TOO_MANY_RECORDS",
+  /** A CONTRL message has no UNT, as the validator says with the same code (`readContrl`). */
+  MessageNotClosed: "MISSING_ENVELOPE_SEGMENT",
   /** A validation has found more issues than are worth counting. */
   TooManyIssues: "TOO_MANY_ISSUES",
   /** A file has more UCI, UCM, UCS and UCD segments than `readContrl` reads. */

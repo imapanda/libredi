@@ -545,6 +545,8 @@ export interface IssueDraft {
   /** The message and the hint, when the finder has better ones than the catalogue's. */
   readonly message?: string;
   readonly hint?: string;
+  /** The segment opens a group of segments, and it is the group that the issue is about. */
+  readonly group?: boolean;
   /** Fills `{unit}` of a message. */
   readonly unit?: string;
   /** Fills `{name}` of a message: how the registry names the element, "quantity (6060)". */

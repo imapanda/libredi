@@ -358,7 +358,7 @@ describe("correlating an acknowledgement with what was sent", () => {
     ]);
   });
 
-  it("notices messages that the CONTRL names and the interchange did not have, or forgot", () => {
+  it("notices messages that the CONTRL names and the interchange did not have", () => {
     const one = { ...sentOf("valid", "orders-d96a-s3-unoa-multi-message") };
     const [accepted] = readContrl(readSample("valid", "contrl-s3-unoa-accepted")).acknowledgements;
     const fewer = correlate(
@@ -366,11 +366,12 @@ describe("correlating an acknowledgement with what was sent", () => {
       [{ ...one, messages: ["1"] }],
     );
     expect(fewer.correlations[0]?.problems).toEqual(["UNKNOWN_MESSAGE"]);
+    // One that it does not name is accepted with the interchange.
     const more = correlate(
       [accepted as NonNullable<typeof accepted>],
       [{ ...one, messages: ["1", "2", "3"] }],
     );
-    expect(more.correlations[0]?.problems).toEqual(["MESSAGE_NOT_ACKNOWLEDGED"]);
+    expect(more.correlations[0]?.problems).toEqual([]);
     const unknown: SentInterchange = {
       reference: one.reference,
       sender: one.sender,
@@ -573,7 +574,7 @@ describe("what the review of the CONTRL found", () => {
     const cutInSecondMessage = answer(`${ASKING}${MSG}UNH+2+ORDERS:D:96A:UN'BGM+22`);
     const [one] = cutInSecondMessage.interchanges;
     expect(one?.outcome).toBe("rejected");
-    expect(lines(one?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+4+12'");
+    expect(lines(one?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+4+13+UNZ'");
     expect(lines(one?.contrl ?? null).some((line) => line.startsWith("UCM"))).toBe(false);
     expect(cutInSecondMessage.report.complete).toBe(false);
 
@@ -586,11 +587,11 @@ describe("what the review of the CONTRL found", () => {
       ],
     );
     expect(lines(second.interchanges[0]?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+7'");
-    expect(lines(second.interchanges[1]?.contrl ?? null)).toContain("UCI+R2+C:1+D:1+4+12+UNH'");
+    expect(lines(second.interchanges[1]?.contrl ?? null)).toContain("UCI+R2+C:1+D:1+4+13+UNZ'");
     // Garbage after a message, in an interchange that is not closed.
     const garbage = answer(`${ASKING}${MSG}@@@`);
     expect(garbage.interchanges[0]?.outcome).toBe("rejected");
-    expect(lines(garbage.interchanges[0]?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+4+12'");
+    expect(lines(garbage.interchanges[0]?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+4+18'");
   });
 
   it("has nothing to answer for a file with no interchange it could read the address of", () => {
@@ -676,7 +677,11 @@ describe("what the review of the CONTRL found", () => {
     const [two] = answer(badElement, { validate: { registries: [registry] } }).interchanges;
     const [read2] = readContrl(two?.contrl ?? new Uint8Array()).acknowledgements;
     expect(read2?.messages[0]?.segmentErrors).toEqual([
-      { position: 3, code: null, elements: [{ code: "13", element: 1, component: 1 }] },
+      {
+        position: 3,
+        code: null,
+        elements: [{ code: "13", element: 1, component: 1, repetition: null }],
+      },
     ]);
     expect(read2?.messages[0]).toMatchObject({ status: "rejected", code: null });
   });
@@ -715,17 +720,19 @@ describe("what the review of the CONTRL found", () => {
       VALUE_TOO_LONG: "39",
       VALUE_TOO_SHORT: "40",
       INVALID_CHARACTER: "21",
-      UNKNOWN_CODE: "14",
+      UNKNOWN_CODE: "12",
       SEGMENT_OUT_OF_ORDER: "15",
       UNKNOWN_SEGMENT: "15",
-      UNEXPECTED_SEGMENT: "15",
+      UNEXPECTED_SEGMENT: "33",
       REPETITION_NOT_ALLOWED: "15",
+      UNEXPECTED_END_OF_FILE: "13",
+      INVALID_UNA: "20",
       UNEXPECTED_ELEMENT: "16",
       UNEXPECTED_COMPONENT: "16",
       TOO_MANY_REPETITIONS: "35",
       ELEMENT_REPEATED_TOO_OFTEN: "35",
     });
-    expect(DEFAULT_CONTRL_ERROR_CODE).toBe("12");
+    expect(DEFAULT_CONTRL_ERROR_CODE).toBe("18");
   });
 
   it("writes a UNA string even when the interchange answered had none", () => {
@@ -797,11 +804,13 @@ describe("what the review of the CONTRL found", () => {
       action: "7",
       status: "accepted" as const,
       messages: [],
+      groups: [],
       outcome: "accepted" as const,
       code: null,
       segment: null,
       element: null,
       component: null,
+      repetition: null,
     }));
     const started = performance.now();
     const result = correlate(acknowledgements, many);
@@ -886,9 +895,9 @@ describe("what the mutants of the second round showed", () => {
         position: 3,
         code: null,
         elements: [
-          { code: "12", element: 3, component: 2 },
-          { code: "13", element: 4, component: null },
-          { code: "12", element: 0, component: null },
+          { code: "12", element: 3, component: 2, repetition: null },
+          { code: "13", element: 4, component: null, repetition: null },
+          { code: "12", element: 0, component: null, repetition: null },
         ],
       },
     ]);
@@ -996,7 +1005,7 @@ describe("the counting of positions in a CONTRL (#541)", () => {
     // The UNE gives 2 messages, the group has 1: its count, the first data element, is position 2.
     const grouped =
       "UNG+ORDERS+A:1+B:1+301015:0830+G1+UN+D:96A'UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNE+2+G1'UNZ+1+IC1'";
-    expect(written(grouped)).toContain("UCI+IC1+A:1+B:1+4+29+UNE+2'");
+    expect(written(grouped)).toContain("UCF+G1+A:1+B:1+4+29+UNE+2'");
   });
 
   it("reads back what it wrote in the numbering of the issues", () => {
@@ -1012,7 +1021,7 @@ describe("the counting of positions in a CONTRL (#541)", () => {
     const [read] = readContrl(answer?.contrl ?? new Uint8Array()).acknowledgements;
     const element = read?.messages[0]?.segmentErrors[0]?.elements[0];
     expect(issue?.element).toBe(2);
-    expect(element).toEqual({ code: "39", element: 2, component: null });
+    expect(element).toEqual({ code: "39", element: 2, component: null, repetition: null });
   });
 
   it("has words for every code it writes, so that it describes its own CONTRL", () => {

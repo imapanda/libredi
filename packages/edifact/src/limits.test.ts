@@ -40,7 +40,7 @@ describe("a file of a few megabytes made of one thing only", () => {
     interchanges: { stop: "TOO_MANY_RECORDS", records: 100_001 },
     messages: { stop: "TOO_MANY_RECORDS", records: 100_000 },
     "units of four bytes": { stop: "TOO_MANY_RECORDS", stopped: "TOO_MANY_RECORDS" },
-    "groups of nothing": { stop: "TOO_MANY_ISSUES" },
+    "groups of nothing": { stop: "TOO_MANY_RECORDS" },
     "long values of an envelope": { stop: null },
     "long values of a CONTRL": { stop: null, stopped: null },
     "invalid characters": { stop: "TOO_MANY_ISSUES" },
@@ -121,8 +121,8 @@ describe("the work for a CONTRL grows as its size", () => {
         position: 3,
         code: null,
         elements: [
-          { code: "12", element: 1, component: 1 },
-          { code: "39", element: 2, component: null },
+          { code: "12", element: 1, component: 1, repetition: null },
+          { code: "39", element: 2, component: null, repetition: null },
         ],
       },
     ]);
@@ -222,6 +222,8 @@ describe("the work to match acknowledgements grows with their number", () => {
       segment: null,
       element: null,
       component: null,
+      repetition: null,
+      groups: [],
     });
     const work = (n: number): number => {
       const all = Array.from({ length: n }, (_unused, i) => i);

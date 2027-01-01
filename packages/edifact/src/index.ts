@@ -22,7 +22,9 @@ export {
   contrl,
   contrlData,
   correlate,
+  type ElementError,
   type ErrorReport,
+  type GroupAcknowledgement,
   type InterchangeAcknowledgement,
   type MessageAcknowledgement,
   type NotAnswered,
@@ -113,7 +115,7 @@ export {
   type SplitOptions,
   splitMessages,
 } from "./split.ts";
-export type { ErrorNote, InterchangeSummary, MessageSummary } from "./summary.ts";
+export type { ErrorNote, GroupSummary, InterchangeSummary, MessageSummary } from "./summary.ts";
 export {
   CONTRL_ERROR_CODES,
   DEFAULT_CONTRL_ERROR_CODE,
