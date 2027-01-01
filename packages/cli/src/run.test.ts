@@ -143,6 +143,27 @@ describe("the program as a process", () => {
   );
 
   it(
+    "gives the registry generator that folder too",
+    async () => {
+      const folder = await mkdtemp(join(tmpdir(), "libredi-cli-registry-"));
+      try {
+        // No archive there: the error names the folder it looked in, and the output folder is made.
+        const result = spawnSync(
+          process.execPath,
+          [main, "registry", "build", "--directory", "D96A", "--offline", ".", "--out", "built"],
+          { encoding: "utf8", env: { ...process.env, INIT_CWD: folder } },
+        );
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(`There is no file named d96a.zip in ${folder}.`);
+        expect(existsSync(join(folder, "built"))).toBe(true);
+      } finally {
+        await rm(folder, { recursive: true });
+      }
+    },
+    SLOW,
+  );
+
+  it(
     "stops quietly when whoever reads its output stops reading",
     async () => {
       const folder = await mkdtemp(join(tmpdir(), "libredi-cli-pipe-"));

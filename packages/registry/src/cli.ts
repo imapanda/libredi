@@ -15,6 +15,11 @@ export interface CliContext {
   env: Record<string, string | undefined>;
   stdout: (line: string) => void;
   stderr: (line: string) => void;
+  /**
+   * The folder that relative paths start from: where the person ran the command, not the package
+   * that pnpm runs the program in. Default: the process's own.
+   */
+  cwd?: string;
   /** The directories that can be built. Defaults to the table of directories.ts. */
   directories?: readonly DirectoryPin[];
   /** For tests. */
@@ -119,13 +124,16 @@ async function build(args: BuildArguments, context: CliContext): Promise<number>
     checksums.set(id.toUpperCase(), hex.toLowerCase());
   }
 
+  const cwd = context.cwd ?? process.cwd();
   const out = resolve(
+    cwd,
     args.out ??
       env["LIBREDI_REGISTRY_DIR"] ??
       join(env["XDG_DATA_HOME"] ?? join(homedir(), ".local", "share"), "libredi", "registry"),
   );
-  const offlineDir = args.offline ?? env["LIBREDI_REGISTRY_OFFLINE_DIR"];
-  const cacheDir = resolve(args.cache ?? join(out, ".downloads"));
+  const offline = args.offline ?? env["LIBREDI_REGISTRY_OFFLINE_DIR"];
+  const offlineDir = offline === undefined ? undefined : resolve(cwd, offline);
+  const cacheDir = resolve(cwd, args.cache ?? join(out, ".downloads"));
   await mkdir(out, { recursive: true });
 
   let failures = 0;
