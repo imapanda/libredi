@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
 import {
   chmod,
+  chown,
   link,
   mkdir,
   mkdtemp,
@@ -117,9 +118,61 @@ describe("writeFiles", () => {
     const path = join(at, "orders.csv");
     await writeFile(path, "yesterday");
     await chmod(path, 0o660);
+    const before = await stat(path);
     await writeFiles([{ path, bytes: bytes("today") }]);
-    expect((await stat(path)).mode & 0o777).toBe(0o660);
+    const after = await stat(path);
+    expect(after.mode & 0o777).toBe(0o660);
+    expect(after.ino).not.toBe(before.ino); // a new file, and not the same written again
     expect(await readFile(path, "utf8")).toBe("today");
+  });
+
+  it("writes in its place a file of another group, which would not read a new one", async (test) => {
+    const at = await folder("group");
+    const path = join(at, "orders.csv");
+    await writeFile(path, "yesterday");
+    const { ino, gid } = await stat(path);
+    const other = process.getgroups?.().find((group) => group !== gid);
+    if (other === undefined) return test.skip("the user of the tests is in one group only");
+    await chown(path, -1, other);
+    await writeFiles([{ path, bytes: bytes("today") }]);
+    expect(await stat(path)).toMatchObject({ ino, gid: other });
+    expect(await readFile(path, "utf8")).toBe("today");
+    expect(await readdir(at)).toEqual(["orders.csv"]);
+  });
+
+  it("touches nothing until every file is ready, those written in their place included", async () => {
+    const at = await folder("order");
+    await writeFile(join(at, "headers.csv"), "yesterday");
+    await link(join(at, "headers.csv"), join(at, "second.csv"));
+    for (const second of [join(at, "no-such-folder", "lines.csv"), at]) {
+      await expect(
+        writeFiles([
+          { path: join(at, "headers.csv"), bytes: bytes("today") },
+          { path: second, bytes: bytes("today") },
+        ]),
+      ).rejects.toMatchObject({ path: second });
+      expect(await readFile(join(at, "headers.csv"), "utf8")).toBe("yesterday");
+      expect((await readdir(at)).sort()).toEqual(["headers.csv", "second.csv"]);
+    }
+  });
+
+  it("writes through /dev/stdout to the file the shell opened", async () => {
+    const at = await folder("stdout");
+    const script = `import(process.argv[1]).then((m) => m.writeFiles([{ path: "/dev/stdout", bytes: Buffer.from("today\\n") }]))`;
+    const ran = spawnSync(
+      "sh",
+      [
+        "-c",
+        '{ "$0" -e "$1" "$2"; echo after; } >> "$3"',
+        process.execPath,
+        script,
+        fileURLToPath(new URL("./output.ts", import.meta.url)),
+        join(at, "log"),
+      ],
+      { encoding: "utf8" },
+    );
+    expect([ran.status, ran.stderr]).toEqual([0, ""]);
+    expect(await readFile(join(at, "log"), "utf8")).toBe("today\nafter\n");
   });
 
   it("writes in its place a file that has a second name", async () => {
