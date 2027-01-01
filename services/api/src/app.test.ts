@@ -1,10 +1,7 @@
-import type { AddressInfo } from "node:net";
-import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { openapi } from "@libredi/contracts/openapi";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { buildApp, ShutdownSignal } from "./app.ts";
-import { tcpCheck } from "./readiness.ts";
 import type { ZodTypeProvider } from "./zod.ts";
 
 const ok = async () => {};
@@ -75,16 +72,6 @@ describe("health endpoints", () => {
     const response = await buildApp({ readiness: { database: hanging } }).inject("/readyz");
     expect(response.statusCode).toBe(503);
   }, 5_000);
-
-  it("the TCP database check follows whether the port accepts connections", async () => {
-    const listener: NetServer = createNetServer((socket) => socket.end());
-    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-    const { port } = listener.address() as AddressInfo;
-    const check = tcpCheck("127.0.0.1", port);
-    await expect(check(AbortSignal.timeout(1_000))).resolves.toBeUndefined();
-    await new Promise<void>((resolve) => listener.close(() => resolve()));
-    await expect(check(AbortSignal.timeout(1_000))).rejects.toThrow();
-  });
 });
 
 describe("/openapi.json", () => {

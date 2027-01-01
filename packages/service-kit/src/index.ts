@@ -1,3 +1,9 @@
+export {
+  Circuit,
+  CircuitOpenError,
+  type CircuitOptions,
+  type CircuitState,
+} from "./circuit.ts";
 export { DEFAULT_PORT, readPort } from "./config.ts";
 export {
   currentContext,

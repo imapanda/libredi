@@ -38,6 +38,8 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
       "The sender of the acknowledgement (CONTRL) could be more than one partner",
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
+    ARCHIVE_FILE_MISSING: "A file of the message is missing from the archive: restore it",
+    ARCHIVE_FILE_DAMAGED: "A file of the message is damaged in the archive: restore it",
   },
   fr: WORKER_TITLES_FR,
 };

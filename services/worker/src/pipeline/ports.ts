@@ -185,13 +185,20 @@ export class MappingFailed extends Error {
   }
 }
 
+/** The translator does not find the document in its archive, or finds it damaged. */
+export class MappingInputUnreadable extends Error {
+  override readonly name = "MappingInputUnreadable";
+}
+
 /**
  * The translator service (#254): runs a mapping on a JSON document of the archive and answers the
- * reference of the output. Throws MappingFailed when the mapping fails on the document; any other
- * error (503, a network failure) is retried.
+ * reference of the output. Throws MappingFailed when the mapping fails on the document,
+ * MappingInputUnreadable when it cannot read it, and an UnavailableError of @libredi/queue when it
+ * does not answer or cannot work now: the job then waits for it. Any other error is retried.
+ * `signal` ends the call when the job must stop.
  */
 export interface Translator {
-  runMapping(mapping: Mapping, inputSha256: string): Promise<string>;
+  runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string>;
 }
 
 export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;

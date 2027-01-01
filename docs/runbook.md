@@ -58,6 +58,29 @@ needs someone now, even at night; `warning` the same day.
 - **Resolved when**: no job is dead-lettered for 15 minutes; empty the letters as
   [LibrediDeadLetters](#libredideadletters) says.
 
+### LibrediMessagesWaiting
+
+- **Means**: for 10 minutes, messages have waited for the translator or the archive, which cannot be
+  used. None is lost: they go on by themselves within 5 minutes of the end of the outage, and are
+  given up only after three days.
+- **Confirm**: `docker compose logs --since 15m worker | grep '"deferred"'`: `errorName` says which
+  (`TranslatorUnavailable`, `ArchiveUnavailable`), and `errorCode` why for the archive (`ENOSPC`: a
+  full disk).
+- **Do**: the translator: [LibrediDependencyUnavailable](#libredidependencyunavailable); the
+  archive: make room ([LibrediStorageAlmostFull](#libredistoragealmostfull)), or mount its folder
+  again. [Failure modes](failure-modes.md#the-worker) has each case.
+- **Resolved when**: no message has waited for 10 minutes. Do not replay those that waited.
+
+### LibrediDependencyUnavailable
+
+- **Means**: for 5 minutes, a service has failed in its calls to another one (`dependency`), and
+  leaves it alone between two tries, a minute apart at most.
+- **Confirm**: `docker compose ps <dependency>` and its logs: stopped, restarting (`OOMKilled` in
+  `docker inspect`), or too busy to answer.
+- **Do**: start it again, give it more memory, or add replicas
+  (`docker compose up --detach --scale translator=2`).
+- **Resolved when**: a call has worked.
+
 ### LibrediDeadLetters
 
 - **Means**: jobs wait in a dead-letter queue (`<queue>_dlq`), from `check-postgres.sh`.

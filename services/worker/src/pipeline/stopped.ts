@@ -1,5 +1,6 @@
 import { move, type State } from "@libredi/lifecycle";
 import type { DeadLetter, SqlClient } from "@libredi/queue";
+import { LOST_FILES } from "./job-archive.ts";
 import type { MessageStore } from "./ports.ts";
 
 /*
@@ -101,12 +102,18 @@ export function createDeadLetterHandler(
       return;
     }
     const step = STEPS[type] ?? `the step ${type}`;
+    const lost = LOST_FILES[errorName(letter.reason) as keyof typeof LOST_FILES];
     const text =
-      `Processing stopped while ${step} after ${letter.attempts} attempt(s): ` +
-      `${letter.reason.slice(0, 300)}. Once the cause is fixed, replay the message.`;
+      lost === undefined
+        ? `Processing stopped while ${step} after ${letter.attempts} attempt(s): ` +
+          `${letter.reason.slice(0, 300)}. Once the cause is fixed, replay the message.`
+        : `Processing stopped while ${step}: a file of the message is ` +
+          `${lost === "ARCHIVE_FILE_DAMAGED" ? "damaged" : "missing"} in the archive ` +
+          `(${letter.reason.slice(letter.reason.indexOf(":") + 2, 300)}). ` +
+          "Restore the archive from a backup, then replay the message.";
     const transition = move(message.state as "received", "failed", {
       component,
-      error: { code: "PROCESSING_STOPPED", message: text.slice(0, 2000) },
+      error: { code: lost ?? "PROCESSING_STOPPED", message: text.slice(0, 2000) },
     });
     // False when another attempt moved the message meanwhile: then it is not ours to fail.
     if (!(await store.record(client, messageId, transition))) return;

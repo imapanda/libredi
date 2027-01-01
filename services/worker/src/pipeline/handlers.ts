@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   acknowledge,
   buildInterchange,
@@ -28,10 +29,18 @@ import {
 } from "@libredi/erp-formats";
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { MAPPING_ENGINE } from "@libredi/mapping";
-import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
+import {
+  type Delivery,
+  type Job,
+  PermanentError,
+  type SqlClient,
+  sendJob,
+  UnavailableError,
+} from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
+import { afterTries, jobArchive } from "./job-archive.ts";
 import {
   DELIVER_QUEUE,
   deliverJobs,
@@ -47,6 +56,7 @@ import {
   type Flows,
   type InboundFlow,
   MappingFailed,
+  MappingInputUnreadable,
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
@@ -273,8 +283,10 @@ export function validationError(issues: readonly ValidationIssue[], count: numbe
 
 export function createPipeline(dependencies: PipelineDependencies) {
   const { store, translator, flows } = dependencies;
+  // The signal of the job in hand, which its steps pass to what can take long.
+  const stopping = new AsyncLocalStorage<AbortSignal>();
   // Each job's files are stored again before it commits if retention removed them meanwhile.
-  const guard = guardArchive(dependencies.archive);
+  const guard = guardArchive(jobArchive(dependencies.archive, () => stopping.getStore()));
   const archive = guard.archive;
   const component = dependencies.component ?? "worker";
 
@@ -814,8 +826,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       let current = document;
       for (const mapping of flow.mappings) {
         try {
-          current = await translator.runMapping(mapping, current);
+          current = await translator.runMapping(mapping, current, stopping.getStore());
         } catch (error) {
+          if (error instanceof MappingInputUnreadable) {
+            // Lost for this worker too: `get` says so. Otherwise they do not share one archive,
+            // and no message can be mapped until they do.
+            await archive.get(current);
+            throw new UnavailableError(
+              `the translator cannot read a file that the worker reads (${error.message}): both must use the same archive folder`,
+              { cause: error },
+            );
+          }
           if (!(error instanceof MappingFailed)) throw error; // retried
           const field = error.field === null ? "" : ` in ${error.field}`;
           await moved(client, message.id, "validated", "failed", {
@@ -1181,10 +1202,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
   };
 
   /** The handler of the messages queue, for `consume` of @libredi/queue. */
-  return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
+  return async (job: Job, client: SqlClient, delivery: Delivery): Promise<void> => {
     const step = steps[job.type];
     if (step === undefined) throw new PermanentError(`the worker has no step for ${job.type}`);
-    await guard.run(() => step(job, client));
+    try {
+      await stopping.run(delivery.signal, () => guard.run(() => step(job, client)));
+    } catch (error) {
+      throw afterTries(error, delivery.attempt);
+    }
   };
 }
 

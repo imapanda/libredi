@@ -27,17 +27,19 @@ const LEVELS: Readonly<Record<Outcome["result"], "debug" | "info" | "warn" | "er
   done: "debug",
   released: "info",
   retry: "warn",
+  // The dependency that is down has a line of its own (its circuit, at warn): not one per job.
+  deferred: "info",
   lost: "warn",
   dead: "error",
 };
 
 /**
  * The log entries of what became of a job: a dead letter at error, a retry and a lost lease at
- * warn (#439), with the kind and the code of the error, never its text, which can quote the file
+ * warn (#439), a job that waits for a dependency at info, with the kind and the code of the error, never its text, which can quote the file
  * (a price, a GLN). The text goes to a debug entry of its own, and to the dead-letter row.
  */
 export function outcomeEntries(queue: string, outcome: Outcome): LogEntry[] {
-  if (outcome.result === "retry" || outcome.result === "dead") {
+  if (outcome.result === "retry" || outcome.result === "deferred" || outcome.result === "dead") {
     const { error, ...kind } = outcome;
     return [
       { level: LEVELS[outcome.result], msg: "job", queue, ...kind },

@@ -100,6 +100,28 @@ groups:
 
       # The connectors' check of the endpoints' certificates and host keys: every 12 hours, and at
       # once when a transfer is refused for them.
+      # A job that waits for something that is down spends no attempt (docs/failure-modes.md): it is
+      # neither retried nor dead-lettered, so the two rules above say nothing of it.
+      - alert: LibrediMessagesWaiting
+        expr: sum(rate(libredi_jobs_total{queue="messages", outcome="deferred"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessageswaiting"
+          summary: "Messages have waited for the translator or the archive for more than 10 minutes"
+          description: "Nothing is lost: they go on by themselves once it works again. Nothing that needs it is delivered until then. The worker's logs say which (errorName of the deferred jobs)."
+
+      - alert: LibrediDependencyUnavailable
+        expr: max by (service, dependency) (libredi_circuit_open) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredidependencyunavailable"
+          summary: "The {{ $labels.service }} has not been able to use {{ $labels.dependency }} for 5 minutes"
+          description: "Its calls keep failing, so it leaves {{ $labels.dependency }} alone and asks it now and then. What needs it waits. Look at the state and the logs of {{ $labels.dependency }}."
+
       - alert: LibrediEndpointUntrusted
         expr: max by (endpoint, environment) (libredi_connector_endpoint_untrusted) > 0
         labels:
