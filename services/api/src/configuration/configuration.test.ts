@@ -850,7 +850,7 @@ describe("configuration over HTTP", () => {
     expect(refusedLarge.json().detail).toMatch(/aliases make it too large/);
     expect(performance.now() - began).toBeLessThan(5_000);
     // Nested deeper than a request may: said as such, by the reader or by the check of every body.
-    for (const levels of [200, 5_000]) {
+    for (const levels of [300, 5_000]) {
       const deep = await send(`${valid}deep: ${"[".repeat(levels)}${"]".repeat(levels)}\n`);
       expect(deep.statusCode, `${levels} levels`).toBe(400);
     }
@@ -911,7 +911,7 @@ describe("configuration over HTTP", () => {
     const deep = `{"document":{"a":${"[".repeat(levels)}${"]".repeat(levels)}}}`;
     const refused = await send("application/json", deep);
     expect(refused.statusCode).toBe(400);
-    expect(refused.json().detail).toMatch(/nests more than 200/);
+    expect(JSON.stringify(refused.json().errors)).toMatch(/nests deeper than 200 levels/);
     // A lookup table of 60,000 keys: comparing each with the others took a quarter of a minute.
     const table = Array.from({ length: 60_000 }, (_, i) => `    k${i}: v`).join("\n");
     const large = await send(

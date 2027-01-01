@@ -187,7 +187,7 @@ database, they are in memory.
 
 Whatever its route, a request is refused (400, with where) when a text of its path, its query or its
 JSON body holds U+0000 or half of a surrogate pair, which PostgreSQL does not keep, or when its JSON
-nests deeper than 100 levels (`services/api/src/input.ts`). A field that is kept nowhere, or as
+nests deeper than 200 levels (`services/api/src/input.ts`). A field that is kept nowhere, or as
 bytes, is marked with `freeText` in `schemas.ts`.
 The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
 ([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`

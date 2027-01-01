@@ -16,7 +16,7 @@ info:
     Whatever the operation, 400 refuses a text of the path, the query or a JSON body that holds the
     character U+0000 or half of a surrogate pair, neither of which can be kept as it is (the input
     of a mapping run and the content of a specification are taken as they are), and JSON that
-    nests objects and arrays deeper than 100 levels. A time is RFC 3339: the service answers in UTC
+    nests objects and arrays deeper than 200 levels. A time is RFC 3339: the service answers in UTC
     (`Z`) and takes `Z` or an offset.
 
     Authentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,
