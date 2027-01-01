@@ -52,7 +52,7 @@ END
 $$;
 
 -- The messages on legal hold: a few, which a dry run looked for among all those past their retention.
--- lint: allow large-index: 1 s on 2081612 rows of api.messages, services stopped
+-- lint: allow large-index: 0.3 s on 330917 rows of api.messages, services stopped
 CREATE INDEX messages_held ON api.messages (environment_id, received_at, id) WHERE legal_hold;
 
 -- The same function, without a search_path of its own (it reads nothing): PostgreSQL then puts it
