@@ -207,8 +207,8 @@ scripts/pitr-restore.sh --latest --advance-numbering 100 \
   kept in the volume (`…before-pitr-<date>`); the script says where, and how large. Remove it once
   the gateway works: until then it takes its room. The volume needs the size of the database free.
 - **The time it ends at** is printed: the last transaction the recovered database holds. Compare it
-  with what you expect. The check writes one every minute, so it is a minute before the time you asked for
-  at most; further away, the script warns.
+  with what you expect. The check writes one every minute, so it is a minute before the time you
+  asked for at most; further away, the script warns.
 - **The numbering.** The recovered database has forgotten the references it gave after that time, and
   a partner drops an interchange whose reference it has seen. So one of these is asked for:
   `--keep-numbering` goes on from the database in use, when it still answers;
