@@ -246,6 +246,30 @@ The hook may take up to 75 seconds to read the upload and answer, more than the 
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
 than the connectors losing an answer SFTPGo was still waiting for.
 
+### Temporary names and renames
+
+Many clients upload under a temporary name and rename the file once it is complete: WinSCP
+writes `orders.edi.filepart`, others `.part`, `.tmp`, or a hidden name. The hook records only a
+file directly in `in/` whose name is not temporary (`Recordable` in `sftpgateway/names.go`:
+neither a leading `.` nor `.tmp`, `.part` or `.filepart` at the end, in any case). For the
+others it answers 422 before it archives anything, so the rule stops before it moves the file,
+and the client's rename finds it where it left it.
+
+The second rule, `libredi-rename-to-intake`, fires on a `rename` and posts the file under its new
+name (`{{.VirtualTargetPath}}`), then moves it to `in/.processed/` as the upload rule does.
+SFTPGo matches a rename on its source, and its patterns cannot leave names out (a pattern with
+`inverse_match` widens the rule rather than narrowing it), so the rule takes every rename whose
+source is in `in/` or in the home folder, and the hook leaves out what is not a file of `in/`. The
+moves of the rules themselves fire no event; the sweeper's moves, made through SFTPGo's API, do,
+and the hook refuses them (422: their target is in `in/.processed/` or `in/.rejected/`). The
+partner's user needs the `rename_files` permission in `in/` ([install](install.md)).
+
+The sweeper leaves temporary names too: a client that gave up before its rename did not send a
+whole file. A file that keeps a temporary name for more than a day is logged once, at the `warn`
+level (`a file has kept a temporary name in the in folder`), and stays where it is: the client did
+not rename it, or its real name is one Libredi takes for a temporary one (`report.part`), and a
+person must look.
+
 ### Files left in in
 
 SFTPGo calls the hook once per upload. When the call fails (the api or the connectors
@@ -343,18 +367,22 @@ and SFTPGo's REST API, which Compose does not publish either (only port 2022 is)
 permissions, not `*`:
 
 ```json
-{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename", "download"],
+{ "/": ["list"],
+  "/in": ["list", "upload", "overwrite", "create_dirs", "rename_files", "download"],
   "/out": ["list", "download"] }
 ```
 
-`download` and `rename` in `/in` are for the [sweeper](#files-left-in-in), which acts as the user
-to read a file left there and move it. With `list` alone on `/`, the user cannot create `in/`
-(SFTPGo checks `create_dirs` on the parent): make it when you create the user,
-`docker compose exec sftp-gateway mkdir -p /srv/sftpgo/<user>/in`. No `create_symlinks`,
-`chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. Keys only: deny
+No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. The
+[sweeper](#files-left-in-in) acts as the partner's user through SFTPGo's API, which refuses it
+(403) what the user may not do: it needs `download` in `in/` to read a file a failed hook call left
+there, and `rename_files` to move it to `in/.processed/` or `in/.rejected/`. `rename_files`, not
+`rename`: a partner renames files, not folders such as `in/.processed`. With `list` alone on `/`,
+the user cannot create `in/` (SFTPGo checks `create_dirs` on the parent): make it when you create
+the user, `docker compose exec sftp-gateway mkdir -p /srv/sftpgo/<user>/in`. Keys only: deny
 `password-over-SSH` and `keyboard-interactive` (`filters.denied_login_methods`):
 `keyboard-interactive` asks for the same password, so a user that denies only the first still logs
-in with its password (SFTPGo 2.7.6). Denying `password` would also refuse the sweeper's API key.
+in with its password. Denying `password` would also refuse the sweeper's API key. Both were
+checked on v2.7.6.
 
 ## Not decided yet
 

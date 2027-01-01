@@ -330,36 +330,40 @@ docker compose up --detach --wait connectors && docker compose logs --tail 20 co
 ```
 
 **5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
-rule that hands every file uploaded under `in/` to the connectors and then moves it to
-`in/.processed/` (`infra/sftpgo/upload-rule.json`). With the `call` of step 4 (its admin token
-lasts 20 minutes: run step 4's `token` and `printf` lines again if it has expired):
+rules that hand every file uploaded under `in/`, or renamed into it, to the connectors and then
+move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`). With the `call` of step 4 (its admin
+token lasts 20 minutes: run step 4's `token` and `printf` lines again if it has expired):
 
 ```bash
 jq -n --arg key "$(cat ~/retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
   public_keys: [$key], max_sessions: 2,
-  permissions: {"/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename", "download"]},
+  permissions: {"/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename_files", "download"]},
   filters: {denied_login_methods: ["password-over-SSH", "keyboard-interactive"], allow_api_key_auth: true}}' |
   call users
 docker compose exec sftp-gateway mkdir -p /srv/sftpgo/retail/in    # its in/ folder, made for it
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
-  '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
+  '.event_actions[] | if .type == 1 then .options.http_config.password.payload = $pw else . end' \
   infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
-jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
+jq -c '.event_rules[]' infra/sftpgo/upload-rule.json |
+  while IFS= read -r rule; do printf '%s' "$rule" | call eventrules; done
 ```
 
 `~/retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one
 outside the installation, and delete both halves after: `ssh-keygen -t ed25519 -N '' -f ~/retail`).
 The partner logs in as `retail` with its key only (`denied_login_methods`: `password-over-SSH`
 and `keyboard-interactive`, which asks for the same password; not `password`, which SFTPGo
-applies to the sweeper's API key too), and uploads into `in/`, made for it above, with two
-sessions at once at most (`max_sessions`). It may do nothing outside `in/`, not even create a
-folder; inside, the sweeper acts as it (`allow_api_key_auth`), and reads (`download`) and moves
-(`rename`) a file left there. To limit it further, SFTPGo's user has `filters.allowed_ip` (the
-partner's addresses). The gateway takes keys only, bans an address whose logins fail, and caps
-connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to
-name its key (`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins.
-Before real traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a
-session limit, and the sweeper's access.
+applies to the sweeper's API key too: both checked on v2.7.6), and uploads into `in/`, made for it
+above, with two sessions at once at most (`max_sessions`). It may do nothing outside `in/`, not
+even create a folder. In `in/` it may rename its files (a client that uploads under a temporary
+name, `.filepart` or `.tmp`, then renames) and download them. The connectors' sweeper needs both:
+it reads and moves the files a failed hook call left there as the partner's user
+(`allow_api_key_auth`), through SFTPGo's API, which refuses it (403) what the user may not do. To
+limit the user further, SFTPGo has `filters.allowed_ip` (the partner's addresses). The gateway
+takes keys only, bans an address whose logins fail, and caps connections
+([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to name its key
+(`IdentitiesOnly=yes`), or the other keys of its SSH agent count as failed logins. Before real
+traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a session
+limit, and the sweeper's access.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
