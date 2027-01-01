@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/commit"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -93,6 +94,8 @@ type run struct {
 	done      chan struct{}
 	abandoned bool // given back or lost: nothing more is done to the job
 	succeeded bool // the handler returned nil: the job is never given back, only completed
+	// commit follows the steps of the handler that cannot be undone: see Stop.
+	commit commit.Marker
 }
 
 var (
@@ -324,7 +327,7 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	started := time.Now()
 	result := make(chan error, 1)
 	go func() {
-		result <- o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+		result <- o.Handler(commit.With(ctx, &r.commit), job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
 	}()
 	var timeout <-chan time.Time
 	if o.Timeout > 0 {
@@ -524,9 +527,43 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 	}
 }
 
-// Stop stops taking jobs, lets the running ones finish for grace (8 s when zero), then
-// cancels the others and gives them back, ready at once, so that another replica takes
-// them now rather than when their lease runs out.
+// CommitGrace is the time Stop gives, past its grace, to the jobs at a step that cannot be undone
+// (internal/commit): a file that has left is not sent again because its answer was not awaited.
+const CommitGrace = 4 * time.Second
+
+// giveBack ends a run the consumer stops waiting for, and counts what became of it: finished
+// meanwhile, or cancelled and given back.
+func (c *Consumer) giveBack(r *run, report *StopReport) {
+	select {
+	case <-r.done:
+		report.Finished++
+		return
+	default:
+	}
+	c.mu.Lock()
+	already, succeeded := r.abandoned, r.succeeded
+	if !succeeded {
+		r.abandoned = true
+	}
+	c.mu.Unlock()
+	if already {
+		return // its lease was lost: another replica has it
+	}
+	if succeeded {
+		// Done, its completion still failing: given back, it would run again at once.
+		report.Completing++
+		return
+	}
+	r.cancel(errStopping)
+	if ok, _ := c.o.Queue.Release(context.Background(), r.job.Claim, 0); ok {
+		report.Released++
+	}
+}
+
+// Stop stops taking jobs, lets the running ones finish for grace (8 s when zero), and those that
+// wait for the answer of their destination for CommitGrace more. Then it cancels the others and
+// gives them back, ready at once, so that another replica takes them now rather than when their
+// lease runs out.
 func (c *Consumer) Stop(grace time.Duration) StopReport {
 	if grace == 0 {
 		grace = 8 * time.Second
@@ -559,32 +596,25 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		}
 		break
 	}
+	// The others are cancelled first, before they reach a step that cannot be undone.
 	var report StopReport
+	var committing []*run
 	for _, r := range runs {
+		if r.commit.Active() {
+			committing = append(committing, r)
+			continue
+		}
+		c.giveBack(r, &report)
+	}
+	last := time.NewTimer(CommitGrace)
+	defer last.Stop()
+	for _, r := range committing {
 		select {
 		case <-r.done:
-			report.Finished++
-			continue
-		default:
+		case <-last.C:
+			last.Reset(0) // for the next ones as well
 		}
-		c.mu.Lock()
-		already, succeeded := r.abandoned, r.succeeded
-		if !succeeded {
-			r.abandoned = true
-		}
-		c.mu.Unlock()
-		if already {
-			continue // its lease was lost: another replica has it
-		}
-		if succeeded {
-			// Done, its completion still failing: given back, it would run again at once.
-			report.Completing++
-			continue
-		}
-		r.cancel(errStopping)
-		if ok, _ := c.o.Queue.Release(context.Background(), r.job.Claim, 0); ok {
-			report.Released++
-		}
+		c.giveBack(r, &report)
 	}
 	// The completions still pending give up: they are left to their lease.
 	c.mu.Lock()

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/commit"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -193,6 +194,49 @@ func TestStopGivesRunningJobsBack(t *testing.T) {
 	jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second)
 	if len(jobs) != 1 || jobs[0].Attempt != 2 {
 		t.Fatalf("the given-back job is not ready at once: %+v", jobs)
+	}
+}
+
+// A delivery whose file has left is waited for a little longer than the rest: given back then, the
+// file would be sent a second time although its destination has it.
+func TestStopWaitsForADeliveryThatHasLeft(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{"n":1}`)
+	send(t, q, `{"n":2}`)
+	started := make(chan struct{}, 2)
+	answered := make(chan struct{})
+	c := consumer(t, q, func(ctx context.Context, j ClaimedJob, _ JobContext) error {
+		if !strings.Contains(string(j.Message), `"n":1`) {
+			started <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		defer commit.Begin(ctx)()
+		started <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-answered: // the destination has the file
+			return nil
+		}
+	}, func(o *Options) { o.Lease = time.Minute })
+	c.Start()
+	<-started
+	<-started
+	reported := make(chan StopReport, 1)
+	go func() { reported <- c.Stop(50 * time.Millisecond) }()
+	// The one that had not sent anything is given back at the end of the grace.
+	eventually(t, "the other job given back", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return s.Depth == 1
+	})
+	close(answered)
+	if report := <-reported; report.Finished != 1 || report.Released != 1 {
+		t.Fatalf("report %+v", report)
+	}
+	jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second)
+	if len(jobs) != 1 || !strings.Contains(string(jobs[0].Message), `"n":2`) {
+		t.Fatalf("left in the queue: %+v", jobs)
 	}
 }
 

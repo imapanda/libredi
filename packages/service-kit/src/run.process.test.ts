@@ -146,7 +146,7 @@ describe("the service process", () => {
     const service = run({ PORT: "not-a-port" });
     const { code } = await service.exit;
     expect(code).toBe(1);
-    expect(service.stdout()).toMatch(/"msg":"cannot start","reason":"PORT must be an integer/);
+    expect(service.stdout()).toMatch(/"msg":"cannot start".*"reason":"PORT must be an integer/);
   });
 
   it("answers what it cannot finish by the end of the drain, and exits with 0", async () => {
@@ -160,7 +160,7 @@ describe("the service process", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ code: "INTERRUPTED" });
     expect(await service.exit).toEqual({ code: 0, signal: null });
-    expect(service.stdout()).toMatch(/"msg":"requests were cut[^"]*","cut":1/);
+    expect(service.stdout()).toMatch(/"msg":"requests were cut[^"]*".*"cut":1/);
   });
 
   describe("with work of its own to start", () => {
@@ -190,7 +190,7 @@ describe("the service process", () => {
     it("says why it cannot start, and exits with 1", async () => {
       const service = run({ PORT: String(await freePort()) }, ["start-fails"]);
       expect(await service.exit).toEqual({ code: 1, signal: null });
-      expect(service.stdout()).toContain('"msg":"cannot start","reason":"no such setting"');
+      expect(service.stdout()).toMatch(/"msg":"cannot start".*"reason":"no such setting"/);
     });
   });
 

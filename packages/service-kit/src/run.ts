@@ -132,7 +132,12 @@ function trackAnswers(server: Server): Set<ServerResponse> {
   const open = new Set<ServerResponse>();
   server.prependListener("request", (_request: IncomingMessage, response: ServerResponse) => {
     open.add(response);
-    response.once("close", () => open.delete(response));
+    response.once("close", () => {
+      open.delete(response);
+      // A server that stops waits for its connections, and a client keeps its own for the next
+      // request: closed as soon as its answer is over, rather than when it has been idle long enough.
+      if (!server.listening) setImmediate(() => server.closeIdleConnections());
+    });
   });
   return open;
 }

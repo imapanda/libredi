@@ -96,8 +96,12 @@ func (l *Limiter) claim(class string) {
 }
 
 func refuse(w http.ResponseWriter) {
+	refuseWith(w, overloaded, "This replica has as many requests as it can handle. Nothing was done: retry in a moment.")
+}
+
+// refuseWith answers 503 with a code of the contract, before anything was done.
+func refuseWith(w http.ResponseWriter, code, detail string) {
 	seconds := 1 + rand.IntN(retryAfterSpread)
-	code, detail := overloaded, fmt.Sprintf("This replica has as many requests as it can handle. Nothing was done: retry in %d seconds.", seconds)
 	body, err := json.Marshal(api.Problem{Type: "about:blank", Title: http.StatusText(http.StatusServiceUnavailable),
 		Status: http.StatusServiceUnavailable, Code: &code, Detail: &detail})
 	if err != nil {
