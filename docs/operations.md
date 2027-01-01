@@ -198,8 +198,9 @@ names of the containers. The rules are in
 in a container without a network: the machine needs nothing more.
 
 It is made even when the stack is down, as long as Docker answers and the image of the api is
-there; without the database, the partners' names are taken from `connectors.json` alone, and the
-bundle says so. Otherwise, send what `scripts/diagnose.sh` prints, which you read first.
+there. Without the database, the names of the partners are not known, and a name that a sentence
+quotes can stay: the bundle says so, and you read it with that in mind before you send it. Otherwise,
+send what `scripts/diagnose.sh` prints, which you read first.
 
 ## Before exposing the stack
 
@@ -413,6 +414,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
+| `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
+| `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |

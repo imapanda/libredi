@@ -119,10 +119,10 @@ case "$*" in
     else
       printf 'fail\\tintake/test\\tthe api refuses the intake token\\tnext\\n'; exit 1
     fi ;;
-  "run --rm --interactive "*"--entrypoint age "*) cat >/dev/null
+  "run --rm --init --interactive "*"--entrypoint age "*) cat >/dev/null
     file=\${*#*--volume }; file=\${file%%:*}
     ! grep -v '^#' "$file" | grep -qv '^age1[a-z0-9]*$' || { echo 'age: error: malformed recipient' >&2; exit 1; } ;;
-  "run --rm --interactive "*"--entrypoint sh "*)
+  "run --rm --init --interactive "*"--entrypoint sh "*)
     [ -z "\${STUB_NO_VOLUME:-}" ] || { echo "Error response from daemon: no such image" >&2; exit 125; }
     for program; do :; done
     cd "$WORLD/keys"
@@ -137,7 +137,7 @@ stub(
   "curl",
   `${TICK}
 tick
-output=""; config=""; method=GET; data=""
+output=""; config=""; method=GET; data=""; typed=""
 echo "$*" >>"$WORLD/argv"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -145,13 +145,16 @@ while [ $# -gt 0 ]; do
     --config) config=$2; shift 2 ;;
     --request) method=$2; shift 2 ;;
     --data-binary) data=\${2#@}; shift 2 ;;
-    --max-time | --write-out | --header) shift 2 ;;
+    --header) typed=1; shift 2 ;;
+    --max-time | --write-out) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
 done
 by=$(sed -n 's/^header = "Authorization: Bearer libredi_\\([0-9a-f]*\\)_.*/\\1/p' "$config")
 tokens="$WORLD/tokens.json"
+# The api refuses a JSON body that is empty.
+[ -z "$typed" ] || [ -n "$data" ] || { printf 400; exit; }
 jq -e --arg id "$by" 'any(.[]; .id == $id and .revokedAt == null)' "$tokens" >/dev/null || { printf 401; exit; }
 case "$method \${url#http://127.0.0.1:18080/api}" in
   "GET /auth/me") jq --arg id "$by" 'first(.[] | select(.id == $id))' "$tokens" >"$output"; printf 200 ;;

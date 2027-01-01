@@ -2,6 +2,7 @@ import { CONFIG_KEYS } from "./config.ts";
 import type { Known } from "./known.ts";
 import { TIMES, TRACE_FIELDS } from "./logs.ts";
 import {
+  companyNumbers,
   EMAIL,
   holdsDocument,
   LONG_NUMBER,
@@ -43,7 +44,8 @@ export function scanLine(known: Known, text: string): string[] {
   if (holdsDocument(line)) left.push("the start of a document");
   if (line.search(EMAIL) >= 0) left.push("an email address");
   if (publicAddresses(line).length > 0) left.push("a public IP address");
-  if (line.search(LONG_NUMBER) >= 0) left.push("a number as long as an identifier");
+  if (line.search(LONG_NUMBER) >= 0 || companyNumbers(line).length > 0)
+    left.push("a number as long as an identifier");
   return left;
 }
 

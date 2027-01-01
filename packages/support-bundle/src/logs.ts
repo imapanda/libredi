@@ -79,7 +79,9 @@ function foreign(known: Known, sentence: string): string {
   const quoted = sentence
     .replace(/\\?"((?:[^"\\]|\\[^"])*)\\?"/g, (_, held: string) => quotedValue(known, held, '"'))
     .replace(/(?<![\w])'([^']*)'/g, (_, held: string) => quotedValue(known, held, "'"));
-  return scrubText(known, quoted.replace(/(?<![\w\]])\/[^\s"',;:)\]]{1,4000}/g, "[path]"));
+  // A path goes with what follows it, up to what went wrong (`: permission denied`): a partner chooses
+  // the names of its files, which can hold spaces, and nothing says where such a name ends.
+  return scrubText(known, quoted.replace(/(?<![\w\]])\/(?:(?!: )[^\r\n]){1,16384}/g, "[path]"));
 }
 
 /** A name of the schema (a table, an index, a role) says what failed; anything else is a value. */

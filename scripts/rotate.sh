@@ -159,7 +159,8 @@ on_signals
 # --- What every rotation uses ------------------------------------------------------------------------
 
 # Nothing waits for ever, on a Docker that hangs or a registry that does not answer. --foreground, where
-# timeout has it: Ctrl-C then reaches the command too.
+# timeout has it: Ctrl-C then reaches the command too. --init below: a process 1 does not stop on the
+# signal of timeout.
 foreground=""
 ! timeout --foreground 5 true 2>/dev/null || foreground=--foreground
 within() {
@@ -394,7 +395,7 @@ connectors_token() {
   # ask <method> <path> <curl options file>: the answer in $work/answer, its status printed.
   ask() {
     curl --silent --max-time 30 --config "$3" --request "$1" --output "$work/answer" \
-      --write-out '%{http_code}' --header 'content-type: application/json' ${4:+--data-binary "@$4"} "$api$2" 2>/dev/null || true
+      --write-out '%{http_code}' ${4:+--header 'content-type: application/json' --data-binary "@$4"} "$api$2" 2>/dev/null || true
   }
   bearer "$token_file" >"$work/admin"
   status=$(ask GET /auth/me "$work/admin")
@@ -542,7 +543,7 @@ public_keys() { grep -v -E '^[[:space:]]*(#|$)' "$1" | tr -d '\r' | sed -e 's/^[
 write_recipients() {
   image=$(compose config --images postgres 2>/dev/null | head -n 1)
   [ -n "$image" ] || fail "cannot tell the image of PostgreSQL, which holds age: docker compose config --images postgres"
-  echo trial | within 300 docker run --rm --interactive --network none --read-only --cap-drop ALL \
+  echo trial | within 300 docker run --rm --init --interactive --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
     --volume "$work/recipients:/run/libredi/recipients:ro" --entrypoint age "$image" \
     --encrypt --recipients-file /run/libredi/recipients >/dev/null 2>"$work/error" ||
@@ -602,7 +603,7 @@ backup_key() {
 host_keys='id_rsa id_ecdsa id_ed25519'
 # A command in a container of the gateway's image, as its user, with its volume and no network.
 in_volume() {
-  within 120 docker run --rm --interactive --network none --read-only --cap-drop ALL \
+  within 120 docker run --rm --init --interactive --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --volume "$volume:/keys" --workdir /keys \
     --env "KEYS=$host_keys" --entrypoint sh "$image" -euc "$1"
 }
