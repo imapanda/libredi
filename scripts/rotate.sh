@@ -703,7 +703,7 @@ sftp_host_keys() {
         cp -p "$from/$file" "$file.new"; mv -f "$file.new" "$file"
       done
     done
-    sync' || fail "cannot write in the volume of the gateway"
+    sync -f . 2>/dev/null || sync' || fail "cannot write in the volume of the gateway"
   fingerprints "$from" >"$work/expected"
   step "Starting the gateway again"
   compose restart sftp-gateway >/dev/null 2>&1 || fail "the gateway did not restart: docker compose logs sftp-gateway"
