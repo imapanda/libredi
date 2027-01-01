@@ -420,7 +420,7 @@ SQL
         [ -s "$config/secrets/${key#/etc/libredi/secrets/}" ] ||
           problem "the sweeper's API key $key is not in $config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)" ;;
     esac
-    printf '%s' "$gateway" | jq -r '((.partners // {}) | keys) + (.sweep.users // []) | unique | .[]' |
+    printf '%s' "$gateway" | jq -r '((.partners // {}) | keys) + ((.endpoints // {}) | keys) + (.sweep.users // []) | unique | .[]' |
       clean >"$work/swept"
     swept=0
     while IFS= read -r user; do
