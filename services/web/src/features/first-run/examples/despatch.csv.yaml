@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP despatches
+description: >-
+  The despatch file a fictitious ERP exports when goods leave the warehouse: one row per order
+  line and pallet, the values of the despatch repeated on each row. It is read into the rows that
+  despatch.mapping.yaml turns into a canonical despatch advice.
+encoding: utf-8
+lineEnding: lf
+separator: ","
+decimalMark: "."
+files:
+  - name: despatch.csv
+    header: true
+    records:
+      - name: row
+        source: rows
+        columns:
+          - { name: despatch_number, field: despatch_number, groupBy: true, required: true }
+          - { name: despatch_date, field: despatch_date, required: true }
+          - { name: delivery_date, field: delivery_date }
+          - { name: order_number, field: order_number }
+          - { name: supplier_gln, field: supplier_gln }
+          - { name: buyer_gln, field: buyer_gln }
+          - { name: ship_to_gln, field: ship_to_gln }
+          - { name: sscc, field: sscc }
+          - { name: line, field: line, required: true }
+          - { name: gtin, field: gtin }
+          - { name: quantity, field: quantity, type: decimal, required: true }
+          - { name: unit, field: unit }
+          - { name: batch, field: batch }

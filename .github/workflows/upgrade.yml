@@ -1,0 +1,65 @@
+# The upgrade drill (scripts/upgrade-drill.sh): the previous release, with the data of its own
+# end-to-end test and a job waiting in a queue, upgraded to this commit as docs/upgrades.md says.
+# About twenty minutes (two versions are built), so it runs every week, by hand, and on a pull
+# request that adds a migration. Its report goes to the summary of the job. See
+# docs/upgrades.md#the-upgrade-drill and docs/ci-cd.md.
+name: Upgrade drill
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Upgrade from this tag or commit; empty for the latest release tag"
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/upgrade.yml"
+      - "packages/db/migrations/**"
+      - "scripts/upgrade-drill.sh"
+  schedule:
+    - cron: "41 3 * * 0"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    name: Upgrade drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The earlier version is checked out from the history, by its tag.
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Upgrade the previous release, with fictitious data, to this commit
+        env:
+          UPGRADE_FROM: ${{ inputs.from }}
+        run: |
+          set -o pipefail
+          scripts/upgrade-drill.sh 2>&1 | tee upgrade.log
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## Upgrade drill"
+            echo
+            if grep -q '^OK: upgrade drill' upgrade.log 2>/dev/null; then grep '^OK: upgrade drill' upgrade.log; else echo "**The drill failed**: see the log below and the job's output."; fi
+            echo
+            echo '```text'
+            grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' upgrade.log | tail -n 120 || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

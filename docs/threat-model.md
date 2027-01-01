@@ -166,8 +166,10 @@ On `main`:
   without downtime, with a grace period (#460).
 - **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`
   header, written by the receiving server and carrying its configured authserv-id, says
-  `dkim=pass` aligned with the From domain, or `dmarc=pass`; a forged header lower down is ignored.
-  Refused mail stays visible.
+  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it; a forged header
+  lower down is ignored. The authserv-id is required; turning the check off takes an explicit
+  `"requireAuthentication": "none"`, which the service warns about at start. Refused mail stays
+  visible, in the error mailbox when its sender is not authenticated.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
   characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
@@ -256,7 +258,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292), keys only by default, an address banned after 10 refused keys, 4 unknown user names or 10 refused connections in 10 minutes (#464); mail only with an aligned DKIM or DMARC pass of the receiving server (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
+| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292), keys only by default, an address banned after 10 refused keys, 4 unknown user names or 10 refused connections in 10 minutes (#464); mail only with a DMARC (by default) or aligned DKIM pass of the receiving server, unless an endpoint turns the check off explicitly (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
 | S | A partner's certificate expires or its SFTP host key changes unnoticed | Alerts before expiry and on a changed host key (#329) | |
 | T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, after v1.0); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |
@@ -278,11 +280,12 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | Configuration changed in production | Promotion from test only, with the report of what blocks it; promotion needs a token with production (#361) | |
 | T | A service changes what is not its own | One schema and one role per service; the api cannot change a message state or the audit log (#237, in review) | |
 | R | Nobody knows who changed a mapping or what an assistant did | Audit log of changes, refused promotions and MCP calls (#344, #345), in the database, append-only for the api (#468) | |
-| I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one (#361, in review) | Review every permission (#149) |
+| I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one, lists and reports (usage included) of the token's environments only (#361, #149) | Scope archive references to an environment, as for the translator below |
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
 | I | The text of an error quotes partner data (a price, a GLN, a name) | Logs from `info` up, spans and alerts keep the name, code and position of an error; its text only in debug lines, the dead-letter row and the console (#277, #400, [ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); logs are customer data, rotated by size | |
 | D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion or a mapping run) and per SQL statement (#396); uploads 60 a minute per token and 4 at once per replica, 2 of them per token, mapping runs 10 a minute per token with a place of the pool kept for promotions, ids that are no UUID answered without a query (#469) | A timed-out route is answered, not cancelled; a token that trickles its bodies holds its 2 places for as long as a request may last (30 s), and two such tokens hold a replica's |
-| E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361, in review) | Review every permission (#149) |
+| I | A viewer of production reads the mapping drafts and fixtures made in test | Mappings are shared by the environments by design ([permissions](permissions.md)); fixtures are fictitious or anonymized samples | Limit drafts to tokens of test if fixtures ever hold real data |
+| E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361); every operation and MCP tool declares its role and environments, in a [matrix](permissions.md) the tests write (#149) | |
 
 ### `worker`
 
@@ -354,7 +357,7 @@ the hosted offer.
 | --- | --- | --- |
 | P1 | **Fix the proxy image** and scan it in CI (#340) | Done (#346) |
 | P1 | **Store endpoint secrets sealed** before any credential is stored: the mechanism (#301), then the tables, the api and the connectors (#397) | Done (#397) |
-| P1 | **Scope tokens and roles to an environment** (#274, #389), then review every permission (#149) | Environments in review (#361, #389); review open |
+| P1 | **Scope tokens and roles to an environment** (#274, #389), then review every permission (#149) | Done ([permissions](permissions.md)) |
 | P1 | **Harden the proxy**: the `tls` profile (#309), then rate limits, timeouts and HSTS ahead of the api (#396) | Done; check the pilot's domain with `docs/operations.md` |
 | P1 | **Guard outbound destinations** (SSRF) for webhooks, remote servers and the connection test | Done (#358); the connection test cannot read the service's own variables (#349) |
 | P2 | **Durable audit log**: #344 and #345, then a table in the M3 schema (#237), then decide whether promotions and invoices need signed entries | In the database (#468); signed entries open |

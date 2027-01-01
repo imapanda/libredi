@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../../i18n/i18n.tsx";
+import { randomId } from "../../random-id.ts";
 import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
 import { FileProblem } from "../message-detail/FileProblem.tsx";
@@ -126,7 +127,7 @@ export function BulkReplayPanel({
             event.preventDefault();
             replay.reset();
             setReview({
-              key: `bulk-${crypto.randomUUID()}`,
+              key: `bulk-${randomId()}`,
               environment,
               mapping:
                 mode === "flow"

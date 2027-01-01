@@ -593,6 +593,96 @@ export const en = {
   "error.title": "Something went wrong",
   "error.notFound": "This page does not exist.",
   "error.back": "Back to the dashboard",
+  "firstRun.title": "Get started",
+  "firstRun.intro":
+    "Five steps take an empty installation from a first partner to a flow in production. Each step is done when the test environment has what it needs, so you can also do a step from its own page.",
+  "firstRun.show": "Show the getting-started guide",
+  "firstRun.hide": "Hide this guide",
+  "firstRun.loading": "Loading the guide…",
+  "firstRun.error": "The guide could not be loaded.",
+  "firstRun.allDone": "Every step is done. You can hide this guide.",
+  "firstRun.later": "After the previous step.",
+  "firstRun.status.done": "Done",
+  "firstRun.status.current": "Next step",
+  "firstRun.status.later": "Not yet",
+  "firstRun.status.unavailable": "Not available",
+  "firstRun.partner.title": "A partner",
+  "firstRun.partner.text":
+    "A partner is a company you exchange files with. Partners belong to one environment, so a partner of production is created apart from the one of test, with its own identifier.",
+  "firstRun.partner.done": "The test environment has {count} partner(s).",
+  "firstRun.partner.link": "See the partners",
+  "firstRun.partner.testIdentifier": "Identifier in test",
+  "firstRun.partner.productionIdentifier": "Identifier in production",
+  "firstRun.partner.alsoProduction": "Also create the partner in production",
+  "firstRun.partner.create": "Create the partner",
+  "firstRun.partner.createdTest": "The partner {name} was created in test.",
+  "firstRun.partner.createdBoth": "The partner {name} was created in test and in production.",
+  "firstRun.partner.otherIdentifiers":
+    "A partner named {name} already exists in {environment} with other identifiers: choose another name, or complete that partner on the Partners page.",
+  "firstRun.endpoint.title": "An endpoint",
+  "firstRun.endpoint.sftpFolder":
+    "A partner's account on the SFTP gateway: the partner sends its files to Libredi, or fetches the ones Libredi prepared (kind sftp-folder).",
+  "firstRun.endpoint.remote":
+    "A partner's remote server: the connectors of Libredi poll it over SFTP or FTP (kinds sftp-remote and ftp-remote).",
+  "firstRun.endpoint.settings":
+    "An endpoint needs settings and secrets that the Endpoints page handles.",
+  "firstRun.endpoint.erp":
+    "An endpoint of the ERP, with no partner: the folder the ERP reads the files of an inbound flow from, or writes those of an outbound flow to.",
+  "firstRun.endpoint.done": "The test environment has an endpoint of a partner and one of the ERP.",
+  "firstRun.endpoint.link": "See the endpoints",
+  "firstRun.endpoint.add": "Add an endpoint",
+  "firstRun.flow.title": "A flow from an example",
+  "firstRun.flow.text":
+    "A flow says what to do with the files of a partner. Start from a bundled example: Libredi adds its mappings, then the flow, in test.",
+  "firstRun.flow.done": "The test environment has {count} flow(s).",
+  "firstRun.flow.link": "See the flows",
+  "firstRun.flow.example": "Example",
+  "firstRun.flow.partnerSource": "Endpoint of the partner the files come from (optional)",
+  "firstRun.flow.partnerDestination": "Endpoint of the partner the files go to",
+  "firstRun.flow.erpDestination": "Endpoint of the ERP the files go to",
+  "firstRun.flow.erpSource": "Endpoint of the ERP the files come from",
+  "firstRun.flow.needsErp":
+    "The flow delivers to an endpoint of the ERP, and the test environment has none yet.",
+  "firstRun.flow.needsErpSource":
+    "An outbound flow takes the files of an endpoint of the ERP, and the test environment has none yet.",
+  "firstRun.flow.needsPartnerEndpoint":
+    "The flow delivers to an endpoint of the partner, and this partner has none yet.",
+  "firstRun.flow.settings":
+    "The flow takes the ERP file format of the example, and for an outbound flow its envelope, as libredi flow import does: the worker can run it at once.",
+  "firstRun.flow.create": "Create the flow",
+  "firstRun.flow.created": "The flow {name} was created in test.",
+  "firstRun.example.orders-to-csv": "Orders (ORDERS D.96A) to a CSV file, inbound",
+  "firstRun.example.orders-to-csv.text":
+    "Reads the orders of a fictitious distributor and writes the order file of an ERP.",
+  "firstRun.example.csv-to-desadv": "Despatches (CSV) to DESADV D.96A, outbound",
+  "firstRun.example.csv-to-desadv.text":
+    "Turns the despatch file of an ERP into the despatch advice a distributor expects.",
+  "firstRun.message.title": "A test message",
+  "firstRun.message.text":
+    "Send the example file to the intake of the test environment, then open the message to see what happened to it, or why it failed.",
+  "firstRun.message.textErp":
+    "A file of the ERP comes in as in production: through the ERP's endpoint that is the flow's source. Put the example file there, then open the message to see what happened to it, or why it failed.",
+  "firstRun.message.putInto": "Put {file} where the endpoint {endpoint} reads it.",
+  "firstRun.message.noSource":
+    "The flow has no endpoint of the ERP as its source: a file of the ERP finds no flow without one. Choose one in the flow.",
+  "firstRun.message.download": "Download {file}",
+  "firstRun.message.noExample":
+    "This flow was not made from an example here: send it a file of the partner from its endpoint, or make a flow from an example above.",
+  "firstRun.message.send": "Send the example file {file}",
+  "firstRun.message.for": "For the partner {partner}.",
+  "firstRun.message.sent": "The file {file} was sent.",
+  "firstRun.message.link": "Open the message",
+  "firstRun.message.error": "The file could not be sent.",
+  "firstRun.message.failed": "The last test message failed.",
+  "firstRun.message.why": "See why",
+  "firstRun.promotion.title": "Promotion to production",
+  "firstRun.promotion.text":
+    "Production needs the partner and the endpoint too, and promotion checks it before it copies the flow.",
+  "firstRun.promotion.unavailable":
+    "Production is for an administrator of production: this token has no access to it.",
+  "firstRun.promotion.link": "Review and promote",
+  "firstRun.promotion.done": "Production has a flow.",
+  "firstRun.promotion.flows": "See the flows",
 } as const;
 
 export type MessageKey = keyof typeof en;
