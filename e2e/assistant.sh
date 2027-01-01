@@ -17,8 +17,14 @@ repo=$(pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/libredi-assistant.XXXXXX")
 # One name, so that a run replaces what one killed before its cleanup left.
 project="${E2E_PROJECT:-libredi-assistant}"
+# It removes the volumes of that project: never those of an installation.
+case "$project" in
+  *assistant*) ;;
+  *) echo "E2E_PROJECT must have \"assistant\" in it: the run removes the project of that name" >&2; exit 2 ;;
+esac
+# Nothing of an .env of this folder: the run has settings of its own.
 compose() {
-  docker compose -p "$project" -f compose.yaml -f e2e/compose.assistant.yaml --project-directory "$repo" "$@"
+  docker compose --env-file /dev/null -p "$project" -f compose.yaml -f e2e/compose.assistant.yaml --project-directory "$repo" "$@"
 }
 # The services write as the caller; what is left is removed as root, whoever wrote it.
 node_image=node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
@@ -32,7 +38,7 @@ cleanup() {
   if [ "${E2E_KEEP:-}" = "" ]; then
     compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
     as_root sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
-    rm -rf "$work"
+    rm -rf "$work" || echo "Files of the run are left in $work" >&2
   else
     echo "Left running as project $project; files in $work"
   fi
@@ -89,6 +95,8 @@ API_URL="http://127.0.0.1:$E2E_API_PORT" MCP_URL="http://127.0.0.1:$E2E_MCP_PORT
   node services/mcp/src/onboarding.main.ts
 
 # What the tools said, seen from the other side: the two orders, in the folder of the ERP.
-orders=$(as_root sh -c 'grep -l "^.*H;order;1;GC-100[12];" /w/erp/*.csv | wc -l')
-[ "$orders" -eq 2 ] || { echo "The ERP's folder has $orders of the 2 orders" >&2; ls -l "$work/erp" >&2; exit 1; }
-echo "OK: the two orders of the partner are in the ERP's folder."
+for order in GC-1001 GC-1002; do
+  files=$(as_root sh -c "grep -l '^[^;]*H;order;1;$order;' /w/erp/*.csv | wc -l")
+  [ "$files" -eq 1 ] || { echo "$files files of the ERP's folder have the order $order, not one" >&2; ls -l "$work/erp" >&2; exit 1; }
+done
+echo "OK: the ERP's folder has each of the two orders of the partner, once."

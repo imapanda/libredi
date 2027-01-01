@@ -95,3 +95,62 @@ export function draftProblems(
   }
   return problems;
 }
+
+/** A mapping version of a flow's chain, with its document. */
+export interface Step {
+  readonly mappingId: string;
+  readonly version: number;
+  /** `draft`: nobody has reviewed it yet. */
+  readonly status: string;
+  readonly document: Readonly<Record<string, unknown>>;
+}
+
+const lowIn = ({ document }: Step) =>
+  [...fieldsOf(document)].filter(([, field]) => field.confidence === "low");
+const whereLow = (path: string, step: Step) =>
+  `${path}: its confidence is low in version ${step.version} of mapping ${step.mappingId}`;
+
+/**
+ * The fields of low confidence of the chain a flow runs that the chain wanted would no longer stop
+ * the promotion for. A later version of the same mapping is right as it is: an assistant cannot
+ * raise a field there (`draftProblems`), so a person did. So is a version a person has promoted.
+ * Anything else, such as the same document under another mapping, would lose the doubt without
+ * anybody having looked at it.
+ */
+export function doubtsLost(runs: readonly Step[], wanted: readonly Step[]): string[] {
+  const added = wanted.filter((step) => runs.every((now) => now.mappingId !== step.mappingId));
+  return runs.flatMap((now) => {
+    const next = wanted.find((step) => step.mappingId === now.mappingId);
+    if (next !== undefined && next.version >= now.version) return [];
+    const instead = next === undefined ? added : [next];
+    if (instead.length > 0 && instead.every((step) => step.status !== "draft")) return [];
+    const low = new Set(instead.flatMap((step) => lowIn(step).map(([path]) => path)));
+    return lowIn(now).flatMap(([path]) =>
+      low.has(path) ? [] : [`${whereLow(path, now)}, which the flow runs, and not in what you give`],
+    );
+  });
+}
+
+/**
+ * The fields of a new flow's chain that say what a field of low confidence says in a flow of the same
+ * partner, but for the doubt: the same expression, from the same place of the specification.
+ */
+export function doubtsCopied(others: readonly Step[], wanted: readonly Step[]): string[] {
+  const reads = (field: Field) => claimOf({ ...field, confidence: undefined });
+  const doubts = new Map<string, Step>();
+  for (const step of others) {
+    for (const [path, field] of lowIn(step)) doubts.set(`${path} ${reads(field)}`, step);
+  }
+  return wanted.flatMap((step) =>
+    step.status !== "draft"
+      ? []
+      : [...fieldsOf(step.document)].flatMap(([path, field]) => {
+          const from = doubts.get(`${path} ${reads(field)}`);
+          const raised =
+            from?.mappingId === step.mappingId && step.version >= from.version;
+          return from === undefined || raised || field.confidence === "low"
+            ? []
+            : [`${whereLow(path, from)}, which another flow of this partner runs`];
+        }),
+  );
+}

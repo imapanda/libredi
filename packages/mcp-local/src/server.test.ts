@@ -159,11 +159,13 @@ describe("the local MCP server", () => {
   it("refuses files outside its folders, and says why in plain words", async () => {
     const outside = await call("inspect_edifact", { path: `${repo}package.json` });
     expect(outside).toMatchObject({ isError: true });
-    expect(outside.text).toContain("is outside the folders this server may read");
+    expect(outside.text).toContain("is not in the folders this server may read");
     const climbing = await call("inspect_edifact", { path: `${samples}../../package.json` });
-    expect(climbing.text).toContain("is outside the folders this server may read");
+    expect(climbing.text).toContain("is not in the folders this server may read");
     const missing = await call("validate_edifact", { path: `${samples}nothing.edi` });
-    expect(missing.text).toContain("does not exist or cannot be read");
+    // Said alike: which of them is there is nothing this server tells.
+    const said = ({ text }: { text: string }) => text.replaceAll(/\S+\/\S+/g, "");
+    expect(said(missing)).toBe(said(outside));
     const both = await call("inspect_edifact", { path: "a.edi", content: "UNA" });
     expect(both.text).toBe(
       "Error NOT_POSSIBLE: Give either the path of the file or its content, not both.",
@@ -187,7 +189,7 @@ describe("the local MCP server", () => {
         registries: ["regs"],
       });
       expect(leak).toMatchObject({ isError: true });
-      expect(leak.text).toContain("is outside the folders this server may read");
+      expect(leak.text).toContain("is not in the folders this server may read");
       expect(leak.text).not.toContain("TOPSECRET");
 
       const folder = await call("inspect_edifact", { path: "valid" });

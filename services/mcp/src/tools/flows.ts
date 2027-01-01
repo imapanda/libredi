@@ -27,6 +27,7 @@ import {
   testEnvironment,
 } from "../tool.ts";
 import { FORMAT_EXAMPLE, flowSettings } from "./flow-settings.ts";
+import { doubtsCopied, doubtsLost, type Step } from "./review.ts";
 
 type FlowBody = Parameters<LibrediApi["createFlow"]>[0]["body"];
 type FlowPatch = Parameters<LibrediApi["updateFlow"]>[0]["body"];
@@ -167,6 +168,8 @@ export function registerFlowTools(tools: Toolbox): void {
       ]);
       const same = flows.items.find((flow) => sameMessage(flow, wanted));
       const asked = same !== undefined && Object.keys(changesOf(same, wanted)).length === 0;
+      const steps = asked ? [] : await chainOf(wanted.mappings, api);
+      const lost = asked ? [] : await doubtsOfNew(flows.items, wanted, steps, api);
       const missing = [wanted.sourceEndpointId, wanted.destinationEndpointId].filter(
         (id) => id !== null && !endpoints.items.some((endpoint) => endpoint.id === id),
       );
@@ -174,6 +177,7 @@ export function registerFlowTools(tools: Toolbox): void {
         would: asked
           ? say`change nothing: flow ${same.id} of ${environment} is already as asked`
           : say`create an ${wanted.direction} flow for ${wanted.messageType} ${wanted.messageVersion} in ${environment}${wanted.settings.format === undefined ? say`, without the ERP format its messages need (settings.format)` : NOTHING}`,
+        ...(lost.length === 0 ? {} : { details: lost }),
         problems: asked
           ? []
           : [
@@ -184,14 +188,16 @@ export function registerFlowTools(tools: Toolbox): void {
               ...(same === undefined
                 ? []
                 : [say`flow ${same.id} already handles this message: change it with update_flow`]),
-              ...(await missingVersions(wanted.mappings, (params) =>
-                api.getMappingVersion({ params }),
-              )),
+              ...missingVersions(wanted.mappings, steps),
+              ...(lost.length === 0 ? [] : [say`it loses ${lost.length} ${DOUBTS}`]),
             ],
       };
     },
     run: async ({ environment, ...wanted }, api) => {
       const params = { environment };
+      const { items: flows } = await api.listFlows({ params });
+      const lost = await doubtsOfNew(flows, wanted, await chainOf(wanted.mappings, api), api);
+      if (lost.length > 0) return doubtsRefused(lost);
       try {
         const flow = await api.createFlow({ params, body: wanted as unknown as FlowBody });
         return result(
@@ -213,7 +219,7 @@ export function registerFlowTools(tools: Toolbox): void {
     name: "update_flow",
     title: "Change a flow in test",
     description:
-      "Changes a flow of a test environment: the mapping versions it runs, its endpoints, validation, acknowledgement, settings, name, whether it is enabled. Use it to run a new mapping version, from the next message on. What is not given stays as it is; `settings` and `mappings`, when given, replace all of theirs: read them with get_flow first. Production is not changed: a person promotes the flow.",
+      "Changes a flow of a test environment: the mapping versions it runs, its endpoints, validation, acknowledgement, settings, name, whether it is enabled. Use it to run a new mapping version, from the next message on: a version of the mapping it runs, not of another, when that one has fields of low confidence. What is not given stays as it is; `settings` and `mappings`, when given, replace all of theirs: read them with get_flow first. Production is not changed: a person promotes the flow.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the flow, from list_flows."),
@@ -238,12 +244,17 @@ export function registerFlowTools(tools: Toolbox): void {
         };
       }
       const changes = changesOf(flow, patch);
+      const wanted = patch.mappings ?? [];
+      const steps = await chainOf(wanted, api);
+      const lost =
+        patch.mappings === undefined ? [] : doubtsLost(present(await chainOf(flow.mappings, api)), present(steps));
       return {
         would: say`change ${namesOf(changes)} of flow ${id} in ${environment}`,
-        details: changes,
-        problems: await missingVersions(patch.mappings ?? [], (params) =>
-          api.getMappingVersion({ params }),
-        ),
+        details: lost.length === 0 ? changes : { ...changes, lowConfidenceLost: lost },
+        problems: [
+          ...missingVersions(wanted, steps),
+          ...(lost.length === 0 ? [] : [say`it loses ${lost.length} ${DOUBTS}`]),
+        ],
       };
     },
     run: async ({ environment, id, ...patch }, api) => {
@@ -255,6 +266,14 @@ export function registerFlowTools(tools: Toolbox): void {
           say`There is nothing to change.`,
           say`Give a field of the flow, such as mappings.`,
         );
+      }
+      if (patch.mappings !== undefined) {
+        const { items } = await api.listFlows({ params: { environment } });
+        const now = items.find((known) => known.id === id);
+        if (now === undefined) return notThere(say`flow ${id} in ${environment}`, "list_flows");
+        const [runs, wanted] = [await chainOf(now.mappings, api), await chainOf(patch.mappings, api)];
+        const lost = doubtsLost(present(runs), present(wanted));
+        if (lost.length > 0) return doubtsRefused(lost);
       }
       const flow = await api.updateFlow({
         params: { environment, id },
@@ -332,17 +351,54 @@ interface MessageOf {
   readonly associationCode: string;
 }
 
-/** The versions of a chain that do not exist. */
-async function missingVersions(
-  mappings: readonly { mappingId: string; version: number }[],
-  read: (params: { id: string; version: string }) => Promise<unknown>,
-): Promise<Said[]> {
-  const found = await Promise.all(
+type Chained = { readonly mappingId: string; readonly version: number };
+type Reader = Pick<LibrediApi, "getMappingVersion">;
+
+/** The versions of a chain with their documents; undefined for one that does not exist. */
+const chainOf = (mappings: readonly Chained[], api: Reader): Promise<(Step | undefined)[]> =>
+  Promise.all(
     mappings.map(({ mappingId, version }) =>
-      ifThere(read({ id: mappingId, version: String(version) })),
+      ifThere(api.getMappingVersion({ params: { id: mappingId, version: String(version) } })),
     ),
   );
-  return mappings.flatMap(({ mappingId, version }, at) =>
-    found[at] === undefined ? [say`mapping ${mappingId} has no version ${version}`] : [],
+
+const present = (steps: readonly (Step | undefined)[]): Step[] =>
+  steps.filter((step) => step !== undefined);
+
+/** The versions of a chain that do not exist. */
+const missingVersions = (mappings: readonly Chained[], steps: readonly (Step | undefined)[]) =>
+  mappings.flatMap(({ mappingId, version }, at) =>
+    steps[at] === undefined ? [say`mapping ${mappingId} has no version ${version}`] : [],
   );
+
+const DOUBTS = say`fields of low confidence that only a person raises`;
+
+const doubtsRefused = (lost: readonly string[]) =>
+  refusal(
+    "DRAFT_REFUSED",
+    say`Nothing was changed: fields of low confidence would no longer be low, and no person has looked at them.`,
+    say`Draft the next version of the mapping the flow runs (create_mapping_version), these fields still low. If the user wants this mapping all the same, a person changes the flow in the console.`,
+    { text: lost.map((field) => `- ${field}`).join("\n") },
+  );
+
+/** Flows of a partner a new one is compared with, at most: it has a few of a message type. */
+const COMPARED = 5;
+
+/** The doubts a new flow would leave behind, of the flows of its partner for the same messages. */
+async function doubtsOfNew(
+  flows: readonly (MessageOf & { readonly mappings: readonly Chained[] })[],
+  wanted: MessageOf,
+  steps: readonly (Step | undefined)[],
+  api: Reader,
+): Promise<string[]> {
+  const others = flows.filter(
+    (flow) =>
+      flow.partnerId === wanted.partnerId &&
+      flow.direction === wanted.direction &&
+      flow.messageType === wanted.messageType,
+  );
+  const chains = await Promise.all(
+    others.slice(0, COMPARED).map((flow) => chainOf(flow.mappings, api)),
+  );
+  return doubtsCopied(present(chains.flat()), present(steps));
 }

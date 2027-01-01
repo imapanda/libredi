@@ -144,7 +144,7 @@ describe("drafting a mapping from a specification", () => {
     );
     const outside = await call(client, "read_specification", { path: `${repo}README.md` });
     expect(outside.isError).toBe(true);
-    expect(outside.text).toContain("outside the folders");
+    expect(outside.text).toContain("not in the folders");
   });
 
   it("saves a draft with its review in the drafts folder, low confidence first, with the pages cited", async () => {

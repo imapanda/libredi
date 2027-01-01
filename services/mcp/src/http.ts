@@ -28,6 +28,9 @@ export interface McpHttpOptions {
   readonly trustForwarder?: (address: string) => boolean;
   /** The clock, in milliseconds; the tests set it. */
   readonly now?: () => number;
+  /** How long a body and an answer may take; BODY_MS and ANSWER_MS, but in the tests. */
+  readonly bodyMs?: number;
+  readonly answerMs?: number;
   /**
    * Told of a request the server could not answer as it meant to (a client that left in the middle
    * of its request, a failure of the server itself): the service's log. The server goes on.
@@ -274,6 +277,13 @@ class Refusals {
  */
 export const AT_ONCE_PER_TOKEN = 8;
 export const AT_ONCE = 48;
+/**
+ * How long a request may keep its place for its own sake, in milliseconds: to send its body (1.5 MiB
+ * at most), and to read its answer. A client slower than that is let go, so that none holds a place
+ * by sending or reading a byte at a time.
+ */
+export const BODY_MS = 20_000;
+export const ANSWER_MS = 60_000;
 
 class InFlight {
   readonly #tokens = new Map<string, number>();
@@ -343,7 +353,19 @@ const problem = (status: number, title: string, detail: string) => ({
   detail,
 });
 
-async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
+async function readBody(request: IncomingMessage, within: number): Promise<Buffer | undefined> {
+  const slow = setTimeout(
+    () => request.destroy(new DOMException("the body came too slowly", "AbortError")),
+    within,
+  );
+  try {
+    return await wholeBody(request);
+  } finally {
+    clearTimeout(slow);
+  }
+}
+
+async function wholeBody(request: IncomingMessage): Promise<Buffer | undefined> {
   // A request that says it is over the limit is refused before a byte of it is held.
   const declared = Number(request.headers["content-length"]);
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return undefined;
@@ -406,7 +428,10 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       if (authInfo === undefined || !(caller instanceof Caller)) {
         throw new Error("a request without its caller");
       }
-      return createTools(toolClient(authInfo.token, caller), options.onError);
+      // What fails because the client left is no failure of the server.
+      return createTools(toolClient(authInfo.token, caller), (error) => {
+        if (!caller.left.aborted) options.onError?.(error);
+      });
     },
     {
       ...(options.onError === undefined ? {} : { onerror: options.onError }),
@@ -620,7 +645,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     // Once, however the request ends: answered, failed, or its client gone.
     response.once("close", place);
 
-    const body = request.method === "POST" ? await readBody(request) : undefined;
+    const body = request.method === "POST" ? await readBody(request, options.bodyMs ?? BODY_MS) : undefined;
     if (request.method === "POST" && body === undefined) {
       sendJson(
         response,
@@ -630,9 +655,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           "Payload Too Large",
           "A request is at most 1.5 MiB: a sample of 1 MiB, as base64.",
         ),
-        {
-          "content-type": "application/problem+json",
-        },
+        // What is left of the body is not read.
+        { "content-type": "application/problem+json", connection: "close" },
       );
       return;
     }
@@ -666,8 +690,11 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       response.end();
       return;
     }
-    // At the pace the client reads it; a client that leaves ends it (and the error is the catch's).
-    await pipeline(Readable.fromWeb(answer.body as NodeReadableStream<Uint8Array>), response);
+    // At the pace the client reads it, for as long as an answer may take; a client that leaves ends
+    // it (and the error is the catch's).
+    await pipeline(Readable.fromWeb(answer.body as NodeReadableStream<Uint8Array>), response, {
+      signal: AbortSignal.timeout(options.answerMs ?? ANSWER_MS),
+    });
   }
   server.requestTimeout = 60_000;
   server.headersTimeout = 10_000;

@@ -1,5 +1,5 @@
 import type { IncomingMessage, Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect, type Socket } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,6 +11,7 @@ import {
   createMcpHttpServer,
   KNOWN_CHECKS_AT_ONCE,
   MAX_ENTRIES,
+  type McpHttpOptions,
   REFUSALS_PER_MINUTE,
   REFUSED_TOKEN_MS,
 } from "./http.ts";
@@ -38,12 +39,17 @@ function fakeApi(answer?: (token: string) => Response | undefined) {
   return { calls, fetch };
 }
 
-async function serve(fetch: typeof globalThis.fetch, clock?: () => number) {
+async function serve(
+  fetch: typeof globalThis.fetch,
+  clock?: () => number,
+  more: Partial<McpHttpOptions> = {},
+) {
   const server: Server = createMcpHttpServer({
     service: "mcp",
     apiUrl: "http://api",
     fetch,
     ...(clock === undefined ? {} : { now: clock }),
+    ...more,
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -370,10 +376,16 @@ describe("requests at once", () => {
       });
       return Response.json({ items: [] });
     }) as typeof globalThis.fetch;
-    const until = async (count: number) => {
-      while (held.length < count) await new Promise((resolve) => setTimeout(resolve, 5));
+    /** Waits for what must come; a test that waits for what never does fails, and goes on. */
+    const see = async (come: () => boolean, what: string) => {
+      const deadline = Date.now() + 10_000;
+      while (!come()) {
+        if (Date.now() > deadline) throw new Error(`never seen: ${what}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
     };
-    return { api, held, until };
+    const until = (count: number) => see(() => held.length >= count, `${count} calls`);
+    return { api, held, until, see };
   }
 
   it("are bounded for a token, and the others go on", async () => {
@@ -419,7 +431,7 @@ describe("requests at once", () => {
   });
 
   it("stop what they asked of the api when their client leaves, and free their place", async () => {
-    const { api, held, until } = waiting();
+    const { api, held, until, see } = waiting();
     const { base, close } = await serve(api);
     try {
       for (let round = 0; round < 3; round++) {
@@ -430,14 +442,77 @@ describe("requests at once", () => {
         await until((round + 1) * AT_ONCE_PER_TOKEN);
         leaving.abort();
         expect(await Promise.all(calls)).toEqual(calls.map(() => "left"));
-        while (held.some(({ signal }) => signal?.aborted !== true)) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
-        }
+        await see(() => held.every(({ signal }) => signal?.aborted === true), "calls stopped");
       }
       const next = calling(base, tokenOf(1));
       await until(3 * AT_ONCE_PER_TOKEN + 1);
       held.at(-1)?.release();
       expect((await next).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("a client that is slow on purpose", () => {
+  const open = (base: string) =>
+    new Promise<Socket>((resolve) => {
+      const socket = connect(Number(new URL(base).port), "127.0.0.1", () => resolve(socket));
+      socket.on("error", () => {});
+    });
+  const head = (length: number) =>
+    [
+      "POST / HTTP/1.1",
+      "host: mcp",
+      `authorization: Bearer ${GOOD}`,
+      "content-type: application/json",
+      "accept: application/json, text/event-stream",
+      `content-length: ${length}`,
+      "",
+      "",
+    ].join("\r\n");
+  const gone = (socket: Socket) =>
+    new Promise<void>((resolve, reject) => {
+      const never = setTimeout(() => reject(new Error("still connected")), 10_000);
+      socket.once("close", () => {
+        clearTimeout(never);
+        resolve();
+      });
+    });
+
+  it("does not keep a place by sending its body a byte at a time", async () => {
+    const errors: unknown[] = [];
+    const { base, post, close } = await serve(fakeApi().fetch, undefined, {
+      bodyMs: 200,
+      onError: (error) => errors.push(error),
+    });
+    try {
+      const sockets = await Promise.all(Array.from({ length: AT_ONCE_PER_TOKEN }, () => open(base)));
+      for (const socket of sockets) socket.write(`${head(1_000_000)}{`);
+      await Promise.all(sockets.map(gone));
+      expect((await post(GOOD)).status).toBe(200);
+      expect(errors).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("does not keep a place by not reading its answer", async () => {
+    const partners = Array.from({ length: 100 }, (_, n) => ({ id: `${n}`, name: "x".repeat(900) }));
+    const api = (async (input: string | URL | Request) =>
+      String(input).includes("/auth/me")
+        ? Response.json({ id: "1", name: "assistant", role: "viewer" })
+        : Response.json({ items: partners })) as typeof globalThis.fetch;
+    const { base, post, close } = await serve(api, undefined, { answerMs: 300 });
+    try {
+      const call = { name: "list_mappings", arguments: { limit: 100 } };
+      // As many answers as it takes to fill what the system keeps for a connection.
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call });
+      const socket = await open(base);
+      socket.pause();
+      for (let n = 0; n < 200; n++) socket.write(`${head(Buffer.byteLength(body))}${body}`);
+      await gone(socket.resume().pause());
+      expect((await post(GOOD)).status).toBe(200);
     } finally {
       await close();
     }

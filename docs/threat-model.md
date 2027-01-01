@@ -224,9 +224,12 @@ On `main`:
   tools that act (try a sample or a mapping, configure a partner and its flows, send a test file,
   replay) work in test only, with a dry run (#366, #372, #513): the api refuses (403) and records
   every call of the MCP server that is not a read and acts on a production environment, a promotion
-  included, whatever the role of the token. No tool manages a token, takes a secret, or names one
-  by a variable or a file of the connectors; the address of a webhook is given without its path; and
-  a draft keeps the fields of low confidence for a person.
+  included, whatever the role of the token. The rule rests on a header that the MCP server sends, so it
+  bounds the tools and not the token: an assistant that can also call the api itself has the token's
+  rights, which is why its token is given no production it does not need. No tool manages a token, takes a secret, or names one
+  by a variable or a file of the connectors; the addresses of a webhook and of an endpoint are
+  given without their path; and a draft keeps the fields of low confidence for a person, also when a
+  flow is given another mapping.
 - **The local MCP server only reads**, inside the folders it is given (the current one without
   any), unless it is started with `--drafts`: then it also writes, in that folder only, draft
   mappings and flows, the files converted from samples, and the partner's specification and samples

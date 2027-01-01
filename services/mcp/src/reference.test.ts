@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { REFERENCE } from "./generated/reference.ts";
@@ -50,6 +50,15 @@ describe("the texts of read_reference", () => {
       readFileSync(MODULE, "utf8"),
       "out of date: LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/reference.test.ts",
     ).toBe(written());
+  });
+
+  it("have every canonical document", () => {
+    const folder = new URL("../../../contracts/canonical/v1/", import.meta.url);
+    const documents = readdirSync(folder)
+      .filter((file) => file.endsWith(".schema.json") && file !== "common.schema.json")
+      .map((file) => file.replace(".schema.json", ""))
+      .map((name) => name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()));
+    expect(Object.keys(REFERENCE).sort()).toEqual(["mapping", ...documents].sort());
   });
 
   it("fit in a few parts of an answer, and say what they are for", () => {

@@ -53,7 +53,8 @@ pnpm install
 ```
 
 The server is `packages/mcp-local/src/main.ts`, started with `node`. Its arguments are the folders
-it may read; without one, the folder it is started in. Name the folder of your work, such as a
+it may read; without one, the folder it is started in, unless that is the root of the disk or holds
+your home folder: the server then asks for a folder and stops. Name the folder of your work, such as a
 folder of anonymized samples, mappings and registries, not your home folder.
 
 ```bash

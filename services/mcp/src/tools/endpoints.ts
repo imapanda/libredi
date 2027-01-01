@@ -23,6 +23,7 @@ import {
   type Toolbox,
   testEnvironment,
 } from "../tool.ts";
+import { hasMasked, maskedSettings, unmaskedSettings } from "./masked.ts";
 
 const KINDS = [
   "sftp-folder",
@@ -95,6 +96,19 @@ export function settingsProblems(settings: unknown): string[] {
   return walk(settings, "", 0);
 }
 
+const UNKNOWN_ADDRESS = say`an address of the settings is a masked one that is none of the saved ones`;
+const notSaved = () =>
+  refusal(
+    "INVALID_ARGUMENTS",
+    say`Nothing was changed: an address of the settings is masked (it ends with "…"), and is none of those saved.`,
+    say`Give the whole address, or the one get_endpoint gives for this endpoint now.`,
+  );
+
+/** An endpoint as an assistant reads it. */
+const shownEndpoint = <T extends { readonly settings: Readonly<Record<string, unknown>> }>(
+  endpoint: T,
+) => ({ ...endpoint, settings: maskedSettings(endpoint.settings) });
+
 /** How files come in and go out. */
 export function registerEndpointTools(tools: Toolbox): void {
   tools.read({
@@ -129,7 +143,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "get_endpoint",
     title: "Read an endpoint",
     description:
-      "Gives one endpoint of an environment with its settings, and the names of its secrets that are stored, with when each was set: never a value, which nobody can read back; in parts from `start` when it is long. Use it before changing an endpoint, or to see why a connection fails (a secret the settings name and nobody stored).",
+      "Gives one endpoint of an environment with its settings, and the names of its secrets that are stored, with when each was set: never a value, which nobody can read back; an address is given without its path. In parts from `start` when it is long. Use it before changing an endpoint, or to see why a connection fails (a secret the settings name and nobody stored).",
     input: {
       environment,
       id: itemId("The id of the endpoint, from list_endpoints."),
@@ -146,7 +160,7 @@ export function registerEndpointTools(tools: Toolbox): void {
       });
       return inParts(
         say`Endpoint ${endpoint.id} of ${endpoint.environment}`,
-        json({ ...endpoint, storedSecrets: secrets.items }),
+        json({ ...shownEndpoint(endpoint), storedSecrets: secrets.items }),
         input.start,
       );
     },
@@ -189,6 +203,7 @@ export function registerEndpointTools(tools: Toolbox): void {
           ? []
           : [
               ...(settingsProblems(wanted.settings).length > 0 ? [SETTINGS_REFUSED] : []),
+              ...(hasMasked(wanted.settings) ? [UNKNOWN_ADDRESS] : []),
               ...(same === undefined ? [] : [say`endpoint ${same.id} already has this name`]),
               ...(unknown
                 ? [say`there is no partner ${wanted.partnerId ?? ""} in ${environment}`]
@@ -199,6 +214,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     run: async ({ environment, ...wanted }, api) => {
       const refused = settingsProblems(wanted.settings);
       if (refused.length > 0) return notGiven(refused);
+      if (hasMasked(wanted.settings)) return notSaved();
       const params = { environment };
       try {
         const endpoint = await api.createEndpoint({ params, body: wanted });
@@ -219,7 +235,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "update_endpoint",
     title: "Change an endpoint in test",
     description:
-      "Changes an endpoint of a test environment: its name, its settings, whether it is enabled. Use it when test_endpoint or a delivery fails for what the endpoint says. What is not given stays as it is; `settings`, when given, replaces all of them: read them with get_endpoint first and give them whole. An endpoint whose secrets are named by a variable or a file (`env`, `file`) has its settings changed by a person. Check it with test_endpoint afterwards.",
+      "Changes an endpoint of a test environment: its name, its settings, whether it is enabled. Use it when test_endpoint or a delivery fails for what the endpoint says. What is not given stays as it is; `settings`, when given, replaces all of them: read them with get_endpoint first and give them whole, an address as you read it to keep it. An endpoint whose secrets are named by a variable or a file (`env`, `file`) has its settings changed by a person. Check it with test_endpoint afterwards.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the endpoint, from list_endpoints."),
@@ -238,14 +254,35 @@ export function registerEndpointTools(tools: Toolbox): void {
           problems: [say`there is no endpoint ${id} in ${environment}`],
         };
       }
-      const changes = changesOf(endpoint, patch);
+      const settings =
+        patch.settings === undefined
+          ? undefined
+          : unmaskedSettings(patch.settings, endpoint.settings);
+      const changes = changesOf(shownEndpoint(endpoint), {
+        ...patch,
+        settings: settings === undefined ? undefined : maskedSettings(settings),
+      });
       return {
         would: say`change ${namesOf(changes)} of endpoint ${id} in ${environment}`,
         details: changes,
-        problems: settingsProblems(patch.settings).length > 0 ? [SETTINGS_REFUSED] : [],
+        problems: [
+          ...(settingsProblems(patch.settings).length > 0 ? [SETTINGS_REFUSED] : []),
+          ...(hasMasked(settings) ? [UNKNOWN_ADDRESS] : []),
+        ],
       };
     },
-    run: async ({ environment, id, ...patch }, api) => {
+    run: async ({ environment, id, ...asked }, api) => {
+      let patch = asked;
+      if (asked.settings !== undefined && hasMasked(asked.settings)) {
+        const { items } = await api.listEndpoints({ params: { environment } });
+        const saved = items.find((known) => known.id === id);
+        if (saved === undefined) {
+          return notThere(say`endpoint ${id} in ${environment}`, "list_endpoints");
+        }
+        const settings = unmaskedSettings(asked.settings, saved.settings);
+        if (hasMasked(settings)) return notSaved();
+        patch = { ...asked, settings };
+      }
       const body = given(patch);
       const names = Object.keys(body);
       if (names.length === 0) {
@@ -262,7 +299,7 @@ export function registerEndpointTools(tools: Toolbox): void {
         body: body as Parameters<typeof api.updateEndpoint>[0]["body"],
       });
       return result(say`Endpoint ${id} of ${environment} is changed (${listed(names)}).`, {
-        value: endpoint,
+        value: shownEndpoint(endpoint),
         max: SHOWN,
       });
     },

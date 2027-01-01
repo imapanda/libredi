@@ -124,6 +124,9 @@ calls, and the api records each call in its audit log under that token.
 - **An assistant changes nothing in production** ([ADR 8](adr/0008-mcp-scope.md)): the api refuses
   (403) every call of the MCP server that is not a read and acts on a production environment, named
   by the call or changed by a promotion, whatever the role of its token, and records the refusal.
+  The api knows an assistant's call by the header this server sends (`Libredi-Client: mcp`), not by
+  the token: a caller that has the token and leaves the header out has the rights of the token. Give an
+  assistant a token without production, unless it must read it or run `check_promotion`.
 - **A tool calls the operations it declares**: it gets an API client that has the operations of
   `services/mcp/src/permissions.ts` and nothing else, however its code reaches them.
   `services/mcp/src/access.test.ts` calls every tool against the api with every role and set of

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
 import {
@@ -13,24 +12,10 @@ import {
   say,
   type Toolbox,
 } from "../tool.ts";
+import { maskedUrl } from "./masked.ts";
 
 type Saved = Awaited<ReturnType<LibrediApi["getAlertSettings"]>>;
 type Settings = Parameters<LibrediApi["saveAlertSettings"]>[0]["body"];
-
-/**
- * The address of a webhook as an assistant reads it: where it goes, without its path, which is
- * often its credential, and a short digest of the whole, which tells two addresses of one host
- * apart. The api gives the whole address to an admin, who types it in the console; an assistant
- * reads for its model too (ADR 8).
- */
-export function maskedUrl(url: string): string {
-  const digest = createHash("sha256").update(url).digest("hex").slice(0, 12);
-  try {
-    return `${new URL(url).origin}/…#${digest}`;
-  } catch {
-    return `…#${digest}`;
-  }
-}
 
 const masked = <T extends Pick<Saved, "channels">>(settings: T): T => ({
   ...settings,

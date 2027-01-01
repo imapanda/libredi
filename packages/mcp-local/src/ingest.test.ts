@@ -251,7 +251,7 @@ describe("the ingest tools", () => {
     expect(taken.text).toContain(sha(SAMPLE));
     expect(taken.text).toContain("<untrusted-content");
     const inspected = await call("inspect_edifact", { path: "tool-retail/samples/orders-1.edi" });
-    expect(inspected.text).not.toContain("outside the folders");
+    expect(inspected.text).not.toContain("not in the folders");
   });
 
   it("read nothing outside the folders of the server, and say so", async () => {
@@ -420,7 +420,7 @@ describe("paths, links and modes", () => {
     // Through the tool, the path is resolved first: a link out of the folders is refused as such.
     const viaTool = await call("ingest_samples", { paths: ["leak.edi"], name: "link-sample" });
     expect(viaTool.isError).toBe(true);
-    expect(viaTool.text).toContain("outside the folders");
+    expect(viaTool.text).toContain("not in the folders");
     // SOURCES.json is a link to somewhere else: it is neither read nor written through.
     const folder = await drafts.sources("link-record", true);
     await symlink(secret, join(folder, "SOURCES.json"));

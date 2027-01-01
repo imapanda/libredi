@@ -208,6 +208,11 @@ export async function onboard(options: OnboardingOptions): Promise<{ flowId: str
     mappings: [{ mappingId, version: 1 }],
   };
   await assistant.ok("create_flow", { ...flow, dry_run: true });
+  const inTest = async () =>
+    data<{ id: string; mappings: object[] }[]>(
+      await assistant.ok("list_flows", { environment: "test", partnerId }),
+    );
+  check((await inTest()).length === 0, "a dry run creates nothing");
   const flowId = named(await assistant.ok("create_flow", flow));
   check(
     (await assistant.ok("create_flow", flow)).includes("is already as asked"),
@@ -230,7 +235,13 @@ export async function onboard(options: OnboardingOptions): Promise<{ flowId: str
     const dryRun = { id: partnerId, identifiers, dry_run: true };
     await assistant.ok("update_partner", dryRun);
   }
+  const identified = async () => {
+    const listed = { environment: "test", text: "9520000000059" };
+    return data<object[]>(await assistant.ok("list_partners", listed)).length;
+  };
+  check((await identified()) === 0, "the partner has no identifier yet");
   await assistant.ok("update_partner", { id: partnerId, identifiers });
+  check((await identified()) === 1, "the partner has its identifier");
   const replay = async (messageId: string, key: string) => {
     const call = { messageIds: [messageId], idempotency_key: key };
     const answer = await assistant.ok("replay_messages", call);
@@ -273,6 +284,10 @@ export async function onboard(options: OnboardingOptions): Promise<{ flowId: str
     );
   }
   await assistant.ok("update_flow", { id: flowId, mappings: [{ mappingId, version: 2 }] });
+  check(
+    JSON.stringify((await inTest())[0]?.mappings) === JSON.stringify([{ mappingId, version: 2 }]),
+    "the flow runs version 2",
+  );
 
   if (processed) {
     log("The message replayed, then the second sample: both delivered to the ERP");
@@ -325,17 +340,38 @@ export async function onboard(options: OnboardingOptions): Promise<{ flowId: str
   log("A person promotes; the assistant reads that it runs, and what was done");
   await person.promoteFlow({ params: { environment: "test", id: flowId } });
   check((await flowsOf()).length === 1, "production has the flow");
-  const versions = await assistant.ok("list_mapping_versions", { mappingId });
-  check(versions.includes('"status": "promoted"'), `version 2 is promoted: ${versions}`);
-  type Entry = { via: string; outcome: string; details: { tool?: string } };
-  const calls = async (action: string) =>
-    data<Entry[]>(await checker.ok("list_audit_log", { action, limit: 100 }));
-  check(
-    (await calls("mcp.call")).some((e) => e.outcome === "refused"),
-    "the refusals are in the audit log",
+  const versions = data<{ version: number; status: string }[]>(
+    await assistant.ok("list_mapping_versions", { mappingId }),
   );
-  const [promotion] = await calls("flow.promote");
-  check(promotion?.via === "api", "the promotion is recorded as the person's");
+  check(
+    versions.map(({ version, status }) => `${version} ${status}`).join() === "2 promoted,1 draft",
+    `version 2 is promoted, and version 1 is not: ${JSON.stringify(versions)}`,
+  );
+  type Entry = { via: string; outcome: string; details: { tool?: string } };
+  /** Whether the audit log has an entry, from the newest to the first of the run. */
+  const logged = async (action: string, is: (entry: Entry) => boolean): Promise<boolean> => {
+    for (let cursor: string | undefined; ; ) {
+      const page: string = await checker.ok("list_audit_log", {
+        action,
+        limit: 100,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      if (data<Entry[]>(page).some(is)) return true;
+      cursor = /call again with cursor (\S+)\./.exec(page)?.[1];
+      if (cursor === undefined) return false;
+    }
+  };
+  check(
+    await logged(
+      "mcp.call",
+      ({ outcome, details }) => outcome === "refused" && details.tool === "create_partner",
+    ),
+    "the refused change of production is in the audit log, with its tool",
+  );
+  check(
+    await logged("flow.promote", ({ via, outcome }) => via === "api" && outcome === "success"),
+    "the promotion is recorded as the person's",
+  );
 
   log("The guide and the samples deleted");
   for (const id of kept) await assistant.ok("delete_specification", { id });

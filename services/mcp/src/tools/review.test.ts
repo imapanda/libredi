@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draftProblems, fieldsOf } from "./review.ts";
+import { doubtsCopied, doubtsLost, draftProblems, fieldsOf, type Step } from "./review.ts";
 
 const specRef = { source: "Retail guide v2", location: "page 3, BGM" };
 const sure = { confidence: "high", specRef };
@@ -63,6 +63,55 @@ describe("a mapping an assistant drafts (ADR 8)", () => {
     expect([...fieldsOf(nested).keys()]).toEqual(["a", "a.b", "a.b.c"]);
     for (const odd of [{}, { fields: 3 }, { fields: { a: null, b: [] } }]) {
       expect(draftProblems(odd, [odd])).toEqual([]);
+    }
+  });
+});
+
+describe("the doubts of a flow", () => {
+  const doubt = { expression: "PRI.e1", confidence: "low", specRef };
+  const step = (mappingId: string, version: number, price: object, status = "draft"): Step => ({
+    mappingId,
+    version,
+    status,
+    document: mapping({ number: { expression: "BGM.e2", ...sure }, price }),
+  });
+  const low = step("1", 2, doubt);
+  const raised = { ...doubt, confidence: "high" };
+
+  it("stay when it runs another mapping, or goes back to a version that had none", () => {
+    const other: Step = { ...low, mappingId: "2", document: mapping({}) };
+    for (const wanted of [[step("2", 1, raised)], [step("1", 1, raised)], [other], []]) {
+      expect(doubtsLost([low], wanted)).toEqual([
+        expect.stringMatching(/^price: its confidence is low in version 2 of mapping 1, which the/),
+      ]);
+    }
+    expect(doubtsLost([low], [step("2", 1, doubt)])).toEqual([]);
+    expect(doubtsLost([low], [step("9", 1, raised), low])).toEqual([]);
+    expect(doubtsLost([step("1", 2, raised)], [step("2", 1, raised)])).toEqual([]);
+  });
+
+  it("are a person's to remove: in a later version, or in one a person promoted", () => {
+    expect(doubtsLost([low], [step("1", 3, raised)])).toEqual([]);
+    expect(doubtsLost([low], [step("1", 1, raised, "promoted")])).toEqual([]);
+    expect(doubtsLost([low], [step("2", 1, raised, "promoted")])).toEqual([]);
+    // One of the two was reviewed: nobody says which of them writes the field.
+    expect(
+      doubtsLost([low], [step("2", 1, raised, "promoted"), step("3", 1, raised)]),
+    ).toHaveLength(1);
+  });
+
+  it("are not left behind in a new flow for the same partner", () => {
+    expect(doubtsCopied([low], [step("2", 1, raised)])).toEqual([
+      expect.stringMatching(/^price: .* which another flow of this partner runs$/),
+    ]);
+    const read = { ...raised, expression: "PRI.e2" };
+    for (const wanted of [
+      step("2", 1, doubt),
+      step("2", 1, read),
+      step("1", 3, raised),
+      step("2", 1, raised, "promoted"),
+    ]) {
+      expect(doubtsCopied([low], [wanted])).toEqual([]);
     }
   });
 });

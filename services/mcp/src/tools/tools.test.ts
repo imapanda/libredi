@@ -161,6 +161,39 @@ describe("partners and endpoints", () => {
     expect(dataOf(await ok(operator, "get_endpoint", { environment: "test", id }))).toMatchObject({
       settings: { host: "sftp2.example.com" },
     });
+
+    // An address is read without its path, its credential, and kept when it is given back so.
+    const secret = "https://hooks.example.com/services/T000/very-secret";
+    const hook = idIn(
+      await ok(admin, "create_endpoint", {
+        name: "erp-hook",
+        kind: "http-webhook",
+        settings: { url: secret },
+      }),
+    );
+    const shown = await ok(admin, "get_endpoint", { environment: "test", id: hook });
+    const { settings } = dataOf(shown) as { settings: { url: string } };
+    expect(settings.url).toMatch(/^https:\/\/hooks\.example\.com\/…#[0-9a-f]{12}$/);
+    const more = { id: hook, settings: { ...settings, timeoutSeconds: 20 } };
+    const answers = [
+      shown,
+      await ok(admin, "update_endpoint", { ...more, dry_run: true }),
+      await ok(admin, "update_endpoint", more),
+    ];
+    expect(answers.join()).not.toContain("very-secret");
+    const saved = await instance.api.configuration.listEndpoints("test");
+    expect(saved.find((endpoint) => endpoint.id === hook)?.settings).toEqual({
+      url: secret,
+      timeoutSeconds: 20,
+    });
+    const unknown = { settings: { url: "https://hooks.example.com/…#0123456789ab" } };
+    for (const dry_run of [true, false]) {
+      expect(await refused(admin, "update_endpoint", { id: hook, ...unknown, dry_run })).toMatch(
+        /masked/,
+      );
+      const other = { name: "other-hook", kind: "http-webhook", ...unknown, dry_run };
+      expect(await refused(admin, "create_endpoint", other)).toMatch(/masked/);
+    }
     const tested = await ok(operator, "test_endpoint", { id, write: true });
     expect(tested).toMatch(/^Every step passed, in 12 ms\./);
     expect(dataOf(tested)).toContainEqual(expect.objectContaining({ step: "write" }));
@@ -272,7 +305,27 @@ describe("mappings and flows", () => {
       mappings: [{ version: 2, fixturesPassed: 2, fixturesFailed: 0, lowConfidence: [DATE] }],
     });
 
-    await ok(admin, "update_flow", { id, mappings: [{ mappingId, version: 1 }] });
+    // A doubt is a person's to remove: not by another version, another mapping or another flow.
+    const copy = idIn(await ok(admin, "create_mapping", { name: "Sample orders, again" }));
+    await ok(admin, "create_mapping_version", { mappingId: copy, document: withDate("high") });
+    const chains = [{ mappingId, version: 1 }, { mappingId: copy, version: 1 }];
+    const flow = { ...wanted, name: "Another", messageVersion: "D.01B" };
+    for (const dry_run of [true, false]) {
+      for (const step of chains) {
+        const kept = await refused(admin, "update_flow", { id, mappings: [step], dry_run });
+        expect(kept).toMatch(dry_run ? /^Error WOULD_BE_REFUSED/ : /^Error DRAFT_REFUSED/);
+        expect(kept).toContain(`${DATE}: its confidence is low in version 2`);
+      }
+      const other = { ...flow, mappings: chains.slice(1), dry_run };
+      expect(await refused(admin, "create_flow", other)).toContain(`${DATE}: its confidence is low`);
+    }
+    expect(dataOf(await ok(operator, "get_flow", { environment: "test", id }))).toMatchObject({
+      mappings: [{ mappingId, version: 2 }],
+    });
+
+    // A person raises the field, in the console.
+    await instance.api.configuration.createVersion(mappingId, withDate("high"));
+    await ok(admin, "update_flow", { id, mappings: [{ mappingId, version: 3 }] });
     await instance.api.configuration.createEndpoint("production", {
       name: "erp-orders",
       kind: "local-folder",

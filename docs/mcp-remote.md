@@ -9,6 +9,11 @@ counterpart of the [local MCP server](mcp-local.md), which works on files on you
 api refuses an assistant's change of production whatever the role of its token, and the promotion of
 a flow is a person's decision, in the console. Secrets and API tokens are a person's too.
 
+These rules hold for what goes through this server, which tells the api that an assistant calls. They
+are not rights of the token: an assistant that also has the token and a shell can call the api itself,
+with all the token may do. So give the token to this server's connection only, with the least role,
+and **without production** unless the assistant must read it or run `check_promotion`.
+
 ## Connect
 
 The service speaks MCP over Streamable HTTP at `/mcp/` behind the reverse proxy, for example
@@ -177,8 +182,8 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
   `Retry-After`.
 - A replica serves 8 requests of one token at once, and 48 in all: each may hold a body of 1.5 MiB
   and the answers of the api. Beyond, 429 for the token or 503 for the replica, with
-  `Retry-After: 1`, before the body is read; more replicas serve more. A client that leaves stops
-  what was asked of the api for it.
+  `Retry-After: 1`, before the body is read; more replicas serve more. A body has 20 seconds to
+  arrive, and an answer 60 to be read. A client that leaves stops what was asked of the api for it.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;
@@ -196,8 +201,8 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
 
 What a partner needs is put in place through the tools alone; a person gives the secrets, and
 promotes. [`services/mcp/src/onboarding.ts`](../services/mcp/src/onboarding.ts) is the whole sequence
-with an invented partner, run on every change against the api, and by `e2e/assistant.sh` against a
-stack:
+with an invented partner: a test runs it against the api on every change, up to the messages, and
+`e2e/assistant.sh` against a whole stack, every night and by hand:
 
 1. **Read.** `ingest_specification` keeps the guide and the samples; `read_specification` gives them
    back; `validate_sample` checks the samples; `read_reference` says how a mapping is written, and

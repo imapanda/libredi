@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isPlain, type Said, say, visible } from "@libredi/mcp-text";
 
 /**
@@ -101,21 +101,17 @@ export class Folders {
 
   /**
    * The real path of an existing path inside the folders. A relative path is looked for in each
-   * folder in turn. Refuses a path outside the folders, and one that does not exist.
+   * folder in turn. A path outside the folders and one that does not exist are refused alike: which
+   * of them it is would say what the rest of the disk holds.
    */
   async #resolve(path: string): Promise<string> {
     const candidates = isAbsolute(path) ? [path] : this.#roots.map((root) => resolve(root, path));
-    let found: string | undefined;
     for (const candidate of candidates) {
       const real = await realpath(candidate).catch(() => undefined);
-      if (real === undefined) continue;
-      if (this.#inside(real)) return real;
-      found ??= real;
+      if (real !== undefined && this.#inside(real)) return real;
     }
-    if (found === undefined)
-      throw new ToolProblem(say`${path} does not exist or cannot be read.`, path);
     throw new ToolProblem(
-      say`${path} is outside the folders this server may read. Copy it into one of them, or start the server with its folder.`,
+      say`${path} is not in the folders this server may read, or cannot be read. Check the path; a file that is elsewhere is copied into one of them, or the server started with its folder.`,
       path,
     );
   }
@@ -155,4 +151,21 @@ export class Folders {
       return rest === "" || (!rest.startsWith(`..${sep}`) && rest !== ".." && !isAbsolute(rest));
     });
   }
+}
+
+/**
+ * The folder read when none is given: the working directory, which is the client's choice. A client
+ * that starts its servers in the root of the disk or in a folder that holds the user's own would open
+ * all of it: the folder must then be named.
+ */
+export function defaultFolder(cwd: string, home: string): string {
+  const rest = relative(cwd, home);
+  const holdsHome = !isAbsolute(rest) && rest !== ".." && !rest.startsWith(`..${sep}`);
+  if (holdsHome || dirname(cwd) === cwd) {
+    throw new ToolProblem(
+      say`No folder is given, and the working directory (${cwd}) is the root of the disk or holds your home folder: name the folder of your EDIFACT files.`,
+      cwd,
+    );
+  }
+  return cwd;
 }

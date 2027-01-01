@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { FORWARDERS_VARIABLE } from "@libredi/service-kit";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { type Assistant, startInstance, type TestInstance } from "./testing.ts";
@@ -60,6 +61,9 @@ describe("the settings of the service", () => {
     for (const name of documented.filter((one) => one !== "PORT")) {
       expect(passed, name).toHaveProperty(name);
     }
+    // The forwarders are read under a name of the service kit.
+    expect(source).toContain("env[FORWARDERS_VARIABLE]");
+    expect(documented).toContain(FORWARDERS_VARIABLE);
     for (const [, name] of source.matchAll(/env\["([A-Z_]+)"\]/g)) {
       expect(documented, name).toContain(name);
     }
