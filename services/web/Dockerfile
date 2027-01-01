@@ -5,7 +5,7 @@
 # root, because the workspace packages are shared:
 #   docker build --file services/web/Dockerfile --tag libredi/web .
 
-FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS build
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /repo
 # Node.js 26 no longer ships Corepack: install the pnpm version pinned in package.json.
 RUN npm install --global pnpm@12.15.0
@@ -30,7 +30,7 @@ COPY packages/edifact packages/edifact
 COPY services/web services/web
 RUN pnpm --filter @libredi/web build
 
-FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runtime
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 LABEL org.opencontainers.image.title="libredi-web" \
       org.opencontainers.image.description="Libredi web console" \
       org.opencontainers.image.source="https://github.com/imapanda/libredi" \
