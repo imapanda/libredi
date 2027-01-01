@@ -18,25 +18,40 @@ import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 import { TranslatorFixtureRunner } from "./translator.ts";
 
-/** A small mapping (contracts/mapping): an order number and its lines, with one fixture. */
+/** A canonical order (contracts/canonical/v1) of one line of 2 pieces, fictitious. */
+const order = (documentNumber: string) => ({
+  documentType: "order",
+  schemaVersion: 1,
+  documentNumber,
+  issueDate: "2030-10-15",
+  parties: { buyer: { gln: "9520000000011" }, supplier: { gln: "9520000000035" } },
+  lines: [
+    { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "2", unit: "PCE" } },
+  ],
+});
+
+/**
+ * A small mapping (contracts/mapping) from a canonical order to ERP rows: its number and the
+ * quantity of its lines, with one fixture whose input is a valid canonical order (#537).
+ */
 function mappingDocument(options: { expectedNumber?: string; confidence?: "high" | "low" } = {}) {
   return {
     formatVersion: 1,
     name: "Order to ERP",
     version: 1,
     flow: {
-      direction: "inbound",
-      message: { syntax: "edifact", type: "ORDERS", version: "D.96A" },
+      direction: "outbound",
+      message: { syntax: "csv", type: "orders", version: "1" },
       canonical: { documentType: "order", schemaVersion: 1 },
     },
     fields: {
       number: { expression: "documentNumber", confidence: options.confidence ?? "high" },
-      lines: { forEach: "lines", fields: { quantity: { expression: "quantity" } } },
+      lines: { forEach: "lines", fields: { quantity: { expression: "$number(quantity.value)" } } },
     },
     fixtures: [
       {
         name: "one line",
-        input: { documentNumber: "PO-1", lines: [{ quantity: 2 }] },
+        input: order("PO-1"),
         expected: { number: options.expectedNumber ?? "PO-1", lines: [{ quantity: 2 }] },
       },
     ],
@@ -138,6 +153,55 @@ export function describeConfigurationService(
       }
     });
 
+    it("keeps a version's fields in the order written, through the store and over HTTP (#533)", async () => {
+      const service = await makeService();
+      const tokens = new TokenService(new InMemoryTokenRepository());
+      const admin = (await tokens.create({ name: "admin", role: "admin", environments: ["test"] }))
+        .secret;
+      const app = buildApp({ tokens, configuration: service });
+      onTestFinished(() => app.close());
+      const mapping = await service.createMapping({ name: "ordered" });
+      // jsonb puts the shortest keys first: name, flow, fields... and lines before number.
+      const document = mappingDocument();
+      const written = [Object.keys(document), Object.keys(document.fields)];
+      expect(written).toEqual([
+        ["formatVersion", "name", "version", "flow", "fields", "fixtures"],
+        ["number", "lines"],
+      ]);
+      await service.createVersion(mapping.id, document);
+      const keys = (found: Record<string, unknown> | undefined) => [
+        Object.keys(found ?? {}),
+        Object.keys((found?.["fields"] ?? {}) as Record<string, unknown>),
+      ];
+      expect(keys((await service.getVersion(mapping.id, 1)).document)).toEqual(written);
+      expect(keys((await service.listVersions(mapping.id))[0]?.document)).toEqual(written);
+      const response = await app.inject({
+        url: `/mappings/${mapping.id}/versions/1`,
+        headers: { authorization: `Bearer ${admin}` },
+      });
+      expect(keys(response.json().document)).toEqual(written);
+    });
+
+    it("gives two versions whose fields only moved the same sha256, each with its own order (review)", async () => {
+      const service = await makeService();
+      const mapping = await service.createMapping({ name: "moved" });
+      const document = mappingDocument();
+      const moved = {
+        ...document,
+        fields: { lines: document.fields.lines, number: document.fields.number },
+      };
+      const first = await service.createVersion(mapping.id, document);
+      const second = await service.createVersion(mapping.id, moved);
+      // The hash is of the document with its keys sorted: it names the content, not its order.
+      expect(second.sha256).toBe(first.sha256);
+      expect(
+        Object.keys((await service.getVersion(mapping.id, 1)).document["fields"] as object),
+      ).toEqual(["number", "lines"]);
+      expect(
+        Object.keys((await service.getVersion(mapping.id, 2)).document["fields"] as object),
+      ).toEqual(["lines", "number"]);
+    });
+
     it("refuses an identifier that already names another partner", async () => {
       const service = await makeService();
       const identifiers = [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }];
@@ -233,6 +297,36 @@ export function describeConfigurationService(
       expect(report.mappings[0]?.name).toBe("orders in");
       expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
       expect(await service.listFlows("production")).toEqual([]);
+    });
+
+    it("refuses the promotion when a fixture passes on a canonical side that is not valid (#537)", async () => {
+      const service = await makeService();
+      const document = mappingDocument();
+      // The mapping gives what the fixture expects, but no order has a number as its quantity.
+      document.fixtures[0] = {
+        name: "a quantity as a number",
+        input: {
+          ...order("PO-1"),
+          lines: [{ lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: 2 } }],
+        } as unknown as ReturnType<typeof order>,
+        expected: { number: "PO-1", lines: [{ quantity: 2 }] },
+      };
+      const { flow, mapping } = await testFlow(service, document);
+      const refusal = (await service
+        .promoteFlow("test", flow.id)
+        .catch((error: unknown) => error)) as PromotionRefused;
+      expect(refusal).toBeInstanceOf(PromotionRefused);
+      expect(refusal.report.mappings[0]?.fixtures).toEqual([
+        {
+          name: "a quantity as a number",
+          passed: false,
+          differences: [],
+          error: expect.stringMatching(
+            /^FIXTURE_INVALID: input\/lines\/0\/quantity(\/value)? must .*: the input of the fixture is not a valid canonical order/,
+          ),
+        },
+      ]);
+      expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
     });
 
     it("keeps the expected parties of a flow by environment, and refuses a list the worker cannot check", async () => {
@@ -675,8 +769,8 @@ describe("fixtures that would harm the api", () => {
     document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
     document.fixtures[0] = {
       name: "backtracking",
-      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
-      expected: { number: "y", lines: [] },
+      input: order(`${"a".repeat(40)}!`),
+      expected: { number: "y", lines: [{ quantity: 2 }] },
     };
     return document;
   }
@@ -850,8 +944,8 @@ describe("fixtures run in the translator", () => {
     document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
     document.fixtures[0] = {
       name: "backtracking",
-      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
-      expected: { number: "y", lines: [] },
+      input: order(`${"a".repeat(40)}!`),
+      expected: { number: "y", lines: [{ quantity: 2 }] },
     };
     const [result] = await runner.run(document);
     expect(result?.passed).toBe(false);

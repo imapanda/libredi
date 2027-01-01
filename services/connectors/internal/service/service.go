@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,6 +76,16 @@ type Service struct {
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
+
+	checker     *certcheck.Checker // nil without endpoints to check
+	perEndpoint int                // deliveries to one endpoint at once, per replica
+	slotsMu     sync.Mutex
+	busy        map[string]int       // endpoint -> deliveries running
+	fullSince   map[string]time.Time // endpoint -> since when all its slots are taken, none freed
+	lastCheck   map[string]time.Time // endpoint -> last check asked by a refused transfer
+	checks      sync.WaitGroup       // the checks refused transfers started, which Run waits for
+	stopChecks  context.CancelFunc   // ends them when the service stops
+	checksCtx   context.Context
 }
 
 // sender sends one archived file to one destination.
@@ -85,6 +98,8 @@ type Delivery struct {
 	FileName    string `json:"fileName"`
 	Ref         string `json:"archiveSha256"`
 	ContentType string `json:"contentType,omitempty"`
+	// Subject is the subject of a mail whose endpoint has none (#472): an alert's.
+	Subject string `json:"subject,omitempty"`
 }
 
 // Options lets tests replace the parts that need the outside world.
@@ -177,7 +192,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays, swept, tooLarge, quarantined *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -192,6 +207,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		depth:       r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:      r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
 		certDays:    r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
+		untrusted:   r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
 		swept:       r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 		tooLarge:    r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined: r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
@@ -343,8 +359,9 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
 				ConsoleURL: console, Leases: leaser, Owner: owner, Log: log}
 			if s.metrics != nil {
-				checker.Expiry = s.metrics.certDays
+				checker.Expiry, checker.Untrusted = s.metrics.certDays, s.metrics.untrusted
 			}
+			s.checker = checker
 			s.pollers = append(s.pollers, func(ctx context.Context) { checker.Run(ctx, interval) })
 		}
 	}
@@ -363,6 +380,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			}
 		}
 		s.queue = queue
+		s.perEndpoint = cfg.Deliver.PerEndpoint
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
@@ -397,7 +415,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
 		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
-			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
+			obs.LogWarn(ctx, log, intakeFailure(err), err)
 			return err
 		}
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
@@ -436,6 +454,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 	onError := func(err error) {
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
 		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+		s.refused(env, e.Name, err)
 	}
 	switch e.Kind {
 	case KindSFTP, KindFTP:
@@ -490,7 +509,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
-		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
+		p.Deliver = func(ctx context.Context, r email.Received) error {
+			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
+		}
 		p.TooLarge = tooLarge
 		p.Rejected = func(from, id string) {
 			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
@@ -585,6 +606,9 @@ func (c corruptedIsPermanent) Read(p []byte) (int, error) {
 // name); a file that is not text is refused, without a retry.
 func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
 	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: deliveryKey(d) + "@connectors.libredi"}
+	if m.Subject == "" {
+		m.Subject = d.Subject // an alert's, which its file name can only approach (#472)
+	}
 	if e.Body != BodyInlineText {
 		if m.Subject == "" {
 			m.Subject = d.FileName
@@ -719,10 +743,29 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
 	}
 	d.MessageID = *env.MessageID
-	if dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
+	if dropfolder.CheckDeliveryName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() || !validContentType(d.ContentType) {
 		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
 	}
 	return env, d, nil
+}
+
+// validContentType accepts an absent media type, or one of at most 255 bytes that parses as
+// type/subtype with parameters (#472): it goes into a webhook's Content-Type and a mail.
+func validContentType(v string) bool {
+	if v == "" {
+		return true
+	}
+	if len(v) > 255 {
+		return false
+	}
+	for i := 0; i < len(v); i++ { // printable ASCII only: it goes into headers
+		if v[i] < 0x20 || v[i] > 0x7e {
+			return false
+		}
+	}
+	mediaType, _, err := mime.ParseMediaType(v)
+	kind, subtype, ok := strings.Cut(mediaType, "/")
+	return err == nil && ok && kind != "" && subtype != "" && !strings.Contains(subtype, "/")
 }
 
 // handle runs one transport.deliver job.
@@ -750,12 +793,116 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		}
 		return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, d.Endpoint))
 	}
+	release, fullFor, ok := s.slot(senderKey(string(env.Environment), d.Endpoint))
+	if !ok {
+		busy := fmt.Errorf("endpoint %s has all the deliveries it may take at once", d.Endpoint)
+		if fullFor > MaxBusyWait {
+			// No slot freed for that long: the endpoint is stuck. The job now fails as any other,
+			// its attempts counted, and is dead-lettered in the end: a person sees it.
+			return busy
+		}
+		// The job waits, its attempt not counted, and the worker goes to another endpoint's job:
+		// longer the longer the endpoint has been full.
+		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
+	}
+	defer release()
 	if err := send(ctx, d); err != nil {
+		s.refused(string(env.Environment), d.Endpoint, err)
 		return err
 	}
 	s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered }, d.Endpoint)
 	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
 	return nil
+}
+
+// refused checks the host key or the certificate of an endpoint at once when a transfer was
+// refused for it: the alert goes out now, not at the next scheduled check, hours later.
+func (s *Service) refused(environment, endpoint string, err error) {
+	if s.checker == nil || !untrusted(err) {
+		return
+	}
+	s.slotsMu.Lock()
+	if s.lastCheck == nil {
+		s.lastCheck = map[string]time.Time{}
+	}
+	if s.checksCtx == nil {
+		s.checksCtx, s.stopChecks = context.WithCancel(context.Background())
+	}
+	key := senderKey(environment, endpoint)
+	now := s.clock()
+	due := now.Sub(s.lastCheck[key]) >= certcheck.OnDemandInterval
+	if due {
+		s.lastCheck[key] = now
+	}
+	base := s.checksCtx
+	s.slotsMu.Unlock()
+	if !due {
+		return // checked a moment ago: no goroutine for each refused transfer
+	}
+	// Under the service: a minute at most, ended when it stops, and waited for by Run.
+	s.checks.Go(func() {
+		ctx, cancel := context.WithTimeout(base, time.Minute)
+		defer cancel()
+		if err := s.checker.CheckEndpoint(ctx, environment, endpoint); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+			obs.LogWarn(ctx, s.log, "could not check the endpoint's host key or certificate", err, "endpoint", endpoint, "environment", environment)
+		}
+	})
+}
+
+// endChecks ends the checks refused transfers started, and waits for them.
+func (s *Service) endChecks() {
+	s.slotsMu.Lock()
+	stop := s.stopChecks
+	s.slotsMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	s.checks.Wait()
+}
+
+func (s *Service) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// untrusted reports whether err is a connection refused for the server's identity: a host key
+// that is not the pinned one, a certificate that is not trusted.
+func untrusted(err error) bool {
+	var verify *tls.CertificateVerificationError
+	var authority x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	return errors.Is(err, remote.ErrHostKey) || errors.As(err, &verify) || errors.As(err, &authority) ||
+		errors.As(err, &hostname) || errors.As(err, &invalid)
+}
+
+// slot takes one of the delivery slots of an endpoint (by senderKey: its environment and name),
+// without waiting: ok is false when the endpoint has all it may take, and fullFor says for how
+// long no slot of it was freed. A delivery that ends frees its slot, so an endpoint that is slow
+// but delivers is never taken as stuck.
+func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, ok bool) {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	if s.busy == nil {
+		s.busy, s.fullSince = map[string]int{}, map[string]time.Time{}
+	}
+	if s.busy[endpoint] >= cmp.Or(s.perEndpoint, DefaultPerEndpoint) {
+		now := s.clock()
+		since, full := s.fullSince[endpoint]
+		if !full {
+			s.fullSince[endpoint], since = now, now
+		}
+		return nil, now.Sub(since), false
+	}
+	s.busy[endpoint]++
+	return func() {
+		s.slotsMu.Lock()
+		defer s.slotsMu.Unlock()
+		s.busy[endpoint]--
+		delete(s.fullSince, endpoint)
+	}, 0, true
 }
 
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
@@ -802,6 +949,7 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 			"completing", report.Completing)
 	}
 	wg.Wait()
+	s.endChecks()
 	s.Close()
 }
 
