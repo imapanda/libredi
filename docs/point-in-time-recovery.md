@@ -43,7 +43,10 @@ These are measured, on the [figures](#measured) below; they hold while the three
 - **Signatures**: age says who can read a file, not who wrote it, and replaying a log does what it
   says as the superuser. So the base backups are signed with the key that
   [signs the backups](backup.md#the-keys), and every minute `scripts/pitr-copy.sh` signs a list of
-  the new files. A recovery replays only what the signer's key vouches for.
+  the new files. A recovery replays only what the signer's key vouches for, checks each file as it
+  reads it, and says when a signed file is missing. The folder itself is trusted as the machine is:
+  whoever can write in it is taken for PostgreSQL. So it is a disk of this machine, or a network
+  folder that only this machine can write in; the bucket is where others may write.
 
 ## Turn it on
 
@@ -119,10 +122,14 @@ RCLONE_CONFIG_PITR_SECRET_ACCESS_KEY=...
 
 ## Is it working
 
-`scripts/pitr-check.sh` is quiet while all is well. It says, and cron mails, when the archived log is
-more than 5 minutes old, when a part of it was given up, when the last base backup is more than 26
-hours old, when the repository is more than 85 % full, and when it is on the same disk as the
-database. Each run also closes the file of the log that is open. This is what keeps the promise of a
+`scripts/pitr-check.sh` is quiet while all is well. It says, and cron mails:
+
+- when the archived log is more than 5 minutes old;
+- when a part of it was given up, or a file of it is missing since the last base backup;
+- when that base backup is more than 26 hours old;
+- when the repository is more than 85 % full, or on the same disk as the database.
+
+Each run also closes the file of the log that is open. This is what keeps the promise of a
 minute: after a start, PostgreSQL 18 does not look at its `archive_timeout` for up to 5 minutes.
 
 With `--metrics`, [Prometheus](monitoring.md) watches the same figures
@@ -131,7 +138,7 @@ With `--metrics`, [Prometheus](monitoring.md) watches the same figures
 | Alert | When |
 | --- | --- |
 | `LibrediPitrLogNotArchived` (warning) | The archived log is more than 5 minutes old, for 5 minutes |
-| `LibrediPitrLogGivenUp` (critical) | A part of the log was given up (below) |
+| `LibrediPitrLogGivenUp` (critical) | A part of the log was given up (below), or is missing |
 | `LibrediPitrBaseMissing` (warning) | No base backup for 26 hours |
 | `LibrediPitrNotCopied` (warning) | `pitr-copy.sh` has not succeeded for 15 minutes |
 | `LibrediPitrRepositoryFilling` (warning) | The repository is more than 85 % full |
@@ -144,8 +151,9 @@ With `--metrics`, [Prometheus](monitoring.md) watches the same figures
    missing.
 2. **You are told** within 10 minutes (`LibrediPitrLogNotArchived`), and the log that waits is in
    `libredi_pitr_waiting_bytes`.
-3. **If it lasts until the disk of the database has less than 10 % free**, the log is **given up**
-   rather than left to fill it, which would stop the gateway. The gap is written down, `pitr-check.sh`
+3. **If it lasts, and the disk of the database has less than 10 % free**, each file of the log that
+   has waited for more than 5 minutes is **given up** rather than left to fill it, which would stop
+   the gateway (at once under a third of that). The gap is written down, `pitr-check.sh`
    and `LibrediPitrLogGivenUp` say so, and a recovery can no longer go past it. Make room, then run
    `scripts/pitr-base.sh`: recovery works again from that moment.
 
@@ -162,8 +170,9 @@ removes the base backups past the number you give, then the log older than the o
 ### Base backups
 
 One a night bounds the time of a recovery: it replays a day of log at most. `pg_basebackup` copies
-while the gateway works, at a low priority, and answers once the log it needs is archived. If the
-repository is full or gone, it waits, then fails; the repository is then as it was before.
+while the gateway works, at a low priority, and answers once the log it needs is archived. When a file
+of the log has waited for 10 minutes (the repository is full or gone), the run is given up, and the
+repository is as it was before.
 
 ## Recover
 
@@ -197,6 +206,9 @@ scripts/pitr-restore.sh --latest --advance-numbering 100 \
   place only when it reached the time asked for and its counters are moved. The data of before is
   kept in the volume (`…before-pitr-<date>`); the script says where, and how large. Remove it once
   the gateway works: until then it takes its room. The volume needs the size of the database free.
+- **The time it ends at** is printed: the last transaction the recovered database holds. Compare it
+  with what you expect. The check writes one every minute, so it is a minute before the time you asked for
+  at most; further away, the script warns.
 - **The numbering.** The recovered database has forgotten the references it gave after that time, and
   a partner drops an interchange whose reference it has seen. So one of these is asked for:
   `--keep-numbering` goes on from the database in use, when it still answers;
@@ -206,9 +218,13 @@ scripts/pitr-restore.sh --latest --advance-numbering 100 \
   no network but the database's. Bring it in `/dev/shm`, and remove it afterwards.
 - **A time the log does not reach** is refused, with the last time it has. So is the end of a log
   that has a hole: it would otherwise stop there as if it were the end.
-- **A wrong choice can be undone.** A recovery starts a new history (a timeline) and the old one
-  stays: recover again, with `--timeline` and the number of the history you want if it is not the
-  latest (`--timeline 1`: as if there had been no recovery).
+- **Files that do not pass** are never used in silence: a base backup that is damaged or not signed
+  is named, and the one before it is taken; a file of the log that is changed, not signed or missing
+  stops the recovery, and the database stays as it was.
+- **A wrong choice can be undone.** A recovery starts a new history of the database (a timeline), and
+  what was written in the one it left stays in the repository as long as the base backups. Recover
+  again: `--to` takes the history that was in use at the time you give, so any time brings back what
+  people saw then. `--timeline` names another one.
 
 ### After a recovery
 
@@ -232,8 +248,8 @@ scripts/pitr-base.sh --sign-key /etc/libredi/backup-signing.key
 
 ### A lost machine
 
-The repository has the database, and the files received in the last days. The configuration folder, the
-SFTP gateway's host keys and the older files come from the last [backup](backup.md). So follow
+The repository has the database, and the files received in the last days. The configuration folder,
+the SFTP gateway's host keys and the older files come from the last [backup](backup.md). So follow
 [disaster recovery](disaster-recovery.md#on-the-new-machine), with these changes:
 
 1. Before `install.sh`, make the folder of `LIBREDI_PITR_PATH` (the kept `.env` names it) as in

@@ -29,7 +29,8 @@
 # --archive   adds to this archive folder the files that scripts/pitr-copy.sh --archive kept and it
 #             lacks: for a machine that is lost, after the restore of its last backup.
 # --system    which database of the repository, when it has several (the system identifier).
-# --timeline  which history of that database, when it was recovered before: by default the latest.
+# --timeline  which history of that database, when it was recovered before: by default the one that was
+#             in use at the time given, or the latest.
 #
 # The services must be stopped (docker compose stop api worker connectors sftp-gateway). The recovery
 # is made beside the data in use, which then gives its place and is kept: nothing is deleted. Without
@@ -103,8 +104,8 @@ case "$advance" in
   *[!0-9]* | 0* | ??????????*) fail "--advance-numbering takes a whole number above 0, of 9 digits at most" ;;
 esac
 case "$timeline" in
-  "" | latest) timeline=latest ;;
-  *[!0-9]* | 0*) fail "--timeline takes a number above 0" ;;
+  "") ;;
+  *[!0-9]* | 0* | ?????????*) fail "--timeline takes a number above 0" ;;
 esac
 case "$system" in *[!0-9]*) fail "--system takes the number that names a folder of the repository" ;; esac
 [ -n "$identity" ] || fail "the repository is encrypted: give its private key with --identity"
@@ -119,6 +120,7 @@ else
   command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is needed to check the signatures: install openssh-client"
 fi
 [ -z "$archive" ] || [ -d "$archive" ] || fail "$archive does not exist"
+command -v bash >/dev/null 2>&1 || fail "bash is needed"
 
 compose() {
   (cd "$repo" && docker compose "$@")
@@ -147,19 +149,22 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-running=$(compose ps --status running --services 2>/dev/null) || fail "docker compose does not answer in $repo"
-busy=$(printf '%s\n' "$running" | grep -xE 'api|worker|connectors|sftp-gateway|migrate' | tr '\n' ' ') || busy=""
+# Every container that runs or may start by itself: one that restarts in a loop, or is paused, counts.
+containers=$(compose ps --all --format '{{.Service}} {{.State}}' 2>/dev/null) || fail "docker compose does not answer in $repo"
+in_use() { printf '%s\n' "$containers" | awk -v which="$1" '$2 != "exited" && $2 != "created" && $2 != "dead" && $1 ~ "^(" which ")$" { print $1 }' | sort -u | tr '\n' ' '; }
+busy=$(in_use 'api|worker|connectors|sftp-gateway|migrate')
 [ -z "$busy" ] || fail "services use the database ($busy): stop them first (docker compose stop api worker connectors sftp-gateway)"
 
 # 2. The database in use, when it still answers: its counters, and the last of its log, closed and
 # archived now, so that the recovery can go up to this moment.
+# Bounded: a server that hangs is as good as one that does not run.
 sql() {
-  compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet \
-    --tuples-only --no-align --command="$1" </dev/null
+  (cd "$repo" && timeout 60 docker compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet \
+    --tuples-only --no-align --command="$1") </dev/null
 }
 alive=""
 : >"$work/counters"
-if printf '%s\n' "$running" | grep -qx postgres && current=$(sql "SELECT system_identifier FROM pg_control_system()" 2>/dev/null); then
+if [ -n "$(in_use postgres)" ] && current=$(sql "SELECT system_identifier FROM pg_control_system()" 2>/dev/null); then
   alive=1
   if [ -n "$keep_numbering" ]; then
     sql "COPY (SELECT environment_id, partner_id, kind, next_value, prefix, width FROM api.reference_counters ORDER BY 1, 2, 3) TO STDOUT" >"$work/counters" ||
@@ -179,7 +184,7 @@ elif [ -n "$keep_numbering" ]; then
   fail "the database in use does not answer, so its counters cannot be kept: give --advance-numbering <n>, past what any partner was sent since"
 fi
 if [ -n "$sign_key" ]; then
-  "$repo/scripts/pitr-copy.sh" --sign-key "$sign_key" || fail "the last of the log could not be signed"
+  "$repo/scripts/pitr-copy.sh" --sign-key "$sign_key" --wait || fail "the last of the log could not be signed"
 fi
 
 # 3. Which database, and which base backup: the newest that ended before the time asked for.
@@ -193,47 +198,102 @@ if [ -z "$system" ]; then
     fail "the repository holds base backups of these databases: $(printf '%s' "${with_bases:-none}" | tr '\n' ' '). Say which with --system"
   fi
 fi
-field() { sed -n "s/^$1=//p" "$2/base.txt"; }
-base=""
-first=""
-for folder in "$repository/$system/base"/[0-9]*Z; do
-  [ -s "$folder/SHA256SUMS" ] && [ -s "$folder/base.txt" ] || continue
-  ended=$(field ended "$folder")
-  case "$ended" in '' | *[!0-9]*) continue ;; esac
-  [ "$timeline" = latest ] || [ "$(field timeline "$folder")" -le "$timeline" ] || continue
-  [ -n "$first" ] || first=$folder
-  if [ -z "$epoch" ] || [ "$ended" -le "$epoch" ]; then base=$folder; fi
-done
-[ -n "$first" ] || fail "the repository holds no base backup of the database $system$([ "$timeline" = latest ] || echo " on timeline $timeline")"
-[ -n "$base" ] || fail "no base backup is as old as $target: a recovery can go back to $(field ended_at "$first")"
-start=$(field start_wal "$base")
-printf '%s\n' "$start" | grep -Eq '^[0-9A-F]{24}$' || fail "$base/base.txt does not say where its log starts"
-
-# The log from there on, by the number of its files: the first 8 digits are the timeline.
-(cd "$repository" && find "$system/wal" -maxdepth 1 -type f ! -name '.*' | sort) >"$work/wal"
-after=$(echo "$start" | cut -c9-)
-awk -v after="$after" '{ name = $0; sub(/.*\//, "", name)
-  if (name ~ /^[0-9A-F]+\.history\./ || substr(name, 9, 16) "" >= after "") print }' "$work/wal" >"$work/needed"
-
-# 4. Where the files come from, then that they are whole.
+histories() { LIBREDI_PITR_REPOSITORY="$repository" bash "$repo/scripts/pitr-wal.sh" "$@"; }
+# The history that was in use at that time. Another one holds that time too, or held it once: the
+# database as people saw it then is that of the one in use.
+[ -n "$timeline" ] || timeline=$(histories at "$system" "${epoch:-latest}") || fail "the histories of the database cannot be read"
 verify() {
   ssh-keygen -Y verify -f "$work/allowed_signers" -I libredi-backup -n "$2" -s "$1.sig" <"$1" >/dev/null 2>&1
 }
 if [ -n "$signer" ]; then
   grep -v -E '^[[:space:]]*(#|$)' "$signer" | head -n 1 | awk '{ print "libredi-backup " $1 " " $2 }' >"$work/allowed_signers"
-  verify "$base/SHA256SUMS" libredi-backup ||
-    fail "the base backup $(basename "$base") is not signed by the signer's key: it was not made by that server, or it was changed"
-  # The lists made since that backup, and the older ones that name the history of a timeline, which is
-  # kept for ever (all of them for the files of the archive, which are older), each with its signature. One that is not signed by the key is as if it were not there: what it
-  # names is then missing below.
-  : >"$work/lists"
-  for list in "$repository/lists"/[0-9]*Z.sums; do
-    [ -e "$list" ] || continue
-    at=$(basename "$list" .sums)
-    [ -n "$archive" ] || [ "$(printf '%s\n%s\n' "$at" "$(basename "$base")" | sort | head -n 1)" = "$(basename "$base")" ] ||
-      grep -q '\.history\.' "$list" || continue
-    if verify "$list" libredi-pitr; then cat "$list" >>"$work/lists"; fi
+fi
+# What is read of a base backup is a copy, checked first: the signature covers the checksums, they
+# cover both files, and nothing else is read. The newest that passes and ended before the time asked
+# for is the one; one that does not pass is said, and the one before it is taken: more log to replay.
+# The large file is checked last, for the one chosen only.
+field() { sed -n "s/^$1=//p" "$work/bases/$2/base.txt" | head -n 1; }
+sound() {
+  kept="$work/bases/$1"
+  mkdir -p "$kept"
+  for file in SHA256SUMS SHA256SUMS.sig base.txt; do
+    cp "$repository/$system/base/$1/$file" "$kept/$file" 2>/dev/null || [ "$file" = SHA256SUMS.sig ] || return 1
   done
+  [ -z "$signer" ] || verify "$kept/SHA256SUMS" libredi-pitr-base || return 1
+  [ "$(sed -E 's/^[0-9a-f]{64}  //' "$kept/SHA256SUMS" | tr '\n' ' ')" = "base.tar.zst.age base.txt " ] || return 1
+  (cd "$kept" && grep '  base\.txt$' SHA256SUMS | sha256sum -c >/dev/null 2>&1) || return 1
+  # It is the one its folder says, not another one that was moved there.
+  [ "$(field name "$1")" = "$1" ] && [ "$(field system "$1")" = "$system" ] || return 1
+  for number in ended timeline bytes; do
+    case "$(field "$number" "$1")" in '' | *[!0-9]* | ????????????????*) return 1 ;; esac
+  done
+  field start_wal "$1" | grep -Eq '^[0-9A-F]{24}$' && field stop "$1" | grep -Eq '^[0-9A-F]+/[0-9A-F]+$' && field ended_at "$1" | grep -Eq '^[0-9TZ:-]{20}$'
+}
+base=""
+first=""
+refused=""
+(cd "$repository/$system/base" 2>/dev/null && find . -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' |
+  grep -E '^[0-9]{8}T[0-9]{6}Z$' | sort) >"$work/names" || true
+while read -r name; do
+  if ! sound "$name"; then
+    refused="$refused $name"
+    continue
+  fi
+  histories on "$system" "$timeline" "$(field timeline "$name")" "$(field stop "$name")" || continue
+  [ -n "$first" ] || first=$name
+  if [ -z "$epoch" ] || [ "$(field ended "$name")" -le "$epoch" ]; then base="$name $base"; fi
+done <"$work/names"
+[ -z "$refused" ] ||
+  echo "pitr-restore: these base backups are left aside, $([ -n "$signer" ] && echo "not signed by the signer's key or ")not whole:$refused" >&2
+[ -n "$first" ] || fail "the repository holds no base backup of the database $system that can be used for its timeline $timeline"
+[ -n "$base" ] || fail "no base backup is as old as $target: a recovery can go back to $(field ended_at "$first")"
+chosen=""
+for name in $base; do
+  if (cd "$repository/$system/base/$name" && grep '  base\.tar\.zst\.age$' "$work/bases/$name/SHA256SUMS" | sha256sum -c >/dev/null 2>&1); then
+    chosen=$name
+    break
+  fi
+  echo "pitr-restore: the base backup $name is damaged: the one before it is tried" >&2
+done
+[ -n "$chosen" ] || fail "no base backup is whole$([ -z "$target" ] || echo " before $target")"
+base=$chosen
+start=$(field start_wal "$base")
+
+# The log from there on, file by file, in that history; and the histories themselves. A hole ends a
+# recovery there: PostgreSQL says so when it is asked for a time past it, but asked for the end of the
+# log, it would stop at the hole as if it were the end.
+hole=""
+histories chain "$system" "$timeline" "$start" >"$work/chain" || {
+  hole=$(tail -n 1 "$work/chain")
+  sed -i '$d' "$work/chain"
+}
+last=$(tail -n 1 "$work/chain")
+if [ -n "$hole" ]; then
+  until=$([ -z "$last" ] || date -u -d "@$(stat -c %Y "$repository/$system/wal/$last.zst.age")" '+%Y-%m-%dT%H:%M:%SZ')
+  hole="the log has a hole: $hole is missing, so no recovery from this base backup goes past ${until:-the base backup itself}"
+  [ -n "$target" ] || fail "$hole. Give a time before it with --to"
+  echo "pitr-restore: $hole" >&2
+fi
+{
+  sed "s|.*|$system/wal/&.zst.age|" "$work/chain"
+  sed "s|.*|$system/wal/&.sha256|" "$work/chain"
+  (cd "$repository" && find "$system/wal" "$system/timelines" -maxdepth 1 -type f -name '*.history*' ! -name '.*')
+} | sort >"$work/needed"
+
+# 4. Where the log comes from, and that all of it is there and whole.
+: >"$work/signed"
+if [ -n "$signer" ]; then
+  # The lists made since that backup, and the older ones that name the history of a timeline, which is
+  # kept for ever (all of them for the files of the archive, which are older), each with its signature.
+  # One that is not signed by the key is as if it were not there: what it names is missing below.
+  : >"$work/lists"
+  (cd "$repository/lists" 2>/dev/null && find . -maxdepth 1 -type f -name '[0-9]*Z.sums' | sed 's|^\./||' | sort) >"$work/all" || true
+  (cd "$repository/lists" 2>/dev/null && find . -maxdepth 1 -type f -name '[0-9]*Z.sums' -exec grep -l '\.history' {} + | sed 's|^\./||') >"$work/histories" || true
+  awk -v from="$base" -v all="$archive" 'reading == "histories" { history[$0]; next }
+    all != "" || substr($0, 1, 16) "" >= from "" || $0 in history' reading=histories "$work/histories" reading=all "$work/all" >"$work/verify"
+  while read -r name; do
+    if verify "$repository/lists/$name" libredi-pitr; then cat "$repository/lists/$name" >>"$work/lists"; fi
+  done <"$work/verify"
   cp "$work/needed" "$work/asked"
   if [ -n "$archive" ]; then (cd "$repository" && find files -type f ! -name '.*') >>"$work/asked"; fi
   # Each file is told apart by a name, not by `NR == FNR`: with no list at all, that would take the
@@ -248,11 +308,18 @@ if [ -n "$signer" ]; then
     (cd "$repository" && sha256sum -c "$work/sums" >"$work/checked" 2>&1) ||
       fail "files of the repository were changed after they were signed: $(grep -v ': OK$' "$work/checked" | head -n 3 | tr '\n' ' ')"
   fi
+  # And the other way: what was signed after the last of them, in that history, is there. Files that
+  # were taken away would make the log end early.
+  sed -E 's/^[0-9a-f]{64}  //' "$work/lists" | awk -v from="$system/wal/$(printf '%08X' "$timeline")" -v last="$last" '
+    index($0, from) == 1 && /\/[0-9A-F]+\.zst\.age$/ { name = $0; sub(/.*\//, "", name); if (substr(name, 9, 16) "" > substr(last, 9) "") print }' >"$work/gone"
+  [ ! -s "$work/gone" ] ||
+    fail "$(wc -l <"$work/gone" | tr -d ' ') files of the log were signed and are not in the repository, $(head -n 1 "$work/gone") first: bring them back from the bucket (scripts/pitr-copy.sh --fetch), or --unsigned to recover without them"
+  # The container checks again each file as it reads it.
+  cp "$work/sums" "$work/signed"
 fi
-(cd "$base" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || fail "the base backup $(basename "$base") is damaged"
 
-segments=$(grep -cE '/[0-9A-F]{24}\.zst\.age$' "$work/needed") || segments=0
-echo "pitr-restore: from the base backup $system/base/$(basename "$base") (ended $(field ended_at "$base"), $(field bytes "$base") bytes), then $segments files of the log, up to $([ -n "$target" ] && echo "$target" || echo "the end of the log")"
+segments=$(wc -l <"$work/chain" | tr -d ' ')
+echo "pitr-restore: from the base backup $system/base/$base (ended $(field ended_at "$base"), $(field bytes "$base") bytes), then $segments files of the log on timeline $timeline, up to $([ -n "$target" ] && echo "$target" || echo "the end of the log")"
 if [ -z "$yes" ]; then
   echo "pitr-restore: nothing was changed. This REPLACES the database, which is kept beside it. Run again with --yes to do it." >&2
   exit 2
@@ -260,82 +327,81 @@ fi
 
 # 5. The recovery, in a container of PostgreSQL with the same mounts, in a folder beside the data in
 # use. Only when it ends at the time asked for, its counters moved, does it take the place.
-[ -z "$alive" ] || compose stop postgres >/dev/null 2>&1 || fail "PostgreSQL does not stop: nothing was changed"
+# Whether it answered or not: two servers on one folder would destroy it.
+compose stop postgres >/dev/null 2>&1 || fail "PostgreSQL does not stop: nothing was changed"
+containers=$(compose ps --all --format '{{.Service}} {{.State}}' 2>/dev/null) || fail "docker compose does not answer: nothing was changed"
+[ -z "$(in_use postgres)" ] || fail "PostgreSQL does not stop: nothing was changed"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 recover=$(
   cat <<'RECOVER'
 set -euo pipefail
 export LC_ALL=C
 umask 077
-system=$1 base=$2 start=$3 target=$4 timeline=$5 stamp=$6 numbering=$7
+system=$1 base=$2 start=$3 target=$4 timeline=$5 stamp=$6 numbering=$7 bytes=$8 sealed=$9
 fail() { echo "pitr-restore: $*" >&2; exit 1; }
-# The private key, in memory: /tmp is a tmpfs. Then the counters to keep.
-IFS= read -r line
-base64 -d <<<"$line" >/tmp/pitr-identity
-cat >/tmp/counters
+# In memory, as /tmp is a tmpfs: the private key, the hashes that the signer vouches for (none: an
+# unsigned recovery), and the counters to keep.
+part() { IFS= read -r line; base64 -d <<<"$line" >"$1"; }
+part /tmp/pitr-identity
+part /tmp/pitr-signed
+part /tmp/counters
+[[ -s /tmp/pitr-signed ]] || rm -f /tmp/pitr-signed
 repository="/var/lib/libredi/pitr/$system"
 [[ -d $repository/wal ]] || fail "the container does not see $repository"
-# Two servers on one folder would destroy it.
-[[ ! -e $PGDATA/postmaster.pid ]] || ! pg_isready --quiet || fail "PostgreSQL still runs"
-
 new="$PGDATA.pitr-$stamp"
 finish() {
   status=$?
   [[ -z ${server:-} ]] || { kill -QUIT "$server" 2>/dev/null && wait "$server"; } || true
-  ((status == 0)) || rm -rf "$new"
+  ((status == 0)) || [[ -z $new ]] || rm -rf "$new"
   rm -f /tmp/pitr-identity
 }
 trap finish EXIT
+# What an earlier run did not finish. One that is finished has another name.
 rm -rf "$PGDATA".pitr-*
 mkdir -p "$(dirname "$new")"
 mkdir -m 700 "$new"
 
-bytes=$(sed -n 's/^bytes=//p' "$repository/base/$base/base.txt")
 free=$(df -Pk "$(dirname "$new")" | awk 'NR == 2 { print $4 }')
 ((free > bytes / 1024 + 262144)) ||
   fail "the volume of the database has $((free / 1024)) MiB free, and the recovery needs $((bytes / 1048576 + 256)) MiB beside the data in use"
 echo "pitr-restore: unpacking the base backup..."
-age --decrypt --identity /tmp/pitr-identity "$repository/base/$base/base.tar.zst.age" |
+# Hashed as it is read: what is unpacked is what was checked, or it is thrown away.
+mkfifo /tmp/base
+sha256sum </tmp/base >/tmp/base.sum &
+hashing=$!
+tee /tmp/base <"$repository/base/$base/base.tar.zst.age" | age --decrypt --identity /tmp/pitr-identity |
   zstd --quiet --decompress --stdout | tar -x -C "$new" -f - ||
   fail "the base backup cannot be read: the wrong private key?"
+wait "$hashing"
+[[ $(</tmp/base.sum) == "$sealed  -" ]] || fail "the base backup changed while it was read"
+[[ $(pg_controldata "$new" | sed -n 's/^Database system identifier: *//p') == "$system" ]] ||
+  fail "the base backup is not one of the database $system"
 pg_verifybackup --quiet --exit-on-error --no-parse-wal "$new" || fail "the base backup is not whole"
 
 # What the data in use still has of its log and the repository has not (docs of PostgreSQL, "Recovering
 # Using a Continuous Archive Backup", steps 2 and 7): the end of it, when its disk survived.
-number() { echo $((16#${1:8:8} * 256 + 16#${1:16:8})); }
 saved=0
 if [[ -d $PGDATA/pg_wal && $(pg_controldata "$PGDATA" 2>/dev/null | sed -n 's/^Database system identifier: *//p') == "$system" ]]; then
   for path in "$PGDATA"/pg_wal/*; do
     name=${path##*/}
     [[ $name =~ ^[0-9A-F]{24}$ || $name =~ ^[0-9A-F]{8}\.history$ ]] || continue
-    [[ ! -e $repository/wal/$name.zst.age ]] || continue
+    # Not in the repository, or there since the signed lists were read.
+    [[ ! -e $repository/wal/$name.zst.age ]] ||
+      { [[ -e /tmp/pitr-signed ]] && ! grep -qF -e "  $system/wal/$name.zst.age" /tmp/pitr-signed; } || continue
     [[ $name == *.history || ! ${name:8} < ${start:8} ]] || continue
     cp "$path" "$new/pg_wal/$name"
     saved=$((saved + 1))
   done
   ((saved == 0)) || echo "pitr-restore: $saved files of the log are taken from the disk of the database"
 fi
-# A hole in the log ends a recovery there. PostgreSQL says so when it is asked for a time past it;
-# asked for the end of the log, it would stop at the hole as if it were the end.
-expected=$(number "$start")
-last=""
-while read -r name; do
-  n=$(number "$name")
-  ((n <= expected)) || break
-  ((n < expected)) || { expected=$((expected + 1)); last=$name; }
-done < <({ ls "$repository/wal"; ls "$new/pg_wal"; } | grep -oE '^[0-9A-F]{24}(\.zst\.age)?$' | cut -c1-24 | sort -k1.9 | uniq)
-[[ -n $last ]] || fail "the log does not hold $start, where the base backup starts"
-hole=$(ls "$repository/wal" | grep -oE '^[0-9A-F]{24}\.zst\.age$' | cut -c9-24 | sort | tail -n 1)
-if [[ $target == - && ${last:8} < $hole ]]; then
-  fail "the log has a hole after $last, archived $(stat -c %y "$repository/wal/$last.zst.age" 2>/dev/null | cut -c1-19) UTC: a recovery cannot go past it. Give a time before it with --to"
-fi
-
 echo "pitr-restore: replaying the log..."
 touch "$new/recovery.signal"
 settings=(-c listen_addresses= -c hot_standby=off -c logging_collector=off
   -c "max_connections=${LIBREDI_MAX_CONNECTIONS:-200}"
-  # The history of the timeline that starts here goes to the repository, for the next recovery.
-  -c archive_mode=on -c "archive_command=bash /usr/local/lib/libredi/pitr-wal.sh archive %p %f"
+  # Nothing is archived yet: a recovery that fails after this must leave no history behind, which the
+  # next one would follow. PostgreSQL keeps all it writes here, marked to be archived, and its server
+  # does it once the recovered database is in place.
+  -c archive_mode=on -c archive_command=false
   -c "restore_command=bash /usr/local/lib/libredi/pitr-wal.sh fetch %f %p"
   -c "recovery_target_timeline=$timeline" -c recovery_target_action=promote)
 [[ $target == - ]] || settings+=(-c "recovery_target_time=$target")
@@ -349,7 +415,7 @@ until pg_isready --quiet --username=libredi; do
     if grep -q "recovery ended before configured recovery target was reached" "$log"; then
       fail "the log ends before $target: $(grep -oE "last completed transaction was at log time .*" "$log" | tail -n 1). Give that time, or --latest"
     fi
-    grep -vE "restored log file|LOG:  (starting|listening)" "$log" | tail -n 15 >&2
+    grep -vE "restored log file|LOG:  (starting|listening)|archive command" "$log" | tail -n 15 >&2
     fail "the recovery failed"
   fi
   sleep 0.5
@@ -370,40 +436,61 @@ DO UPDATE SET next_value = greatest(c.next_value, excluded.next_value), updated_
 SQL
     } | sql --single-transaction || fail "the counters could not be kept" ;;
   none) ;;
-  *) sql --set=n="$numbering" <<<"UPDATE api.reference_counters SET next_value = next_value + :n, updated_at = now();" ||
-    fail "the counters could not be moved" ;;
+  *) # And a partner that is sent interchanges and had no counter yet: it would start again at 1.
+    sql --set=n="$numbering" --single-transaction <<'SQL' || fail "the counters could not be moved"
+UPDATE api.reference_counters SET next_value = next_value + :n, updated_at = now();
+INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value)
+SELECT DISTINCT f.environment_id, f.partner_id, 'interchange', 1 + :n FROM api.flows f
+WHERE f.direction = 'outbound' AND f.partner_id IS NOT NULL
+ON CONFLICT DO NOTHING;
+SQL
+    ;;
 esac
 sql --command="CHECKPOINT"
-for _ in $(seq 30); do
-  [[ -n $(find "$new/pg_wal/archive_status" -name '*.history.ready') ]] || break
-  sleep 1
-done
+history=$(find "$new/pg_wal/archive_status" -name '*.history.ready')
+[[ -n $history ]] || fail "the history of the new timeline is not marked to be archived"
 kill -INT "$server"
 wait "$server" || true
 server=""
 [[ $(pg_controldata "$new" | sed -n 's/^Database cluster state: *//p') == "shut down" ]] || fail "the recovered database did not stop cleanly"
 
+# Finished, and named so: whatever happens now, it is there.
+mv "$new" "$PGDATA.recovered-$stamp"
+new="$PGDATA.recovered-$stamp"
 kept=""
 if [[ -e $PGDATA ]]; then
   kept="$PGDATA.before-pitr-$stamp"
   mv "$PGDATA" "$kept"
 fi
-mv "$new" "$PGDATA"
+if ! mv "$new" "$PGDATA"; then
+  [[ -z $kept ]] || mv "$kept" "$PGDATA"
+  recovered=$new
+  new=""
+  fail "the recovered database, in $recovered, could not take the place of the one in use, which is as it was"
+fi
+new=""
 sync "$(dirname "$PGDATA")"
-echo "pitr-restore: recovered on timeline $(pg_controldata "$PGDATA" | sed -n "s/^Latest checkpoint's TimeLineID: *//p"); $(grep -oE "last completed transaction was at log time .*" "$log" | tail -n 1)"
+end=$(sed -n 's/.*last completed transaction was at log time \([0-9-]* [0-9:]*\).*/\1/p' "$log" | tail -n 1)
+echo "pitr-restore: recovered on timeline $(pg_controldata "$PGDATA" | sed -n "s/^Latest checkpoint's TimeLineID: *//p"); the last transaction it holds is of ${end:-before the base backup} UTC"
+# scripts/pitr-check.sh writes one every minute: with none near the time asked for, the log is not
+# what the person thinks it is.
+if [[ $target != - && -n $end ]]; then
+  before=$(($(date -u -d "${target%%.*}" +%s) - $(date -u -d "$end" +%s)))
+  ((before < 300)) || echo "pitr-restore: WARNING: that is $before seconds before the time asked for: nothing was written in between, in this history. Was the database in use then? See --timeline" >&2
+fi
 [[ -z $kept ]] || echo "pitr-restore: the database of before is kept in $kept ($(du -sh "$kept" | cut -f1))"
 RECOVER
 )
 numbering=none
 [ -z "$keep_numbering" ] || numbering=keep
 [ -z "$advance" ] || numbering=$advance
-{
-  base64 -w 0 <"$identity"
+for file in "$identity" "$work/signed" "$work/counters"; do
+  base64 -w 0 <"$file"
   echo
-  cat "$work/counters"
-} | compose run --rm --no-deps --no-TTY \
+done | compose run --rm --no-deps --no-TTY \
   --env "LIBREDI_MAX_CONNECTIONS=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}" --entrypoint bash postgres \
-  -c "$recover" pitr-restore "$system" "$(basename "$base")" "$start" "${target:--}" "$timeline" "$stamp" "$numbering" ||
+  -c "$recover" pitr-restore "$system" "$base" "$start" "${target:--}" "$timeline" "$stamp" "$numbering" \
+  "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" ||
   fail "the database is as it was before: start it again with docker compose up --detach --wait"
 compose up --detach --wait --no-deps postgres >/dev/null 2>&1 ||
   fail "the database is recovered and does not start: docker compose logs postgres"

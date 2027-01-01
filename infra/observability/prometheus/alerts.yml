@@ -490,13 +490,15 @@ groups:
           description: "Recoveries still work from the last one, and take longer every day: the log since it has to be replayed. Read what the cron job of scripts/pitr-base.sh says. See docs/point-in-time-recovery.md#base-backups."
 
       - alert: LibrediPitrNotCopied
-        expr: time() - max(libredi_pitr_copy_last_success_timestamp_seconds) > 900
+        expr: >-
+          time() - max(libredi_pitr_copy_last_success_timestamp_seconds) > 900
+          or (absent(libredi_pitr_copy_last_success_timestamp_seconds) and on () (count(libredi_pitr_up) > 0))
         for: 5m
         labels:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotcopied"
-          summary: "The repository of point-in-time recovery has not been signed and copied for {{ $value | humanizeDuration }}"
+          summary: "The repository of point-in-time recovery has not been signed and copied for 15 minutes"
           description: "With the machine lost, what it received since would be lost too. Read what the cron job of scripts/pitr-copy.sh says. See docs/point-in-time-recovery.md#off-the-machine."
 
       - alert: LibrediPitrRepositoryFilling

@@ -744,7 +744,7 @@ tests:
           - exp_labels: { severity: warning }
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotcopied"
-              summary: "The repository of point-in-time recovery has not been signed and copied for 30m 0s"
+              summary: "The repository of point-in-time recovery has not been signed and copied for 15 minutes"
               description: "With the machine lost, what it received since would be lost too. Read what the cron job of scripts/pitr-copy.sh says. See docs/point-in-time-recovery.md#off-the-machine."
       - eval_time: 26h
         alertname: LibrediPitrBaseMissing
@@ -813,3 +813,18 @@ tests:
       - eval_time: 3h
         alertname: LibrediPitrNotChecked
         exp_alerts: []
+
+  - name: point-in-time recovery that is checked and never copied
+    interval: 1m
+    input_series:
+      - series: 'libredi_pitr_up'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LibrediPitrNotCopied
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotcopied"
+              summary: "The repository of point-in-time recovery has not been signed and copied for 15 minutes"
+              description: "With the machine lost, what it received since would be lost too. Read what the cron job of scripts/pitr-copy.sh says. See docs/point-in-time-recovery.md#off-the-machine."

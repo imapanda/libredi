@@ -361,9 +361,11 @@ For an installation that [turned it on](point-in-time-recovery.md#turn-it-on). `
 ### LibrediPitrLogGivenUp
 
 - **Means**: the log could not be archived, the disk of the database had less than 10 % free, and a
-  part of the log was given up rather than stop the gateway. No recovery can go past that moment;
-  what comes after it is protected by the nightly backup only.
-- **Confirm**: `docker compose exec postgres cat /var/lib/postgresql/pitr-gap`: when, and which files.
+  part of the log was given up rather than stop the gateway; or a file of it has gone from the
+  repository. No recovery can go past that moment; what comes after it is protected by the nightly
+  backup only.
+- **Confirm**: `scripts/pitr-check.sh` names the file that is missing;
+  `docker compose exec postgres cat /var/lib/postgresql/pitr-gap` says what was given up, and when.
 - **Do**: as above, then `scripts/pitr-base.sh`: recovery works again from there. Then find why the
   disk of the database was nearly full ([storage](operations.md#storage)).
 - **Resolved when**: the base backup succeeded.
@@ -382,7 +384,9 @@ For an installation that [turned it on](point-in-time-recovery.md#turn-it-on). `
   signed, and not in the bucket. They are safe from a lost disk, not from a lost machine.
 - **Confirm**: the mail of its cron job, or run it by hand.
 - **Do**: the network, the credentials or the quota of the bucket; the signing key. The next run goes
-  on from where it stopped.
+  on from where it stopped. An object that is there "with other contents" was not written by this
+  machine: change the keys of the bucket and find who has them, then give `LIBREDI_PITR_BUCKET` another
+  prefix.
 - **Resolved when**: it succeeds.
 
 ### LibrediPitrRepositoryFilling

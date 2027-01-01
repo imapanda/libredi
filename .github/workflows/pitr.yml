@@ -1,0 +1,40 @@
+# Point-in-time recovery (docs/point-in-time-recovery.md) on a real PostgreSQL and an S3-compatible
+# server: scripts/test-pitr.sh. About three minutes, on a pull request that changes what it is made
+# of, every week (a new PostgreSQL image or Docker can break it with no change here) and by hand.
+# See docs/ci-cd.md.
+name: Point-in-time recovery
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/pitr.yml"
+      - "compose.pitr.yaml"
+      - "compose.yaml"
+      - "infra/postgres/**"
+      - "scripts/pitr-*.sh"
+      - "scripts/test-pitr.sh"
+      - "scripts/init-env.sh"
+      - "packages/db/migrations/0004_numbering.sql"
+  schedule:
+    - cron: "17 4 * * 0"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pitr:
+    name: Point-in-time recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lose data in every way, and recover exactly the rows of each time
+        run: scripts/test-pitr.sh

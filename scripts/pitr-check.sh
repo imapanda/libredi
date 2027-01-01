@@ -48,7 +48,8 @@ base_seconds=93600     # no base backup for 26 hours, as LibrediBackupMissing
 full_percent=85        # the volume of the repository
 
 work=$(mktemp)
-trap 'rm -f "$work" "$work".*' EXIT
+temporary=""
+trap 'rm -f "$work" "$work".*; [ -z "$temporary" ] || rm -f "$temporary"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -61,6 +62,9 @@ repository=/var/lib/libredi/pitr
 gap=/var/lib/postgresql/pitr-gap
 sql() { psql --username=libredi --dbname=libredi --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 --command="$1" </dev/null; }
 [[ $(sql "SHOW archive_mode") == on ]] || { echo "PostgreSQL does not archive its log: compose.pitr.yaml is not in COMPOSE_FILE" >&2; exit 1; }
+# A run that the last one still holds up, on a repository that hangs, would only add to it.
+exec 8>/tmp/pitr-check.lock
+flock -n 8 || { echo "the last check still runs: does the repository hang?" >&2; exit 1; }
 sql "SELECT pg_current_xact_id()" >/dev/null
 closed=$(sql "SELECT pg_walfile_name(pg_switch_wal())")
 system=$(sql "SELECT system_identifier FROM pg_control_system()")
@@ -71,18 +75,31 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 now=$(date +%s)
 # From the repository itself, not from what PostgreSQL believes it archived: the newest file of the
-# log by the time it was written. None yet: 0.
-newest=$(find "$repository/$system/wal" -maxdepth 1 -name '*.zst.age' -exec stat -c %Y {} + 2>/dev/null | sort -n | tail -n 1) || newest=""
+# log by the time it was written, unless a clock that was put back made it later than now. None: 0.
+newest=$(find "$repository/$system/wal" -maxdepth 1 -name '*.zst.age' -exec stat -c %Y {} + 2>/dev/null |
+  awk -v now="$now" '$1 <= now && $1 > newest { newest = $1 } END { print newest + 0 }') || newest=0
 echo "archived_timestamp_seconds ${newest:-0}"
 ready=$(find "$PGDATA/pg_wal/archive_status" -name '*.ready' | wc -l)
 echo "waiting_files $ready"
 echo "waiting_bytes $(find "$PGDATA/pg_wal/archive_status" -name '*.ready' | sed 's|/archive_status/|/|; s|\.ready$||' | xargs -r stat -c %s 2>/dev/null | awk '{ n += $1 } END { printf "%d", n }')"
-if [[ -s $gap || -s $gap.before ]]; then echo "gap 1"; else echo "gap 0"; fi
-# The newest base backup that is whole, by the time it ended.
-last=$(find "$repository/$system/base" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*Z' 2>/dev/null | sort | tail -n 1) || last=""
+# The newest base backup that is whole and that a recovery to now can start from, by the time it
+# ended; then the log from there to now, which must have every file.
+timeline=$(sql "SELECT timeline_id FROM pg_control_checkpoint()")
+wal=/usr/local/lib/libredi/pitr-wal.sh
 ended=0
-if [[ -n $last && -s $last/SHA256SUMS ]]; then ended=$(sed -n 's/^ended=//p' "$last/base.txt"); fi
+hole=0
+while read -r base; do
+  text="$repository/$system/base/$base/base.txt"
+  [[ -s $repository/$system/base/$base/base.tar.zst.age && -s $repository/$system/base/$base/SHA256SUMS ]] || continue
+  bash "$wal" on "$system" "$timeline" "$(sed -n 's/^timeline=//p' "$text")" "$(sed -n 's/^stop=//p' "$text")" || continue
+  ended=$(sed -n 's/^ended=//p' "$text")
+  missing=$(bash "$wal" chain "$system" "$timeline" "$(sed -n 's/^start_wal=//p' "$text")" | tail -n 1) || hole=1
+  ((hole == 0)) || echo "the log since the base backup $base lacks $missing" >&2
+  break
+done < <(find "$repository/$system/base" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*Z' 2>/dev/null | sed 's|.*/||' | sort -r)
 echo "base_timestamp_seconds ${ended:-0}"
+if [[ -s $gap || -s $gap.before ]]; then hole=1; fi
+echo "gap $hole"
 echo "repository_used_percent $(df -Pk "$repository" | awk 'NR == 2 && $3 + $4 > 0 { printf "%d", 100 * $3 / ($3 + $4) }')"
 if [[ $(stat -c %d "$repository") == $(stat -c %d "$PGDATA") ]]; then echo "same_volume 1"; else echo "same_volume 0"; fi
 echo "checked_timestamp_seconds $now"
@@ -107,7 +124,7 @@ if [ "$status" -eq 0 ]; then
   [ "$((now - archived))" -lt "$archived_seconds" ] ||
     say "the archived log ends $([ "$archived" -gt 0 ] && echo "$((now - archived)) s ago" || echo "nowhere: nothing was ever archived"), and $(value waiting_files) files wait on the disk of the database: is the repository full, or gone? (docker compose logs postgres)"
   [ "$(value gap)" -eq 0 ] ||
-    say "a part of the log was given up: no recovery can go past it. Make room, then run scripts/pitr-base.sh, which starts again"
+    say "a part of the log was given up, or is missing ($(grep -h "^the log since" "$work.err" || echo "docker compose exec postgres cat /var/lib/postgresql/pitr-gap")): no recovery can go past it. Make room, then run scripts/pitr-base.sh, which starts again"
   base=$(value base_timestamp_seconds)
   [ "$((now - base))" -lt "$base_seconds" ] ||
     say "$([ "$base" -gt 0 ] && echo "the last base backup is $(((now - base) / 3600)) hours old" || echo "there is no base backup: nothing can be recovered yet"): run scripts/pitr-base.sh"
@@ -131,7 +148,7 @@ if [ -n "$metrics" ]; then
       metric libredi_pitr_archived_timestamp_seconds "When the newest file of the write-ahead log reached the repository." "$(value archived_timestamp_seconds)"
       metric libredi_pitr_waiting_files "Files of the write-ahead log that wait on the disk of the database to be archived." "$(value waiting_files)"
       metric libredi_pitr_waiting_bytes "Their size." "$(value waiting_bytes)"
-      metric libredi_pitr_gap "1 when a part of the log was given up, until the next base backup." "$(value gap)"
+      metric libredi_pitr_gap "1 when a part of the log was given up or is missing, until the next base backup." "$(value gap)"
       metric libredi_pitr_base_timestamp_seconds "When the newest base backup of this database ended." "$(value base_timestamp_seconds)"
       metric libredi_pitr_repository_used_ratio "How full the volume of the repository is." "$(awk -v p="$(value repository_used_percent)" 'BEGIN { printf "%.2f", p / 100 }')"
       metric libredi_pitr_same_volume "1 when the repository is on the volume of the database." "$(value same_volume)"

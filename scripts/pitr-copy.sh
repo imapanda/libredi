@@ -3,9 +3,9 @@
 # the machine. From cron, every minute:
 #
 #   scripts/pitr-copy.sh (--sign-key <file> | --unsigned) [--archive <archive folder>]
-#                        [--bucket <file>] [--metrics <folder>]
+#                        [--bucket <file>] [--metrics <folder>] [--wait]
 #
-# and, on the machine that recovers, to bring a repository back from the bucket:
+# (--wait: behind a run that is not over, instead of leaving it to that one) and, on the machine that recovers, to bring a repository back from the bucket:
 #
 #   scripts/pitr-copy.sh --fetch <empty folder> --bucket <file>
 #
@@ -38,9 +38,10 @@ archive=""
 bucket=""
 fetch=""
 metrics=""
+behind=""
 
 usage() {
-  echo "Usage: scripts/pitr-copy.sh (--sign-key <file> | --unsigned) [--archive <archive folder>] [--bucket <file>] [--metrics <folder>]" >&2
+  echo "Usage: scripts/pitr-copy.sh (--sign-key <file> | --unsigned) [--archive <archive folder>] [--bucket <file>] [--metrics <folder>] [--wait]" >&2
   echo "       scripts/pitr-copy.sh --fetch <empty folder> --bucket <file>" >&2
   exit 2
 }
@@ -56,6 +57,7 @@ while [ $# -gt 0 ]; do
     --bucket) [ $# -ge 2 ] || usage; bucket=$2; shift 2 ;;
     --fetch) [ $# -ge 2 ] || usage; fetch=$2; shift 2 ;;
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
+    --wait) behind=1; shift ;;
     -h | --help) usage ;;
     *) echo "pitr-copy: unknown argument $1" >&2; usage ;;
   esac
@@ -90,14 +92,16 @@ if [ -n "$bucket" ]; then
   [ -n "$target" ] || fail "$bucket does not set LIBREDI_PITR_BUCKET (bucket/prefix)"
   bucket=$(absolute "$bucket")
 fi
-# rclone as the caller, seeing the repository only: $1 is the folder, then its arguments. The network
+# rclone as the caller, seeing the repository only: $1 is the folder and how it is mounted, then its
+# arguments. The network
 # is Docker's default; scripts/test-pitr.sh gives its own, where its bucket is.
 rclone() {
   folder=$1
   shift
   docker run --rm --interactive --read-only --tmpfs /tmp --cap-drop ALL \
+    --pids-limit 128 --memory 512m --memory-swap 512m \
     --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" ${LIBREDI_PITR_BUCKET_NETWORK:+--network "$LIBREDI_PITR_BUCKET_NETWORK"} \
-    --env RCLONE_CONFIG=/tmp/rclone.conf --env-file "$bucket" --volume "$folder:/repository" \
+    --env RCLONE_CONFIG=/tmp/rclone.conf --env-file "$bucket" --volume "$folder" \
     "$rclone_image" --quiet --contimeout 10s --timeout 60s --retries 3 --s3-no-check-bucket "$@"
 }
 
@@ -106,7 +110,7 @@ if [ -n "$fetch" ]; then
   [ -d "$fetch" ] && [ -z "$(ls -A "$fetch")" ] || fail "$fetch is not an empty folder"
   fetch=$(absolute "$fetch")
   umask 027
-  rclone "$fetch" copy --immutable "PITR:$target" /repository || fail "the repository did not come back whole: empty $fetch and run again"
+  rclone "$fetch:/repository" copy --immutable "PITR:$target" /repository || fail "the repository did not come back whole: empty $fetch and run again"
   # PostgreSQL reads it in its container, through the group, and adds the next log to it.
   chmod -R g+rwX "$fetch"
   find "$fetch" -type d -exec chmod g+s {} +
@@ -139,21 +143,33 @@ umask 027
 mkdir -p "$repository/lists" "$repository/files"
 # A copy slower than a minute is not doubled by the next one: that one has nothing to say.
 exec 9>"$repository/lists/.lock"
-flock -n 9 || exit 0
+if [ -n "$behind" ]; then
+  flock -w 600 9 || fail "another run has not ended for 10 minutes"
+else
+  flock -n 9 || exit 0
+fi
 work=$(mktemp -d)
 cleanup() {
   status=$?
   rm -rf "$work"
   rm -f "$repository"/files/.*.tmp "$repository"/lists/.*.tmp
+  [ -z "$temporary" ] || rm -f "$temporary"
   exit "$status"
 }
+temporary=""
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # 1. What PostgreSQL wrote, before the files of the archive are listed: a file is archived before the
 # row that names it, so the files found next hold all those this log names.
-(cd "$repository" && find . -mindepth 3 -type f -path './[0-9]*/*' ! -name '.*' ! -path '*/.*/*' | sed 's|^\./||') >"$work/now"
+# Names of these scripts only: what else is in the folder is nobody's to vouch for. Each step of its
+# own: sh says nothing of a `find` that fails at the head of a pipe, and its files would be missed.
+# A base backup in the making has a hidden name, and may go meanwhile.
+(cd "$repository" && find . -mindepth 1 -name '.*' ! -name . -prune -o -type f -print) >"$work/found" ||
+  fail "the repository cannot be read whole: do its folders belong to the group of this user, mode 2770?"
+sed 's|^\./||' "$work/found" |
+  grep -E '^[0-9]+/(wal/[0-9A-F]{8}[0-9A-Za-z.]*\.(zst\.age|sha256)|timelines/[0-9A-F]{8}\.history|base/[0-9]{8}T[0-9]{6}Z/(base\.tar\.zst\.age|base\.txt|SHA256SUMS|SHA256SUMS\.sig))$' >"$work/now" || true
 
 if [ -n "$archive" ]; then
   # By the time of its inode (ctime), which a file gets when it takes its name in the archive: that of
@@ -161,10 +177,11 @@ if [ -n "$archive" ]; then
   # two seconds early; a file taken twice is the same file.
   touch -d '2 seconds ago' "$repository/lists/.archived.next"
   if [ -f "$repository/lists/.archived" ]; then
-    (cd "$archive" && find objects -type f -cnewer "$repository/lists/.archived") >"$work/files"
+    set -- -cnewer "$repository/lists/.archived"
   else
-    (cd "$archive" && find objects -type f -ctime -2) >"$work/files"
+    set -- -ctime -2
   fi
+  (cd "$archive" && find objects -type f "$@") >"$work/files" || fail "the archive $archive cannot be read whole"
   # Names of the archive only (<2 hex>/<2 hex>/<64 hex>), nothing else of the folder.
   grep -E '^objects/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}$' "$work/files" >"$work/objects" || true
   if [ -s "$work/objects" ]; then
@@ -172,9 +189,10 @@ if [ -n "$archive" ]; then
     recipients=$(absolute "$recipients")
     image=$(compose config --images postgres)
     bundle="$(date -u +%Y%m%dT%H%M%SZ).tar.zst.age"
-    # A file that the retention removes meanwhile is left out, without failing the others.
+    # One that cannot be read fails the run, which says it. So does one that the retention removes
+    # right now: the next run does without it.
     {
-      tar -C "$archive" --ignore-failed-read -cf - -T "$work/objects" 2>"$work/tar" ||
+      tar -C "$archive" -cf - -T "$work/objects" 2>"$work/tar" ||
         echo "tar: $(head -n 3 "$work/tar" | tr '\n' ' ')" >>"$work/failed"
     } | docker run --rm --interactive --network none --read-only --cap-drop ALL \
       --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
@@ -186,19 +204,23 @@ if [ -n "$archive" ]; then
     mv "$repository/files/.$bundle.tmp" "$repository/files/$bundle"
   fi
 fi
-(cd "$repository" && find files -type f ! -name '.*') >>"$work/now"
+(cd "$repository" && find files -type f | grep -E '^files/[0-9]{8}T[0-9]{6}Z\.tar\.zst\.age$') >>"$work/now" || true
 
 # 2. The list of what no list names yet, signed. Its time is taken now, after every file it names:
 # scripts/pitr-base.sh removes the lists older than the oldest base backup.
 sort "$work/now" >"$work/sorted"
-find "$repository/lists" -type f -name '[0-9]*Z.sums' -exec cat {} + | sed -E 's/^[0-9a-f]{64}  //' | sort >"$work/listed"
+(cd "$repository/lists" && find . -maxdepth 1 -type f -name '[0-9]*Z.sums') >"$work/lists" || fail "the lists of the repository cannot be read"
+sed -E 's|^\./(.*)\.sums$|\1|' "$work/lists" >"$work/lists.names"
+(cd "$repository/lists" && xargs -r cat -- <"$work/lists") >"$work/lines" || fail "the lists of the repository cannot be read"
+sed -E 's/^[0-9a-f]{64}  //' "$work/lines" | sort >"$work/listed"
 comm -23 "$work/sorted" "$work/listed" >"$work/new"
 if [ -s "$work/new" ]; then
+  # Later than every other list, even when the clock was put back.
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  while [ -e "$repository/lists/$stamp.sums" ]; do
-    sleep 1
-    stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  done
+  last=$(sort "$work/lists.names" | tail -n 1)
+  if [ -n "$last" ] && printf '%s %s\n' "$stamp" "$last" | awk '{ exit !($1 "" <= $2 "") }'; then
+    stamp=$(date -u -d "$(echo "$last" | sed -E 's/^(.{4})(..)(..)T(..)(..)(..)Z$/\1-\2-\3T\4:\5:\6Z/') + 1 second" +%Y%m%dT%H%M%SZ)
+  fi
   list="$repository/lists/.$stamp.sums.tmp"
   # A base backup removes old log: a file gone meanwhile is not listed.
   (cd "$repository" && while read -r file; do
@@ -216,20 +238,22 @@ if [ -n "$archive" ]; then mv "$repository/lists/.archived.next" "$repository/li
 
 # 3. To the bucket: for each list not copied yet, its files and its signature, then itself.
 if [ -n "$bucket" ]; then
-  find "$repository/lists" -type f -name '[0-9]*Z.sums' | sort >"$work/lists"
-  while read -r list; do
-    name=$(basename "$list")
-    [ ! -e "$list.copied" ] || continue
+  # The lists that have no mark, in one pass: a week of them is ten thousand.
+  (cd "$repository/lists" && find . -maxdepth 1 -type f -name '[0-9]*Z.sums' | sed 's|^\./||' | sort) >"$work/lists"
+  (cd "$repository/lists" && find . -maxdepth 1 -type f -name '[0-9]*Z.sums.copied' | sed 's|^\./||; s|\.copied$||' | sort) >"$work/marks"
+  comm -23 "$work/lists" "$work/marks" >"$work/tocopy"
+  while read -r name; do
+    list="$repository/lists/$name"
     (cd "$repository" && { sed -E 's/^[0-9a-f]{64}  //' "$list"; echo "lists/$name.sig"; } | while read -r file; do
       if [ -e "$file" ]; then echo "$file"; fi
     done) >"$work/batch"
-    { rclone "$repository" copy --files-from-raw - --immutable --no-traverse /repository "PITR:$target" \
+    { rclone "$repository:/repository:ro" copy --files-from-raw - --immutable --no-traverse /repository "PITR:$target" \
       <"$work/batch" &&
-      rclone "$repository" copyto --immutable "/repository/lists/$name" "PITR:$target/lists/$name" </dev/null; } \
+      rclone "$repository:/repository:ro" copyto --immutable "/repository/lists/$name" "PITR:$target/lists/$name" </dev/null; } \
       2>"$work/rclone" ||
       fail "the copy to the bucket failed, and will go on from there: $(tail -n 2 "$work/rclone" | tr '\n' ' ')"
     touch "$list.copied"
-  done <"$work/lists"
+  done <"$work/tocopy"
 fi
 
 if [ -n "$metrics" ]; then
