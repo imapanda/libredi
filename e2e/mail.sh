@@ -151,10 +151,12 @@ mail_check() {
   [ ! -e "$work/webhook/2.json" ] || { echo "The ERP received the CSV twice" >&2; exit 1; }
   echo "The order without the receiving server's verdict was not taken, and the CSV was posted once."
 
-  # The CONTRL, in the partner's mailbox: the first mail there, read over IMAP.
+  # The CONTRL, in the partner's mailbox: the first mail there, read over IMAP. The password goes
+  # to curl on its standard input, not on its command line, and an empty answer is tried again.
   tries=0
-  until curl --silent --fail --user "retail:$E2E_MAIL_PASSWORD" \
-    "imap://127.0.0.1:$E2E_IMAP_PORT/INBOX;UID=1" >"$work/mail/contrl.eml" 2>/dev/null; do
+  until printf 'user = "retail:%s"\n' "$E2E_MAIL_PASSWORD" | curl --silent --fail --config - \
+    "imap://127.0.0.1:$E2E_IMAP_PORT/INBOX;UID=1" >"$work/mail/contrl.eml" 2>/dev/null &&
+    [ -s "$work/mail/contrl.eml" ]; do
     tries=$((tries + 1))
     [ "$tries" -lt 60 ] || { echo "No CONTRL in the partner's mailbox after 60 s" >&2; exit 1; }
     sleep 1

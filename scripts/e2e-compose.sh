@@ -48,7 +48,9 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
-    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink >&2 || true
+    # GreenMail logs its command line, the mail password of the run included: masked.
+    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink 2>&1 |
+      sed "s/${E2E_MAIL_PASSWORD:-no mail password yet}/[mail password]/g" >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
     # The images built for this run go too (they are named after the project): only the pulled
