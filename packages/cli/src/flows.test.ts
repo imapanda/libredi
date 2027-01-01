@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { compileMapping, diffJson } from "@libredi/mapping";
@@ -56,12 +57,38 @@ describe("the reference flows", () => {
     ]);
   });
 
+  // Numeric data elements (type n in the registry): a quantity is of type an in the sample
+  // registries, as text, so it stays as written.
+  it.each([
+    ["PRI+AAA:2.50'", "PRI+AAA:02.50'"],
+    ["MOA+203:12.00'", "MOA+203:012.00'"],
+    ["LIN+1++", "LIN+0001++"],
+    ["TAX+7+VAT+++:::20+S'", "TAX+7+VAT+++:::20.+S'"],
+  ])(
+    "reads %s written as %s as the same number, through to the ERP file (#534)",
+    async (as, written) => {
+      const flow = await loadFlow(`${flows}invoic-to-csv/flow.yaml`);
+      const at = (file: string) => readFile(resolve(flow.folder, file));
+      const original = (await at("fixtures/inv-2030-0001.edi")).toString("latin1");
+      expect(original).toContain(as);
+      // The segment count of UNT does not change: only the value does.
+      const bytes = Buffer.from(original.replace(as, written), "latin1");
+      expect(validate(bytes, { registries: [...corpusRegistries] }).issues).toEqual([]);
+      const [file] = await convertInbound(flow, bytes, corpusRegistries, pool);
+      expect(Buffer.from(file?.bytes ?? [])).toEqual(
+        await at("fixtures/inv-2030-0001.supplier-invoices.csv"),
+      );
+    },
+  );
+
   describe.each(names)("%s", (name) => {
     const path = `${flows}${name}/flow.yaml`;
 
     it("has mappings that pass their own fixtures", async () => {
       const flow = await loadFlow(path);
       for (const mapping of flow.mappings) {
+        // Fixtures a real message can give, with a valid canonical side (#537).
+        expect([...fixtureProblems(mapping)], mapping.name).toEqual([]);
         const compiled = compileMapping(mapping);
         for (const fixture of mapping.fixtures) {
           const output = await compiled.run(fixture.input);

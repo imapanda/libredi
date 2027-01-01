@@ -647,6 +647,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
     });
   });
 
+  it("lets the api read the environments, never create or change one (#441)", async () => {
+    expect(await as("libredi_api", "SELECT key, is_production FROM api.environments")).toBeNull();
+    // 0028 takes this one back: 0002 gave it.
+    expect(
+      await as("libredi_api", "INSERT INTO api.environments (key, name) VALUES ('other', 'Other')"),
+    ).toBe("42501");
+    // Nor through a privilege on a column, which a revocation on the table leaves.
+    const { rows } = await client.query<{ granted: boolean }>(
+      "SELECT has_any_column_privilege('libredi_api', 'api.environments', 'INSERT, UPDATE') AS granted",
+    );
+    expect(rows[0]?.granted).toBe(false);
+    // Guards against a later grant: 0022 took UPDATE back, and DELETE was never given.
+    expect(await as("libredi_api", "UPDATE api.environments SET is_production = true")).toBe(
+      "42501",
+    );
+    expect(await as("libredi_api", "DELETE FROM api.environments")).toBe("42501");
+  });
+
   describe("the sealed secrets of the endpoints (#397)", () => {
     // Shaped as a value sealed to a public key; the database checks the shape only, the services
     // the sealing.
