@@ -59,7 +59,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --skip-endpoints) skip=1; shift ;;
-    -h | --help) usage; sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) wrong "unknown argument $1" ;;
   esac
 done
