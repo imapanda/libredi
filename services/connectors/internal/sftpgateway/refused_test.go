@@ -1,15 +1,20 @@
 package sftpgateway
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // defended puts SFTPGo's defender in front of fakeSFTPGo, as v2.8.0 has it with the settings of
@@ -282,6 +287,122 @@ func TestSweepStopsWhenTheKeyIsRefused(t *testing.T) {
 	pass(12 * time.Minute)
 	if report, err := s.Sweep(t.Context()); err != nil || report.Unswept != 0 {
 		t.Fatalf("with the right key: %+v, %v", report, err)
+	}
+}
+
+// keptUsers is the database of the runs of the connectors, on the clock of the test.
+type keptUsers struct {
+	now   func() time.Time
+	users map[string]KnownUser
+	fail  error
+}
+
+func (k *keptUsers) Known(context.Context) (map[string]KnownUser, error) {
+	return maps.Clone(k.users), k.fail
+}
+
+func (k *keptUsers) Note(_ context.Context, user string, accepted bool) error {
+	if k.fail == nil {
+		k.users[user] = KnownUser{Accepted: accepted, At: k.now()}
+	}
+	return k.fail
+}
+
+// Connectors restarted every two minutes while a partner is being onboarded (acme, which SFTPGo
+// does not have yet) are not banned, and the files of the users it has do not wait: what the runs
+// before learnt is kept. The end-to-end test of the restart (#421) found both.
+func TestSweepRemembersTheUsersAcrossRestarts(t *testing.T) {
+	d, in, first, pass, _ := defendedSetup(t, "acme", "retail")
+	kept := &keptUsers{now: d.now, users: map[string]KnownUser{}}
+	restarted := func() *Sweeper {
+		return &Sweeper{API: first.API, Users: first.Users, After: first.After, Intake: first.Intake, Archive: first.Archive,
+			Log: first.Log, Now: first.Now, Known: kept}
+	}
+	s := restarted()
+	for range 4 { // acme is refused, then retail is accepted
+		if _, err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		pass(5 * time.Minute)
+	}
+	for restart := range 30 {
+		if restart == 20 {
+			d.create("acme")
+		}
+		d.leave("retail", fmt.Sprintf("po-%d.edi", restart), fmt.Sprintf("UNB+%d'", restart))
+		before := len(in.received)
+		if _, err := restarted().Sweep(t.Context()); err != nil {
+			t.Fatalf("restart %d: %v", restart, err)
+		}
+		if len(in.received) == before {
+			t.Fatalf("restart %d: retail's file waits for acme", restart)
+		}
+		pass(2 * time.Minute)
+	}
+	if d.bans != 0 {
+		t.Fatalf("banned %d times; refused as %v", d.bans, d.tried)
+	}
+	if len(d.tried) < 4 || !kept.users["acme"].Accepted {
+		t.Fatalf("acme was tried %d times, and is known as %+v", len(d.tried), kept.users["acme"])
+	}
+	// Without the database, the sweep goes on with what the process knows.
+	kept.fail = errors.New("connection refused")
+	d.leave("retail", "po-last.edi", "UNB+LAST'")
+	before := len(in.received)
+	if _, err := restarted().Sweep(t.Context()); err != nil || len(in.received) != before+1 {
+		t.Fatalf("without the database: %v, %d files", err, len(in.received)-before)
+	}
+}
+
+// PostgresUsers, on the table of packages/db.
+func TestPostgresUsers(t *testing.T) {
+	url := os.Getenv("LIBREDI_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("LIBREDI_TEST_DATABASE_URL is not set")
+	}
+	pool, err := pgxpool.New(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	migration, err := os.ReadFile("../../../../packages/db/migrations/0023_connectors_file_failures.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("users_%d", time.Now().UnixNano())
+	table := strings.NewReplacer("SET LOCAL ROLE libredi_owner;", "", "connectors.file_failures", schema+".file_failures").Replace(string(migration))
+	if _, err := pool.Exec(t.Context(), "CREATE SCHEMA "+schema+"; "+table); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = pool.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") }()
+	p := &PostgresUsers{Pool: pool, Schema: schema}
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A failure of a file of an endpoint of that name is not a user.
+	exec(`INSERT INTO ` + schema + `.file_failures (endpoint, name, size, modified_at, last_code) VALUES ('sftp-gateway', 'user:acme', 1, now(), 'FAILED')`)
+	for _, n := range []KnownUser{{Accepted: true}, {Accepted: false}, {Accepted: false}} {
+		if err := p.Note(t.Context(), "acme", n.Accepted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Note(t.Context(), "globex", false); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE ` + schema + `.file_failures SET last_failed_at = now() - interval '5 minutes' WHERE name = '/user:globex'`)
+	known, err := p.Known(t.Context())
+	if err != nil || len(known) != 2 || known["acme"].Accepted || time.Since(known["acme"].At) > time.Minute ||
+		known["globex"].Accepted || time.Since(known["globex"].At).Round(time.Minute) != 5*time.Minute {
+		t.Fatalf("known %v, %v", known, err)
+	}
+	if err := p.Note(t.Context(), "acme", true); err != nil {
+		t.Fatal(err)
+	}
+	if known, err := p.Known(t.Context()); err != nil || !known["acme"].Accepted || known["globex"].Accepted {
+		t.Fatalf("after acme is accepted: %v, %v", known, err)
 	}
 }
 

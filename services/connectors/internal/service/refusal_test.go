@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,7 +63,7 @@ func TestMarkRefusedFile(t *testing.T) {
 }
 
 // #648: the api refuses the connectors' token for a while. The files that arrive meanwhile stay
-// where they are, the gauge says it, and they are recorded once the token works: none is set aside.
+// where they are, the count of refusals grows, and they are recorded once the token works: none is set aside.
 func TestFilesWaitWhileTheIntakeRefusesTheToken(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -108,19 +109,30 @@ func TestFilesWaitWhileTheIntakeRefusesTheToken(t *testing.T) {
 			go func() { svc.Run(ctx, time.Second); close(done) }()
 			defer func() { cancel(); <-done }()
 
-			gauge := `libredi_connector_intake_refused{endpoint="erp-out",environment="test"} `
+			refused := func() int {
+				t.Helper()
+				_, after, ok := strings.Cut(registry.Render(), `libredi_connector_intake_refusals_total{endpoint="erp-out",environment="test"} `)
+				value, _, _ := strings.Cut(after, "\n")
+				n, err := strconv.Atoi(value)
+				if !ok || err != nil {
+					t.Fatalf("no count of the refusals: %q, %v", value, err)
+				}
+				return n
+			}
 			// More scans than MaxFailures, each refused: one request per scan, as the poll stops there.
 			eventually(t, "the refusals", func() bool { return refusals.Load() >= 6 })
-			if text := registry.Render(); !strings.Contains(text, gauge+"1") {
-				t.Errorf("the gauge does not say that the intake refuses the connectors:\n%s", text)
+			if n := refused(); n < 5 {
+				t.Errorf("%d refusals counted, want each", n)
 			}
 			if left, _ := filepath.Glob(filepath.Join(src, "invoice-*.csv")); len(left) != 3 {
 				t.Fatalf("left in the folder: %v, want the three files", left)
 			}
 			refusing.Store(false)
 			eventually(t, "the files", func() bool { return recorded.Load() == 3 })
-			if text := registry.Render(); !strings.Contains(text, gauge+"0") {
-				t.Errorf("the gauge still says that the intake refuses the connectors:\n%s", text)
+			before := refused()
+			time.Sleep(100 * time.Millisecond) // five scans
+			if n := refused(); n != before {
+				t.Errorf("refusals still counted once the files are taken: %d, then %d", before, n)
 			}
 		})
 	}

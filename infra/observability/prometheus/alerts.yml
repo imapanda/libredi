@@ -158,7 +158,7 @@ groups:
       # The api refuses the connectors rather than their files (#648): the files wait at their
       # source until the token or the configuration is fixed.
       - alert: LibrediIntakeRefused
-        expr: max by (endpoint, environment) (libredi_connector_intake_refused) > 0
+        expr: sum by (endpoint, environment) (increase(libredi_connector_intake_refusals_total[30m])) > 0
         for: 5m
         labels:
           severity: critical

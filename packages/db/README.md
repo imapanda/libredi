@@ -52,7 +52,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
-| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
+| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275), and how the SFTP gateway takes each of its users (#646) |
 
 Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
 so a service has only the queues it was given: the service that consumes a queue gets its tables
@@ -445,6 +445,41 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    whether the content-hash index stays unique.
 6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
    and pgmq must be installable there (the load test verified it on the image only).
+
+## A database of a year
+
+`pnpm --filter @libredi/db seed` fills a scratch database with a year of invented traffic, through
+the real schema, to read the plans and times of queries on large tables
+([performance](../../docs/performance.md)) or to try a migration at that size:
+
+```bash
+LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/scratch \
+  pnpm --filter @libredi/db seed --messages 2200000
+```
+
+- It applies the migrations, then writes 200 partners in each environment with their endpoints,
+  flows and mappings, and the messages received over 365 days up to now (`--days`, `--partners`,
+  `--until`), with their moves, interchanges, documents, outputs and when each was delivered, the
+  rows of the archive (no file is written), the alerts sent and acknowledged, dead letters, and
+  the audit log. What no service writes stays empty: `api.deliveries`, `api.message_files` and the
+  interchange of a document.
+- The proportions are those of a busy installation: office days, with a batch at night; the first
+  partner has a fifth of the traffic and the first ten half of it; 1 message in 20 in `test`; half
+  of the messages inbound, a third outbound, a sixth the CONTRL of half of those; 2 % fail and a
+  third of these are replayed; 1 % or less repeat a file or an interchange; 1 message in 10 holds
+  several documents. Retention has run: of the oldest twelfth of the year (the oldest three
+  quarters in `test`), only what its grace period keeps is left, so that 2.2 million messages
+  received leave about 2.1 million.
+- The same options, `--until` included, give the same rows (`--seed` gives others): what is drawn
+  comes from a hash of the message's number, never from `random()`.
+- Each day is a transaction. A run that stops, or is told to (`--stop-after`, in minutes), goes on
+  from there when it is run again with the same options; a day cut in the middle is filled again,
+  and only the numbers of the sequences then differ.
+- It needs the owner of the image of `infra/postgres` (a superuser): the triggers and foreign keys
+  are off while it writes, and every foreign key is checked at the end. It refuses a database in
+  use (one that has a partner, an endpoint, a message, a token or an audit entry it did not write)
+  before it changes anything there. What it keeps for itself is in a schema `seed`, which no
+  installation has.
 
 ## Tests
 

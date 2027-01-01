@@ -2,7 +2,6 @@ package sftpgateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"mime"
 	"time"
@@ -52,24 +51,13 @@ func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 	return recorded.MessageID, nil
 }
 
-// ErrNotSaid is an answer of the api that does not say whether it has a file.
-var ErrNotSaid = errors.New("sftpgateway: the api does not say whether it has the file already")
-
 // Recorded implements SweepIntake.
 func (a *APIIntake) Recorded(ctx context.Context, u Upload, since time.Time) (string, error) {
 	file, err := a.file(u)
 	if err != nil {
 		return "", err
 	}
-	id, err := a.Client.Find(ctx, file, since)
-	var refused *intake.StatusError
-	switch {
-	case errors.As(err, &refused) && refused.RefusesTheCaller():
-		return "", fmt.Errorf("%w: %w", ErrNotSaid, err) // this request, not the next one
-	case err != nil:
-		return "", classify(err)
-	}
-	return id, nil
+	return a.Client.Find(ctx, file, since)
 }
 
 // file is the upload as the api's intake takes it.

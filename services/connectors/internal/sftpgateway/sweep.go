@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
@@ -18,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/intake"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -65,6 +68,7 @@ type Sweeper struct {
 	After    time.Duration // a file this old was not handled by the hook; 10 min when zero
 	Intake   SweepIntake
 	Archive  archive.Archive
+	Known    KnownUsers   // how SFTPGo takes each user, across restarts; this process only when nil
 	MaxSize  int64        // as the hook's; 50 MiB when zero
 	MaxFiles int          // files handled per user and sweep; 100 when zero
 	MaxTries int          // sweeps a file recorded is not moved before it is left alone; 3 when zero
@@ -85,11 +89,19 @@ type Sweeper struct {
 type SweepIntake interface {
 	Intake
 	// Recorded returns the id of the message the api received for the same file (its user, its
-	// path and its content) at or after since, "" when there is none.
+	// path and its content) at or after since, "" when there is none. An error says nothing of
+	// whether there is one.
 	Recorded(ctx context.Context, u Upload, since time.Time) (messageID string, err error)
 }
 
 const (
+	// askedBack is how far back the sweeper asks the api whether it has a file: over a weekend of
+	// connectors stopped. askTimeout is how long it waits for the answer.
+	askedBack  = 72 * time.Hour
+	askTimeout = 10 * time.Second
+	// noteTimeout bounds a read or a write of what is known of the users: a database that does not
+	// answer must not hold the sweep, and its lease.
+	noteTimeout = 5 * time.Second
 	// refusalPause is how long after a refused call the sweeper calls again as a user SFTPGo is
 	// not known to accept: over the 10 minutes the defender counts for. SFTPGo v2.8.0 scores a
 	// user it does not have twice, 6 in all, of the 10 that ban an address (compose.yaml).
@@ -104,11 +116,30 @@ const (
 type callState struct {
 	accepted map[string]bool      // users SFTPGo let it act as, the last time
 	refused  map[string]time.Time // users SFTPGo refused, and when last
+	said     map[string]bool      // those of them this process logged
 	last     time.Time            // the last refusal, of any user
 	paused   time.Time            // no call at all before
 	banned   time.Duration        // the last wait for the end of a ban, 0 when not banned
 	full     bool                 // the gateway took no connection: no other call in this sweep
 	absent   map[string]bool      // users without an in folder, reported already (API.Account only)
+	recalled bool                 // what the runs before learnt was read
+}
+
+func (c *callState) accept(user string) {
+	if c.accepted == nil {
+		c.accepted = map[string]bool{}
+	}
+	c.accepted[user] = true
+	delete(c.refused, user)
+	delete(c.said, user)
+}
+
+func (c *callState) refuse(user string, at time.Time) {
+	if c.refused == nil {
+		c.refused = map[string]time.Time{}
+	}
+	c.refused[user] = at
+	delete(c.accepted, user)
 }
 
 // StaleTemporary is how long a file may keep a temporary name (Temporary) in an in folder
@@ -140,6 +171,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 	s.mu.Lock()
 	s.calls.full = false
 	s.mu.Unlock()
+	s.recall(ctx)
 	for _, user := range s.turns() {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
@@ -150,10 +182,15 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 		}
 		err := s.sweepUser(ctx, user, &report)
 		if s.refusedAs(user, err) {
+			s.note(ctx, user, false)
 			continue
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("user %q: %w", user, err))
+		}
+		var refused *intake.StatusError
+		if errors.As(err, &refused) && refused.StatusCode == http.StatusUnauthorized {
+			break // the token: the same for every user, whose files are not downloaded for nothing
 		}
 	}
 	report.Unswept = s.unswept()
@@ -165,6 +202,54 @@ func (s *Sweeper) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+// recall reads, at the first sweep, what the runs before learnt: the users SFTPGo accepted are
+// swept at once, and the pause after the last refusal holds across the restart. Without the
+// database, it is read at a later sweep, and the sweep goes on with what this process knows.
+func (s *Sweeper) recall(ctx context.Context) {
+	s.mu.Lock()
+	recalled := s.calls.recalled
+	s.mu.Unlock()
+	if s.Known == nil || recalled {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, noteTimeout)
+	defer cancel()
+	known, err := s.Known.Known(readCtx)
+	if err != nil {
+		obs.LogWarn(ctx, s.Log, "could not read which users the SFTP gateway accepts: read again at the next sweep", err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := &s.calls
+	c.recalled = true
+	for user, k := range known { // the refusals of users no longer configured count for the pause too
+		if !k.Accepted && k.At.After(c.last) {
+			c.last = k.At
+		}
+		if _, now := c.refused[user]; now || c.accepted[user] {
+			continue // learnt by this process since
+		}
+		if k.Accepted {
+			c.accept(user)
+		} else {
+			c.refuse(user, k.At)
+		}
+	}
+}
+
+// note keeps how SFTPGo took the calls as user for the next runs.
+func (s *Sweeper) note(ctx context.Context, user string, accepted bool) {
+	if s.Known == nil {
+		return
+	}
+	noteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), noteTimeout)
+	defer cancel()
+	if err := s.Known.Note(noteCtx, user, accepted); err != nil {
+		obs.LogWarn(ctx, s.Log, "could not keep how the SFTP gateway takes a user: the sweeper learns it again after a restart", err, "user", user)
+	}
 }
 
 // turns is the order of a sweep: the users SFTPGo accepts, those it was not asked about yet, then
@@ -198,21 +283,23 @@ func (s *Sweeper) mayCall(user string) bool {
 }
 
 // acceptedAs notes that SFTPGo let the sweeper act as user.
-func (s *Sweeper) acceptedAs(user string) {
+func (s *Sweeper) acceptedAs(ctx context.Context, user string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	c := &s.calls
-	if c.accepted == nil {
-		c.accepted = map[string]bool{}
-	}
-	c.accepted[user], c.banned = true, 0
-	if _, before := c.refused[user]; before {
-		delete(c.refused, user)
+	_, refused := c.refused[user]
+	known, absent := c.accepted[user], c.absent[user]
+	c.accept(user)
+	delete(c.absent, user)
+	c.banned = 0
+	s.mu.Unlock()
+	if refused {
 		s.Log.Info("the SFTP gateway lets the sweeper look at the user again", "user", user)
 	}
-	if c.absent[user] {
-		delete(c.absent, user)
+	if absent {
 		s.Log.Info("the user has an in folder in the SFTP gateway now: the sweeper looks at it", "user", user)
+	}
+	if !known {
+		s.note(ctx, user, true)
 	}
 }
 
@@ -257,18 +344,19 @@ func (s *Sweeper) refusedAs(user string, err error) bool {
 		c.full = true
 		return false
 	case userRefused:
-		if _, before := c.refused[user]; !before {
+		if !c.said[user] {
+			if c.said == nil {
+				c.said = map[string]bool{}
+			}
+			c.said[user] = true
 			s.Log.Warn("the SFTP gateway refuses the sweeper as this user, so an upload left in its in folder is not sent again: SFTPGo does not have the user, or the user does not let an API key act as it (allow_api_key_auth)",
 				"user", user, "errorCode", "SFTPGO_USER_REFUSED")
 		}
 		if now.Sub(c.last) < refusalPause && !c.last.IsZero() {
 			c.paused = now.Add(refusalPause) // the second one: a third could ban the address
 		}
-		if c.refused == nil {
-			c.refused = map[string]time.Time{}
-		}
-		delete(c.accepted, user)
-		c.refused[user], c.last = now, now
+		c.refuse(user, now)
+		c.last = now
 		return true
 	}
 	return false
@@ -405,7 +493,7 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 		s.noFolder(user)
 		return nil
 	}
-	s.acceptedAs(user)
+	s.acceptedAs(ctx, user)
 	s.report(user, listed, folders)
 	now := s.now
 	after := cmp(s.After, 10*time.Minute)
@@ -610,14 +698,23 @@ func (s *Sweeper) record(ctx context.Context, u Upload, f left, log *slog.Logger
 		return id, false, err
 	}
 	// A message of this file, received since it was written: the hook did record it, or a sweep
-	// that could not move it. Without the answer, the file is recorded: a duplicate at worst.
-	id, err = s.Intake.Recorded(ctx, u, f.LastModified)
-	if errors.Is(err, ErrNotSaid) {
-		log.Warn("the api does not say whether it has the file already: recording it", "error", err.Error())
-		id, err = "", nil
+	// that could not move it. A client that keeps the times of its files gives one written months
+	// ago: the question goes back askedBack at most, as the api reads every message since. Without
+	// the answer, the file is recorded: a duplicate at worst, where waiting for it could be for ever.
+	since := f.LastModified
+	if oldest := s.now().Add(-askedBack); since.Before(oldest) {
+		since = oldest
 	}
-	if err != nil || id != "" {
-		return id, err == nil, err
+	askCtx, cancel := context.WithTimeout(ctx, askTimeout)
+	id, err = s.Intake.Recorded(askCtx, u, since)
+	cancel()
+	switch {
+	case errors.Is(err, ErrUnnamedUser):
+		return "", false, err
+	case err != nil:
+		log.Warn("the api does not say whether it has the file already: recording it", obs.ErrorFields(err)...)
+	case id != "":
+		return id, true, nil
 	}
 	id, err = s.Intake.Receive(ctx, u)
 	return id, false, err

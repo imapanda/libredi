@@ -110,8 +110,8 @@ needs someone now, even at night; `warning` the same day.
 - **Do**: make a new token ([install](install.md#first-partner-over-sftp), step 4), write it to
   `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint, or
   correct `connectors.json`.
-- **Resolved when**: the api records a file of the endpoint again
-  (`libredi_connector_intake_refused` back at 0), at the next poll.
+- **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes.
+  The files themselves are taken at the next poll.
 
 ### LibrediSftpGatewayUsersNotSwept
 

@@ -159,13 +159,15 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   (a partner being onboarded, one removed from SFTPGo first) is two events of 3 points: two such
   calls within 10 minutes ban the connectors, for every user, and each call made while they are
   banned adds 15 minutes to the ban (#646, seen on v2.8.0). So it then tries one refused user at a
-  time, 11 minutes apart. In both cases it makes no call for 11 minutes when its key or its account
+  time, 11 minutes apart, which needs `LIBREDI_SFTP_BAN_SCORE` above 6, and keeps how SFTPGo takes
+  each user in the database (`connectors.file_failures`), for the restarts of the connectors. In both
+  cases it makes no call for 11 minutes when its key or its account
   is refused, and stays away for an hour, then two, and so on up to a day, once it is banned.
   `docker compose restart sftp-gateway connectors` lifts a ban.
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`), the calls of its REST API included: a gateway that is full
-  refuses the sweeper too, which then tries again at its next sweep; an address opens at most 10 SFTP connections a second
-  (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
+  refuses the sweeper too, which then tries again at its next sweep. An address opens at most 10
+  SFTP connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
   within 5 to 8 minutes. A connection that never logs in stays for up to 2 minutes (SFTPGo's fixed
   handshake timeout, not configurable in v2.7.6) and counts toward the total cap meanwhile. The
   total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
@@ -315,7 +317,8 @@ A file can also stay in `in/` itself: with the rules of an earlier version, whic
 the call fails, or when SFTPGo stopped between the end of the upload and the call. The sweeper takes
 it once it is older than `after` (10 minutes by default, at least 10 seconds), and logs it at the
 `error` level. The time of SFTPGo's event is not known then, so the sweeper asks the api first
-whether it has a message of the same user, path and content received since the file was written.
+whether it has a message of the same user, path and content received since the file was written, in
+the last 3 days.
 
 The sweeper relies on atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that stalls
 or breaks stays in `in/` cut short, and would be recorded as it is.
@@ -329,14 +332,14 @@ or breaks stays in `in/` cut short, and would be recorded as it is.
 - When the api refuses the connectors rather than the file (#648), the files stay and the
   sweep of that user stops: their token expired or was revoked, the api does not have the endpoint
   or the partner that `sftpGateway` names, `endpoints` does not name the user. They are recorded
-  once it is fixed. `libredi_connector_intake_refused` is 1 meanwhile, and the alert
-  `LibrediIntakeRefused` fires.
+  once it is fixed. `libredi_connector_intake_refusals_total` counts them at each sweep, and the
+  alert `LibrediIntakeRefused` fires.
 - **A user the sweeper cannot look at** is logged once, at the `warn` level. With the sweeper's
   account, it is a user without an `in/` where the account looks (`SFTPGO_NO_IN_FOLDER`), swept as
   soon as the folder is there. Without the account, it is a user SFTPGo refuses, because it does not
   exist or does not let an API key act as it (`SFTPGO_USER_REFUSED`), tried again when its turn
   comes, one such user every 11 minutes ([why](#against-password-guessing-and-floods)); the users
-  SFTPGo was not asked about yet, after a restart, wait for their turn too.
+  SFTPGo was never asked about wait for 11 minutes after a refusal too.
   `libredi_sftp_gateway_unswept_users` counts these users, all of them when SFTPGo refuses the key or
   the account, or has banned the connectors, and the alert `LibrediSftpGatewayUsersNotSwept` fires
   after an hour.
