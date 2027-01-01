@@ -34,7 +34,7 @@ disclosure, D: denial of service, E: elevation of privilege.
 | Trading partners | Authenticated per partner, not trusted: their files are hostile input. A partner belongs to one environment (#389) | `sftp-gateway`, mailboxes, their own servers polled by `connectors`; `as2-gateway` (OpenAS2, ADR 13) after v1.0 |
 | The ERP and its integrators | Authenticated, trusted for their own company only | Drop folders, `api` |
 | Console users | API tokens with a role: viewer, operator, admin (#264), limited to their environments, `test` only by default (#361) | `web`, `api` |
-| AI assistants | The token, and so the role and the environments, of the user who connected them; read tools on the remote server (#334), and tools that try things in test only, with dry runs and idempotency keys (#366, #372, ADR 8) | `mcp`, then `api`; locally `libredi-mcp` |
+| AI assistants | The token, and so the role and the environments, of the user who connected them; on the remote server, tools that read (#334), and tools that act in test only, with dry runs (#366, #372, ADR 8): the api refuses an assistant's change of production, whatever its token | `mcp`, then `api`; locally `libredi-mcp` |
 | Operators | Full access to the host, the database, the archive and the sealing keys; one machine for the first production | Everything |
 | Other tenants (hosted offer) | Must never see each other (#175) | Their own data only |
 | The supply chain | Dependencies, base images, GitHub Actions, contributors | The code and the images |
@@ -189,8 +189,11 @@ On `main`:
 - **Remote MCP server** (#334): tools over Streamable HTTP, behind an API token checked with the
   api on every request, so the api's role and environments decide what is read; requests whose
   `Origin` is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
-  untrusted-content markers; 300 calls a minute per token. The tools that act (validate a sample,
-  run a mapping) work in test only, with a dry run and an idempotency key (#366, #372).
+  untrusted-content markers; 300 calls a minute per token. The tools that act (try a sample or a
+  mapping, configure a partner and its flows, send a test file, replay) work in test only, with a
+  dry run (#366, #372): the api refuses (403) and records every call of the MCP server that is not a
+  read and names a production environment, whatever the role of the token. No tool promotes a flow,
+  manages a token or takes a secret, and a draft keeps the fields of low confidence for a person.
 - **The local MCP server only reads**, only inside the folders it is given, and marks text taken
   from files as untrusted ([local MCP server](mcp-local.md)); a partner's specification and samples
   are taken in on the machine, into a folder only the user can read (#343).
@@ -313,7 +316,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | --- | --- | --- | --- |
 | S | An assistant acts without the user's consent | The remote server checks the user's token with the api on every request and acts with its role and environments (#334, #361) | |
 | S | A web page calls the remote server from the user's browser | `Origin` refused unless allowed (#334) | |
-| T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; read tools only (#334); write tools only in test, promotion is human (ADR 8) | Action tools come with #141, each reviewed against this row |
+| T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; tools that act do so in test only, which the api enforces for every call of the MCP server; promotion, tokens and secrets are a person's (ADR 8). What a steered assistant can do is what its token may do in test | |
 | R | An assistant's action cannot be traced | Every call recorded under the caller's token (#345, #344), in the database (#484) | |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343, in review) | |
 | D | An assistant floods the api | 300 MCP calls a minute per token (#344, in review); the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |

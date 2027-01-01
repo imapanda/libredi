@@ -256,6 +256,50 @@ describe("the audit log", () => {
     ]);
   });
 
+  it("refuses what an assistant would change in production, whatever its token, and records it", async () => {
+    const { call, audit } = await setup();
+    const mcp = { "libredi-client": "mcp", "libredi-mcp-tool": "create_partner" };
+    // An admin of production: without the MCP server in between, these are allowed.
+    const partner = { name: "Sample Retail" };
+    const refused = await call(
+      "POST",
+      "/environments/production/partners",
+      partner,
+      undefined,
+      mcp,
+    );
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().detail).toMatch(/An assistant changes nothing in production/);
+    for (const [method, url] of [
+      ["PUT", "/environments/production/alert-settings"],
+      ["POST", "/environments/production/alert-settings/test"],
+      ["PATCH", "/environments/production/endpoints/1"],
+      ["POST", "/environments/production/messages/replays"],
+      ["DELETE", "/environments/production/specifications/1"],
+      ["POST", "/messages?environment=production&partnerId=1"],
+    ] as const) {
+      const answer = await call(method, url, {}, undefined, mcp);
+      expect(answer.statusCode, `${method} ${url}`).toBe(403);
+      expect(answer.json().detail, `${method} ${url}`).toMatch(/in production/);
+    }
+    // Refused before the request is read, and recorded as refused, with the tool.
+    const recorded = (await audit.list({ limit: 20 })).items;
+    expect(recorded.every((entry) => entry.action === "mcp.call")).toBe(true);
+    expect(recorded).toHaveLength(7);
+    expect(recorded.at(-1)).toMatchObject({
+      environment: "production",
+      outcome: "refused",
+      details: { tool: "create_partner", status: 403 },
+    });
+    // Production is read, test is changed, and a person changes production.
+    const read = await call("GET", "/environments/production/partners", undefined, undefined, mcp);
+    expect(read.statusCode).toBe(200);
+    const test = await call("POST", "/environments/test/partners", partner, undefined, mcp);
+    expect(test.statusCode).toBe(201);
+    const person = await call("POST", "/environments/production/partners", partner);
+    expect(person.statusCode).toBe(201);
+  });
+
   it("allows a token a limited number of calls through MCP, apart from its other calls", async () => {
     const { call, viewer, entries } = await setup();
     const mcp = { "libredi-client": "mcp" };

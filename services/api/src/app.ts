@@ -197,8 +197,10 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.addHook("onClose", () => configuration.close());
   const samples = options.samples ?? new SampleValidator(EMPTY_LIBRARY);
   app.addHook("onClose", () => samples.close());
+  const isProduction = (key: string) =>
+    configuration.environments().some((known) => known.key === key && known.isProduction);
   void app.register(
-    v1Routes(shutdown, tokens, audit, limits, (scope) => {
+    v1Routes(shutdown, tokens, audit, isProduction, limits, (scope) => {
       registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
@@ -267,6 +269,7 @@ function v1Routes(
   shutdown: ShutdownSignal,
   tokens: TokenService,
   audit: AuditLog,
+  isProduction: (environment: string) => boolean,
   limits: ApiLimits,
   extra: RouteRegistration | undefined,
 ) {
@@ -289,7 +292,7 @@ function v1Routes(
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.
       registerTokenRateLimit(scope, limits.requestsPerMinutePerToken);
-      registerMcpAudit(scope, audit);
+      registerMcpAudit(scope, audit, isProduction);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);
     } catch (error) {

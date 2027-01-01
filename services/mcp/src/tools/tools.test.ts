@@ -1,0 +1,462 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  type Assistant,
+  DRAFT,
+  dataOf,
+  FORMAT,
+  startInstance,
+  type TestInstance,
+} from "../testing.ts";
+
+/*
+ * What an operator does, done by an assistant through the tools, against the real api: each tool
+ * gives what it promises, the same call made twice does no more than one, and a refusal says why.
+ */
+
+let instance: TestInstance;
+let admin: Assistant;
+let operator: Assistant;
+/** An admin of both environments, who may check a promotion. */
+let both: Assistant;
+
+beforeAll(async () => {
+  instance = await startInstance();
+  admin = await instance.connect(await instance.api.token("admin"));
+  operator = await instance.connect(await instance.api.token("operator"));
+  both = await instance.connect(await instance.api.token("admin", ["test", "production"]));
+});
+afterAll(async () => instance?.close());
+
+const messageId = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, "0")}`;
+const idIn = (text: string) =>
+  /(?:Created \w+|Partner|Endpoint|Flow|Mapping) ([\w-]+)/i.exec(text)?.[1];
+
+/** Calls a tool that must work, and gives its text. */
+async function ok(assistant: Assistant, name: string, args: Record<string, unknown> = {}) {
+  const answer = await assistant.call(name, args);
+  expect(answer.isError, `${name}: ${answer.text}`).toBe(false);
+  return answer.text;
+}
+/** Calls a tool that must refuse, and gives its text. */
+async function refused(assistant: Assistant, name: string, args: Record<string, unknown> = {}) {
+  const answer = await assistant.call(name, args);
+  expect(answer.isError, `${name}: ${answer.text}`).toBe(true);
+  return answer.text;
+}
+
+describe("the connection", () => {
+  it("says what the token may do, and which environment is production", async () => {
+    const text = await ok(operator, "get_connection");
+    expect(text).toMatch(/^Role operator, environments: test\./);
+    expect(dataOf(text)).toMatchObject({
+      token: { role: "operator", environments: ["test"] },
+      environments: [
+        { key: "test", isProduction: false },
+        { key: "production", isProduction: true },
+      ],
+    });
+  });
+
+  it("lists the tokens without a secret, a page at a time, to an admin", async () => {
+    const text = await ok(both, "list_tokens", { limit: 2 });
+    expect(text).toMatch(
+      /^3 tokens, 1 to 2 given\. More follow: call again with start 2 \(1 left\)/,
+    );
+    expect(text).not.toMatch(/libredi_/);
+    expect(await refused(operator, "list_tokens")).toMatch(/needs the admin role/);
+  });
+});
+
+describe("partners and endpoints", () => {
+  const gln = [{ scheme: "gln", qualifier: "14", value: "9520000000011" }];
+
+  it("creates a partner once, however often it is asked, and refuses another of its name", async () => {
+    const planned = await ok(admin, "create_partner", {
+      name: "Sample Retail",
+      identifiers: gln,
+      dry_run: true,
+    });
+    expect(planned).toMatch(/would create a partner with 1 identifiers in test\./);
+    const created = await ok(admin, "create_partner", { name: "Sample Retail", identifiers: gln });
+    expect(created).toMatch(/^Created partner \S+ in test\./);
+    const again = await ok(admin, "create_partner", { name: "Sample Retail", identifiers: gln });
+    expect(again).toMatch(/^Partner (\S+) of test is already as asked: nothing was changed\./);
+    expect(idIn(again)).toBe(idIn(created));
+    const other = { name: "Sample Retail", identifiers: [] };
+    expect(await refused(admin, "create_partner", other)).toMatch(/409[\s\S]*already named/);
+    expect(await refused(admin, "create_partner", { ...other, dry_run: true })).toMatch(
+      /would be refused: partner \S+ already has this name/,
+    );
+  });
+
+  it("changes what is given of a partner, and keeps the rest", async () => {
+    const id = idIn(await ok(admin, "create_partner", { name: "Sample Foods" }));
+    const planned = await ok(admin, "update_partner", { id, active: false, dry_run: true });
+    expect(planned).toContain(`would change active of partner ${id} in test.`);
+    expect(dataOf(planned)).toEqual({ active: { from: true, to: false } });
+    const changed = await ok(admin, "update_partner", { id, active: false });
+    expect(dataOf(changed)).toMatchObject({ id, name: "Sample Foods", active: false });
+    // An inactive partner is not the one asked for.
+    expect(await refused(admin, "create_partner", { name: "Sample Foods" })).toMatch(/409/);
+    expect(await refused(admin, "update_partner", { id })).toMatch(/^Nothing to change/);
+    expect(await refused(admin, "update_partner", { id: "none", name: "x" })).toMatch(
+      /^There is no such item/,
+    );
+  });
+
+  it("finds partners by name or identifier", async () => {
+    const found = await ok(admin, "list_partners", { environment: "test", text: "95200000000" });
+    expect(dataOf(found)).toMatchObject([{ name: "Sample Retail" }]);
+    const none = await ok(admin, "list_partners", { environment: "test", start: 40 });
+    expect(none).toMatch(/^2 partners in test, none from 40\./);
+  });
+
+  it("creates, reads, changes and tests an endpoint, never a secret", async () => {
+    const wanted = {
+      name: "retailer-sftp",
+      kind: "sftp-remote",
+      settings: { host: "sftp.example.com", password: { stored: "password" } },
+    };
+    const id = idIn(await ok(admin, "create_endpoint", wanted));
+    expect(await ok(admin, "create_endpoint", wanted)).toContain("is already as asked");
+    expect(
+      await refused(admin, "create_endpoint", {
+        ...wanted,
+        name: "other",
+        settings: { password: "hunter2" },
+      }),
+    ).toMatch(/holds a secret: name it by reference/);
+    const listed = await ok(operator, "list_endpoints", { environment: "test", text: "RETAILER" });
+    expect(listed).not.toContain("sftp.example.com");
+    expect(dataOf(listed)).toMatchObject([{ id, name: "retailer-sftp", enabled: true }]);
+    const read = await ok(operator, "get_endpoint", { environment: "test", id });
+    expect(dataOf(read)).toMatchObject({ settings: wanted.settings, storedSecrets: [] });
+    await ok(admin, "update_endpoint", { id, settings: { host: "sftp2.example.com" } });
+    expect(dataOf(await ok(operator, "get_endpoint", { environment: "test", id }))).toMatchObject({
+      settings: { host: "sftp2.example.com" },
+    });
+    const tested = await ok(operator, "test_endpoint", { id, write: true });
+    expect(tested).toMatch(/^Every step passed, in 12 ms\./);
+    expect(dataOf(tested)).toContainEqual(expect.objectContaining({ step: "write" }));
+  });
+});
+
+describe("mappings and flows", () => {
+  let mappingId: string;
+  const DATE = "requestedDeliveryDate";
+  /** The draft, its author saying something else of the requested delivery date. */
+  const withDate = (confidence?: string) => {
+    const { confidence: _, ...field } = DRAFT.fields[DATE] as Record<string, unknown>;
+    return {
+      ...DRAFT,
+      fields: {
+        ...DRAFT.fields,
+        [DATE]: { ...field, ...(confidence === undefined ? {} : { confidence }) },
+      },
+    };
+  };
+  /** Another order number: a field that is not the one of version 1. */
+  const unsaid = {
+    ...DRAFT,
+    fields: { ...DRAFT.fields, documentNumber: { expression: "BGM.e2 & ''" } },
+  };
+
+  it("drafts versions with a confidence and a reference per field, and leaves low ones to a person", async () => {
+    mappingId = idIn(await ok(admin, "create_mapping", { name: "Sample orders" })) as string;
+    expect(await ok(admin, "create_mapping", { name: "Sample orders" })).toMatch(
+      new RegExp(`^Mapping ${mappingId} already has this name \\(latest version: none\\)`),
+    );
+    const first = await ok(admin, "create_mapping_version", { mappingId, document: DRAFT });
+    expect(first).toMatch(/^Kept as version 1 of mapping \S+, a draft\./);
+    expect(await ok(admin, "create_mapping_version", { mappingId, document: DRAFT })).toMatch(
+      /^Version 1 \(draft\) .* has this document: nothing was changed\./,
+    );
+
+    for (const dry_run of [true, false]) {
+      const draft = { mappingId, document: unsaid, dry_run };
+      expect(await refused(admin, "create_mapping_version", draft)).toContain(
+        "documentNumber: no confidence",
+      );
+    }
+    await ok(admin, "create_mapping_version", { mappingId, document: withDate("low") });
+    expect(
+      await refused(admin, "create_mapping_version", { mappingId, document: withDate() }),
+    ).toContain("only a person raises or removes it");
+    expect(
+      await refused(admin, "create_mapping_version", { mappingId, document: withDate("medium") }),
+    ).toMatch(
+      /requestedDeliveryDate: its confidence is low in an earlier version, and only a person raises/,
+    );
+
+    const versions = await ok(operator, "list_mapping_versions", { mappingId });
+    expect(versions).toMatch(/^2 versions, newest first\./);
+    expect(dataOf(versions)).toMatchObject([
+      { version: 2, status: "draft", lowConfidence: 1, fixtures: 2 },
+      { version: 1, lowConfidence: 0 },
+    ]);
+    const document = await ok(operator, "get_mapping_version", { mappingId, version: 2 });
+    expect(dataOf(document)).toEqual(withDate("low"));
+  });
+
+  it("runs a version on the input of a fixture", async () => {
+    const [fixture] = (DRAFT as unknown as { fixtures: { input: object; expected: object }[] })
+      .fixtures;
+    const input = fixture?.input;
+    const ran = await ok(operator, "run_mapping", { mappingId, version: 1, input });
+    expect(dataOf(ran)).toEqual(fixture?.expected);
+  });
+
+  it("builds a flow, changes its version, and says whether a person can promote it", async () => {
+    const partnerId = idIn(await ok(admin, "create_partner", { name: "Sample Grocer" }));
+    const destinationEndpointId = idIn(
+      await ok(admin, "create_endpoint", { name: "erp-orders", kind: "local-folder" }),
+    );
+    const wanted = {
+      partnerId,
+      name: "Sample Grocer orders",
+      direction: "inbound",
+      messageType: "ORDERS",
+      messageVersion: "D.96A",
+      destinationEndpointId,
+      settings: { format: FORMAT },
+      mappings: [{ mappingId, version: 2 }],
+    };
+    const planned = await refused(admin, "create_flow", {
+      ...wanted,
+      mappings: [{ mappingId, version: 9 }],
+      dry_run: true,
+    });
+    expect(planned).toContain(`mapping ${mappingId} has no version 9`);
+    const id = idIn(await ok(admin, "create_flow", wanted));
+    expect(await ok(admin, "create_flow", wanted)).toContain("is already as asked");
+    expect(await refused(admin, "create_flow", { ...wanted, name: "Another" })).toMatch(
+      /409[\s\S]*already handles this message/,
+    );
+    const listed = await ok(operator, "list_flows", { environment: "test", partnerId });
+    expect(listed).not.toContain("orders.csv");
+    expect(dataOf(listed)).toMatchObject([{ id, mappings: [{ mappingId, version: 2 }] }]);
+    const read = await ok(operator, "get_flow", { environment: "test", id });
+    expect(dataOf(read)).toMatchObject({ settings: { format: FORMAT } });
+
+    // Production has no such endpoint, and a field of low confidence is a person's.
+    const early = await ok(both, "check_promotion", { id });
+    expect(early).toMatch(/^Not ready\. A person reviews the fields of low confidence/);
+    expect(dataOf(early)).toMatchObject({
+      problems: [expect.stringContaining("erp-orders")],
+      mappings: [{ version: 2, fixturesPassed: 2, lowConfidence: [DATE] }],
+    });
+
+    await ok(admin, "update_flow", { id, mappings: [{ mappingId, version: 1 }] });
+    await instance.api.configuration.createEndpoint("production", {
+      name: "erp-orders",
+      kind: "local-folder",
+    });
+    const ready = await ok(both, "check_promotion", { id });
+    expect(ready).toMatch(/^Ready: a person can promote it in the console .* Nothing was promoted/);
+    expect(await instance.api.configuration.listFlows("production")).toEqual([]);
+    // Without production, the token cannot run the checks: a refusal, in words.
+    expect(await refused(admin, "check_promotion", { id })).toMatch(/needs access to production/);
+  });
+});
+
+describe("messages", () => {
+  const tree = JSON.stringify({ BGM: { e2: "PO-1" } });
+
+  beforeAll(async () => {
+    const { api } = instance;
+    const edifact = await api.archive(tree);
+    await api.message(
+      { id: messageId(1), state: "failed", fileName: "order-1.edi" },
+      new Uint8Array(Buffer.from("UNB+UNOC:3+A+B'\r\nNAD+BY+++Caf\xe9'", "latin1")),
+      {
+        error: {
+          code: "MISSING_SEGMENT",
+          message: "Segment BGM is missing",
+          issues: [
+            {
+              code: "MISSING_SEGMENT",
+              severity: "error",
+              message: "Segment BGM is missing",
+              expected: "BGM",
+              found: "DTM",
+              tag: "DTM",
+              element: null,
+              component: null,
+              offset: 74,
+            },
+          ],
+          issueCount: 12,
+        },
+        transitions: ["parsed", "failed"].map((to, i) => ({
+          from: i === 0 ? ("received" as const) : ("parsed" as const),
+          to: to as "parsed" | "failed",
+          at: new Date("2030-10-15T08:00:00Z"),
+          component: "worker",
+          flowId: null,
+          mappingVersions: [],
+          error: null,
+        })),
+        documents: [
+          {
+            position: 1,
+            reference: "1",
+            messageType: "ORDERS",
+            messageVersion: "D.96A",
+            edifact,
+            canonical: null,
+          },
+        ],
+      },
+    );
+    await api.message({ id: messageId(2) }, new Uint8Array([0, 1, 2, 255]));
+    await api.message({ id: messageId(3), fileName: "big.edi" }, "x".repeat(4 * 1024 * 1024 + 1));
+    await api.message({ id: messageId(4) }, "é".repeat(60_000));
+  });
+
+  it("says why one failed and where, part by part", async () => {
+    const id = messageId(1);
+    const message = dataOf(await ok(operator, "get_message", { id }));
+    expect(message).toMatchObject({
+      error: { code: "MISSING_SEGMENT", issueCount: 12 },
+      history: { moves: 2, documents: 1, files: 0 },
+    });
+    const problems = await ok(operator, "get_message_history", { id });
+    expect(problems).toMatch(/^1 problems kept\. The worker found 12 in the file\./);
+    expect(dataOf(problems)).toMatchObject({ problems: [{ expected: "BGM", offset: 74 }] });
+    const moves = await ok(operator, "get_message_history", { id, part: "moves", limit: 1 });
+    expect(moves).toMatch(/^2 moves, oldest first, 1 to 1 given\. More follow/);
+    expect(await ok(operator, "get_message_history", { id: messageId(2) })).toBe(
+      "The message has no error now.",
+    );
+  });
+
+  it("reads its file and its documents as text, in parts, and no file that is not its own", async () => {
+    const id = messageId(1);
+    const received = await ok(operator, "read_message_file", { id });
+    expect(received).toContain("(ISO-8859-1)");
+    expect(received).toContain("NAD+BY+++Café'");
+    const documents = dataOf(
+      await ok(operator, "get_message_history", { id, part: "documents" }),
+    ) as { edifact: { sha256: string } }[];
+    const { sha256 } = (documents[0] as (typeof documents)[number]).edifact;
+    expect(await ok(operator, "read_message_file", { id, sha256 })).toContain(tree);
+    expect(await refused(operator, "read_message_file", { id: messageId(2), sha256 })).toMatch(
+      /has no document or output file with this SHA-256/,
+    );
+    expect(await ok(operator, "read_message_file", { id: messageId(2) })).toContain("AAEC/w==");
+    expect(await refused(operator, "read_message_file", { id: messageId(3) })).toMatch(
+      /over the 4194304 read here: ask a person/,
+    );
+    const long = { id: messageId(4) };
+    expect(await ok(operator, "read_message_file", long)).toContain(
+      "More follows: call again with start 50000 (10000 characters left).",
+    );
+    expect(await ok(operator, "read_message_file", { ...long, start: 50_000 })).toContain(
+      "characters 50000 to 60000 of 60000",
+    );
+    expect(await refused(operator, "read_message_file", { ...long, start: 60_000 })).toMatch(
+      /start must be below/,
+    );
+  });
+
+  it("sends a file as a partner once, and says when it was already sent", async () => {
+    const partnerId = idIn(await ok(admin, "create_partner", { name: "Sample Sender" }));
+    const file = { partnerId, fileName: "order-9.edi", content: "UNB+UNOC:3+A+B+301015:0800+9'" };
+    expect(await ok(operator, "send_test_file", { ...file, dry_run: true })).toMatch(
+      /would send a file of 29 bytes in test as partner/,
+    );
+    const sent = await ok(operator, "send_test_file", { ...file, idempotency_key: "order-9" });
+    const id = /message (\S+) \(received\)/.exec(sent)?.[1];
+    expect(await ok(operator, "send_test_file", { ...file, idempotency_key: "order-9" })).toBe(
+      sent,
+    );
+    expect(await ok(operator, "send_test_file", file)).toContain(`a duplicate of ${id}:`);
+    expect(
+      await refused(operator, "send_test_file", { ...file, partnerId: "none", dry_run: true }),
+    ).toContain("there is no partner none in test");
+    const found = await ok(operator, "list_messages", { environment: "test", partnerId, limit: 1 });
+    expect(found).toMatch(/^1 messages; next page: cursor /);
+  });
+
+  it("replays messages once per key, and says what it refuses", async () => {
+    const [failed, received, missing] = [messageId(1), messageId(2), messageId(99)];
+    const mappings = [
+      {
+        mappingId: idIn(await ok(admin, "create_mapping", { name: "Sample orders" })),
+        version: 1,
+      },
+    ];
+    const planned = await refused(operator, "replay_messages", {
+      messageIds: [failed, received, missing],
+      mappings,
+      idempotency_key: "fix-1",
+      dry_run: true,
+    });
+    expect(planned).toContain(`message ${received} is received, not failed`);
+    expect(planned).toContain(`there is no message ${missing} in test`);
+    const call = { messageIds: [failed, received], mappings, idempotency_key: "fix-1" };
+    const replayed = await ok(operator, "replay_messages", call);
+    expect(replayed).toMatch(/^1 replayed, 0 replayed before with this key, 1 refused\./);
+    expect(await ok(operator, "replay_messages", call)).toMatch(/^0 replayed, 1 replayed before/);
+    const [item] = dataOf(replayed) as { replayId: string }[];
+    const replay = dataOf(await ok(operator, "get_message", { id: item?.replayId }));
+    expect(replay).toMatchObject({ replayOf: failed, state: "received" });
+  });
+});
+
+describe("alerts, usage and the audit log", () => {
+  it("lists what waits for a person, and says who is on it", async () => {
+    const incident = instance.api.incident(messageId(1), { fileName: "order-1.edi" });
+    const listed = await ok(operator, "list_incidents", { environment: "test" });
+    expect(dataOf(listed)).toMatchObject([{ incident, kind: "failed", acknowledged: null }]);
+    const note = "Checking the partner's guide.";
+    expect(await ok(operator, "acknowledge_incident", { incident, note })).toMatch(
+      /^Acknowledged at \S+ by token /,
+    );
+    expect(await ok(operator, "acknowledge_incident", { incident, dry_run: true })).toMatch(
+      /would change nothing: someone is on this incident already/,
+    );
+    const unknown = "0".repeat(64);
+    expect(
+      await refused(operator, "acknowledge_incident", { incident: unknown, dry_run: true }),
+    ).toContain("there is no such incident in test now");
+  });
+
+  it("saves the alert settings whole, and sends a test alert once", async () => {
+    expect(await refused(admin, "send_test_alert", { dry_run: true })).toContain(
+      "no saved settings have a channel",
+    );
+    const settings = {
+      failed: true,
+      stuckAfterMinutes: 45,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://libredi.example.com",
+      channels: [{ type: "email", to: ["edi@example.com"], endpoint: "alerts-smtp" }],
+    };
+    const planned = await ok(admin, "save_alert_settings", { ...settings, dry_run: true });
+    expect(planned).toMatch(/would change .*stuckAfterMinutes.* in the alert settings of test\./);
+    await ok(admin, "save_alert_settings", settings);
+    const read = dataOf(await ok(operator, "get_alert_settings", { environment: "test" }));
+    expect(read).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
+    expect(await ok(admin, "send_test_alert")).toMatch(/goes to 1 channels within a minute/);
+    expect(await refused(admin, "send_test_alert")).toMatch(/already waits for the next sweep/);
+  });
+
+  it("gives the counters per day, and the changes made", async () => {
+    const usage = await ok(admin, "get_usage");
+    expect(usage).toMatch(/^From \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. Totals:\n\{/);
+    const log = await ok(admin, "list_audit_log", { action: "flow.update", environment: "test" });
+    expect(dataOf(log)).toMatchObject([{ via: "mcp", details: { fields: ["mappings"] } }]);
+  });
+});
+
+describe("the arguments of a tool", () => {
+  it("are refused by name when the tool does not take them", async () => {
+    await expect(
+      admin.call("create_partner", { name: "Sample Retail", glns: ["9520000000011"] }),
+    ).resolves.toMatchObject({ isError: true, text: expect.stringContaining("glns") });
+    await expect(
+      admin.call("list_messages", { environment: "test", status: "failed" }),
+    ).resolves.toMatchObject({ isError: true, text: expect.stringContaining("status") });
+  });
+});

@@ -25,6 +25,18 @@ function environmentOf(environments: readonly string[], named: unknown): string 
   return environments.length === 1 ? (environments[0] ?? null) : null;
 }
 
+/** The methods that change nothing. */
+const READS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+
+/** The environment the path or the query of a request names, as the routes name it. */
+function namedEnvironment(request: FastifyRequest): string | undefined {
+  for (const part of [request.params, request.query]) {
+    const named = (part as { environment?: unknown } | null | undefined)?.environment;
+    if (typeof named === "string") return named;
+  }
+  return undefined;
+}
+
 /**
  * The api records every call the MCP server makes for an assistant (`Libredi-Client: mcp`), under
  * the assistant's token: the route, its short parameters, the tool (`Libredi-Mcp-Tool`) and the
@@ -32,9 +44,17 @@ function environmentOf(environments: readonly string[], named: unknown): string 
  * it only adds entries of its own, at most MCP_CALLS_PER_MINUTE a minute (429 beyond), kept apart
  * from changes so that they never push one out.
  *
+ * An assistant changes nothing in production (ADR 8): a call of the MCP server that is not a read
+ * and names a production environment is refused (403) whatever the role of its token, before its
+ * body is read, and recorded like the others. Here rather than in each tool: no tool can forget it.
+ *
  * Registered after the authentication hook: the token is known when these run.
  */
-export function registerMcpAudit(scope: FastifyInstance, log: AuditLog): void {
+export function registerMcpAudit(
+  scope: FastifyInstance,
+  log: AuditLog,
+  isProduction: (environment: string) => boolean,
+): void {
   // A limiter of its own: the plugin's hooks run one limiter per request, the per-address one.
   const limit = scope.createRateLimit({
     max: MCP_CALLS_PER_MINUTE,
@@ -48,6 +68,14 @@ export function registerMcpAudit(scope: FastifyInstance, log: AuditLog): void {
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
       detail: `A token may make ${MCP_CALLS_PER_MINUTE} calls a minute through the MCP server. Retry in ${result.ttlInSeconds} seconds.`,
+    });
+  });
+  scope.addHook("onRequest", async (request, reply) => {
+    if (!throughMcp(request) || request.token === null || READS.has(request.method)) return;
+    const named = namedEnvironment(request);
+    if (named === undefined || !isProduction(named)) return;
+    return sendProblem(request, reply, 403, {
+      detail: `An assistant changes nothing in production: a person does it, in the console or through the api. Work in a test environment instead of ${named}.`,
     });
   });
   scope.addHook("onResponse", async (request, reply) => {
