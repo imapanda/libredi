@@ -336,7 +336,7 @@ export interface OutboundFlow {
   /**
    * How the interchanges are named: by their control reference, `<reference>.edi`, unless
    * `per-message`, which adds the id of the message. References are numbered per partner, so two
-   * partners whose interchanges go to one folder write the same names without it (#608).
+   * partners whose interchanges go to one folder would write the same names (#608).
    */
   readonly fileNames?: "per-message";
   /** The parties each message it writes must name (NAD), for this environment. */

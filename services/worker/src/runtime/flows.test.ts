@@ -59,6 +59,8 @@ async function example(name: string, overrides: Partial<FlowRecord> = {}): Promi
     },
     enabled: true,
     destinationEndpoint: "erp-orders",
+    destinationShared: false,
+    acknowledgementsShared: false,
     mappings,
     ...overrides,
   };
@@ -123,7 +125,7 @@ describe("a stored flow", () => {
     expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
   });
 
-  it("names what goes to a partner per message when its settings ask (#608)", async () => {
+  it("names what goes to a partner per message when its settings ask, or another partner's go there (#608)", async () => {
     const outbound = await example("csv-to-desadv");
     const asked = (record: FlowRecord, fileNames: string) => ({
       ...record,
@@ -134,18 +136,22 @@ describe("a stored flow", () => {
     expect(flowOfRecord(asked(outbound, "per-message"), [])).toMatchObject({
       fileNames: "per-message",
     });
+    expect(
+      flowOfRecord(asked({ ...outbound, destinationShared: true }, "as-configured"), []),
+    ).toMatchObject({ fileNames: "per-message" });
 
     const inbound = await example("orders-to-csv", { acknowledgement: "contrl" });
-    const contrls = (fileNames?: string) => {
+    const contrls = (fileNames?: string, acknowledgementsShared = false) => {
       const acknowledgements = { endpoint: "partner-in", ...(fileNames ? { fileNames } : {}) };
       const settings = { ...inbound.settings, acknowledgements };
-      return flowOfRecord({ ...inbound, settings }, []);
+      return flowOfRecord({ ...inbound, settings, acknowledgementsShared }, []);
     };
     expect(contrls()).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
     expect(contrls()).not.toHaveProperty("acknowledgements.fileNames");
     expect(contrls("per-message")).toHaveProperty("acknowledgements.fileNames", "per-message");
+    expect(contrls(undefined, true)).toHaveProperty("acknowledgements.fileNames", "per-message");
     // The names of the ERP files are another setting.
-    expect(contrls("per-message")).not.toHaveProperty("fileNames");
+    expect(contrls(undefined, true)).not.toHaveProperty("fileNames");
   });
 
   it("is refused, before any file is accepted, when its files could not be delivered under their names (#654)", async () => {
@@ -571,7 +577,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
         }
       }
     }
-    // Neither an outbound flow, which names what it sends itself, nor one without a format.
+    // Nor what no version runs or reads: an outbound flow, which names what it sends itself, one
+    // without a format, a disabled one, and a name that is not a text.
+    await owner.query(
+      `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings, enabled)
+        SELECT $1::smallint, min(id), 'disabled', 'inbound', 'DESADV', 'D.96A', $2::jsonb, false FROM api.partners
+        UNION ALL SELECT $1::smallint, min(id), 'object', 'inbound', 'ORDRSP', 'D.96A', $3::jsonb, true FROM api.partners`,
+      [
+        environment,
+        JSON.stringify({ format: json, outputName: "a:b" }),
+        JSON.stringify({ format: json, outputName: { "a:b": 1 } }),
+      ],
+    );
     await owner.query(
       `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings)
         SELECT $1::smallint, min(id), 'outbound', 'outbound', 'DESADV', 'D.96A', $2::jsonb FROM api.partners

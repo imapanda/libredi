@@ -541,9 +541,10 @@ What a delivery sent twice does depends on the endpoint:
   name is refused (`CONFLICT`) rather than overwritten.
 
 A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
-their control reference) means that something else writes those names in that folder, usually another
-partner, whose references are numbered apart: set `fileNames` to `per-message` in the settings of
-their flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
+their control reference) means that something else writes those names in that folder. Partners that
+share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
+one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
+flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
 message.
 
 ### A letter of the worker's pipeline (`messages_dlq`)
@@ -601,11 +602,10 @@ segment and what to do (#335); the codes and what to do are in
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
 
-   **A replay answers the partner nothing** (#606): the partner sent the file once, and had its
-   CONTRL when it was read, accepted or rejected. Only a file that was refused before it was answered
-   (an unknown sender, no flow, a step that stopped) gets its CONTRL from the first replay that reads
-   it. A rejected file that passes once replayed is still rejected for the partner: tell it, or ask
-   it to send the interchange again.
+   **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL, when
+   its file is first read. Only a file refused before it was answered (an unknown sender, a flow that
+   could not run) is answered by its replay. When the replay accepts what the CONTRL rejected, tell
+   the partner: it may send the interchange again.
 
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version

@@ -405,33 +405,6 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### Acknowledgements whatever the order of the jobs ([`0037`](migrations/0037_acknowledgement_order.sql))
-
-- `api.worker_sent_interchanges(environment, partner, references)` gives the messages sent to a
-  partner whose interchange a CONTRL names, **whatever their state**, and locks them: an
-  interchange is recorded in the transaction that hands it to the connectors, so its CONTRL may be
-  read before the result of its delivery (#607). Of a CONTRL and a result, or two CONTRLs, handled at
-  the same moment, the second sees what the first did.
-- `api.worker_earlier_readings(message)` tells, for a replay, how the other messages of the same file
-  left `received`, so that the partner is answered once (#606). The first message of the file is
-  locked: of two replays read at the same moment, one answers at most.
-
-### What became of each acknowledgement ([`0038`](migrations/0038_acknowledgements.sql))
-
-- **Asked or not** (#653): `interchanges.acknowledgement_requested` says whether an interchange sent
-  asked for a CONTRL (null: sent before the migration, or by an older worker during an upgrade).
-  `acknowledgement_awaited_since` is set while its message is `delivered`, by a trigger on
-  `transitions`, and its partial index holds only what is outstanding: counting it does not read
-  the history.
-- **`acknowledgements`**: one row for each CONTRL sent (`acknowledgement-sent`, on the message
-  received) or read (`acknowledgement-received`, on the message sent), with its outcome, its file (a
-  row of `message_files`, so that retention keeps it as long as that message and removes it then)
-  and, for one sent, what became of its delivery. An interchange received has one CONTRL at most: a
-  unique index refuses a second.
-- The worker writes through `api.worker_record_acknowledgements_sent`,
-  `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
-  the messages sent to the partner of the CONTRL only. The api reads the table.
-
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
@@ -472,41 +445,6 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    whether the content-hash index stays unique.
 6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
    and pgmq must be installable there (the load test verified it on the image only).
-
-## A database of a year
-
-`pnpm --filter @libredi/db seed` fills a scratch database with a year of invented traffic, through
-the real schema, to read the plans and times of queries on large tables
-([performance](../../docs/performance.md)) or to try a migration at that size:
-
-```bash
-LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/scratch \
-  pnpm --filter @libredi/db seed --messages 2200000
-```
-
-- It applies the migrations, then writes 200 partners in each environment with their endpoints,
-  flows and mappings, and the messages received over 365 days up to now (`--days`, `--partners`,
-  `--until`), with their moves, interchanges, documents, outputs and when each was delivered, the
-  rows of the archive (no file is written), the alerts sent and acknowledged, dead letters, and
-  the audit log. What no service writes stays empty: `api.deliveries`, `api.message_files` and the
-  interchange of a document.
-- The proportions are those of a busy installation: office days, with a batch at night; the first
-  partner has a fifth of the traffic and the first ten half of it; 1 message in 20 in `test`; half
-  of the messages inbound, a third outbound, a sixth the CONTRL of half of those; 2 % fail and a
-  third of these are replayed; 1 % or less repeat a file or an interchange; 1 message in 10 holds
-  several documents. Retention has run: of the oldest twelfth of the year (the oldest three
-  quarters in `test`), only what its grace period keeps is left, so that 2.2 million messages
-  received leave about 2.1 million.
-- The same options, `--until` included, give the same rows (`--seed` gives others): what is drawn
-  comes from a hash of the message's number, never from `random()`.
-- Each day is a transaction. A run that stops, or is told to (`--stop-after`, in minutes), goes on
-  from there when it is run again with the same options; a day cut in the middle is filled again,
-  and only the numbers of the sequences then differ.
-- It needs the owner of the image of `infra/postgres` (a superuser): the triggers and foreign keys
-  are off while it writes, and every foreign key is checked at the end. It refuses a database in
-  use (one that has a partner, an endpoint, a message, a token or an audit entry it did not write)
-  before it changes anything there. What it keeps for itself is in a schema `seed`, which no
-  installation has.
 
 ## Tests
 
@@ -556,9 +494,41 @@ works in a database of its own, copied from a template.
 - `api.worker_flow(flow, versions)` gives the worker, and only it, a flow as stored: its columns,
   its settings, the names of its endpoints, and its mapping versions in order, or those given
   (a replay's), in the order given (#452).
+- It also says whether another partner's files go where the flow's go
+  ([`0036`](migrations/0036_delivery_names.sql), #608): `destination_shared` for the interchanges of
+  an outbound flow, `acknowledgements_shared` for the CONTRLs of an inbound one. References are
+  numbered per partner, so the worker then adds the message id to the file names. Two counters whose
+  prefixes differ, neither starting with the other, never give the same reference, and share
+  nothing. A disabled flow counts: the files it sent may still be in the folder. A change of a
+  counter's prefix notifies the workers too; a number taken does not.
 - A statement trigger on `environments`, `endpoints`, `mappings`, `mapping_versions`, `flows` and
   `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
   flows it keeps.
+
+### Acknowledgements in any order ([`0037`](migrations/0037_acknowledgement_order.sql))
+
+- `api.worker_sent_interchanges(environment, partner, references)` gives the messages whose
+  interchange a CONTRL names, whatever their state, with the error code of a failed one (#607), and
+  locks them in the order of their ids. `api.worker_awaiting_acknowledgement_of` (0017), delivered
+  messages only, stays for the workers of the version before.
+- `api.worker_earlier_readings(message)` gives how the other messages of a replay's file left
+  `received` (#606), and locks the first of them until the transaction ends.
+
+### What became of each acknowledgement ([`0038`](migrations/0038_acknowledgements.sql))
+
+- **Asked or not** (#653): `interchanges.acknowledgement_requested` says whether an interchange sent
+  asked for a CONTRL (null: sent before the migration, or by an older worker during an upgrade).
+  `acknowledgement_awaited_since` is set while its message is `delivered`, by a trigger on
+  `transitions`, and its partial index holds only what is outstanding: counting it does not read
+  the history.
+- **`acknowledgements`**: one row for each CONTRL sent (`acknowledgement-sent`, on the message
+  received) or read (`acknowledgement-received`, on the message sent), with its outcome, its file (a
+  row of `message_files`, so that retention keeps it as long as that message and removes it then)
+  and, for one sent, what became of its delivery. An interchange received has one CONTRL at most: a
+  unique index refuses a second.
+- The worker writes through `api.worker_record_acknowledgements_sent`,
+  `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
+  the messages sent to the partner of the CONTRL only. The api reads the table.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 

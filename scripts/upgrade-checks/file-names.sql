@@ -15,11 +15,14 @@ WITH named AS (
   CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(f.settings -> 'format' -> 'files') = 'array'
       THEN f.settings -> 'format' -> 'files' ELSE '[]' END) AS file
-  WHERE f.direction = 'inbound' AND f.settings -> 'format' ->> 'format' IN ('csv', 'fixed-width')
+  WHERE f.direction = 'inbound' AND f.enabled
+    AND f.settings -> 'format' ->> 'format' IN ('csv', 'fixed-width')
   UNION ALL
   SELECT f.id, f.settings ->> 'outputName'
   FROM api.flows f
-  WHERE f.direction = 'inbound' AND f.settings -> 'format' ->> 'format' IN ('json', 'xml')
+  WHERE f.direction = 'inbound' AND f.enabled
+    AND f.settings -> 'format' ->> 'format' IN ('json', 'xml')
+    AND jsonb_typeof(f.settings -> 'outputName') = 'string'
 ),
 -- As delivered: the id of the message goes before the extension, unless the flow says otherwise.
 delivered AS (

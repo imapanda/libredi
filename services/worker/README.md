@@ -173,12 +173,13 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   (UNB 0035) of its interchange or CONTRL: always in test, never in production, whatever the flow's
   settings say, since flows reach production with the settings they had in test. The CONTRL of an
   interchange marked as a test is one too, in production as well.
-- **Named after its reference** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with `.test`
-  after the reference in the test environment, whose endpoint may be the folder of production's.
-  References are numbered per partner, so where several partners' files go to one folder, the
-  setting `fileNames` adds the id of the message: `12-<message id>.edi`
-  ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Without
-  it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
+- **Named so that no two files meet** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with
+  `.test` after the reference in the test environment, whose endpoint may be the folder of
+  production's. Where another partner's files go to the same endpoint, whose references are numbered
+  apart, the id of the message follows the reference: `12-<message id>.edi`. `api.worker_flow` says
+  it (`destination_shared`, `acknowledgements_shared`, migration 0036), and the setting `fileNames`
+  asks for it ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)).
+  Without it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
 
 ## Results of deliveries
 
@@ -213,17 +214,24 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
   `TOO_MANY_SENDERS`. A CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In all these cases
   nothing else is touched. A partner that sends under an
   identifier it does not have yet gets it added, then its CONTRL replayed;
-- it is matched only with the interchanges sent to that partner
-  ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only those it names
-  are read, in one query on an index of their control references (`api.worker_sent_interchanges`,
-  #426): the cost of a CONTRL does not grow with the number of messages ever delivered. Their
-  messages are locked, whatever their state: an interchange is recorded with its delivery job, so
-  its partner may answer before the result of the delivery is applied (#607), and the message is
-  then `delivered` first;
+- it is matched only with the messages sent to that partner
+  ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
+  interchanges it names are read, in one query on an index of their control references
+  (`api.worker_sent_interchanges`, migration `0037`, #426): the cost of a CONTRL does not grow with
+  the number of messages ever delivered;
+- it is matched **whatever the state of the message** (#607). The partner that answers an
+  interchange has it, though the result of its delivery waits in another queue, or says that the
+  delivery failed. So a message still `mapped`, or `failed` by its delivery, moves to `delivered`
+  first, its file marked, then on with the answer; the result that comes later changes nothing. The
+  messages are locked for the transaction, in the order of their ids, so a result applied at the
+  same moment goes before or after, never in between;
 - accepted: the message moves `delivered` → `acknowledged`;
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);
-- a CONTRL that only says it was received changes no state;
+- one that only says it was received stops at `delivered`;
+- the same answer again changes nothing, and the CONTRL is `acknowledged`: a CONTRL can be replayed.
+  The contrary of an answer already applied fails the CONTRL with `CONTRL_NOT_MATCHED`, and leaves
+  the first;
 - a file is read whole or not at all (#651). One that holds a CONTRL and other messages, in any
   order, fails with `CONTRL_MIXED`: no acknowledgement is applied, and the other interchanges are
   rejected to the partner when they ask for a CONTRL. One damaged or cut fails with the place of the
@@ -249,6 +257,15 @@ will be answered take a number), archived, and sent as `<reference>.contrl.edi`
 ([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's
 `acknowledgements.endpoint`, in the transaction of the step. A flow without that endpoint sends
 none.
+
+**An interchange is answered once** (#606). A replay reads the file again for the ERP, and its partner,
+which sent it once, had its CONTRL: a replay sends none, even when it now accepts what was rejected
+(tell the partner, which may have sent a corrected copy since). It answers only when no message of
+the file did: the original, and its other replays, all left `received` refused before the answer, for
+their sender, their flow (`FLOW_NOT_CONFIGURED`), their size, or a job given up. The worker reads
+that in their history (`api.worker_earlier_readings`, migration 0037), which locks the first message
+of the file, so that two replays read at the same moment send one CONTRL. So a flow that is given an
+acknowledgement endpoint answers new files only.
 
 A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
 delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at
