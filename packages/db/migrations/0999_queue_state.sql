@@ -71,4 +71,5 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION api.queue_state FROM PUBLIC;
+-- lint: allow excess-grant: numbers only, never a job nor whose it is: a service that sends to a queue must know that it does not drain, and the connectors and the worker show theirs
 GRANT EXECUTE ON FUNCTION api.queue_state TO libredi_api, libredi_worker, libredi_connectors;
