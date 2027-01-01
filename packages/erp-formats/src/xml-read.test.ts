@@ -725,7 +725,7 @@ describe("an XML format that describes its documents", () => {
       "document 1, column A, a: holds U+0001, which XML 1.0 does not allow",
     );
     expect(message(() => format.write({}, {}))).toBe(
-      "without a wrapper element, an XML file holds one <Doc>, not 2",
+      "without a wrapper element, an XML file holds one <Doc>, not several",
     );
   });
 });

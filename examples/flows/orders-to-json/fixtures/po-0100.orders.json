@@ -28,7 +28,7 @@
           },
           "quantity": 12,
           "unit": "PCE",
-          "unitPrice": 1.0
+          "unitPrice": 1.00
         },
         {
           "line": 2,
@@ -39,7 +39,7 @@
           },
           "quantity": 24,
           "unit": "PCE",
-          "unitPrice": 2.5
+          "unitPrice": 2.50
         },
         {
           "line": 3,
@@ -50,7 +50,7 @@
           },
           "quantity": 6,
           "unit": "PCE",
-          "unitPrice": 12.0
+          "unitPrice": 12.00
         }
       ]
     }
