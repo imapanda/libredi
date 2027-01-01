@@ -333,6 +333,7 @@ export class Database {
       try {
         return await this.interpret(open, text, values);
       } catch (error) {
+        this.#own(error);
         this.abort(open);
         throw error;
       }
@@ -347,10 +348,16 @@ export class Database {
       this.#commit(own, session.name);
       return result;
     } catch (error) {
+      this.#own(error);
       session.transaction = undefined;
       this.#rollback(own);
       throw error;
     }
+  }
+
+  /** An error that is not PostgreSQL's is one of the model itself: it stops the run. */
+  #own(error: unknown): void {
+    if (!(error instanceof DatabaseError)) this.simulation.break(error);
   }
 
   /**
@@ -441,7 +448,12 @@ export class Database {
     this.release(tx, 0);
     if (changes.length > 0) {
       this.simulation.count("commits");
-      this.onCommit(changes, session);
+      try {
+        this.onCommit(changes, session);
+      } catch (error) {
+        // The checks are at fault, not the commit: the service must not take it for an answer.
+        this.simulation.break(error);
+      }
     }
     for (const channel of new Set(tx.notifications)) {
       for (const listener of this.#sessions) {

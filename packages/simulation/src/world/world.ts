@@ -1,11 +1,10 @@
-import type { Job } from "@libredi/queue";
+import { deadLetterQueue, type Job } from "@libredi/queue";
 import {
   DELIVER_QUEUE,
   EVENTS_QUEUE,
   MESSAGES_QUEUE,
   type Translator,
 } from "@libredi/worker/pipeline";
-import type { FaultKind } from "../core/faults.ts";
 import { HarnessError, type SimProcess, type Simulation } from "../core/simulation.ts";
 import { createDatabase } from "../postgres/client.ts";
 import type { Change, Database } from "../postgres/engine.ts";
@@ -55,8 +54,6 @@ export interface Partner {
   readonly dropEndpoint: string;
 }
 
-const OF_THE_NETWORK: readonly FaultKind[] = ["lost-call", "lost-answer", "slow"];
-
 const GLNS = ["9520000000011", "9520000000042"];
 
 /**
@@ -81,7 +78,9 @@ export class World {
   readonly hooks = new Map<SimProcess, Connectors>();
   /** What is still to come from outside: files to send, files to read, answers to give. */
   pending = 0;
-  onCommit: (changes: readonly Change[]) => void = () => {};
+  onCommit: (changes: readonly Change[], session: string) => void = () => {};
+  /** Told of each delivery that is given up, by the id of its dead letter. */
+  onLetter: (id: number) => void = () => {};
   /** Told of each error a service met, as it reports it: one that stops it, or a job of it. */
   onError: (process: string, error: string) => void = () => {};
   readonly #apis = new Map<SimProcess, SimApi>();
@@ -227,7 +226,6 @@ export class World {
     what: string,
     replicas: ReadonlyMap<SimProcess, Server>,
     run: (server: Server) => Promise<T>,
-    faults: readonly FaultKind[] = [...OF_THE_NETWORK, "crash", "crash-after", "pause", "stop"],
   ): Promise<T> {
     const running = [...replicas.keys()];
     const turn = `${to} ${what} ${this.simulation.now} ${this.simulation.current.name}`;
@@ -235,7 +233,7 @@ export class World {
     return this.simulation.call({
       to,
       what,
-      faults,
+      faults: ["crash", "crash-after", "lost-call", "lost-answer", "slow", "pause", "stop"],
       timeoutMs: 60_000,
       lost: () => new Error("connect ECONNREFUSED"),
       server: () => chosen,
@@ -249,14 +247,6 @@ export class World {
 
   askApi(what: string, run: (api: SimApi) => Promise<IntakeAnswer>): Promise<IntakeAnswer> {
     return this.#ask("api", what, this.#apis, run);
-  }
-
-  /** A request to the api from outside: who asks neither dies nor pauses. */
-  askApiFromOutside(
-    what: string,
-    run: (api: SimApi) => Promise<IntakeAnswer>,
-  ): Promise<IntakeAnswer> {
-    return this.#ask("api", what, this.#apis, run, OF_THE_NETWORK);
   }
 
   /**
@@ -333,12 +323,15 @@ export class World {
       this.simulation.note(session, () => describe(change));
       if (!change.table.startsWith("pgmq.q_")) continue;
       const queue = change.table.slice("pgmq.q_".length);
+      if (queue === deadLetterQueue(DELIVER_QUEUE) && change.before === undefined) {
+        this.onLetter((change.after as JobRow).id);
+      }
       const watchers = this.#jobWatchers.get(queue);
       if (watchers === undefined) continue;
       this.#jobWatchers.delete(queue);
       for (const wake of watchers) wake();
     }
-    this.onCommit(changes);
+    this.onCommit(changes, session);
   }
 
   jobs(queue: string): JobRow[] {

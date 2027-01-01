@@ -114,6 +114,9 @@ const FENCED_DELETE =
 const FENCED_DELAY =
   /^UPDATE pgmq\."q_(\w+)" SET vt = clock_timestamp\(\) \+ make_interval\(secs => \$3\) WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
 
+const DELETE = /^SELECT pgmq\.delete\(\$1, \$2::bigint\)(?: AS done)?$/;
+const PUT_BACK = /^SELECT pgmq\.set_vt\(\$1, \$2::bigint, clock_timestamp\(\)\)$/;
+
 /** A statement of @libredi/queue or of the api on a queue; undefined when it is none of them. */
 export async function pgmqStatement(
   tx: Transaction,
@@ -145,6 +148,17 @@ export async function pgmqStatement(
   if (deleting !== null) {
     const job = await remove(tx, deleting[1] as string, String(values[0]), Number(values[1]));
     return rows(job === undefined ? [] : [{ msg_id: String(job.id) }]);
+  }
+  // What sends dead letters back: by their id alone, as pgmq does.
+  if (DELETE.test(text) || PUT_BACK.test(text)) {
+    const table = jobsOf(String(values[0]));
+    const id = String(values[1]);
+    if (tx.get(table, id) !== undefined) await tx.lock(table, id, "update");
+    const job = tx.get(table, id);
+    if (job === undefined) return rows([{ done: false }]);
+    if (DELETE.test(text)) tx.remove(table, id);
+    else tx.put(table, id, { ...job, visibleAt: tx.database.clock() });
+    return rows([{ done: true }]);
   }
   const delaying = FENCED_DELAY.exec(text);
   if (delaying !== null) {

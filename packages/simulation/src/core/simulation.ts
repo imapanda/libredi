@@ -85,13 +85,16 @@ export class SimProcess {
   readonly incarnation: number;
   /** Aborted when the process is asked to stop. */
   readonly stopping = new AbortController();
+  /** A process outside Libredi, a person's: its network fails, and nothing else of it does. */
+  readonly outside: boolean;
   alive = true;
   pausedUntil = 0;
   readonly #onExit = new Set<() => void>();
 
-  constructor(name: string, incarnation: number) {
+  constructor(name: string, incarnation: number, outside = false) {
     this.name = name;
     this.incarnation = incarnation;
+    this.outside = outside;
   }
 
   /** Runs `then` when the process dies; gives back what cancels it. */
@@ -119,6 +122,10 @@ export interface SimulationOptions {
 
 /** How a run ended, before its last checks. */
 export type Ending = "settled" | "out of time" | "violation";
+
+const OF_A_REFUSAL: readonly FaultKind[] = ["refused", "outage"];
+/** The faults that strike the process that calls. */
+const OF_THE_CALLER = new Set<FaultKind>(["crash", "crash-after", "pause", "stop", "clock"]);
 
 /** How long after a fault its consequences may go on: the retries of a push, a lease, a restart. */
 const AFTERMATH_MS = 60_000;
@@ -296,8 +303,9 @@ export class Simulation {
     const n = (this.#calls.get(key) ?? 0) + 1;
     this.#calls.set(key, n);
     const address = `${key} #${n}`;
-    const possible: readonly FaultKind[] =
-      call.refusal === undefined ? call.faults : [...call.faults, "refused", "outage"];
+    const possible = [...call.faults, ...(call.refusal === undefined ? [] : OF_A_REFUSAL)].filter(
+      (kind) => !caller.outside || !OF_THE_CALLER.has(kind),
+    );
     const fault = this.faults.strike(address, possible, this.now);
     if (fault !== undefined) this.#announce(fault);
     const there = this.#delay(`${address} there`);

@@ -6,6 +6,7 @@ import type { Change } from "./postgres/engine.ts";
 import {
   counters,
   type JobRow,
+  jobsOf,
   type MessageRow,
   messages,
   outputs,
@@ -69,12 +70,14 @@ export class Invariants {
   readonly #simulation: Simulation;
   readonly #world: World;
   readonly #workload: Workload;
+  /** The files the worker handed to the connectors. */
+  readonly #handed = new Set<string>();
 
   constructor(simulation: Simulation, world: World, workload: Workload) {
     this.#simulation = simulation;
     this.#world = world;
     this.#workload = workload;
-    world.onCommit = (changes) => this.#atCommit(changes);
+    world.onCommit = (changes, session) => this.#atCommit(changes, session);
     world.onError = (process, error) => this.#atError(process, error);
   }
 
@@ -94,7 +97,7 @@ export class Invariants {
 
   // At every commit.
 
-  #atCommit(changes: readonly Change[]): void {
+  #atCommit(changes: readonly Change[], session: string): void {
     const touched = new Set<string>();
     const moves = changes
       .filter((change) => change.table === transitions.name)
@@ -110,6 +113,8 @@ export class Invariants {
         // A job read or put off is still there: only one that came or went counts.
         const moved = change.after === undefined || change.before === undefined;
         if (moved && job.messageId !== undefined) touched.add(job.messageId);
+        const sent = change.before === undefined && session.startsWith("worker-");
+        if (sent && change.table === jobsOf(DELIVER_QUEUE).name) this.#checkHandedOnce(job);
       }
     }
     for (const move of moves) {
@@ -117,6 +122,15 @@ export class Invariants {
       this.#violate("lifecycle", `message ${move.messageId} moved from ${move.from} to ${move.to}`);
     }
     for (const id of touched) this.#checkOrphan(id);
+  }
+
+  /** The worker hands each file to the connectors once. A person may send a dead letter again. */
+  #checkHandedOnce(job: Partial<Job>): void {
+    const key = `${job.messageId} ${job.payload?.["fileName"]}`;
+    if (this.#handed.has(key)) {
+      this.#violate("no-unexplained-repeat", `${key} is handed to the connectors twice`);
+    }
+    this.#handed.add(key);
   }
 
   /** The state of a message changes by the moves recorded in the same commit, and no other way. */
@@ -499,10 +513,11 @@ export class Invariants {
   }
 
   /**
-   * A file is written a second time only once its receiver has taken the first, by the same
-   * delivery, tried again because a fault struck the connectors or the database: with the same name
-   * and the same bytes, so that the receiver can tell. No transfer over SFTP can do better
-   * (services/connectors/internal/remote/push.go). Two deliveries of one file are a bug.
+   * A file is written a second time only once its receiver has taken the first, because a fault
+   * struck the connectors or the database: with the same name and the same bytes, so that the
+   * receiver can tell. No transfer over SFTP can do better
+   * (services/connectors/internal/remote/push.go). That the worker hands it once is checked at
+   * each commit.
    */
   #repeats(): void {
     const excuse = this.#simulation.faults.struck.some(
@@ -520,11 +535,9 @@ export class Invariants {
         const wrong =
           before.sha256 !== arrival.sha256
             ? "with other bytes"
-            : before.delivery !== arrival.delivery
-              ? "by two deliveries"
-              : excuse
-                ? undefined
-                : "and no fault struck the connectors or the database";
+            : excuse
+              ? undefined
+              : "and no fault struck the connectors or the database";
         if (wrong !== undefined) {
           const text = `${folder.name} got ${arrival.name} twice, ${wrong}`;
           this.#violate("no-unexplained-repeat", text);

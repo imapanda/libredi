@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { scriptedFaults } from "../core/faults.ts";
 import { Simulation } from "../core/simulation.ts";
-import { Database, type Result, type Session, type Transaction, table } from "./engine.ts";
+import {
+  Database,
+  DatabaseError,
+  type Result,
+  type Session,
+  type Transaction,
+  table,
+} from "./engine.ts";
 
 /*
  * What the model of PostgreSQL must do as PostgreSQL does: the cases of its documentation on READ
@@ -39,7 +46,7 @@ async function interpret(tx: Transaction, text: string): Promise<Result> {
     case "unique":
       return rows(await tx.unique("names", key, by));
     default:
-      throw new Error(`syntax error: ${text}`);
+      throw new DatabaseError("42601", `syntax error: ${text}`);
   }
 }
 
@@ -239,6 +246,23 @@ describe("the model of PostgreSQL", () => {
       await say(one, "COMMIT");
       await waiting;
     });
+  });
+
+  it("stops the run for an error of its own, or of the checks, whoever catches it", async () => {
+    const own = story(async (database, say) => {
+      database.interpret = async () => {
+        throw new TypeError("a mistake in the model");
+      };
+      await say(database.connect("one"), "get a").catch(() => undefined);
+    });
+    await expect(own).rejects.toThrow("a mistake in the model");
+    const checks = story(async (database, say) => {
+      database.onCommit = () => {
+        throw new TypeError("a mistake in a check");
+      };
+      await say(database.connect("one"), "add a 1").catch(() => undefined);
+    });
+    await expect(checks).rejects.toThrow("a mistake in a check");
   });
 
   it("gives up a lock after the time a transaction set", async () => {

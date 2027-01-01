@@ -252,6 +252,32 @@ function storyOf(
           const flow = await readFlow(client, `${partner}2`);
           return flow?.mappings.map(({ versionId, version, name }) => [versionId, version, name]);
         }),
+      () => {
+        const idempotencyKey = pick("replay key", [null, "r1", "k1"]);
+        const number = pick("version", [1, 1, 1, 9]);
+        const mappings = pick("mappings", [["1"], ["1"], ["2", "3"]]);
+        return as(`replay ${id} ${idempotencyKey} ${mappings} ${number}`, async (client) => {
+          const repository = new PgMessageRepository(client as unknown as pg.PoolClient);
+          const { message, replayed } = await repository.replay({
+            id: uuid(98),
+            originalId: id,
+            environment: "test",
+            production: false,
+            versions: mappings.map((mappingId) => ({
+              mappingId,
+              version: number,
+              status: "promoted",
+            })),
+            actor: { kind: "token", id: "person" },
+            reason: null,
+            idempotencyKey,
+            at: new Date(1_900_000_000_000),
+          });
+          return [message.state, message.replayOf, message.direction, replayed];
+        });
+      },
+      () =>
+        statement("SELECT pgmq.delete($1, $2::bigint) AS done", [MESSAGES_QUEUE, `job ${jobId}`]),
       () =>
         as("send", async (client) => {
           await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
@@ -503,8 +529,14 @@ async function tell(side: Side, seed: number): Promise<string[]> {
   return [...told, ...(await side.tables())];
 }
 
+/** The rows as text, in order. A replay has an id that its side draws: it has no name here. */
 const lines = (rows: readonly (readonly unknown[])[]) =>
-  rows.map((row) => row.map((value) => value ?? "-").join(" ")).sort();
+  rows
+    .map((row) => row.map((value) => value ?? "-").join(" "))
+    .map((line) =>
+      line.replaceAll(/\b(?!0{8}-)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g, "replay"),
+    )
+    .sort();
 
 /** The same lines as `TABLES` gives, from the model. */
 const tablesOf = (database: Database): string[] => {
@@ -514,7 +546,7 @@ const tablesOf = (database: Database): string[] => {
       all(messages).map((m) => {
         const { id, direction, state, partnerId, flowId, endpointId, duplicateOf, error } = m;
         const given = [partnerId, flowId, endpointId, duplicateOf, error?.code, m.idempotencyKey];
-        return ["message", id, direction, state, ...given];
+        return ["message", id, direction, state, ...given, m.replayOf];
       }),
     ),
     ...lines(all(transitions).map((t) => ["move", t.messageId, t.from, t.to])),
@@ -543,7 +575,7 @@ const messageOf = (job: unknown) => (job as { messageId: string }).messageId;
 
 const TABLES: readonly string[] = [
   `SELECT 'message', id, direction, state, partner_id, flow_id, endpoint_id, duplicate_of,
-      error->>'code', idempotency_key FROM api.messages`,
+      error->>'code', idempotency_key, replay_of FROM api.messages`,
   "SELECT 'move', message_id, from_state, to_state FROM api.transitions",
   "SELECT 'interchange', message_id, position, sender_id, control_reference FROM api.interchanges",
   `SELECT 'document', message_id, position, encode(edifact_sha256, 'hex'),

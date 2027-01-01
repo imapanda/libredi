@@ -1,4 +1,7 @@
+import { type DeadLetter, deadLetterQueue, redrive } from "@libredi/queue";
+import { DELIVER_QUEUE } from "@libredi/worker/pipeline";
 import { SimProcess, type Simulation } from "./core/simulation.ts";
+import { SimClient } from "./postgres/client.ts";
 import { flows, type MessageRow, messages, versions } from "./postgres/schema.ts";
 import { uploadKey } from "./world/connectors.ts";
 import {
@@ -52,7 +55,7 @@ const ENDED = new Set(["failed", "delivered", "acknowledged"]);
 export class Workload {
   readonly businesses: Business[] = [];
   /** Who asks for replays, in a browser: it never dies. */
-  readonly #person = new SimProcess("person", 1);
+  readonly #person = new SimProcess("person", 1, true);
   readonly #world: World;
   readonly #simulation: Simulation;
   /** The interchanges each partner has read, so that it answers each once. */
@@ -98,6 +101,7 @@ export class Workload {
       const at = dice.roll("promotion at") * withinMs * 1.5;
       this.#later(at, () => this.#waitFor(this.#world.promoteOrders()));
     }
+    this.#watchLetters();
     for (const partner of this.#world.partners) {
       partner.server.onArrival = (arrival) => this.#taken(partner, arrival);
     }
@@ -193,7 +197,7 @@ export class Workload {
           const replay = replays.get(message.id) ?? this.#chosen(message, `replay-${item}`);
           replays.set(message.id, replay);
           const answer = await this.#world
-            .askApiFromOutside("POST replay", (api) =>
+            .askApi("POST replay", (api) =>
               api.replay({
                 environment: this.#world.environment,
                 messageId: message.id,
@@ -216,6 +220,39 @@ export class Workload {
     this.#simulation.as(this.#person, () => {
       for (let click = 1; click <= clicks; click++) this.#waitFor(ask(click));
     });
+  }
+
+  /**
+   * Told by an alert that a delivery was given up, the partner's server being down, a person sends
+   * it again from the dead-letter queue (docs/operations.md), until the letter is gone. Not a
+   * replay: the file may have arrived, and would come again under another reference.
+   */
+  #watchLetters(): void {
+    const handled = new Set<number>();
+    const queue = deadLetterQueue(DELIVER_QUEUE);
+    this.#world.onLetter = (id) => {
+      if (handled.has(id)) return;
+      handled.add(id);
+      const wait = 30_000 + this.#simulation.dice.roll(`letter ${handled.size}`) * 600_000;
+      const there = () => this.#world.jobs(queue).some((row) => row.id === id);
+      this.#later(wait, () => {
+        this.#simulation.as(this.#person, () => {
+          this.#waitFor(
+            (async () => {
+              while (there()) {
+                const client = new SimClient(this.#world.database, this.#person);
+                const letter = this.#world.jobs(queue).find((row) => row.id === id)?.message;
+                await redrive(client, DELIVER_QUEUE, {
+                  select: (one) => one.id === (letter as DeadLetter).id,
+                }).catch(() => 0);
+                await client.end();
+                if (there()) await this.#simulation.sleep(61_000);
+              }
+            })(),
+          );
+        });
+      });
+    };
   }
 
   /** The versions of a replay: those the flow runs now, or those the message ran first. */
@@ -256,7 +293,6 @@ export class Workload {
       this.#world.sentAs(message.id, arrival.sha256),
     );
     if (known?.state !== "delivered") {
-      if (known?.state === "failed") return;
       this.#later(1_000, () => this.#acknowledge(partner, reference, arrival));
       return;
     }

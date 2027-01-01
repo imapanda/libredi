@@ -15,6 +15,7 @@ export interface FileIn {
 }
 
 const connectionLost = () => new Error("connection reset by peer");
+const connectionRefused = () => new Error("connection refused");
 
 /** A folder files are put in from outside, and taken from by the connectors. */
 export class IncomingFolder {
@@ -78,8 +79,6 @@ export class IncomingFolder {
 
 /** A file under its final name in a folder of a receiver. */
 export interface Arrival extends FileIn {
-  /** The delivery that wrote it: the id of its job. */
-  readonly delivery: string;
   /** Taken away by the receiver, so that the sender no longer sees it. */
   taken: boolean;
 }
@@ -105,6 +104,8 @@ export class OutgoingFolder {
       what,
       faults: ["crash", "crash-after", "lost-call", "lost-answer", "slow", "pause", "stop"],
       lost: connectionLost,
+      // The server is down, for longer than the connectors try (#664).
+      refusal: connectionRefused,
       run,
     });
   }
@@ -120,7 +121,7 @@ export class OutgoingFolder {
   }
 
   /** The rename that makes the file visible: it does not replace one that is there. */
-  rename(name: string, bytes: Uint8Array, delivery: string): Promise<void> {
+  rename(name: string, bytes: Uint8Array): Promise<void> {
     return this.call("rename", () => {
       if (this.files.has(name)) throw new Error("rename: the file exists");
       const arrival: Arrival = {
@@ -128,7 +129,6 @@ export class OutgoingFolder {
         bytes,
         sha256: sha256Of(bytes),
         at: this.#simulation.now,
-        delivery,
         taken: false,
       };
       this.files.set(name, arrival);

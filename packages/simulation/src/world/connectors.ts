@@ -284,7 +284,7 @@ export class Connectors {
     await folder.upload();
     open();
     try {
-      await folder.rename(name, bytes, claim.id);
+      await folder.rename(name, bytes);
     } catch (error) {
       notOurs(error);
       open();
