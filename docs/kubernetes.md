@@ -261,7 +261,7 @@ To turn it on:
 4. Set `enabled`, and a `maxReplicas` the connections allow.
 
 KEDA counts every 30 seconds, and stops at what the most replicas would ask for: on a queue of a
-million jobs, the count took 2 ms, and 3 s without that stop. Replicas go away after five minutes without
+million jobs, the count of up to 400 reads 47 pages of the table, and 62,500 without that stop. Replicas go away after five minutes without
 need, and never below `minReplicas`, 1 at least: the worker also runs the alerts and the retention.
 When PostgreSQL does not answer KEDA, the number of replicas stays as it is.
 
