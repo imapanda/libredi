@@ -125,6 +125,31 @@ func TestNothingButARegularFileIsAnObject(t *testing.T) {
 	}
 }
 
+// The folder of objects may be a link to a volume. Once the volume goes, its objects are not missing.
+func TestObjectsOfAVolumeThatWentAreNotMissing(t *testing.T) {
+	a := &Filesystem{Root: t.TempDir()}
+	volume := filepath.Join(t.TempDir(), "volume")
+	if err := errors.Join(os.Mkdir(volume, 0o750), os.Symlink(volume, filepath.Join(a.Root, "objects"))); err != nil {
+		t.Fatal(err)
+	}
+	ref, _, err := a.Put(t.Context(), strings.NewReader("abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.Stat(t.Context(), ref); err != nil || n != 3 {
+		t.Fatalf("an object of the volume: %d, %v", n, err)
+	}
+	if err := os.Rename(volume, volume+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Get(t.Context(), ref); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Get once the volume went: %v, want ErrUnavailable", err)
+	}
+	if _, err := a.Stat(t.Context(), ref); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Stat once the volume went: %v, want ErrUnavailable", err)
+	}
+}
+
 // A file goes through in small pieces, whatever its size: what a Put and a Get allocate does not grow
 // with it.
 func TestALargeFileIsNeverHeldInMemory(t *testing.T) {

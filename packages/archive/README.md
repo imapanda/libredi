@@ -1,9 +1,11 @@
 # @libredi/archive
 
 The content-addressed archive of Libredi: raw files as received and files as rendered, each stored
-once under the SHA-256 of its bytes and never changed ([architecture](../../docs/architecture.md#reliability-model),
-[ADR 5](../../docs/adr/0005-postgresql-as-the-only-stateful-backbone.md)). Requests and jobs carry
-these addresses instead of the files ([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)).
+once under the SHA-256 of its bytes and never changed
+([architecture](../../docs/architecture.md#reliability-model), [ADR
+5](../../docs/adr/0005-postgresql-as-the-only-stateful-backbone.md)). Requests and jobs carry these
+addresses instead of the files ([ADR
+10](../../docs/adr/0010-service-boundaries-and-communication.md)).
 
 The package is a library: it knows nothing of messages, tenants, the database or retention. The
 `api` and the `worker` record which message refers to which address.
@@ -37,6 +39,7 @@ Every failure is an `ArchiveError` with a `code`:
 | `NOT_FOUND` | No object has this address |
 | `CORRUPTED` | The stored bytes no longer hash to their address: a disk fault, or a change made behind the archive's back. The message names the address and the hash found; restore the object from a backup or from its source |
 | `HASH_MISMATCH` | `put` was given bytes that do not hash to `expectedSha256` |
+| `TOO_LARGE` | The content given to `put` is over the largest object the store takes (5 GiB in S3) |
 | `UNAVAILABLE` | The store could not be read or written: a full disk, a volume that is not there, no permission, a connection cut before the end. It says nothing against the object: the same call may work later. `cause` is the system's own error |
 
 An error thrown by the stream given to `put` is the caller's own and comes back as it is.
@@ -53,14 +56,15 @@ the same folder, and both are checked against the same test vectors.
   either creates the whole object or fails because the object exists, so a reader never sees half a
   file, two writers of the same bytes store them once, and an object is never replaced by other
   bytes.
-- **Durable.** `put` returns once the object would survive a power cut: its bytes are flushed, and so
-  is every name that leads to it (its folder, and the folders above it the first time the process
+- **Durable.** `put` returns once the object would survive a power cut: its bytes are flushed, and
+  so is every name that leads to it (its folder, and the folders above it the first time the process
   uses them), also when the object was already there, since whoever wrote it may have stopped
   half-way. A flush that fails fails the write. Only a file system that cannot flush a folder at all
   (the contract lists the errors that say so) is taken as it is.
 - **Checked when written.** The file is read back, as the system holds it, before it has an address:
-  bytes that a caller changed while they were written, or that a file system (a network share) did not
-  take though it said so, are never an object. What a disk loses later shows when the object is read.
+  bytes that a caller changed while they were written, or that a file system (a network share) did
+  not take though it said so, are never an object. What a disk loses later shows when the object is
+  read.
 - **Repair.** When `put` finds that the stored copy of the same bytes is damaged, it replaces it
   with the good copy it has just written (an atomic rename) and returns `created: false`.
 - **Leftovers.** A process killed in the middle of a write leaves a `tmp/*.part` file. Call
@@ -68,13 +72,14 @@ the same folder, and both are checked against the same test vectors.
   default; objects are never touched. It goes on past a file it cannot remove, and says so at the
   end.
 - **Bytes that are already there.** Given all at once, as the services do, they are hashed before
-  anything is written: when the object is there and whole, it is read and nothing is written. A retry
-  of a job costs reads, not files and flushes.
-- **Memory.** A content or a file goes through by chunks of 1 MiB at most, one at a time, whatever its
-  size; `put` of a stream asks for the next chunk once the previous one is written.
+  anything is written: when the object is there and whole, it is read and nothing is written. A
+  retry of a job costs reads, not files and flushes.
+- **Memory.** A content or a file goes through by chunks of 1 MiB at most, one at a time, whatever
+  its size; `put` of a stream asks for the next chunk once the previous one is written.
 - **Many objects.** The two levels of folders are 65,536 folders: about 150 files in each for 10
   million objects, 1,500 for 100 million, which any file system takes. The number of files (inodes)
-  is what runs out first: see [the volume of the archive](../../docs/performance.md#a-day-of-production-on-one-machine-2026-12-11).
+  is what runs out first: see [the volume of the
+  archive](../../docs/performance.md#a-day-of-production-on-one-machine-2026-12-11).
 - **Requirements.** `root` must be on one filesystem that supports hard links and `fsync`: any
   local filesystem, or a shared volume that does (not every network share). Several processes and
   machines may share it.
@@ -106,21 +111,23 @@ const archive = new S3Archive(client, { bucket: "libredi-archive", prefix: "prod
 - **Size and memory.** A content of one part at most (`partSize`, 8 MiB) goes up in one call. A
   larger one goes up in parts, one in memory at a time and one more to see whether it is the last,
   to a temporary key under `<prefix>tmp/`: its address is known at its end only. The store then
-  copies it to its address, whole or not at all, and the temporary key goes. One object is at most
-  5 GiB, what a copy takes. A process that stops half-way leaves a temporary key or an unfinished
-  upload, never an object: give the bucket lifecycle rules that expire `<prefix>tmp/` after a day
-  and abort incomplete uploads after a day.
-- **A store that fails.** Each call has a time limit (`timeoutMs`, 20 s, more for an upload by its
-  size) and is tried four times (`attempts`) with random waits that double from 200 ms (`backoffMs`)
-  up to 5 s, when its failure may pass: no answer, 408, 409, 429, 5xx, a body that arrived damaged.
-  A download that is cut, or that gives no byte for `timeoutMs`, goes on from where it stopped.
+  copies it to its address, whole or not at all, and the temporary key goes. One object is at most 5
+  GiB (`maxSize`), what a copy takes: `TOO_LARGE` past it. A process that stops half-way leaves a
+  temporary key or an unfinished upload, never an object: give the bucket lifecycle rules that
+  expire `<prefix>tmp/` after a day and abort incomplete uploads after a day.
+- **A store that fails.** Each call has a time limit (`timeoutMs`, 20 s, and as much again for each
+  5 MiB to take or to copy) and is tried four times (`attempts`) with random waits that double from
+  200 ms (`backoffMs`) up to 5 s, when its failure may pass: no answer, 408, 409, 429, 5xx, a body
+  that arrived damaged. A download that is cut, or that gives no byte for `timeoutMs`, goes on from
+  where it stopped.
 - **Errors.** A missing key (404) is `NOT_FOUND`. Any other error of the store (no permission, a
   bucket that does not exist, a network failure) is `UNAVAILABLE`, and so is an answer that stops
   before the size the store announced: only bytes received whole can be `CORRUPTED`.
 - **Rights.** `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and `s3:DeleteObject` for retention.
   Without `ListBucket`, S3 answers 403 for a key that does not exist, which reads as `UNAVAILABLE`.
-  A `HEAD` cannot tell a bucket that does not exist from a key that does not: `has` and `stat` then
-  say that there is no object; every other call fails.
+  On a bucket with versions, a removal leaves the earlier version: expire the noncurrent ones, or
+  what retention removes stays. A `HEAD` cannot tell a bucket that does not exist from a key that
+  does not: `has` and `stat` then say that there is no object; every other call fails.
 
 It passes the same conformance suite as the other backends twice:
 

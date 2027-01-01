@@ -14,6 +14,7 @@ vi.mock("node:fs/promises", () => ({
   link: (from: string, to: string) => mounted.disk.link(from, to),
   rename: (from: string, to: string) => mounted.disk.rename(from, to),
   unlink: (path: string) => mounted.disk.unlink(path),
+  stat: (path: string) => mounted.disk.stat(path),
   lstat: (path: string) => mounted.disk.lstat(path),
   readdir: (path: string) => mounted.disk.readdir(path),
 }));
@@ -378,11 +379,18 @@ describe("the filesystem archive on a disk that fails", () => {
     expect(found).toEqual(expect.arrayContaining(left));
     expect(found).toEqual([...found].sort());
 
+    // A volume that goes before the listing, or in the middle of it: never the end of the list.
+    for (let i = 0; i < 20; i++) await archive.put(Buffer.from(`file ${i}`));
+    const listing = archive.list()[Symbol.asyncIterator]();
+    await listing.next();
     mount(new CrashDisk());
-    const gone = async () => {
-      for await (const _ of archive.list()) throw new Error("nothing to list");
+    const rest = async () => {
+      while (!(await listing.next()).done);
     };
-    await expect(gone()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(rest()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(archive.list()[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
   });
 
   it("does not bring back an object that was removed", async () => {

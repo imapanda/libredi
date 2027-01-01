@@ -12,9 +12,10 @@ import (
 // which forgets what was not flushed.
 type disk interface {
 	MkdirAll(path string) error
-	Create(path string) (writeFile, error) // a new file: fails when there is one
-	Open(path string) (readFile, error)    // errNotAFile for a link, which it does not follow
-	Stat(path string) (fs.FileInfo, error) // of the link itself, for a link
+	Create(path string) (writeFile, error)  // a new file: fails when there is one
+	Open(path string) (readFile, error)     // errNotAFile for a link, which it does not follow
+	Lstat(path string) (fs.FileInfo, error) // of the link itself, for a link
+	Stat(path string) (fs.FileInfo, error)
 	Link(from, to string) error
 	Rename(from, to string) error
 	Remove(path string) error
@@ -53,10 +54,11 @@ func (osDisk) Open(path string) (readFile, error) {
 	return f, err
 }
 
-func (osDisk) Stat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
-func (osDisk) Link(from, to string) error            { return os.Link(from, to) }
-func (osDisk) Rename(from, to string) error          { return os.Rename(from, to) }
-func (osDisk) Remove(path string) error              { return os.Remove(path) }
+func (osDisk) Lstat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
+func (osDisk) Stat(path string) (fs.FileInfo, error)  { return os.Stat(path) }
+func (osDisk) Link(from, to string) error             { return os.Link(from, to) }
+func (osDisk) Rename(from, to string) error           { return os.Rename(from, to) }
+func (osDisk) Remove(path string) error               { return os.Remove(path) }
 
 // SyncDir fails when the names may not be on the disk. Some file systems cannot flush a folder and
 // say so, with one of the errors that contracts/archive lists: they are taken as they are.

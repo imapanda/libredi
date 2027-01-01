@@ -1,6 +1,7 @@
 // What the S3 archive does with large contents, and with a store that fails, stalls or cuts, on the
 // in-process bucket: every call is counted, and every failure is put where it is wanted.
 import { randomBytes } from "node:crypto";
+import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { sha256Of } from "./archive.ts";
 import { FakeS3, s3Error } from "./fake-s3.ts";
@@ -87,10 +88,10 @@ describe("a large content in S3", () => {
     fake.objects.set(key, bytes.slice(1));
     expect((await archive.put(stream(bytes))).created).toBe(false);
     expect(await archive.get(sha256Of(bytes))).toEqual(bytes);
-    expect(count(fake, "copyObject")).toBe(1);
-    fake.calls.length = 0;
+    const over = () => fake.calls.filter((call) => call === `copyObject ${key}`);
+    expect(over()).toHaveLength(1);
     await archive.put(stream(bytes));
-    expect(count(fake, "copyObject")).toBe(0);
+    expect(over()).toHaveLength(1);
   });
 
   it("is stored once by many writers at the same time", async () => {
@@ -100,6 +101,50 @@ describe("a large content in S3", () => {
     expect(stored.filter((result) => result.created)).toHaveLength(1);
     expect(others(fake, archive, bytes)).toEqual([]);
     expect(await archive.get(sha256Of(bytes))).toEqual(bytes);
+  });
+});
+
+describe("the settings of the S3 archive", () => {
+  it("refuses what could not work", () => {
+    for (const wrong of [
+      { partSize: 0 },
+      { partSize: 1.5 },
+      { attempts: 0 },
+      { timeoutMs: 0 },
+      { maxSize: 0 },
+      { prefix: "production" },
+      { prefix: "/production/" },
+    ]) {
+      expect(() => bucket(wrong), JSON.stringify(wrong)).toThrow(RangeError);
+    }
+  });
+
+  it("copies from a key that a URL cannot hold as it is", async () => {
+    const { fake, archive } = bucket({ prefix: "a b+c/é%2F?versionId=1/" });
+    const bytes = bytesOf(3 * PART);
+    await archive.put(stream(bytes));
+    expect(await archive.get(sha256Of(bytes))).toEqual(bytes);
+    expect(others(fake, archive, bytes)).toEqual([]);
+  });
+
+  it("refuses a content over the largest object, before it sends the rest, and closes it", async () => {
+    for (const size of [PART + 1, 50 * PART]) {
+      const { fake, archive } = bucket({ maxSize: size === PART + 1 ? PART : 5 * PART });
+      let given = 0;
+      let closed = false;
+      async function* source() {
+        try {
+          for (; given < size; given += 100) yield new Uint8Array(100);
+        } finally {
+          closed = true;
+        }
+      }
+      await expect(archive.put(source())).rejects.toMatchObject({ code: "TOO_LARGE" });
+      expect(given).toBeLessThanOrEqual(8 * PART);
+      expect(closed).toBe(true);
+      expect(fake.objects.size).toBe(0);
+      expect(fake.uploads.size).toBe(0);
+    }
   });
 });
 
@@ -202,6 +247,41 @@ describe("a store that fails", () => {
     }
   });
 
+  it("closes the source of a write that stops, whenever it stops", async () => {
+    for (let failing = 1; failing <= 8; failing++) {
+      const { fake, archive } = bucket({ attempts: 1 });
+      fake.before = () => {
+        if (fake.calls.length >= failing) throw s3Error("ServiceUnavailable", 503);
+      };
+      let open = 0;
+      async function* source() {
+        open++;
+        try {
+          yield* stream(bytesOf(4 * PART));
+        } finally {
+          open--;
+        }
+      }
+      await expect(archive.put(source()), `call ${failing}`).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+      });
+      expect(open, `call ${failing}`).toBe(0);
+    }
+  });
+
+  it("tries again a copy that the store gave up after it had begun to answer 200", async () => {
+    const { fake, archive } = bucket();
+    let refusals = 1;
+    const copyObject = fake.copyObject.bind(fake);
+    fake.copyObject = async (input, options) => {
+      if (refusals-- > 0) throw s3Error("InternalError", 200);
+      return copyObject(input, options);
+    };
+    const bytes = bytesOf(3 * PART);
+    await archive.put(stream(bytes));
+    expect(await archive.get(sha256Of(bytes))).toEqual(bytes);
+  });
+
   it("does not keep a call that never answers", async () => {
     const { fake, archive } = bucket({ timeoutMs: 10, attempts: 2 });
     const aborted: string[] = [];
@@ -294,6 +374,43 @@ describe("a download from S3", () => {
     expect(fake.calls.at(-1)).toContain("bytes=1000-");
   });
 
+  it("that stalls gives its connection back", async () => {
+    const { fake, archive } = bucket({ timeoutMs: 10, attempts: 2 });
+    const { sha256 } = await archive.put(bytesOf(3 * PART));
+    const bodies: Readable[] = [];
+    const signals: AbortSignal[] = [];
+    fake.getObject = async (_, options) => {
+      const Body = new Readable({ read() {} }); // open, and silent
+      Body.on("error", () => undefined);
+      bodies.push(Body);
+      if (options?.abortSignal) signals.push(options.abortSignal);
+      return { Body, ContentLength: 3 * PART, ETag: "tag" };
+    };
+    await expect(archive.get(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(bodies.map((body) => body.destroyed)).toEqual([true, true]);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+  });
+
+  it("is not made of two versions of the object, and is no larger than announced", async () => {
+    const { fake, archive } = bucket();
+    const bytes = bytesOf(3 * PART);
+    const { sha256 } = await archive.put(bytes);
+    fake.cutAfter = 1.5 * PART;
+    const reading = archive.read(sha256)[Symbol.asyncIterator]();
+    await reading.next();
+    fake.objects.set(archive.keyOf(sha256), bytesOf(3 * PART)); // replaced between two answers
+    const rest = async () => {
+      while (!(await reading.next()).done);
+    };
+    await expect(rest()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+
+    async function* endless() {
+      for (;;) yield new Uint8Array(PART);
+    }
+    fake.getObject = async () => ({ Body: endless(), ContentLength: 3 * PART, ETag: "tag" });
+    await expect(archive.get(sha256)).rejects.toMatchObject({ code: "CORRUPTED" });
+  });
+
   it("is refused when the whole that came in pieces is not the object", async () => {
     const { fake, archive } = bucket();
     const bytes = bytesOf(3 * PART);
@@ -324,6 +441,17 @@ describe("a listing of S3", () => {
     );
     expect(strays.sort()).toEqual([`objects/00/00/${"f".repeat(64)}`, "objects/README"]);
     expect(fake.calls).toHaveLength(3); // nine keys, three a page
+    // A page that says there are more, and not how to have them, is not the end.
+    const listObjectsV2 = fake.listObjectsV2.bind(fake);
+    fake.listObjectsV2 = async (input, options) => {
+      const { Contents, IsTruncated } = await listObjectsV2(input, options);
+      return { Contents, IsTruncated };
+    };
+    const all = async () => {
+      for await (const _ of archive.list());
+    };
+    await expect(all()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    fake.listObjectsV2 = listObjectsV2;
     // A listing that is not read to its end asks for no more.
     fake.calls.length = 0;
     for await (const _ of archive.list()) break;

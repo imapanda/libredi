@@ -14,6 +14,8 @@ export type ArchiveErrorCode =
   | "CORRUPTED"
   /** The bytes given to `put` do not hash to the address the caller expected. */
   | "HASH_MISMATCH"
+  /** The content given to `put` is larger than the store takes: nothing was stored. */
+  | "TOO_LARGE"
   /**
    * The store could not be read or written: a full disk, a volume that went, a connection cut. It
    * says nothing against the object or the bytes: the same call may work later. `cause` is the
@@ -44,7 +46,10 @@ export class ArchiveError extends Error {
 export interface PutResult {
   sha256: Sha256;
   size: number;
-  /** False when an object with these bytes was already there (deduplication). */
+  /**
+   * False when an object with these bytes was already there (deduplication), or may have been: a
+   * store whose answer to a first try was lost finds the object there at the next one.
+   */
   created: boolean;
 }
 

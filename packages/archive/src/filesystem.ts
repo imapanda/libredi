@@ -8,6 +8,7 @@ import {
   open,
   readdir,
   rename,
+  stat,
   unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -352,8 +353,9 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     const stray = (...path: string[]) => options.stray?.(["objects", ...path].join("/"));
     /** The names in a folder of objects from `first` on, in order; each must be `expected`. */
     const names = async (path: string[], first: string, expected: (name: string) => boolean) => {
-      const found = await readdir(join(this.#objects, ...path)).catch((error: unknown) => {
-        if (path.length > 0 && isCode(error, "ENOENT")) return []; // went meanwhile
+      const found = await readdir(join(this.#objects, ...path)).catch(async (error: unknown) => {
+        // A folder that went meanwhile; not the archive with it, or the rest would read as missing.
+        if (path.length > 0 && isCode(error, "ENOENT") && (await this.#isThere())) return [];
         if (path.length > 0 && isCode(error, "ENOTDIR")) {
           stray(...path);
           return [];
@@ -425,11 +427,15 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
   async #missing(error: unknown, sha256: Sha256): Promise<unknown> {
     if (error instanceof NotAFile) return damaged(sha256, error.message);
     if (!isCode(error, "ENOENT")) return error;
-    const there = await lstat(this.#objects).then(
+    return (await this.#isThere()) ? notFound(sha256) : error;
+  }
+
+  /** Whether the folder of objects is there: its volume is, if it is a link to one. */
+  #isThere(): Promise<boolean> {
+    return stat(this.#objects).then(
       () => true,
       () => false,
     );
-    return there ? notFound(sha256) : error;
   }
 
   /**

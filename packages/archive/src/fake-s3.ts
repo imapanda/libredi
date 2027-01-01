@@ -70,6 +70,10 @@ export class FakeS3 implements S3Client {
     await this.#call(`getObject ${input.Key}${input.Range ? ` ${input.Range}` : ""}`, options);
     const found = this.objects.get(input.Key);
     if (!found) throw s3Error("NoSuchKey", 404);
+    const ETag = `"${createHash("md5").update(found).digest("hex")}"`;
+    if (input.IfMatch !== undefined && input.IfMatch !== ETag) {
+      throw s3Error("PreconditionFailed", 412);
+    }
     const from = Number(/^bytes=(\d+)-$/.exec(input.Range ?? "")?.[1] ?? 0);
     if (from > 0 && from >= found.length) throw s3Error("InvalidRange", 416);
     const bytes = found.subarray(from);
@@ -83,6 +87,7 @@ export class FakeS3 implements S3Client {
     return {
       Body: body() as unknown,
       ContentLength: bytes.length,
+      ETag,
       ...(input.Range ? { ContentRange: `bytes ${from}-${found.length - 1}/${found.length}` } : {}),
     };
   }
@@ -113,6 +118,7 @@ export class FakeS3 implements S3Client {
         Size: this.objects.get(Key)?.length ?? 0,
         LastModified: this.#storedAt.get(Key) ?? new Date(0),
       })),
+      IsTruncated: keys.length > page.length,
       ...(keys.length > page.length ? { NextContinuationToken: page.at(-1) as string } : {}),
     };
   }
@@ -170,7 +176,8 @@ export class FakeS3 implements S3Client {
     if (input.IfNoneMatch === "*" && this.objects.has(input.Key)) {
       throw s3Error("PreconditionFailed", 412);
     }
-    const source = this.objects.get(input.CopySource.slice(input.CopySource.indexOf("/") + 1));
+    const from = decodeURIComponent(input.CopySource.replace(/\+/g, " "));
+    const source = this.objects.get(from.slice(from.indexOf("/") + 1));
     if (!source) throw s3Error("NoSuchKey", 404);
     this.#set(input.Key, source);
     return this.#answer("copyObject", {});

@@ -7,6 +7,7 @@ import {
   chunksOf,
   concat,
   corrupted,
+  damaged,
   isAddress,
   type ListableArchive,
   type ListedObject,
@@ -51,12 +52,13 @@ export interface S3Client {
     options?: S3CallOptions,
   ): Promise<unknown>;
   getObject(
-    input: Target & { Range?: string },
+    input: Target & { Range?: string; IfMatch?: string },
     options?: S3CallOptions,
   ): Promise<{
     Body?: unknown;
     ContentLength?: number | undefined;
     ContentRange?: string | undefined;
+    ETag?: string | undefined;
   }>;
   headObject(
     input: Target,
@@ -71,6 +73,7 @@ export interface S3Client {
     Contents?:
       | { Key?: string | undefined; Size?: number | undefined; LastModified?: Date | undefined }[]
       | undefined;
+    IsTruncated?: boolean | undefined;
     NextContinuationToken?: string | undefined;
   }>;
   // A large object goes up in parts, then is copied to its address.
@@ -85,7 +88,7 @@ export interface S3Client {
   completeMultipartUpload(
     input: Target & {
       UploadId: string;
-      MultipartUpload: { Parts: { ETag: string; PartNumber: number; ChecksumSHA256: string }[] };
+      MultipartUpload: { Parts: SentPart[] };
     },
     options?: S3CallOptions,
   ): Promise<unknown>;
@@ -93,7 +96,7 @@ export interface S3Client {
     input: Target & { UploadId: string },
     options?: S3CallOptions,
   ): Promise<unknown>;
-  /** `CopySource` is `<bucket>/<key>`. */
+  /** `CopySource` is `<bucket>/<key>`, as in a URL. */
   copyObject(
     input: Target & { CopySource: string; IfNoneMatch?: string },
     options?: S3CallOptions,
@@ -112,8 +115,8 @@ export interface S3ArchiveOptions {
    */
   backoffMs?: number;
   /**
-   * How long a call may take without an answer, and a download without a byte. An upload has as much
-   * again for each MiB of its body. Default 20 s.
+   * How long a call may take without an answer, and a download without a byte. An upload, and a copy
+   * of a large object, have as much again for each 5 MiB. Default 20 s.
    */
   timeoutMs?: number;
   /**
@@ -122,8 +125,13 @@ export interface S3ArchiveOptions {
    * Default 8 MiB.
    */
   partSize?: number;
+  /** The largest object it stores: TOO_LARGE past it. Default, and most a copy takes: 5 GiB. */
+  maxSize?: number;
 }
 
+const MiB = 1024 * 1024;
+const LARGEST = 5 * 1024 * MiB;
+const MOST_PARTS = 10_000;
 const LONGEST_WAIT = 5_000;
 
 /** The HTTP status of an error of the AWS SDK, or of a store that answers like it. */
@@ -145,11 +153,17 @@ const isMissing = (error: unknown) => {
 /** A conditional write is refused with 412 when the key exists. */
 const isTaken = (error: unknown) => status(error) === 412;
 
-/** Bodies that arrived cut or changed: the next try may go through. */
-const BAD_TRANSFER = new Set([
+/**
+ * Errors that may pass whatever their status: bodies that arrived cut or changed, and the failures
+ * that a store finds after it began to answer a long call with 200.
+ */
+const PASSING = new Set([
   "BadDigest",
   "IncompleteBody",
+  "InternalError",
   "RequestTimeout",
+  "ServiceUnavailable",
+  "SlowDown",
   "XAmzContentChecksumMismatch",
   "XAmzContentSHA256Mismatch",
 ]);
@@ -166,7 +180,7 @@ function mayPass(error: unknown): boolean {
     code === 409 ||
     code === 429 ||
     code >= 500 ||
-    BAD_TRANSFER.has(nameOf(error) ?? "")
+    PASSING.has(nameOf(error) ?? "")
   );
 }
 
@@ -194,6 +208,23 @@ async function* bodyOf(body: unknown): AsyncGenerator<Uint8Array> {
     throw new TypeError("the S3 client gave a body that is not a stream of bytes");
   }
 }
+
+/** Ends a body that is not read to its end, so that its connection is free. */
+function release(body: unknown): void {
+  if (body !== null && typeof body === "object" && "destroy" in body) {
+    (body as { destroy: () => void }).destroy();
+  }
+}
+
+/** A part that the store has taken. */
+interface SentPart {
+  ETag: string;
+  PartNumber: number;
+  ChecksumSHA256: string;
+}
+
+const tooLarge = (most: number) =>
+  new ArchiveError("TOO_LARGE", `The content is over the ${most} bytes the archive takes`);
 
 /** One body of a request, with the checksum that the store verifies. */
 function bodyFor(bytes: Uint8Array): Body {
@@ -242,6 +273,7 @@ export class S3Archive implements RemovableArchive, ListableArchive {
   readonly #backoffMs: number;
   readonly #timeoutMs: number;
   readonly #partSize: number;
+  readonly #maxSize: number;
 
   constructor(client: S3Client, options: S3ArchiveOptions) {
     this.#client = client;
@@ -250,7 +282,17 @@ export class S3Archive implements RemovableArchive, ListableArchive {
     this.#attempts = options.attempts ?? 4;
     this.#backoffMs = options.backoffMs ?? 200;
     this.#timeoutMs = options.timeoutMs ?? 20_000;
-    this.#partSize = options.partSize ?? 8 * 1024 * 1024;
+    this.#partSize = options.partSize ?? 8 * MiB;
+    this.#maxSize = Math.min(options.maxSize ?? LARGEST, LARGEST, this.#partSize * MOST_PARTS);
+    if (!(Number.isInteger(this.#partSize) && this.#partSize > 0)) {
+      throw new RangeError("partSize is a number of bytes: 5 MiB or more for a real store");
+    }
+    if (!(this.#attempts >= 1 && this.#timeoutMs > 0 && this.#maxSize > 0)) {
+      throw new RangeError("attempts, timeoutMs and maxSize are more than 0");
+    }
+    if (this.#prefix !== "" && !/^[^/].*\/$/.test(this.#prefix)) {
+      throw new RangeError("the prefix of an archive ends with / and does not start with one");
+    }
   }
 
   /** The key of an object. */
@@ -263,9 +305,15 @@ export class S3Archive implements RemovableArchive, ListableArchive {
     return { Bucket: this.#bucket, Key: this.keyOf(sha256) };
   }
 
-  /** Makes a call within its time, and again while its failure may pass. */
-  async #call<T>(call: (options: S3CallOptions) => Promise<T>, body?: Uint8Array): Promise<T> {
-    const time = this.#timeoutMs * (1 + Math.ceil((body?.length ?? 0) / (1024 * 1024)));
+  /**
+   * Makes a call within its time, and again while its failure may pass. `bytes` is what the store
+   * has to take or to copy before it answers.
+   */
+  async #call<T>(
+    call: (options: S3CallOptions) => Promise<T>,
+    { bytes = 0, attempts = this.#attempts }: { bytes?: number; attempts?: number } = {},
+  ): Promise<T> {
+    const time = Math.ceil(this.#timeoutMs * (1 + bytes / (5 * MiB)));
     for (let attempt = 1; ; attempt++) {
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(new Error(`no answer after ${time} ms`)), time);
@@ -273,12 +321,17 @@ export class S3Archive implements RemovableArchive, ListableArchive {
         return await call({ abortSignal: abort.signal });
       } catch (error) {
         const cause = abort.signal.aborted ? abort.signal.reason : error;
-        if (attempt >= this.#attempts || !mayPass(cause)) throw cause;
+        if (attempt >= attempts || !mayPass(cause)) throw cause;
       } finally {
         clearTimeout(timer);
       }
       await this.#wait(attempt);
     }
+  }
+
+  /** Removes what a write leaves behind, once: what stays is left to the bucket's lifecycle. */
+  async #discard(call: (options: S3CallOptions) => Promise<unknown>): Promise<void> {
+    await this.#call(call, { attempts: 1 }).catch(() => undefined);
   }
 
   #wait(attempt: number): Promise<void> {
@@ -290,33 +343,42 @@ export class S3Archive implements RemovableArchive, ListableArchive {
     const expected = options.expectedSha256;
     if (expected !== undefined) checkAddress(expected);
     const parts = partsOf(content, this.#partSize);
-    const first = (await parts.next()).value ?? new Uint8Array(0);
-    const second = first.length < this.#partSize ? undefined : (await parts.next()).value;
-    if (second === undefined) {
-      const sha256 = createHash("sha256").update(first).digest("hex");
+    try {
+      // Two parts at most are held: the one that goes up, and the next, which says if it is the last.
+      const held: Uint8Array[] = [];
+      for (let part = await parts.next(); !part.done; part = await parts.next()) {
+        held.push(part.value);
+        if (held.length === 2) return await this.#putInParts(held, parts, expected);
+      }
+      const bytes = held[0] ?? new Uint8Array(0);
+      if (bytes.length > this.#maxSize) throw tooLarge(this.#maxSize);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
       if (expected !== undefined && expected !== sha256) throw mismatch(expected, sha256);
+      const request = { ...this.#target(sha256), ...bodyFor(bytes) };
       const created = await answering("store the object", sha256, () =>
-        this.#putOnce(sha256, first),
+        this.#store(sha256, (condition) =>
+          this.#call((call) => this.#client.putObject({ ...request, ...condition }, call), {
+            bytes: bytes.length,
+          }),
+        ),
       );
-      return { sha256, size: first.length, created };
+      return { sha256, size: bytes.length, created };
+    } finally {
+      await parts.return(undefined); // closes the source when the write stops before its end
     }
-    async function* all() {
-      yield first;
-      yield second as Uint8Array;
-      yield* parts;
-    }
-    return this.#putInParts(all(), expected);
   }
 
-  /** Stores an object in one call; false when it was there. */
-  async #putOnce(sha256: Sha256, bytes: Uint8Array): Promise<boolean> {
-    const request = { ...this.#target(sha256), ...bodyFor(bytes) };
+  /**
+   * Writes an object that the archive does not have; false when it was there. `write` fails with 412
+   * when the key is taken, if it is given the condition.
+   */
+  async #store(
+    sha256: Sha256,
+    write: (condition: { IfNoneMatch?: string }) => Promise<unknown>,
+  ): Promise<boolean> {
     for (let attempt = 1; ; attempt++) {
       try {
-        await this.#call(
-          (options) => this.#client.putObject({ ...request, IfNoneMatch: "*" }, options),
-          bytes,
-        );
+        await write({ IfNoneMatch: "*" });
         return true;
       } catch (error) {
         if (!isTaken(error)) throw error;
@@ -324,7 +386,7 @@ export class S3Archive implements RemovableArchive, ListableArchive {
         if (stored === "whole") return false;
         // The good bytes just hashed replace the damaged ones: the only write over an object.
         if (stored === "damaged") {
-          await this.#call((options) => this.#client.putObject(request, options), bytes);
+          await write({});
           return false;
         }
         // Removed since the store refused the write.
@@ -334,73 +396,96 @@ export class S3Archive implements RemovableArchive, ListableArchive {
   }
 
   /**
-   * Stores a large object part by part, one in memory at a time. Its address is known once its last
-   * byte is, and a key cannot change: it goes to a temporary key, and the store copies it to its
-   * address, whole or not at all.
+   * Stores a large object part by part. Its address is known once its last byte is, and a key cannot
+   * change: it goes to a temporary key, and the store copies it to its address, whole or not at all.
    */
   async #putInParts(
-    parts: AsyncIterable<Uint8Array>,
+    held: Uint8Array[],
+    rest: AsyncIterable<Uint8Array>,
     expected: Sha256 | undefined,
   ): Promise<PutResult> {
-    const storing = <T>(step: (options: S3CallOptions) => Promise<T>, body?: Uint8Array) =>
-      answering("store the object", expected ?? null, () => this.#call(step, body));
+    const storing = <T>(step: () => Promise<T>) =>
+      answering("store the object", expected ?? null, step);
     const temporary = {
       Bucket: this.#bucket,
       Key: `${this.#prefix}tmp/${randomBytes(16).toString("hex")}.part`,
     };
-    const { UploadId } = await storing((options) =>
-      this.#client.createMultipartUpload({ ...temporary, ChecksumAlgorithm: "SHA256" }, options),
+    async function* parts() {
+      for (let part = held.shift(); part; part = held.shift()) yield part;
+      yield* rest;
+    }
+    const { UploadId } = await storing(() =>
+      this.#call((options) =>
+        this.#client.createMultipartUpload({ ...temporary, ChecksumAlgorithm: "SHA256" }, options),
+      ),
     );
     if (UploadId === undefined) throw unavailable("store the object", "no upload was opened");
+    const upload = { ...temporary, UploadId };
     const hash = createHash("sha256");
     let size = 0;
     let sha256: Sha256;
     try {
-      const sent: { ETag: string; PartNumber: number; ChecksumSHA256: string }[] = [];
-      for await (const part of parts) {
-        hash.update(part);
+      const sent: SentPart[] = [];
+      for await (const part of parts()) {
         size += part.length;
+        if (size > this.#maxSize) throw tooLarge(this.#maxSize);
+        hash.update(part);
         const body = bodyFor(part);
         const PartNumber = sent.length + 1;
-        const { ETag } = await storing(
-          (options) =>
-            this.#client.uploadPart({ ...temporary, ...body, UploadId, PartNumber }, options),
-          part,
+        const { ETag } = await storing(() =>
+          this.#call(
+            (options) => this.#client.uploadPart({ ...upload, ...body, PartNumber }, options),
+            { bytes: part.length },
+          ),
         );
         if (ETag === undefined) throw unavailable("store the object", "a part has no tag");
         sent.push({ ETag, PartNumber, ChecksumSHA256: body.ChecksumSHA256 });
       }
       sha256 = hash.digest("hex");
       if (expected !== undefined && expected !== sha256) throw mismatch(expected, sha256);
-      await storing(() => this.#complete({ ...temporary, UploadId }, sent, size));
+      await storing(() => this.#complete(upload, sent, size));
     } catch (error) {
-      // Parts that are never put together cost room, until the bucket's lifecycle removes them.
-      await this.#client.abortMultipartUpload({ ...temporary, UploadId }).catch(() => undefined);
+      await this.#discard((options) => this.#client.abortMultipartUpload(upload, options));
       throw error;
     }
     try {
-      const created = await answering("store the object", sha256, () =>
-        this.#publish(temporary, sha256, size),
-      );
+      const source = [temporary.Bucket, ...temporary.Key.split("/")];
+      const CopySource = source.map(encodeURIComponent).join("/");
+      const created = await answering("store the object", sha256, async () => {
+        const stored = await this.#store(sha256, (condition) =>
+          this.#call(
+            (options) =>
+              this.#client.copyObject(
+                { ...this.#target(sha256), CopySource, ...condition },
+                options,
+              ),
+            { bytes: size },
+          ),
+        );
+        // Each part was checked by the store; that they were all put together is checked here.
+        const copy = await this.stat(sha256);
+        if (copy?.size !== size) {
+          throw new Error(`the store holds ${copy?.size ?? 0} of the ${size} bytes sent`);
+        }
+        return stored;
+      });
       return { sha256, size, created };
     } finally {
-      // One that cannot go is left to the bucket's lifecycle.
-      await this.#client.deleteObject(temporary).catch(() => undefined);
+      await this.#discard((options) => this.#client.deleteObject(temporary, options));
     }
   }
 
   /** Puts the parts of an upload together. */
   async #complete(
     upload: Target & { UploadId: string },
-    parts: { ETag: string; PartNumber: number; ChecksumSHA256: string }[],
-    size: number,
+    Parts: SentPart[],
+    bytes: number,
   ): Promise<void> {
     try {
-      await this.#call((options) =>
-        this.#client.completeMultipartUpload(
-          { ...upload, MultipartUpload: { Parts: parts } },
-          options,
-        ),
+      await this.#call(
+        (options) =>
+          this.#client.completeMultipartUpload({ ...upload, MultipartUpload: { Parts } }, options),
+        { bytes },
       );
     } catch (error) {
       // The answer to an earlier try was lost: the upload is complete, and no longer there.
@@ -409,32 +494,8 @@ export class S3Archive implements RemovableArchive, ListableArchive {
       const { ContentLength } = await this.#call((options) =>
         this.#client.headObject({ Bucket, Key }, options),
       );
-      if (ContentLength !== size) throw error;
+      if (ContentLength !== bytes) throw error;
     }
-  }
-
-  /** Copies an object that went up in parts to its address; false when it was there, whole. */
-  async #publish(temporary: Target, sha256: Sha256, size: number): Promise<boolean> {
-    const stored = await this.#check(sha256);
-    if (stored === "whole") return false;
-    const CopySource = `${temporary.Bucket}/${temporary.Key}`;
-    // Over a damaged object only; a store that does not know the condition on a copy writes the same
-    // bytes again.
-    const condition = stored === "missing" ? { IfNoneMatch: "*" } : {};
-    try {
-      await this.#call((options) =>
-        this.#client.copyObject({ ...this.#target(sha256), CopySource, ...condition }, options),
-      );
-    } catch (error) {
-      if (!isTaken(error)) throw error;
-      return false; // another writer of the same bytes
-    }
-    // Each part was checked by the store; that they were all put together is checked here.
-    const copy = await this.stat(sha256);
-    if (copy?.size !== size) {
-      throw new Error(`the store holds ${copy?.size ?? 0} of the ${size} bytes sent`);
-    }
-    return stored === "missing";
   }
 
   async get(sha256: Sha256): Promise<Uint8Array> {
@@ -468,53 +529,74 @@ export class S3Archive implements RemovableArchive, ListableArchive {
   async *#download(sha256: Sha256): AsyncGenerator<Uint8Array> {
     const reading = <T>(step: () => Promise<T>) => answering("read the object", sha256, step);
     let received = 0;
+    let total: number | undefined;
+    let tag: string | undefined;
     for (let attempt = 1; ; attempt++) {
       const before = received;
-      const answer = await reading(async () => {
-        const Range = received === 0 ? {} : { Range: `bytes=${received}-` };
-        try {
-          return await this.#call((options) =>
-            this.#client.getObject({ ...this.#target(sha256), ...Range }, options),
-          );
-        } catch (error) {
-          throw isMissing(error) ? notFound(sha256) : error;
-        }
-      });
-      // A store that does not know ranges gives the object from its start: skip what was read.
-      let skip = answer.ContentRange === undefined ? received : 0;
-      let left = answer.ContentLength ?? Number.NaN;
-      const body = bodyOf(answer.Body);
+      // Aborted once this answer is done with, whatever the reason: a body that stalls holds its
+      // connection, and does not end by itself.
+      const done = new AbortController();
+      let body: unknown;
+      let chunks: AsyncGenerator<Uint8Array> | undefined;
       let failure: unknown;
       try {
+        const answer = await reading(() =>
+          this.#get(sha256, received, tag, done.signal).catch((error: unknown) => {
+            throw isMissing(error) ? notFound(sha256) : error;
+          }),
+        );
+        body = answer.Body;
+        tag ??= answer.ETag;
+        total ??= answer.ContentLength ?? (await this.stat(sha256))?.size;
+        if (total === undefined) {
+          throw unavailable("read the object", "the store does not say its size", sha256);
+        }
+        // A store that does not know ranges gives the object from its start: skip what was read.
+        let skip = received;
+        if (answer.ContentRange !== undefined) {
+          skip = 0;
+          if (!answer.ContentRange.startsWith(`bytes ${received}-`)) {
+            throw unavailable("read the object", "the store gave another range", sha256);
+          }
+        }
+        chunks = bodyOf(body);
         for (;;) {
-          const next = await this.#within(body.next()).catch((error: unknown) => {
+          const next = await this.#within(chunks.next()).catch((error: unknown) => {
             failure = error;
           });
           if (!next || next.done) break;
-          left -= next.value.length;
           const chunk = next.value.subarray(skip);
           skip -= next.value.length - chunk.length;
           if (chunk.length === 0) continue;
           received += chunk.length;
+          if (received > total) throw damaged(sha256, `it is longer than its ${total} bytes`);
           yield chunk;
         }
       } finally {
-        // Frees the connection; one that stalls may never say that it is free.
-        void body.return(undefined).catch(() => undefined);
+        done.abort();
+        release(body);
+        void chunks?.return(undefined).catch(() => undefined);
       }
-      // A store that does not say the length of its answer: the size of the object tells.
-      if (failure === undefined && Number.isNaN(left)) {
-        left = ((await this.stat(sha256))?.size ?? 0) - received;
-      }
-      if (failure === undefined && left <= 0) return;
-      // A download that goes on is not one that fails: only tries that bring little count.
+      if (received >= total) return; // the hash says the rest
       if (received - before >= this.#partSize) attempt = 0;
       if (attempt >= this.#attempts) {
-        const cause = failure ?? new Error(`the answer stopped ${left} bytes before its end`);
+        const cause = failure ?? `the answer stopped after ${received} of ${total} bytes`;
         throw unavailable("read the object", cause, sha256);
       }
       await this.#wait(attempt);
     }
+  }
+
+  /** Asks for an object from a byte on, as it was when its first bytes were given. */
+  #get(sha256: Sha256, from: number, tag: string | undefined, done: AbortSignal) {
+    const rest = from === 0 ? {} : { Range: `bytes=${from}-` };
+    const same = from === 0 || tag === undefined ? {} : { IfMatch: tag };
+    return this.#call(({ abortSignal }) =>
+      this.#client.getObject(
+        { ...this.#target(sha256), ...rest, ...same },
+        { abortSignal: abortSignal ? AbortSignal.any([abortSignal, done]) : done },
+      ),
+    );
   }
 
   /** What `step` gives, or an error once it has given nothing for the time of a call. */
@@ -563,7 +645,13 @@ export class S3Archive implements RemovableArchive, ListableArchive {
           ),
         ),
       );
-      for (const { Key = "", Size, LastModified } of page.Contents ?? []) {
+      // A listing that ends before the last object would read as objects that are missing.
+      const next = page.NextContinuationToken;
+      if (page.IsTruncated && next === undefined) {
+        throw unavailable("list the objects", "the store does not say how to go on");
+      }
+      for (const { Key, Size, LastModified } of page.Contents ?? []) {
+        if (Key === undefined) throw unavailable("list the objects", "the store gives no key");
         const sha256 = Key.slice(-64);
         if (!isAddress(sha256) || Key !== this.keyOf(sha256)) {
           options.stray?.(Key.slice(this.#prefix.length));
@@ -573,7 +661,6 @@ export class S3Archive implements RemovableArchive, ListableArchive {
           yield { sha256, size: Size, storedAt: LastModified };
         }
       }
-      const next = page.NextContinuationToken;
       token = next === undefined ? undefined : { ContinuationToken: next };
     } while (token !== undefined);
   }
