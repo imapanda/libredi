@@ -669,6 +669,13 @@ fi
 [ -z "$sftp" ] || add_profile sftp
 [ -z "$profiles" ] || env_set COMPOSE_PROFILES "$profiles"
 
+# Compose reads all that it will run now, while nothing is stopped: an override that names what this
+# version no longer has (a network, a service) would otherwise stop the start, after the backup.
+if [ -z "$dry" ]; then
+  (cd "$dir" && docker compose config --quiet) ||
+    fail "Docker Compose refuses the configuration, as it says above: most often compose.override.yaml names something that this version does not have (docs/upgrades.md). Nothing was stopped nor started: fix it, then run this again"
+fi
+
 # --- 5. Start -------------------------------------------------------------------------------------
 
 compose() {

@@ -82,7 +82,9 @@ sh install.sh --upgrade --version v<version> --dir ~/libredi \
 ```
 
 It gets and checks the files of the new version and puts them in place, keeping `.env`,
-`config/`, `data/` and `compose.override.yaml`. Then it runs the
+`config/`, `data/` and `compose.override.yaml`. It stops there, while the old version runs, when
+Docker Compose refuses the result (an override that names what the new version no longer has), and
+says why. Then it runs the
 [checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack:
 when one lists something, it stops there and the old version keeps running; fix it, then run the
 same command again. When all that is listed is past and cannot be fixed (a test file received from no

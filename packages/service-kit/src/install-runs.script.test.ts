@@ -56,6 +56,7 @@ case "$*" in
   "ps --all "*) exit "\${STUB_LIST_FAILS:-0}" ;;
   *libredi_migrations.applied*) echo "\${STUB_MIGRATION-2}" ;;
   "compose up "*) [ -z "\${STUB_UP_FAILS:-}" ] || exit 1 ;;
+  "compose config --quiet") [ -z "\${STUB_CONFIG_FAILS:-}" ] || { echo "undefined network edge" >&2; exit 1; } ;;
 esac
 exit 0`,
 );
@@ -276,6 +277,17 @@ describe("an upgrade", () => {
     }
   };
 
+  it("stops, with what Compose says, when the override does not fit the new version", () => {
+    installed();
+    const stopped = install(upgrade, { STUB_CONFIG_FAILS: "1" });
+    expect(stopped.status).toBe(1);
+    expect(stopped.err).toContain("undefined network edge");
+    expect(stopped.err).toContain("most often compose.override.yaml names something");
+    // Before the checks, the pull and the stop: the old version runs as it did.
+    expect(steps(stopped.calls)).toEqual([]);
+    expect(install(upgrade).status).toBe(0);
+  });
+
   it("goes on with --accept-checks, once the operator has read what the checks list", () => {
     installed();
     const stopped = install(upgrade, { STUB_CHECK: "1" });
@@ -345,16 +357,21 @@ describe("install.sh run from the folder of the installation", () => {
     write(self, readFileSync(script, "utf8"));
     const replacement = join(folder, `other-${n}.sh`);
     write(replacement, other);
-    const inode = statSync(self).ino;
-    const result = install(
-      ["--source", source, "--images", "edge"],
-      { OTHER: replacement, SELF: self },
-      "022",
-      self,
-    );
-    expect([result.status, result.err]).toEqual([0, ""]);
-    expect(marker()).toContain("state=complete\n");
-    expect([statSync(self).ino, readFileSync(self, "utf8")]).toEqual([inode, other]);
+    // The file as the shell has it open: what is read here at the end was written in place.
+    const held = openSync(self, "r");
+    try {
+      const result = install(
+        ["--source", source, "--images", "edge"],
+        { OTHER: replacement, SELF: self },
+        "022",
+        self,
+      );
+      expect([result.status, result.err]).toEqual([0, ""]);
+      expect(marker()).toContain("state=complete\n");
+      expect(readFileSync(held, "utf8")).toBe(other);
+    } finally {
+      closeSync(held);
+    }
   });
 
   it("leaves a script that runs meanwhile, such as the backup of the night, the file it has open", () => {

@@ -132,8 +132,15 @@ if [ -n "$upgrade_from" ]; then
   # The images of the release vX.Y.Z have the tag X.Y.Z.
   [ "$(echo "$running" | grep -cF -e ":${upgrade_from#v}")" = 3 ] ||
     fail "the services of $upgrade_from did not start again after the failed backup"
-  on_vm 'curl --silent --fail --header @/tmp/h "http://127.0.0.1:8080/api/environments/test/partners" |
-    grep -q "Before the upgrade"' || fail "the partner is gone after the failed backup"
+  # Started again, not waited for: the api answers after a moment.
+  # shellcheck disable=SC2016
+  on_vm 'tries=0
+    until curl --silent --fail --header @/tmp/h "http://127.0.0.1:8080/api/environments/test/partners" |
+      grep -q "Before the upgrade"; do
+      tries=$((tries + 1))
+      [ "$tries" -lt 60 ] || exit 1
+      sleep 1
+    done' || fail "the partner is gone after the failed backup"
   echo "--- upgrade to $options"
   # shellcheck disable=SC2086
   run_install $options --upgrade --backup-plaintext
