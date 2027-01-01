@@ -27,30 +27,78 @@ import type { DecimalMark, JsonObject } from "./values.ts";
  */
 export type FormulaGuard = "quote" | "reject" | "none";
 
+/** The characters a spreadsheet may split a line on, whatever the separator of the format is. */
+const SPLITS = ",;|\t\r\n";
+/** The characters that start a formula, at the start of a cell. */
+const STARTS = "=+-@";
+/** What may come before one without a spreadsheet taking the cell for a text: spaces and quotes. */
+const PASSED = /['"\v\f \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+const MAY_START = /[=+\-@\t\r]/;
+
 /**
- * A text value that starts, after any apostrophes, with a character a spreadsheet reads as the
- * start of a formula (OWASP, "CSV injection"). The apostrophes are counted so that writing and
- * reading stay exact: `'=x` is written `''=x` and read back as `'=x`.
+ * The places of a text where a spreadsheet may see a cell that starts a formula (OWASP, "CSV
+ * injection"): the start of the text, and after every character that a spreadsheet may split on,
+ * since the one that opens the file has the separator of its own settings. Spaces, quotes and
+ * apostrophes before the formula are passed over. Each character is looked at once.
  */
-const FORMULA = /^'*[=+\-@\t\r]/;
+function formulaPlaces(text: string): number[] {
+  const places: number[] = [];
+  if (!MAY_START.test(text)) return places;
+  /** Where the cell being looked at starts; -1 once it has started with something else. */
+  let cell = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index] as string;
+    if (cell >= 0) {
+      // A tab or a carriage return is refused at the start of a text whatever follows it.
+      const starts = STARTS.includes(char) || (cell === 0 && (char === "\t" || char === "\r"));
+      if (starts) places.push(cell);
+      if (starts || !PASSED.test(char)) cell = -1;
+    }
+    if (SPLITS.includes(char)) cell = index + 1;
+  }
+  return places;
+}
 
 /** Applies the guard of a format to a text value about to be written. */
 export function guardFormula(guard: FormulaGuard, text: string, where: Position): string {
-  if (guard === "none" || !FORMULA.test(text)) return text;
-  if (guard === "quote") return `'${text}`;
+  if (guard === "none") return text;
+  const places = formulaPlaces(text);
+  const [first] = places;
+  if (first === undefined) return text;
+  if (guard === "quote") return withApostrophes(text, places);
+  const start = first + text.slice(first).search(first === 0 ? /[=+\-@\t\r]/ : /[=+\-@]/);
   throw new FormatError(
-    `starts with ${describeCharacter(text, text.search(/[^']/))}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
+    `${first === 0 ? "starts with" : "holds, after a character that a spreadsheet may split on,"} ${describeCharacter(text, start)}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
     where,
   );
 }
 
+/** Puts an apostrophe at each place, which makes a text of what follows. */
+function withApostrophes(text: string, places: readonly number[]): string {
+  let guarded = "";
+  let from = 0;
+  for (const place of places) {
+    guarded += `${text.slice(from, place)}'`;
+    from = place;
+  }
+  return guarded + text.slice(from);
+}
+
 /**
- * The text value a guarded cell held before `quote`: one apostrophe less, and only in front of
- * apostrophes and then a character that starts a formula (`'=1+1`, `''@x`). Anything else is kept:
+ * The text value a guarded cell held before `quote`: one apostrophe less at each place where a
+ * formula would start (`'=1+1`, `''@x`, `A;'=1`). Writing counts the apostrophes that were there,
+ * so that reading is exact: `'=x` is written `''=x` and read back as `'=x`. Anything else is kept:
  * `'s-Hertogenbosch` stays as it is.
  */
 export function unguardFormula(text: string): string {
-  return text.startsWith("'") && FORMULA.test(text) ? text.slice(1) : text;
+  let plain = "";
+  let from = 0;
+  for (const place of formulaPlaces(text)) {
+    if (text[place] !== "'") continue;
+    plain += text.slice(from, place);
+    from = place + 1;
+  }
+  return plain + text.slice(from);
 }
 
 /** Whether the guard applies to a column: text from the document, not a constant or a number. */
@@ -136,7 +184,8 @@ export function loadCsvFormat(config: unknown): CsvFormat {
   return format;
 }
 
-function escapeValue(format: CsvFormat, text: string, where: Position): string {
+/** The text of a value in its cell; `quoted` puts quotes around one that does not need them. */
+function escapeValue(format: CsvFormat, text: string, where: Position, quoted = false): string {
   const { separator, quote, quoting } = format;
   const bad = firstUnencodable(text, format.encoding);
   if (bad >= 0) {
@@ -155,7 +204,7 @@ function escapeValue(format: CsvFormat, text: string, where: Position): string {
     }
     return text;
   }
-  if (quoting === "all" || special || text.includes(quote)) {
+  if (quoting === "all" || quoted || special || text.includes(quote)) {
     return `${quote}${text.replaceAll(quote, quote + quote)}${quote}`;
   }
   return text;
@@ -169,8 +218,14 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
   const eol = format.lineEnding === "crlf" ? "\r\n" : "\n";
   return format.files.map((file) => {
     const lines: string[] = [];
-    const add = (cells: string[], where: (index: number) => Position) => {
-      const line = cells.map((cell, index) => escapeValue(format, cell, where(index)));
+    const add = (
+      cells: string[],
+      where: (index: number) => Position,
+      quoted: ReadonlySet<number> = new Set(),
+    ) => {
+      const line = cells.map((cell, index) =>
+        escapeValue(format, cell, where(index), quoted.has(index)),
+      );
       // A record of one empty value would be an empty line, which a reader refuses.
       if (line.length === 1 && line[0] === "") {
         if (format.quoting === "none") {
@@ -190,13 +245,16 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
     for (const rendered of renderRecords(file, documents)) {
       const where = (index: number) => rendered.cellWhere[index] ?? rendered.where;
       const columns = rendered.record.columns;
+      const quoted = new Set<number>();
       const cells = rendered.cells.map((cell, index) => {
         const column = columns[index];
-        return column && isGuarded(column)
-          ? guardFormula(format.formulaGuard, cell, where(index))
-          : cell;
+        if (!column || !isGuarded(column)) return cell;
+        const guarded = guardFormula(format.formulaGuard, cell, where(index));
+        // Quotes keep the value in one cell for a program that splits on several characters.
+        if (guarded !== cell && guarded !== `'${cell}`) quoted.add(index);
+        return guarded;
       });
-      add(cells, where);
+      add(cells, where, quoted);
     }
     const text = lines.length === 0 ? "" : lines.join(eol) + eol;
     refuseBomLike(text, format.encoding, { file: file.name, line: 1, character: 1 });

@@ -204,9 +204,10 @@ On `main`:
   characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
   are fuzzed with damaged files (#259). Inbound numbers follow the decimal mark of the interchange
   (#235, #387).
-- **Formulas in CSV cells** (#352): a text value written for the ERP that a spreadsheet would run
-  (starting with `=`, `+`, `-`, `@`, a tab or a carriage return) gets an apostrophe in front by
-  default (`formulaGuard: quote`), or refuses the document (`reject`); numbers are untouched.
+- **Formulas in CSV cells** (#352): a text value written for the ERP holds no start of a formula
+  (`=`, `+`, `-`, `@`) at its start or after any character that a spreadsheet may split on: each gets
+  an apostrophe in front by default (`formulaGuard: quote`), or the document is refused (`reject`);
+  numbers are untouched.
 - **Mappings run in a sandbox** ([`@libredi/mapping`](../packages/mapping/README.md)): no
   `$eval` or clock, limits on time, depth, sequences, strings, output size as JSON (#236) and heap;
   a mapping is compiled once per worker however often it is parsed (#330). The pool can run its
