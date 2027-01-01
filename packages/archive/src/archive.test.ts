@@ -74,13 +74,13 @@ describe("the S3 archive", () => {
     const answers: unknown[] = [new Blob([bytes]).stream(), bytes];
     for (const Body of answers) {
       const client = bucketWith({
-        headObject: async () => ({ ContentLength: bytes.length }),
+        headObject: async () => ({ ContentLength: bytes.length }) as never,
         getObject: async () => ({ Body }) as never,
       });
       expect(await new S3Archive(client, { bucket: "b" }).get(sha256)).toEqual(bytes);
     }
     const getObject = async () => ({}) as never;
-    const headObject = async () => ({ ContentLength: 0 });
+    const headObject = async () => ({ ContentLength: 0 }) as never;
     const none = new S3Archive(bucketWith({ getObject, headObject }), { bucket: "b" });
     await expect(none.get(sha256)).rejects.toThrow("is damaged");
     // A store that says nothing of the size: an answer without an end may be one that was cut.

@@ -289,10 +289,11 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
         file: string;
         keep: boolean;
         planned_at: Date;
-      }>(
-        "SELECT file, keep, planned_at FROM api.worker_archive_removals_due($1, $2, $3)",
-        [environment, after, Math.min(FILES_PER_BATCH, perJob - read)],
-      );
+      }>("SELECT file, keep, planned_at FROM api.worker_archive_removals_due($1, $2, $3)", [
+        environment,
+        after,
+        Math.min(FILES_PER_BATCH, perJob - read),
+      ]);
       if (batch.length === 0) break;
       read += batch.length;
       after = batch[batch.length - 1]?.file ?? after;
