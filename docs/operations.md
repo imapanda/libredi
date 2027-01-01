@@ -685,9 +685,9 @@ docker system df
 | The volume | Likely cause | What to do |
 | --- | --- | --- |
 | `database` | Messages and the audit log grow with traffic, and messages go only once [retention](#retention) is applied; a queue that does not drain; dead tuples after a large purge | Check what retention reports, and apply it; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
-| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
+| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
-| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
+| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to XFS |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
 
 Docker's own files (images, build cache, logs of the containers) share the disk on one machine:

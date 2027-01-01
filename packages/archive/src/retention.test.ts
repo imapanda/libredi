@@ -257,6 +257,43 @@ describe("the retention job", () => {
     }
   });
 
+  it("removes a few files at a time, and finishes what a stopped run began", async () => {
+    const archive = new MemoryArchive();
+    const files = [];
+    for (let i = 0; i < 100; i++) files.push(await archive.put(encoder.encode(`file ${i}`)));
+    const plan = planRetention(
+      DEFAULT_RETENTION,
+      files.map(({ sha256 }) => ({
+        sha256,
+        environment: "test",
+        archivedAt: "2030-01-01T00:00:00Z",
+      })),
+      NOW,
+    );
+    let atOnce = 0;
+    let most = 0;
+    let left = 40;
+    const stopping = Object.assign(Object.create(archive) as MemoryArchive, {
+      remove: async (sha256: string) => {
+        most = Math.max(most, ++atOnce);
+        await new Promise((resolve) => setImmediate(resolve));
+        atOnce--;
+        if (left-- <= 0) throw new Error("the store went away");
+        return archive.remove(sha256);
+      },
+    });
+    const stopped = await applyRetention(plan, stopping, { dryRun: false });
+    expect(stopped).toMatchObject({ removed: 40, missing: 0 });
+    expect(stopped.failed).toHaveLength(60);
+    expect(most).toBe(8);
+    expect(await applyRetention(plan, archive, { dryRun: false })).toEqual({
+      dryRun: false,
+      removed: 60,
+      missing: 40,
+      failed: [],
+    });
+  });
+
   it("goes on when one file cannot be removed, and says which", async () => {
     const archive = new MemoryArchive();
     const a = await archive.put(encoder.encode("a"));

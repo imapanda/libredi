@@ -14,7 +14,7 @@ vi.mock("node:fs/promises", () => ({
   link: (from: string, to: string) => mounted.disk.link(from, to),
   rename: (from: string, to: string) => mounted.disk.rename(from, to),
   unlink: (path: string) => mounted.disk.unlink(path),
-  stat: (path: string) => mounted.disk.stat(path),
+  lstat: (path: string) => mounted.disk.lstat(path),
   readdir: (path: string) => mounted.disk.readdir(path),
 }));
 
@@ -92,6 +92,18 @@ const scenarios: Scenario[] = [
     name: "bytes that are already there",
     disk: () => existing(ORDER),
     run: async (stored) => put(await FilesystemArchive.open(ROOT), ORDER, stored),
+  },
+  {
+    name: "a stream of bytes that are already there",
+    disk: () => existing(ORDER),
+    run: async (stored) => {
+      const archive = await FilesystemArchive.open(ROOT);
+      async function* chunks() {
+        yield ORDER;
+      }
+      await archive.put(chunks());
+      stored.push(ORDER);
+    },
   },
   {
     name: "the second object of a folder, by the same process",
@@ -310,6 +322,67 @@ describe("the filesystem archive on a disk that fails", () => {
       }
       if (!reached) break;
     }
+  });
+
+  it("reads bytes in memory that are already there, and writes nothing", async () => {
+    // Every retry of a job stores its files again: each cost a file, two flushes and three names.
+    const disk = mount(await existing(ORDER));
+    const archive = await FilesystemArchive.open(ROOT);
+    await archive.put(ORDER); // the folders above it are flushed once
+    disk.restart();
+    expect((await archive.put(ORDER)).created).toBe(false);
+    const done = disk.steps.map((step) => step.split(" ")[0]);
+    expect(done.filter((step) => /create|write|link|unlink|mkdir/.test(step ?? ""))).toEqual([]);
+    expect(done.filter((step) => step === "flush")).toHaveLength(1);
+  });
+
+  it("keeps a chunk of a stream at a time, whatever its length", async () => {
+    const archive = await FilesystemArchive.open(ROOT);
+    let made = 0;
+    let held = 0;
+    async function* long() {
+      for (let i = 0; i < 300; i++) {
+        const written = [...mounted.disk.files(`${ROOT}/tmp`).values()][0]?.length ?? 0;
+        held = Math.max(held, made - written);
+        made += 100;
+        yield Buffer.alloc(100, i);
+      }
+    }
+    expect((await archive.put(long())).size).toBe(30_000);
+    expect(held).toBe(0); // each chunk is on its way to the disk before the next is asked for
+  });
+
+  it("lists what a listing may meet: strays, files that go meanwhile, a volume that went", async () => {
+    const disk = mounted.disk;
+    const archive = await FilesystemArchive.open(ROOT);
+    const contents = [ORDER, NEIGHBOUR, OTHER];
+    for (const bytes of contents) await archive.put(bytes);
+    for (const path of ["lost+found", "01", "00/x", `00/00/${"f".repeat(64)}`, "00/00/note.txt"]) {
+      const at = `${ROOT}/objects/${path}`;
+      await disk.mkdir(at.slice(0, at.lastIndexOf("/")), { recursive: true });
+      await disk.link([...disk.files(`${ROOT}/objects`).keys()][0] as string, at);
+    }
+    const strays: string[] = [];
+    const found: string[] = [];
+    for await (const { sha256 } of archive.list({ stray: (path) => strays.push(path) })) {
+      found.push(sha256);
+      // Retention goes on while the archive is listed.
+      if (found.length === 1) await archive.remove(hex(OTHER)).catch(() => false);
+    }
+    expect(strays.sort()).toEqual(
+      [`00/00/${"f".repeat(64)}`, "00/00/note.txt", "00/x", "01", "lost+found"].map(
+        (p) => `objects/${p}`,
+      ),
+    );
+    const left = contents.map(hex).filter((sha256) => sha256 !== hex(OTHER));
+    expect(found).toEqual(expect.arrayContaining(left));
+    expect(found).toEqual([...found].sort());
+
+    mount(new CrashDisk());
+    const gone = async () => {
+      for await (const _ of archive.list()) throw new Error("nothing to list");
+    };
+    await expect(gone()).rejects.toMatchObject({ code: "UNAVAILABLE" });
   });
 
   it("does not bring back an object that was removed", async () => {

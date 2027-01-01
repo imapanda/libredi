@@ -59,6 +59,24 @@ export interface PutOptions {
 /** The bytes to store: all at once, or as a stream of chunks (a Node.js `Readable` is one). */
 export type Content = Uint8Array | AsyncIterable<Uint8Array>;
 
+/** An object of the archive, as a listing gives it: without reading its bytes. */
+export interface ListedObject {
+  sha256: Sha256;
+  size: number;
+  /** When its bytes were written. */
+  storedAt: Date;
+}
+
+export interface ListOptions {
+  /** Only the objects after this address, which need not exist: to go on with a listing. */
+  after?: Sha256;
+  /**
+   * Told of each file or key among the objects that is not one (its name is not the address of its
+   * place), by its path in the archive. A listing passes over them by default.
+   */
+  stray?: (path: string) => void;
+}
+
 /**
  * A content-addressed archive: an object is stored once under the SHA-256 of its bytes and never
  * changes. Every backend (filesystem, S3) passes the same conformance suite
@@ -84,6 +102,15 @@ export interface Archive {
   has(sha256: Sha256): Promise<boolean>;
 }
 
+/** An archive whose objects can be listed: for what goes through all of them, never for a job. */
+export interface ListableArchive extends Archive {
+  /**
+   * Every object, by address, a few thousand at most in memory whatever their number. What is
+   * stored or removed while the listing goes on may be in it or not.
+   */
+  list(options?: ListOptions): AsyncIterable<ListedObject>;
+}
+
 /**
  * An archive whose objects can be removed: only for retention (`applyRetention`), which decides
  * when no record needs an object any more. Nothing else removes or changes an object.
@@ -92,6 +119,9 @@ export interface RemovableArchive extends Archive {
   /** Removes an object; false when there was none. */
   remove(sha256: Sha256): Promise<boolean>;
 }
+
+/** Whether a text is an address: 64 lowercase hexadecimal characters. */
+export const isAddress = (text: string): boolean => ADDRESS.test(text);
 
 /** Throws INVALID_ADDRESS unless `sha256` is 64 lowercase hexadecimal characters. */
 export function checkAddress(sha256: string): Sha256 {
@@ -127,12 +157,15 @@ export async function* chunksOf(content: Content): AsyncIterable<Uint8Array> {
 export const notFound = (sha256: Sha256): ArchiveError =>
   new ArchiveError("NOT_FOUND", `No object ${sha256} in the archive`, sha256);
 
-export const corrupted = (sha256: Sha256, actual: Sha256): ArchiveError =>
+export const damaged = (sha256: Sha256, how: string): ArchiveError =>
   new ArchiveError(
     "CORRUPTED",
-    `Object ${sha256} is damaged: its bytes hash to ${actual}. Restore it from a backup or from its source.`,
+    `Object ${sha256} is damaged: ${how}. Restore it from a backup or from its source.`,
     sha256,
   );
+
+export const corrupted = (sha256: Sha256, actual: Sha256): ArchiveError =>
+  damaged(sha256, `its bytes hash to ${actual}`);
 
 export const mismatch = (expected: Sha256, actual: Sha256): ArchiveError =>
   new ArchiveError(

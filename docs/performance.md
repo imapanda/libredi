@@ -246,10 +246,10 @@ of 4 KiB: computed, not measured). At 100,000 orders a day:
 
 An ext4 file system keeps one inode per 16 KiB by default, 13 million on 200 GiB: **the archive
 runs out of files in about a month while three quarters of its space is free.** For small orders,
-make the archive's file system with more inodes (`mkfs.ext4 -i 4096`), use XFS (which allocates
-them as it goes), or keep the archive in S3 (`@libredi/archive`). `scripts/check-storage.sh`
-measures both, and `LibrediStorageOutOfFiles` alerts at 80 % of the files
-([operations](operations.md#storage)). Larger orders (a typical one is about 10 KB) take more space
+make the archive's file system with more inodes (`mkfs.ext4 -i 4096`), or use XFS (which allocates
+them as it goes). An archive in S3 would have no such limit: `@libredi/archive` has the driver, and
+no service can be configured with it yet. `scripts/check-storage.sh` measures both, and
+`LibrediStorageOutOfFiles` alerts at 80 % of the files ([operations](operations.md#storage)). Larger orders (a typical one is about 10 KB) take more space
 and the same number of files. Nothing is purged yet
 ([#456](https://github.com/imapanda/libredi/issues/456)).
 

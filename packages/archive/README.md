@@ -27,6 +27,7 @@ for await (const chunk of archive.read(sha256)) {
 | `get(sha256)` | The bytes, after checking that they still hash to their address |
 | `read(sha256)` | The bytes as a stream of chunks of 1 MiB at most, for a large file (the filesystem archive reads a small file in one chunk of its size). The check is made before the last chunk: a damaged object throws instead of finishing, so act on what you read only once the stream ends |
 | `stat(sha256)`, `has(sha256)` | The size of an object, or whether it exists, without reading it |
+| `list({ after?, stray? })` | Every object by address, with its size and when it was stored, a folder or a page at a time in memory. `after` goes on from an address; `stray` is told of each file there that is not an object. For what goes through the whole archive, never for a job |
 
 Every failure is an `ArchiveError` with a `code`:
 
@@ -66,6 +67,14 @@ the same folder, and both are checked against the same test vectors.
   `removeLeftovers(olderThanMs)` at startup or on a schedule to remove those older than an hour by
   default; objects are never touched. It goes on past a file it cannot remove, and says so at the
   end.
+- **Bytes that are already there.** Given all at once, as the services do, they are hashed before
+  anything is written: when the object is there and whole, it is read and nothing is written. A retry
+  of a job costs reads, not files and flushes.
+- **Memory.** A content or a file goes through by chunks of 1 MiB at most, one at a time, whatever its
+  size; `put` of a stream asks for the next chunk once the previous one is written.
+- **Many objects.** The two levels of folders are 65,536 folders: about 150 files in each for 10
+  million objects, 1,500 for 100 million, which any file system takes. The number of files (inodes)
+  is what runs out first: see [the volume of the archive](../../docs/performance.md#a-day-of-production-on-one-machine-2026-12-11).
 - **Requirements.** `root` must be on one filesystem that supports hard links and `fsync`: any
   local filesystem, or a shared volume that does (not every network share). Several processes and
   machines may share it.
@@ -75,14 +84,17 @@ the same folder, and both are checked against the same test vectors.
 `new S3Archive(client, { bucket, prefix? })` keeps each object under the key
 `<prefix>objects/<2 hex>/<2 hex>/<64 hex>` of a bucket. `client` is the `S3` client of
 `@aws-sdk/client-s3` version 3, passed as it is: the package does not depend on the AWS SDK and
-calls only `putObject`, `getObject` and `headObject`. Any S3-compatible store works if it
-supports conditional writes (`If-None-Match: *`) and SHA-256 checksums.
+calls only the methods of its `S3Client`. Any S3-compatible store works if it supports conditional
+writes (`If-None-Match: *`) and SHA-256 checksums. No service can be configured with it yet: they
+all use the folder.
 
 ```ts
 import { S3 } from "@aws-sdk/client-s3";
 import { S3Archive } from "@libredi/archive";
 
-const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libredi-archive", prefix: "production/" });
+// The archive tries again by itself: one attempt per call of the client.
+const client = new S3({ region: "eu-west-3", maxAttempts: 1 });
+const archive = new S3Archive(client, { bucket: "libredi-archive", prefix: "production/" });
 ```
 
 - **Write-once.** A write sends `If-None-Match: *`, so the store refuses to replace an existing
@@ -91,9 +103,17 @@ const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libred
 - **Integrity on the way.** A write sends the SHA-256 of the body (`ChecksumSHA256`), and the store
   refuses a body cut or damaged in transit. Every read is checked against the address, as on the
   filesystem, and a damaged object is repaired by a new `put` of the right bytes.
-- **Size.** The content is held in memory to be hashed before it is sent, so an object is at most
-  what one PUT takes (5 GiB on AWS) and what the process can hold. Larger files would need a
-  multipart upload, not done yet.
+- **Size and memory.** A content of one part at most (`partSize`, 8 MiB) goes up in one call. A
+  larger one goes up in parts, one in memory at a time and one more to see whether it is the last,
+  to a temporary key under `<prefix>tmp/`: its address is known at its end only. The store then
+  copies it to its address, whole or not at all, and the temporary key goes. One object is at most
+  5 GiB, what a copy takes. A process that stops half-way leaves a temporary key or an unfinished
+  upload, never an object: give the bucket lifecycle rules that expire `<prefix>tmp/` after a day
+  and abort incomplete uploads after a day.
+- **A store that fails.** Each call has a time limit (`timeoutMs`, 20 s, more for an upload by its
+  size) and is tried four times (`attempts`) with random waits that double from 200 ms (`backoffMs`)
+  up to 5 s, when its failure may pass: no answer, 408, 409, 429, 5xx, a body that arrived damaged.
+  A download that is cut, or that gives no byte for `timeoutMs`, goes on from where it stopped.
 - **Errors.** A missing key (404) is `NOT_FOUND`. Any other error of the store (no permission, a
   bucket that does not exist, a network failure) is `UNAVAILABLE`, and so is an answer that stops
   before the size the store announced: only bytes received whole can be `CORRUPTED`.
@@ -138,7 +158,7 @@ await applyRetention(plan, archive, { dryRun: false });
 - `planRetention` touches nothing. A file is in `removals` when every record that refers to it is
   past its retention and none is on legal hold; records of an environment with no policy keep
   their files, with a warning, and so does a policy shorter than the defaults.
-- `applyRetention` is a dry run unless `dryRun: false` is given. It goes on when one file cannot be
+- `applyRetention` is a dry run unless `dryRun: false` is given. It removes eight files at a time. It goes on when one file cannot be
   removed and lists it in `failed`; a file already gone counts as `missing`, so a plan can be
   applied twice.
 - Removing is the only change an archive allows after a write: the backends implement

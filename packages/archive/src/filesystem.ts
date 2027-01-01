@@ -3,27 +3,34 @@ import { constants } from "node:fs";
 import {
   type FileHandle,
   link,
+  lstat,
   mkdir,
   open,
   readdir,
   rename,
-  stat,
   unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  ArchiveError,
   answering,
   type Content,
   checkAddress,
   chunksOf,
   concat,
   corrupted,
+  damaged,
+  isAddress,
+  type ListableArchive,
+  type ListedObject,
+  type ListOptions,
   mismatch,
   notFound,
   type PutOptions,
   type PutResult,
   type RemovableArchive,
   type Sha256,
+  sha256Of,
   unavailable,
 } from "./archive.ts";
 
@@ -38,6 +45,9 @@ const READ_CHUNK = 1024 * 1024;
  */
 const readLength = (left: number): number =>
   left >= 0 ? Math.min(READ_CHUNK, left + 1) : READ_CHUNK;
+
+/** The files whose size a listing asks for at the same time. */
+const STATS_AT_ONCE = 64;
 
 const isCode = (error: unknown, ...codes: string[]) =>
   codes.includes((error as NodeJS.ErrnoException | undefined)?.code ?? "");
@@ -68,16 +78,41 @@ async function writeAll(file: FileHandle, chunk: Uint8Array): Promise<void> {
   }
 }
 
-/** The SHA-256 of a file as the system reads it back. */
+/** Something at the address of an object that is not one: a link, a folder, a pipe, a device. */
+class NotAFile extends Error {
+  override readonly name = "NotAFile";
+}
+
+/**
+ * Opens a file of the archive, which is a regular one or nothing: a link is not followed, a pipe is
+ * not waited for. Gives its size too, which an object keeps for good.
+ */
+async function openFile(path: string): Promise<{ file: FileHandle; size: number }> {
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const file = await open(path, flags).catch((error: unknown) => {
+    throw isCode(error, "ELOOP") ? new NotAFile("it is a link") : error;
+  });
+  try {
+    const info = await file.stat();
+    if (!info.isFile()) throw new NotAFile("it is not a file");
+    return { file, size: info.size };
+  } catch (error) {
+    await file.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+/** The SHA-256 of a file of the archive as the system reads it back, up to the size it has. */
 async function hashFile(path: string): Promise<Sha256> {
   const hash = createHash("sha256");
-  const file = await open(path, "r");
+  const { file, size } = await openFile(path);
   try {
     // One buffer for every read: nothing it holds is kept.
-    const buffer = new Uint8Array(readLength((await file.stat()).size));
-    for (;;) {
+    const buffer = new Uint8Array(readLength(size));
+    for (let left = size; left >= 0; ) {
       const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
       if (bytesRead === 0) break;
+      left -= bytesRead;
       hash.update(buffer.subarray(0, bytesRead));
     }
   } finally {
@@ -98,7 +133,7 @@ async function hashFile(path: string): Promise<Sha256> {
  * folder must be on one filesystem that supports hard links (any local one; not every network
  * share).
  */
-export class FilesystemArchive implements RemovableArchive {
+export class FilesystemArchive implements RemovableArchive, ListableArchive {
   readonly root: string;
   readonly #objects: string;
   readonly #tmp: string;
@@ -135,6 +170,17 @@ export class FilesystemArchive implements RemovableArchive {
 
   async put(content: Content, options: PutOptions = {}): Promise<PutResult> {
     if (options.expectedSha256 !== undefined) checkAddress(options.expectedSha256);
+    if (content instanceof Uint8Array) {
+      // Bytes in memory have their address before anything is written. Services store the same ones
+      // again on every retry: when the object is there and whole, reading it is all there is to do.
+      const sha256 = sha256Of(content);
+      if (options.expectedSha256 !== undefined && options.expectedSha256 !== sha256) {
+        throw mismatch(options.expectedSha256, sha256);
+      }
+      if (await answering("store the object", sha256, () => this.#confirm(sha256))) {
+        return { sha256, size: content.length, created: false };
+      }
+    }
     const temporary = join(this.#tmp, `${randomBytes(16).toString("hex")}.part`);
     const file = await answering("create a file", null, () =>
       open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o440),
@@ -168,6 +214,15 @@ export class FilesystemArchive implements RemovableArchive {
       // that cannot go is left to removeLeftovers.
       await unlink(temporary).catch(() => undefined);
     }
+  }
+
+  /** Whether an object is there, whole, and on the disk with every name that leads to it. */
+  async #confirm(sha256: Sha256): Promise<boolean> {
+    const path = this.pathOf(sha256);
+    if ((await hashFile(path).catch(() => undefined)) !== sha256) return false;
+    if (!this.#flushed.has(sha256.slice(0, 4))) await this.#prepareFolder(dirname(path), sha256);
+    await flushFolder(dirname(path)); // whoever wrote it may have stopped before this
+    return true;
   }
 
   /** Gives a flushed temporary file its address; false when the object was there. */
@@ -238,9 +293,9 @@ export class FilesystemArchive implements RemovableArchive {
   async *read(sha256: Sha256): AsyncIterable<Uint8Array> {
     const path = this.pathOf(sha256);
     const reading = <T>(step: () => Promise<T>) => answering("read the object", sha256, step);
-    const file = await reading(async () => {
+    const { file, size } = await reading(async () => {
       try {
-        return await open(path, "r");
+        return await openFile(path);
       } catch (error) {
         throw await this.#missing(error, sha256);
       }
@@ -250,13 +305,14 @@ export class FilesystemArchive implements RemovableArchive {
       // The last chunk waits until the address is checked, so that a damaged object never reads
       // to its end; earlier chunks go out as they are read.
       let pending: Uint8Array | undefined;
-      let left = (await reading(() => file.stat())).size;
+      let left = size;
       for (;;) {
         const length = readLength(left);
         const buffer = new Uint8Array(length);
         const { bytesRead } = await reading(() => file.read(buffer, 0, length, null));
         if (bytesRead === 0) break;
         left -= bytesRead;
+        if (left < 0) throw damaged(sha256, "it grows while it is read");
         const chunk = buffer.subarray(0, bytesRead);
         hash.update(chunk);
         if (pending) yield pending;
@@ -276,16 +332,69 @@ export class FilesystemArchive implements RemovableArchive {
     const path = this.pathOf(sha256);
     return answering("look for the object", sha256, async () => {
       try {
-        return { size: (await stat(path)).size };
+        const info = await lstat(path);
+        if (!info.isFile()) throw new NotAFile("it is not a file");
+        return { size: info.size };
       } catch (error) {
-        if ((await this.#missing(error, sha256)) !== error) return undefined;
-        throw error;
+        const answer = await this.#missing(error, sha256);
+        if (answer instanceof ArchiveError && answer.code === "NOT_FOUND") return undefined;
+        throw answer;
       }
     });
   }
 
   async has(sha256: Sha256): Promise<boolean> {
     return (await this.stat(sha256)) !== undefined;
+  }
+
+  async *list(options: ListOptions = {}): AsyncIterable<ListedObject> {
+    const after = options.after === undefined ? "" : checkAddress(options.after);
+    const stray = (...path: string[]) => options.stray?.(["objects", ...path].join("/"));
+    /** The names in a folder of objects from `first` on, in order; each must be `expected`. */
+    const names = async (path: string[], first: string, expected: (name: string) => boolean) => {
+      const found = await readdir(join(this.#objects, ...path)).catch((error: unknown) => {
+        if (path.length > 0 && isCode(error, "ENOENT")) return []; // went meanwhile
+        if (path.length > 0 && isCode(error, "ENOTDIR")) {
+          stray(...path);
+          return [];
+        }
+        throw error;
+      });
+      return found.sort().filter((name) => {
+        if (!expected(name)) stray(...path, name);
+        else return name >= first;
+        return false;
+      });
+    };
+    const listing = <T>(step: () => Promise<T>) => answering("list the objects", null, step);
+    const isPair = (name: string) => /^[0-9a-f]{2}$/.test(name);
+    const [firstUpper, firstLower] = [after.slice(0, 2), after.slice(2, 4)];
+    for (const upper of await listing(() => names([], firstUpper, isPair))) {
+      const from = upper === firstUpper ? firstLower : "";
+      for (const lower of await listing(() => names([upper], from, isPair))) {
+        const isObject = (name: string) => isAddress(name) && name.startsWith(upper + lower);
+        const found = await listing(() => names([upper, lower], after, isObject));
+        for (let at = 0; at < found.length; at += STATS_AT_ONCE) {
+          const batch = found.slice(at, at + STATS_AT_ONCE).filter((name) => name !== after);
+          const objects = await listing(() => Promise.all(batch.map((name) => this.#listed(name))));
+          for (const [i, object] of objects.entries()) {
+            if (object === "stray") stray(upper, lower, batch[i] ?? "");
+            else if (object !== undefined) yield object;
+          }
+        }
+      }
+    }
+  }
+
+  /** An object as a listing gives it; undefined when it went meanwhile. */
+  async #listed(sha256: Sha256): Promise<ListedObject | "stray" | undefined> {
+    try {
+      const info = await lstat(this.pathOf(sha256));
+      return info.isFile() ? { sha256, size: info.size, storedAt: info.mtime } : "stray";
+    } catch (error) {
+      if (isCode(error, "ENOENT")) return undefined;
+      throw error;
+    }
   }
 
   async remove(sha256: Sha256): Promise<boolean> {
@@ -295,7 +404,7 @@ export class FilesystemArchive implements RemovableArchive {
       try {
         await unlink(path);
       } catch (error) {
-        if ((await this.#missing(error, sha256)) === error) throw error;
+        if (!((await this.#missing(error, sha256)) instanceof ArchiveError)) throw error;
         removed = false;
       }
       // Gone for good: what retention removed does not come back after a power cut, even when the
@@ -308,13 +417,15 @@ export class FilesystemArchive implements RemovableArchive {
   }
 
   /**
-   * NOT_FOUND when `error` says that an object has no file, `error` itself otherwise. Without its
-   * folder of objects, the archive is not there (a volume that is not mounted): nothing can be said
+   * What an error on the file of an object says of it: NOT_FOUND when there is none, CORRUPTED when
+   * something else has its place, `error` itself when it says nothing of it. Without its folder of
+   * objects, the archive is not there (a volume that is not mounted): nothing can be said
    * of the object.
    */
   async #missing(error: unknown, sha256: Sha256): Promise<unknown> {
+    if (error instanceof NotAFile) return damaged(sha256, error.message);
     if (!isCode(error, "ENOENT")) return error;
-    const there = await stat(this.#objects).then(
+    const there = await lstat(this.#objects).then(
       () => true,
       () => false,
     );
@@ -335,7 +446,7 @@ export class FilesystemArchive implements RemovableArchive {
         if (!name.endsWith(".part")) continue;
         const path = join(this.#tmp, name);
         try {
-          if ((await stat(path)).mtimeMs >= limit) continue;
+          if ((await lstat(path)).mtimeMs >= limit) continue;
           await unlink(path);
           removed++;
         } catch (error) {
