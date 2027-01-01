@@ -16,7 +16,9 @@
 #                its interchange reference and order number; in another, every @@PROBE@@.
 # --timeout      how long the message may take to be delivered; default 600 seconds
 # --sink         a folder on this machine where the probe's endpoint delivers: what it delivered
-#                more than an hour ago is removed, so that the probe fills nothing
+#                more than an hour ago is removed, so that the probe fills nothing. Only a folder
+#                that holds the file .libredi-probe-sink, which you create there: a wrong --sink
+#                removes nothing
 # --metrics      a folder read by the textfile collector of node_exporter (LIBREDI_METRICS_PATH)
 # --quiet        print nothing when the probe goes through: for cron, which mails what it prints
 #
@@ -68,6 +70,9 @@ if [ -n "$metrics" ]; then
 fi
 if [ -n "$sink" ]; then
   [ -d "$sink" ] || fail "the sink $sink is not a folder"
+  # Every file older than an hour is removed from it: only from the folder of the probe's endpoint.
+  [ -f "$sink/.libredi-probe-sink" ] ||
+    fail "the sink $sink has no .libredi-probe-sink: create that file in the folder where the probe's endpoint delivers, and only there"
 fi
 command -v curl >/dev/null 2>&1 || fail "curl is needed"
 
@@ -76,6 +81,8 @@ if [ -z "$token" ] && [ -n "${LIBREDI_PROBE_TOKEN_FILE:-}" ]; then
   token=$(tr -d '\r\n' <"$LIBREDI_PROBE_TOKEN_FILE") || fail "cannot read LIBREDI_PROBE_TOKEN_FILE"
 fi
 [ -n "$token" ] || fail "set LIBREDI_PROBE_TOKEN or LIBREDI_PROBE_TOKEN_FILE: an api token of the role operator, for the environment $environment"
+# The characters of an api token (libredi_<id>_<secret>) only: it goes into a file of curl's options.
+case "$token" in *[!A-Za-z0-9_-]*) fail "LIBREDI_PROBE_TOKEN is not an api token" ;; esac
 port=$(sed -n 's/^LIBREDI_PORT=//p' "$repo/.env" 2>/dev/null | tail -n 1)
 api=${LIBREDI_PROBE_URL:-http://127.0.0.1:${port:-8080}/api}
 
@@ -165,7 +172,8 @@ state=""
 while :; do
   if curl --silent --fail --max-time 30 --config "$work/auth" --output "$work/message" \
     "$api/messages/$id"; then
-    state=$(field state "$work/message")
+    # A state is a word: nothing else of the answer reaches what cron mails.
+    state=$(field state "$work/message" | tr -cd 'a-z_')
   fi
   case "$state" in
     delivered | acknowledged) break ;;
@@ -181,6 +189,7 @@ done
 write_metrics 1
 # What the probe's endpoint delivered more than an hour ago.
 if [ -n "$sink" ]; then
-  find "$sink" -maxdepth 1 -type f -mmin +60 -exec rm -f {} + 2>/dev/null || true
+  find "$sink" -maxdepth 1 -type f ! -name .libredi-probe-sink -mmin +60 -exec rm -f {} + 2>/dev/null ||
+    true
 fi
 [ -n "$quiet" ] || echo "OK: probe $run, message $id $state in $(($(now) - started)) s"

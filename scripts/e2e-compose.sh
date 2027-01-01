@@ -350,7 +350,13 @@ echo "OK: #546, two partners and the ERP upload over SFTP, each through its own 
 echo
 echo "The synthetic probe: an order through intake, mapping and delivery (scripts/probe.sh)..."
 mkdir -p "$work/metrics"
-LIBREDI_PROBE_URL="http://127.0.0.1:$E2E_API_PORT" LIBREDI_PROBE_TOKEN="$LIBREDI_ADMIN_TOKEN" \
+# Its token as docs/monitoring.md asks for it, to prove that it is enough: the role operator, the
+# test environment only (not the admin token of the run).
+probe_token=$(printf '%s' '{"name":"e2e-probe","role":"operator","environments":["test"],"expiresInDays":1}' |
+  curl --silent --show-error --fail --header "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" \
+    --header 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$E2E_API_PORT/tokens" |
+  node -e "let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => console.log(JSON.parse(s).secret))")
+LIBREDI_PROBE_URL="http://127.0.0.1:$E2E_API_PORT" LIBREDI_PROBE_TOKEN="$probe_token" \
   scripts/probe.sh --partner 1 --timeout 120 --metrics "$work/metrics"
 grep -q '^libredi_probe_success 1$' "$work/metrics/libredi_probe.prom" ||
   { echo "The probe wrote no success for node_exporter" >&2; exit 1; }

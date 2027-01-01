@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,9 +29,10 @@ mkdirSync(bin);
 const metrics = join(folder, "metrics");
 mkdirSync(metrics);
 const ID = "0190f4a0-0000-7000-8000-000000000001";
+const TOKEN = "libredi_0123456789abcdef_secret";
 
-// Records its arguments and the file it sends; answers from STUB_INTAKE and the states, one per
-// call, of STUB_STATES.
+// Records its arguments, its file of options and the file it sends; answers from STUB_INTAKE and
+// the states, one per call, of STUB_STATES.
 writeFileSync(
   join(bin, "curl"),
   `#!/bin/sh
@@ -32,6 +42,7 @@ data=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift 2 ;;
+    --config) cat "$2" >>"$CONFIGS"; shift 2 ;;
     --data-binary) data=$2; shift 2 ;;
     *) shift ;;
   esac
@@ -56,7 +67,9 @@ chmodSync(join(bin, "sleep"), 0o755);
 function probe(args: string[], env: Record<string, string> = {}) {
   const calls = join(folder, `calls-${Math.random().toString(36).slice(2)}`);
   const sent = join(folder, `sent-${Math.random().toString(36).slice(2)}`);
+  const configs = join(folder, `configs-${Math.random().toString(36).slice(2)}`);
   writeFileSync(calls, "");
+  writeFileSync(configs, "");
   const result = spawnSync("sh", [script, ...args], {
     encoding: "utf8",
     env: {
@@ -64,14 +77,18 @@ function probe(args: string[], env: Record<string, string> = {}) {
       HOME: folder,
       CALLS: calls,
       SENT: sent,
-      LIBREDI_PROBE_TOKEN: "libredi_0123456789abcdef_secret",
+      CONFIGS: configs,
+      LIBREDI_PROBE_TOKEN: TOKEN,
       LIBREDI_PROBE_URL: "http://api.invalid",
       STUB_STATES: "parsed mapped delivered",
       ...env,
     },
   });
+  // Whatever happens, the token is never printed: cron mails what the probe prints.
+  expect(result.stdout + result.stderr).not.toContain(TOKEN);
   return {
     status: result.status,
+    configs: readFileSync(configs, "utf8"),
     out: result.stdout,
     err: result.stderr,
     calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean),
@@ -101,8 +118,11 @@ describe("scripts/probe.sh", () => {
     );
     expect(run.calls[0]).toContain("Idempotency-Key: probe-");
     expect(run.calls.slice(1).every((call) => call.endsWith(`/messages/${ID}`))).toBe(true);
-    // The token is in a file of options, never on the command line.
-    expect(run.calls.join("\n")).not.toContain("libredi_0123456789abcdef_secret");
+    // The token is in a file of options, for every call, never on the command line.
+    expect(run.calls.join("\n")).not.toContain(TOKEN);
+    expect(run.configs.split("\n").filter(Boolean)).toEqual(
+      run.calls.map(() => `header = "Authorization: Bearer ${TOKEN}"`),
+    );
     // The reference flow's order, made unique: its interchange reference and order number.
     expect(run.sent).toMatch(/\+P\d{10}'/);
     expect(run.sent).toContain("PRB-");
@@ -154,9 +174,44 @@ describe("scripts/probe.sh", () => {
     expect(probe(["--partner", "7", "--sample", sample]).status).toBe(2);
   });
 
+  it("removes from its sink what is older than an hour, only from a folder marked as its sink", () => {
+    const sink = join(folder, "sink");
+    mkdirSync(sink);
+    const old = join(sink, "order-old.csv");
+    const recent = join(sink, "order-recent.csv");
+    writeFileSync(old, "");
+    writeFileSync(recent, "");
+    const twoHoursAgo = (Date.now() - 2 * 3600_000) / 1000;
+    utimesSync(old, twoHoursAgo, twoHoursAgo);
+    // Not marked: a mistyped --sink removes nothing, and says why.
+    const refused = probe(["--partner", "7", "--sink", sink]);
+    expect(refused.status).toBe(2);
+    expect(refused.err).toContain(".libredi-probe-sink");
+    expect(refused.calls).toEqual([]);
+    expect(existsSync(old)).toBe(true);
+    // Marked: the old file goes, the recent one and the mark, however old, stay.
+    const mark = join(sink, ".libredi-probe-sink");
+    writeFileSync(mark, "");
+    utimesSync(mark, twoHoursAgo, twoHoursAgo);
+    expect(probe(["--partner", "7", "--sink", sink]).status).toBe(0);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(recent)).toBe(true);
+    expect(existsSync(mark)).toBe(true);
+  });
+
+  it("prints only the word of a state the api answers", () => {
+    const run = probe(["--partner", "7", "--timeout", "0"], { STUB_STATES: "map$(;)\u0007ped" });
+    expect(run.status).toBe(1);
+    expect(run.err).toMatch(/still mapped after 0 seconds/);
+  });
+
   it("refuses to run without a partner, a token, or with an id that is not one", () => {
     expect(probe([]).status).toBe(2);
     expect(probe(["--partner", "7"], { LIBREDI_PROBE_TOKEN: "" }).status).toBe(2);
+    // Not the characters of a token: it would break out of curl's file of options.
+    expect(
+      probe(["--partner", "7"], { LIBREDI_PROBE_TOKEN: 'x"\nurl = "http://elsewhere' }).status,
+    ).toBe(2);
     expect(probe(["--partner", "7&x=1"]).status).toBe(2);
     expect(probe(["--partner", "7", "--environment", "Prod uction"]).status).toBe(2);
   });

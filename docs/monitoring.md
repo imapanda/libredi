@@ -107,9 +107,13 @@ Set it up once:
    `examples/flows/orders-to-csv`, imported with `libredi flow import --partner <it>
    --destination <its endpoint>` ([install](install.md#first-partner-over-sftp)), delivering to
    an endpoint of its own, a folder on this machine such as `./data/probe` mounted into the
-   connectors. The intake finds the flow from the partner, since it has only one.
+   connectors. The intake finds the flow from the partner, since it has only one. Mark that
+   folder, and only it, as the probe's sink: `touch ./data/probe/.libredi-probe-sink`. With
+   `--sink`, the probe removes every file older than an hour from it, and refuses a folder
+   without the mark.
 2. **An api token** of the role `operator`, for the test environment only, in a file readable by
-   you only: `LIBREDI_PROBE_TOKEN_FILE`.
+   you only: `LIBREDI_PROBE_TOKEN_FILE`. Create the file empty with its mode first,
+   `install -m 600 /dev/null /etc/libredi/probe-token`, then write the token into it.
 3. **The cron line**, from the folder of the stack:
 
    ```cron
