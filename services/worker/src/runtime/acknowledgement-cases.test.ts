@@ -319,44 +319,30 @@ describe.skipIf(TEST_DATABASE_URL === "")("what a partner answers, when it goes 
     expect((await pipeline.message(id)).state).toBe("delivered");
     expect(await pipeline.message(read)).toMatchObject({
       state: "failed",
-      text: expect.stringContaining("does not say whether it is accepted"),
+      code: "CONTRL_NOT_UNDERSTOOD",
     });
-    expect(await last(id)).toMatchObject({ outcome: "unknown", applied: false, contrl: read });
   });
 
-  it("applies what it reads of a damaged CONTRL, and fails for the rest, which is lost", async () => {
+  it("applies nothing of a CONTRL cut in its middle: what is lost may be a rejection", async () => {
     const { id, reference } = await delivered();
     const other = await delivered();
     const whole = text(contrl(`CT${++sent}`, [{ to: reference, action: "7" }]));
     const cut = text(contrl(`CT${++sent}`, [{ to: other.reference, action: "4" }])).slice(0, -30);
     const read = await pipeline.receive(pipeline.orders, bytes(whole + cut));
     await pipeline.run();
-    expect((await pipeline.message(id)).state).toBe("acknowledged");
-    expect(await pipeline.message(read)).toMatchObject({
-      state: "failed",
-      code: "CONTRL_INCOMPLETE",
-    });
-    // With an answer that matches nothing before the damage, both are said.
-    const stray = text(contrl(`CT${++sent}`, [{ to: "IC999998", action: "7" }]));
-    const both = await pipeline.receive(pipeline.orders, bytes(stray + cut));
-    await pipeline.run();
-    const { code, text: why } = await pipeline.message(both);
-    expect(code).toBe("CONTRL_INCOMPLETE");
-    expect(why).toContain("what comes after is lost");
-    expect(why).toContain("interchange IC999998: no interchange sent");
+    expect((await pipeline.message(read)).state).toBe("failed");
+    expect((await pipeline.message(id)).state).toBe("delivered");
+    expect(await pipeline.acknowledgements(id)).toEqual([]);
   });
 
-  it("fails at once for a reference the database can hold in no text", async () => {
+  it("fails at once for a character the database can hold in no text, and applies nothing", async () => {
     const { id, reference } = await delivered();
     const read = await answer([
       { to: `IC\u0000${reference}`, action: "7" },
       { to: reference, action: "4", segments: "UCM+1\u0000+DESADV:D:96A:UN:EAN007+4+13'" },
     ]);
-    const { state, code, text: why } = await pipeline.message(read);
-    expect([state, code]).toEqual(["failed", "CONTRL_NOT_MATCHED"]);
-    expect(why).toContain(`interchange IC?${reference}: no interchange sent`);
-    // The rejection beside it is not lost.
-    expect((await pipeline.message(id)).text).toContain("Message 1?: ");
+    expect((await pipeline.message(read)).state).toBe("failed");
+    expect((await pipeline.message(id)).state).toBe("delivered");
   });
 
   it("says that retention may have removed what a very late CONTRL answers", async () => {

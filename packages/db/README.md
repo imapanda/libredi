@@ -405,7 +405,18 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### What became of each acknowledgement ([`0037`](migrations/0037_acknowledgements.sql))
+### Acknowledgements whatever the order of the jobs ([`0037`](migrations/0037_acknowledgement_order.sql))
+
+- `api.worker_sent_interchanges(environment, partner, references)` gives the messages sent to a
+  partner whose interchange a CONTRL names, **whatever their state**, and locks them: an
+  interchange is recorded in the transaction that hands it to the connectors, so its CONTRL may be
+  read before the result of its delivery (#607). Of a CONTRL and a result, or two CONTRLs, handled at
+  the same moment, the second sees what the first did.
+- `api.worker_earlier_readings(message)` tells, for a replay, how the other messages of the same file
+  left `received`, so that the partner is answered once (#606). The first message of the file is
+  locked: of two replays read at the same moment, one answers at most.
+
+### What became of each acknowledgement ([`0038`](migrations/0038_acknowledgements.sql))
 
 - **Asked or not** (#653): `interchanges.acknowledgement_requested` says whether an interchange sent
   asked for a CONTRL (null: sent before the migration, or by an older worker during an upgrade).

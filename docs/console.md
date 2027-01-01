@@ -306,7 +306,7 @@ stuck in a step, or delivered and not acknowledged in time, oldest first, with t
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
 it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
 and says when there are more than it shows. A message sent before the upgrade that records whether an
-interchange asked for an acknowledgement (migration 0037) is listed when none came, whether it asked
+interchange asked for an acknowledgement (migration 0038) is listed when none came, whether it asked
 or not. It uses the thresholds saved through the API, or else
 the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ
 from those of the worker's file.

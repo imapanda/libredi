@@ -55,7 +55,7 @@ export class PgAlertMessageSource implements AlertMessageSource {
     // The same conditions as the worker's sweep: failed, in a step of processing since a while, or
     // delivered to a partner, whose acknowledgement was asked for and has not come since a while
     // (#499, #653), among the messages received lately. An interchange recorded before migration
-    // 0037 does not say whether it asked: it is listed.
+    // 0038 does not say whether it asked: it is listed.
     const { rows } = await this.#pool.query<MessageRow>(
       `SELECT m.id, m.state, entered.since, p.name AS partner, m.file_name, m.error
           FROM api.messages m

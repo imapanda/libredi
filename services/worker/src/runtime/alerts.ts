@@ -335,7 +335,7 @@ function looksLikeEdifact(bytes: Uint8Array): boolean {
 /**
  * Whether the interchange built for a message asks its partner for a CONTRL (UNB 0031 = 1): only
  * then is an acknowledgement waited for (#572). For one sent before the database recorded it with
- * the interchange (migration 0037). Read from the files of its latest output, as the
+ * the interchange (migration 0038). Read from the files of its latest output, as the
  * partner received them, so that a flow changed since does not change the answer. A file that is
  * not EDIFACT asks for nothing (an inbound message's file for the ERP). When in doubt the answer is
  * true, and the alert is kept: no output, a file that is no longer in the archive, an EDIFACT file
