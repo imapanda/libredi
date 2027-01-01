@@ -4,7 +4,8 @@ name: ERP order changes (CSV) to canonical order change
 description: >-
   Reads one change of the ERP's order change file (its H row and its L rows) and builds the
   canonical order change. The unit of a line is that of its quantity and of its previous quantity.
-  Refused: a cancellation that still has lines, a change or a line that changes nothing, a line of
+  Refused: a cancellation that still has lines, a replacement without any, a change or a line that
+  changes nothing, a line of
   a change without its action, an added line without a quantity and a line number given twice.
 version: 1
 flow:
@@ -37,7 +38,9 @@ fields:
         ? $error("the cancellation " & header.changeNumber & " has lines: cancel the order, or change its lines")
         : (header.kind = "CHG" and $not($exists(lines) or $exists(header.deliveryDate) or $exists(header.note)))
           ? $error("the change " & header.changeNumber & " changes nothing")
-          : $lookup($lookups.kinds, header.kind) ?? $error("unknown kind of change " & header.kind)
+          : (header.kind = "REP" and $not($exists(lines)))
+            ? $error("the replacement " & header.changeNumber & " has no line: cancel the order instead")
+            : $lookup($lookups.kinds, header.kind) ?? $error("unknown kind of change " & header.kind)
   documentNumber:
     expression: >-
       $count($keys(lines{$string(line): true})) < $count(lines)

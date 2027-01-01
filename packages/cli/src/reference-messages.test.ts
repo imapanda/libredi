@@ -52,6 +52,7 @@ const TYPES: readonly MessageType[] = [
       ["QVR+6:124+AF'", "QVR+6:124+QQQ'", /unknown discrepancy code QQQ/],
       ["QVR+4:119'", "QVR+4:999'", /nor a known qualifier 999/],
       ["QTY+48:48:PCE", "QTY+46:48:PCE", /line 1 has no quantity received \(QTY 48\)/],
+      ["CPS+1'", "CPS+2+1'", /the level 2 is in a level that is not there: 1/],
       ["DTM+50:20301021:102", "DTM+50:20301020-20301022:718", /is in format 718/],
       ["LIN+2++", "CPS+2'\nLIN+1++", /REC-0001 is given more than once, on several levels/],
       // What the ERP file could not say, and would get wrong without a word.
@@ -96,6 +97,7 @@ const TYPES: readonly MessageType[] = [
     ],
     wrongFile: [
       ["H;CAN;", "H;CHG;", /POC-0201 changes nothing/],
+      ["H;CAN;", "H;REP;", /the replacement POC-0201 has no line/],
       ["H;CHG;", "H;CAN;", /the cancellation POC-0200 has lines/],
       [
         "L;CHG;1;9520000010010;SUP-001;;18;12;PCE;1,00",

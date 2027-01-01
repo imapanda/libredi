@@ -1079,6 +1079,39 @@ export const canonicalSchemas: {
             "product",
             "receivedQuantity"
           ],
+          "if": {
+            "properties": {
+              "discrepancies": {
+                "type": "array",
+                "contains": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "damaged",
+                        "expired",
+                        "wrongProduct"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "discrepancies"
+            ]
+          },
+          "then": {
+            "properties": {
+              "acceptedQuantity": {}
+            },
+            "required": [
+              "acceptedQuantity"
+            ]
+          },
           "additionalProperties": false
         },
         "discrepancy": {

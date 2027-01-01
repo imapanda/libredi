@@ -598,6 +598,14 @@ describe("compileMapping", () => {
       expect(await compileMapping({ fields: grouped }).run({ rows })).toEqual({ a: 2_500 });
     });
 
+    it("does not start any number of groups at once", async () => {
+      const rows = Array.from({ length: 60_000 }, (_, i) => ({ line: i }));
+      const fields = { a: { expression: "$count($keys(rows{$string(line): line}))" } };
+      await expect(
+        compileMapping({ fields }, { ...DEFAULT_LIMITS, timeoutMs: 60_000 }).run({ rows }),
+      ).rejects.toMatchObject({ code: "TOO_DEEP", field: "a" });
+    });
+
     it.each([
       ["a function that calls itself", "($f := function($n){ $f($n + 1) + 1 }; $f(1))"],
       ["one called by a built-in", "($f := function($n){ $map([$n], $f) + 1 }; $f(1))"],

@@ -86,7 +86,10 @@ fields:
         $numbers := function($gin) { $gin[e1 = "BJ"].[e2, e3, e4, e5, e6].c1 };
         $units := function($level) {(
           $own := $numbers($level.SG17.SG18.SG20.GIN);
-          $exists($own) ? $own : $level.CPS.e2 ? $units($lookup($levels, $level.CPS.e2))
+          $exists($own) ? $own : $level.CPS.e2 ? $units(
+            $lookup($levels, $level.CPS.e2)
+              ?? $error("the level " & $level.CPS.e1 & " is in a level that is not there: " & $level.CPS.e2)
+          )
         )};
         SG16.(
           $ofLevel := $units($);

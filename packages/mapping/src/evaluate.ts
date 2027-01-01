@@ -143,6 +143,12 @@ function freeVariables(ast: unknown): Set<string> {
 }
 
 /**
+ * Evaluations that an expression which cannot recurse may have under way at once: JSONata starts
+ * the groups of `rows{key: value}` together. Tens of thousands of groups, not any number.
+ */
+const MAX_AT_ONCE = 100_000;
+
+/**
  * How deep the evaluations of an expression can nest: as deep as its syntax tree, unless it writes
  * a function, which may call itself (`function`, and the transform operator, whose parts are
  * evaluated at each call). `Infinity` then, or for a tree that holds itself.
@@ -355,8 +361,14 @@ function compileExpression(source: string, field: string, limits: Limits): Expre
     used = freeVariables(ast);
     // JSONata counts the evaluations that have started and not ended, and it starts the groups of
     // `rows{key: value}` all at once: more than a few hundred groups would count as a recursion
-    // (#724). An expression that cannot nest deeper than the limit goes without that count.
-    if (nesting(ast) <= limits.maxDepth) expression = jsonata(source, guardrails);
+    // (#724). For an expression that cannot nest deeper than the limit, that count is only of what
+    // is under way at once, and gets a limit of its own.
+    if (nesting(ast) <= limits.maxDepth) {
+      expression = jsonata(source, {
+        ...guardrails,
+        stack: Math.max(limits.maxDepth, MAX_AT_ONCE),
+      });
+    }
   } catch (thrown) {
     throw toMappingError(thrown, field);
   }

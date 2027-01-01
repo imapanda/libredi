@@ -7,7 +7,8 @@ import { loadFlow } from "./flow.ts";
  * What a long document costs the mappings of the reference flows (#178). A document has one second
  * (packages/mapping), and a mapping that looks for the rows of each line among all the rows reads
  * them line by row: ten times the lines, a hundred times the work. Time depends on the machine, so
- * the reads of the input are counted instead: twice the lines may take twice the reads, and no more.
+ * the reads of the input are counted instead: four times the lines may take four times the reads, and
+ * hardly more. What a mapping does with values it has already read is not counted.
  *
  * Each type goes the whole way round, from the rows the ERP gives to those it gets back, so each of
  * its four mappings reads a long document, and the rows come back as they were.
@@ -47,7 +48,11 @@ const LONG: readonly Long[] = [
         unit: "PCE",
         sscc: "395200000000000012",
       })),
-      discrepancies: each(n, (line) => ({ line, reason: "DAMAGED", quantity: "2" })),
+      // None, one or two for a line.
+      discrepancies: each(n, (line) => [
+        ...(line % 3 > 0 ? [{ line, reason: "DAMAGED", quantity: "2" }] : []),
+        ...(line % 3 > 1 ? [{ line, reason: "LATE" }] : []),
+      ]).flat(),
     }),
   },
   {
@@ -116,13 +121,13 @@ const LIMITS = { ...DEFAULT_LIMITS, timeoutMs: 60_000 };
 
 describe.each(LONG)("a long $type", (long) => {
   it("costs each mapping reads in proportion to its lines, and comes back whole", async () => {
-    const short = await roundTrip(long, 50);
-    const twice = await roundTrip(long, 100);
-    expect(twice.result).toEqual(long.document(100));
-    for (const [i, [name, count]] of twice.reads.entries()) {
+    const short = await roundTrip(long, 100);
+    const four = await roundTrip(long, 400);
+    expect(four.result).toEqual(long.document(400));
+    for (const [i, [name, count]] of four.reads.entries()) {
       const before = (short.reads[i] as [string, number])[1];
-      expect(before, name).toBeGreaterThan(50); // the document was read, and read once per line
-      expect(count / before, name).toBeLessThan(2.1);
+      expect(before, name).toBeGreaterThan(100); // the document was read, line by line
+      expect(count / before, name).toBeLessThan(4.1);
     }
   });
 });

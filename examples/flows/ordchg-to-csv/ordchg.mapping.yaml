@@ -6,7 +6,7 @@ description: >-
   builds the canonical order change: the order it is about, the new delivery date, the parties, and
   the lines. A change gives only the lines that change, each with its action and its values after
   it; a replacement gives the whole order again. Refused: a change that names no order, a line of a
-  change without its action, and a cancellation that has lines.
+  change without its action, a cancellation that has lines and a replacement that has none.
 version: 1
 flow:
   direction: inbound
@@ -39,8 +39,10 @@ fields:
     expression: >-
       BGM.e3 = "1" and $exists(SG26)
         ? $error("the cancellation " & BGM.e2 & " has lines: it does not say whether the order or its lines are cancelled")
-        : $lookup($lookups.changeKinds, BGM.e3)
-          ?? $error("the message function " & BGM.e3 & " is not a change (4), a replacement (5) or a cancellation (1)")
+        : BGM.e3 = "5" and $not($exists(SG26))
+          ? $error("the replacement " & BGM.e2 & " has no line: it would leave nothing of the order")
+          : $lookup($lookups.changeKinds, BGM.e3)
+            ?? $error("the message function " & BGM.e3 & " is not a change (4), a replacement (5) or a cancellation (1)")
     specRef:
       source: UN/EDIFACT D.96A
       location: Data element 1225, message function (1 cancellation, 4 change, 5 replace)
