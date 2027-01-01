@@ -67,11 +67,14 @@ marked as the current step, and the later ones say they come after the previous 
    ERP format and, outbound, its envelope in the flow's settings, so the worker can run it at
    once. A click again after a lost answer updates that flow instead of making a second one.
 4. **A test message**: inbound, *Send the example file* posts the first file of the example to
-   the intake of test as the flow's partner's, with an idempotency key kept until the file is
-   received, then links to the message, whose page says what happened to it or why it failed.
-   Outbound, the file is the ERP's, and the intake records every file it is sent as a partner's:
-   the guide offers the file to download and names the ERP's endpoint to put it in, the flow's
-   source. When the last test message failed, the step says so and links to it.
+   the intake of test as the flow's partner's, with the partner's own identifier (its GLN, or
+   else its first one) as the sender of the interchange: the worker refuses any other sender.
+   It uses an idempotency key kept until the file is received, then links to the message, whose
+   page says what happened to it or why it failed. The same file sent again is a duplicate, which
+   nothing processes: the step says so and links to the first message, to replay it. Outbound,
+   the file is the ERP's, and the intake records every file it is sent as a partner's: the guide
+   offers the file to download and names the ERP's endpoint to put it in, the flow's source. When
+   the last test message failed, the step says so and links to it.
 5. **Promotion to production**: *Review and promote* opens the promotion page of the flow. A token
    without production sees that production is for an administrator of production.
 
@@ -111,7 +114,8 @@ Everyone sees it.
 - Open a message by its file name.
 - **Replay several messages** (#124): those who may replay in the environment of the list
   (operators in test; admins of production there) get a box on each failed, delivered or
-  acknowledged message, and one to select every such message shown.
+  acknowledged message, and one to select every such message shown. A file whose interchanges
+  were partly received has none: it is replayed from its own page, once confirmed.
   - **Limit**: one action takes 100 messages at most; selecting all keeps the newest 100, and
     says so.
   - **Choice**: the versions each message's flow runs now (the default), or one mapping version
@@ -141,9 +145,12 @@ Everyone sees it; a token sees only the messages of its environments (#122).
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
   file failed validation, *See where in the file* opens the file at its problems. It says what to
   do: fix the cause, then replay the message, since the same file sent again is only recorded as
-  a `duplicate` of it. A file refused for its sender (`SENDER_NOT_PARTNER`) also shows the sender
-  its interchanges name (UNB, with its qualifier), read from the file in the browser, to add to
-  the partner's identifiers if it is theirs.
+  a `duplicate` of it. A file some of whose interchanges were processed before
+  (`INTERCHANGE_RECEIVED_ALREADY`) is the exception: a replay would deliver those again, so the page
+  asks the partner for the new ones, and the replay has to be confirmed. A file refused for its
+  sender (`SENDER_NOT_PARTNER`) also shows the sender its interchanges name (UNB, with its
+  qualifier), read from the file in the browser, to add to the partner's identifiers if it is
+  theirs.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
   from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
   (the default, #439) or a mapping version chosen. A message whose processing stopped
@@ -161,8 +168,8 @@ Four tabs follow; the arrow keys, Home and End move between them.
     move to *Failed* as it was then;
   - each output written and each file delivered;
   - each replay, linked.
-- **File as received**, segment by segment, with the byte where each starts, and *Download the
-  file*. Only the first 2,000 segments are shown. **Problems** (#335) explains each problem in
+- **File as received**, segment by segment, with the byte of the file where each starts, whatever
+  its character set, and *Download the file*. Only the first 2,000 segments are shown. **Problems** (#335) explains each problem in
   plain language: what is wrong, a link to its segment (the row is marked), what was expected
   and found, and what to do, from the catalogue of [validation errors](validation-errors.md):
   - once the worker has validated the file with the rules of its flow, the first ten problems it
@@ -279,6 +286,8 @@ fixtures run as you change it. Everyone can open it: it works on a file of your 
 nothing on the server.
 
 - *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
+  While there are changes that were not downloaded, the console asks before another mapping is
+  opened, another page is shown or you sign out, and the browser asks before the tab is closed.
   The editor does not save to the API: the API stores mappings and their versions (`/mappings`),
   and `libredi flow import` creates them from a flow's folder
   ([partner onboarding](partner-onboarding.md)), so put the downloaded file in the flow's folder

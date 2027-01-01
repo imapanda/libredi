@@ -44,9 +44,10 @@ function problems(root: ParentNode): string[] {
     if (tabindex !== null && Number(tabindex) > 0) found.push(`${name}: positive tabindex`);
     if (tabindex !== "-1") continue;
     const target =
-      element.matches("h1, h2, h3, main, tr, [role='tab'], [role='tabpanel']") ||
-      element.classList.contains("bulk-result");
-    // A roving tab, a row the links of the error panel lead to, a heading or a region that takes
+      element.matches(
+        "h1, h2, h3, main, tr, th, [role='tab'], [role='tabpanel'], [role='status'], [role='status'] *",
+      ) || element.classList.contains("bulk-result");
+    // A roving tab, a row the links of the error panel lead to, a heading, a status or a region that takes
     // the focus by script: reachable by a link or by arrows, not by Tab, on purpose.
     if (!target) found.push(`${name}: out of the tab order`);
   }

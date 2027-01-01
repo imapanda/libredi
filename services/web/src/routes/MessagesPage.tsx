@@ -17,7 +17,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { usePartners } from "../partners.ts";
 import { useMe, useSession } from "../session.tsx";
-import { mayReplay, REPLAYABLE } from "./ReplayPanel.tsx";
+import { mayReplay, replaysInBulk } from "./ReplayPanel.tsx";
 
 type State = Components["schemas"]["Message"]["state"];
 const STATES: readonly State[] = [
@@ -101,7 +101,7 @@ export function MessagesPage() {
   const replays = mayReplay(me, filters.environment);
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const [capped, setCapped] = useState(false);
-  const replayable = items.filter((message) => REPLAYABLE.includes(message.state));
+  const replayable = items.filter(replaysInBulk);
   const selected = replayable.filter((message) => selection.has(message.id));
   const most = Math.min(replayable.length, BULK_LIMIT);
   const all = useRef<HTMLInputElement>(null);
@@ -232,7 +232,7 @@ export function MessagesPage() {
                 <tr key={message.id}>
                   {replays && (
                     <td>
-                      {REPLAYABLE.includes(message.state) && (
+                      {replaysInBulk(message) && (
                         <input
                           type="checkbox"
                           aria-label={bt("bulk.select", {

@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
+import { isPartlyReceived } from "../features/errors/plain.ts";
 import { useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -12,6 +13,13 @@ type Message = Components["schemas"]["Message"];
 
 /** The states a message is replayed from (decided for #98 on 2026-12-04). */
 export const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
+
+/**
+ * Whether a message is offered to the bulk replay. Not one whose interchanges were partly received
+ * (#665): replaying it delivers some of them twice, which a person confirms on its own page.
+ */
+export const replaysInBulk = (message: Message): boolean =>
+  REPLAYABLE.includes(message.state) && !isPartlyReceived(message.error);
 
 /** Whether a token replays in an environment: operators in test, admins of production there. */
 export function mayReplay(me: ReturnType<typeof useMe>, environment: string): boolean {
@@ -37,7 +45,8 @@ export function ReplayPanel({ message }: { message: Message }) {
   const production = message.environment === "production";
   const allowed = mayReplay(me, message.environment);
   const offered = allowed && REPLAYABLE.includes(message.state);
-  const redelivers = message.state !== "failed";
+  const partlyReceived = isPartlyReceived(message.error);
+  const redelivers = message.state !== "failed" || partlyReceived;
   const [mode, setMode] = useState<VersionMode>("flow");
   const mappings = useQuery({
     queryKey: ["mappings"],
@@ -121,7 +130,9 @@ export function ReplayPanel({ message }: { message: Message }) {
                 checked={confirmed}
                 onChange={(event) => setConfirmed(event.target.checked)}
               />{" "}
-              <label htmlFor={`${id}-redeliver`}>{t("replay.redeliver")}</label>
+              <label htmlFor={`${id}-redeliver`}>
+                {t(partlyReceived ? "replay.redeliverPart" : "replay.redeliver")}
+              </label>
             </p>
           )}
           <button

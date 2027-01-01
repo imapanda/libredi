@@ -62,7 +62,7 @@ describe("the mapping editor", () => {
     expect(screen.getByText("The mapping follows the contract.")).toBeTruthy();
     expect(
       screen.getByText(
-        "Order to ERP order lines (CSV), version 3: 11 fields, 0 with low confidence.",
+        "Order to ERP order lines (CSV), version 3. Fields: 11. With low confidence: 0.",
       ),
     ).toBeTruthy();
     const table = screen.getByRole("table", { name: "Fields" });
@@ -94,7 +94,7 @@ describe("the mapping editor", () => {
     const row = within(diff).getByText("rows[0].unit").closest("tr");
     expect(row?.className).toContain("confidence-low");
     expect(within(row as HTMLElement).getByText("low confidence")).toBeTruthy();
-    expect(screen.getByText(/11 fields, 1 with low confidence\./)).toBeTruthy();
+    expect(screen.getByText(/Fields: 11\. With low confidence: 1\./)).toBeTruthy();
     expect(screen.getByText("Changed since it was opened")).toBeTruthy();
   });
 

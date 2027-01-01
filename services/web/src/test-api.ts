@@ -62,6 +62,8 @@ export function fakeApi() {
       bytes: Uint8Array;
     }[],
   };
+  /** The message of each file sent to the intake, in the order of `config.intakes`. */
+  const intakeIds: string[] = [];
   /** The Libredi-Client header of each call. */
   const clients: (string | null)[] = [];
   let nextId = 100;
@@ -297,6 +299,14 @@ export function fakeApi() {
       const bytes = ArrayBuffer.isView(sent)
         ? new Uint8Array(sent.buffer.slice(sent.byteOffset, sent.byteOffset + sent.byteLength))
         : new TextEncoder().encode(String(sent ?? ""));
+      // As the api: the same bytes of the same partner again are a duplicate, not processed.
+      const first = config.intakes.findIndex(
+        (intake) =>
+          intake.environment === url.searchParams.get("environment") &&
+          intake.partnerId === url.searchParams.get("partnerId") &&
+          new TextDecoder().decode(intake.bytes) === new TextDecoder().decode(bytes),
+      );
+      const original = first === -1 ? undefined : intakeIds[first];
       config.intakes.push({
         environment: url.searchParams.get("environment"),
         partnerId: url.searchParams.get("partnerId"),
@@ -309,7 +319,9 @@ export function fakeApi() {
         partnerId: url.searchParams.get("partnerId"),
         fileName: url.searchParams.get("fileName") ?? "file",
         size: bytes.length,
+        ...(original === undefined ? {} : { state: "duplicate", duplicateOf: original }),
       });
+      intakeIds.push(id);
       return json(
         201,
         messages.find((m) => m.id === id),

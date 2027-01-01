@@ -110,6 +110,27 @@ export const EXAMPLES: readonly ExampleFlow[] = [
   ),
 ];
 
+/** What UNOA can carry: an identifier with anything else needs UNOC. */
+const UNOA = /^[A-Z0-9 .,()/=-]*$/;
+
+/**
+ * An example file of a partner, sent by the partner of this installation (#666): its identifier is
+ * the sender of UNB, without which the worker refuses the file (`SENDER_NOT_PARTNER`). The rest of
+ * the file, fictitious, is the example's. Its service characters are the default ones.
+ */
+export function sentBy(
+  text: string,
+  sender: { readonly value: string; readonly qualifier: string },
+): string {
+  const escaped = (part: string) => part.replace(/[?+:']/g, "?$&");
+  const party = [sender.value, sender.qualifier].filter((part) => part !== "").map(escaped);
+  return text.replace(
+    /^UNB\+UNOA:(\d)\+[^+]*/m,
+    (_, version: string) =>
+      `UNB+${UNOA.test(sender.value + sender.qualifier) ? "UNOA" : "UNOC"}:${version}+${party.join(":")}`,
+  );
+}
+
 /** The example of this id: the guide's select offers only those of EXAMPLES. */
 export function exampleOf(id: ExampleFlow["id"]): ExampleFlow {
   const found = EXAMPLES.find((candidate) => candidate.id === id);

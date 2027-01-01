@@ -4,7 +4,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { saveBytes } from "../download.ts";
 import { checkFile, type UnbParty } from "../features/errors/check.ts";
-import { isFileProblem, plainError } from "../features/errors/plain.ts";
+import { isFileProblem, isPartlyReceived, plainError } from "../features/errors/plain.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
 import { FileProblem } from "../features/message-detail/FileProblem.tsx";
@@ -116,9 +116,11 @@ function Failure({
       <p className="hint">
         {error.code === "PROCESSING_STOPPED"
           ? dt("detail.failure.stopped")
-          : isFileProblem(error.code)
-            ? dt("detail.failure.fileProblem")
-            : dt("detail.failure.fixThenReplay")}
+          : isPartlyReceived(error)
+            ? dt("detail.failure.partlyReceived")
+            : isFileProblem(error.code)
+              ? dt("detail.failure.fileProblem")
+              : dt("detail.failure.fixThenReplay")}
       </p>
       {error.issues.length > 0 && (
         <p>
