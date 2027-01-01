@@ -139,6 +139,36 @@
         { "required": ["count"] }
       ]
     },
+    "nodePath": {
+      "description": "Where a value sits in an XML or JSON file, from its record: names joined by slashes, such as Header/Number. In XML, @name at the end is an attribute, as in Quantity/@unit, and a prefix is one of namespaces. A point alone is the element or the item itself. Quote a path that starts with @ in YAML.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "valueRows": {
+      "description": "For a file whose repeated part is a row and not a document, such as the rows of a query: the list of the document that the rows are, and the fields that tell one document from the next. Rows that follow each other with the same values are one document; without groupBy, the whole file is.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "Path of the list in the document, such as rows.",
+          "$ref": "#/$defs/path"
+        },
+        "groupBy": {
+          "description": "Fields of a row, as their field says them.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/path" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["source"],
+      "additionalProperties": false
+    },
+    "unknown": {
+      "description": "Reading: what the format does not describe is an error (the default), or is left out (ignore), such as the elements of an export that nobody needs.",
+      "enum": ["error", "ignore"],
+      "default": "error"
+    },
     "recordType": {
       "description": "One kind of line of a file. A record without source is written once per document from the document itself, and starts it unless placement says otherwise; a record with a source is written once per item of that array.",
       "type": "object",

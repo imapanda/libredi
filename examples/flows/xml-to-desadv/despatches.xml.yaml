@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/xml.schema.json
+formatVersion: 1
+format: xml
+name: ERP despatches, XML
+description: >-
+  The XML export of the despatches of a fictitious ERP: an envelope, then one Despatch element per
+  delivery, with its lines and its pallets, each pallet holding what is on it. French conventions
+  (dd/MM/yyyy, a decimal comma) in Windows-1252. The export also says who made it and when, which
+  nobody needs here: what the format does not describe is left out.
+encoding: windows-1252
+lineEnding: crlf
+namespace: urn:example:erp:export
+wrapper: Export/Despatches
+root: Despatch
+unknown: ignore
+trimValues: true
+decimalMark: ","
+datePattern: dd/MM/yyyy
+file:
+  - { path: "@version", value: "3" }
+fields:
+  - { path: "@number", field: number, required: true }
+  - { path: ShippedOn, field: shippedOn, type: date, required: true }
+  - { path: ExpectedOn, field: expectedOn, type: date }
+  - { path: Order, field: orderNumber }
+  - { path: "Parties/Supplier/@gln", field: supplierGln, required: true }
+  - { path: "Parties/Customer/@gln", field: customerGln, required: true }
+  - { path: "Parties/DeliverTo/@gln", field: deliverToGln }
+records:
+  - path: Lines/Line
+    source: lines
+    fields:
+      - { path: "@no", field: line, type: integer, required: true }
+      - { path: Gtin, field: gtin, required: true }
+      - { path: Quantity, field: quantity, type: decimal, required: true }
+      - { path: "Quantity/@unit", field: unit, required: true }
+  - path: Pallets/Pallet
+    source: pallets
+    fields:
+      - { path: "@sscc", field: sscc, required: true }
+    records:
+      - path: Content
+        source: contents
+        fields:
+          - { path: "@line", field: line, type: integer, required: true }
+          - { path: Quantity, field: quantity, type: decimal, required: true }
+          - { path: "Quantity/@unit", field: unit, required: true }
+          - { path: Batch, field: batch }

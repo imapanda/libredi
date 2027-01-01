@@ -9,8 +9,8 @@ that runs them is [`packages/erp-formats`](../../packages/erp-formats/README.md)
 | --- | --- | --- | --- |
 | CSV | [`csv.schema.json`](v1/csv.schema.json) | yes | yes |
 | Fixed width | [`fixed-width.schema.json`](v1/fixed-width.schema.json) | yes | yes |
-| JSON | [`json.schema.json`](v1/json.schema.json) | yes | not yet |
-| XML | [`xml.schema.json`](v1/xml.schema.json) | yes | not yet |
+| JSON, JSON Lines | [`json.schema.json`](v1/json.schema.json) | yes | with `fields` or `records` |
+| XML | [`xml.schema.json`](v1/xml.schema.json) | yes | with `fields` or `records` |
 
 [`common.schema.json`](v1/common.schema.json) holds what the formats share: encodings, line
 endings, paths, columns and record types.
@@ -296,21 +296,148 @@ Examples: [`order.fixed-width.yaml`](v1/examples/order.fixed-width.yaml) and
 [`orders-control.fixed-width.yaml`](v1/examples/orders-control.fixed-width.yaml) (control records,
 dates with zeros for none, and lines that may stop early).
 
-## JSON
+## XML and JSON
+
+An XML or a JSON file is a tree, and a format describes it in one of two ways:
+
+- **With `fields` and `records`**, the format says where each value is in the file and which
+  elements or arrays repeat, as the columns and record types of a CSV format do. Such a format is
+  read and written. Use it for the files of an ERP.
+- **Without them**, a document is written as it is, and the format is written only: see
+  [Documents as they are](#documents-as-they-are).
+
+```yaml
+formatVersion: 1
+format: xml
+namespace: urn:example:erp:orders
+wrapper: Export/Orders
+root: Order
+decimalMark: ","
+datePattern: dd/MM/yyyy
+file:
+  - { path: "@version", value: "3" }
+fields:
+  - { path: "@number", field: documentNumber, required: true }
+  - { path: Header/Date, field: issueDate, type: date }
+  - { path: "Buyer/@gln", field: parties.buyer.gln }
+records:
+  - path: Lines/Line
+    source: lines
+    fields:
+      - { path: "@no", field: lineNumber, type: integer, required: true }
+      - { path: Quantity, field: quantity.value, type: decimal }
+      - { path: "Quantity/@unit", field: quantity.unit }
+```
+
+reads and writes
+
+```xml
+<Export xmlns="urn:example:erp:orders" version="3">
+  <Orders>
+    <Order number="PO-0001">
+      <Header>
+        <Date>15/10/2030</Date>
+      </Header>
+      <Buyer gln="9520000000011"/>
+      <Lines>
+        <Line no="1">
+          <Quantity unit="PCE">12,5</Quantity>
+        </Line>
+      </Lines>
+    </Order>
+  </Orders>
+</Export>
+```
+
+A **field** is one value: its `path` in the file, and its `field` in the document (or in the item
+of its record), or a constant `value` that a reader checks. Its `type` is the one of a CSV column,
+or `boolean`; `required`, `scale`, `impliedDecimals`, `emptyAs` and the keys of
+[numbers and dates](#numbers-and-dates) mean the same as there.
+
+A **path** is names joined by slashes, from the element or the object of its record: `Header/Date`.
+`.` is that element or item itself, for a list of plain values. In XML, `@name` at the end is an
+attribute (YAML needs quotes around a path that starts with `@`), and a name may have a prefix. What
+comes out follows the order of the description.
+
+A **record** is an element or an array that repeats: each one is an item of the list at `source`.
+Its `fields` are in the item, and it may have `records` of its own: pallets that hold lines. In XML
+the last name of its path is the element that repeats (`Lines/Line`); in JSON the path is the one of
+the array (`lines`).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `file` | | Fields outside the documents, such as the sender in the envelope. They are the same in every document of the file, and a reader gives them to each. Needs a `wrapper`. |
+| `rows` | | For a file whose repeated part is a row and not a document, such as the rows of a query: see below. |
+| `unknown` | `error` | What a reader does with what the format does not describe. An element, an attribute or a property that nobody described is an error, so that no value is lost without a word; `ignore` leaves it out, for an export that holds much more than a mapping needs. |
+| `missingValues` | `omit` | What is written for a missing value: nothing, or its place without a value (`empty` in XML: `<Date/>`; `"null"` in JSON, with its quotes in YAML). A reader takes both as no value. |
+| `trimValues` | `false` | Spaces and line breaks around a text are padding, as for CSV. Around numbers and dates they never count. |
+
+**Rows.** With `rows: { source: rows, groupBy: [order_number] }`, each `root` element, each object
+of the array or each line is a row, and the fields are those of a row. Rows that follow each other
+with the same `groupBy` values are one document, `{ "rows": [...] }`, as for a CSV file whose
+columns have `groupBy`, so that the same mapping reads both. Without `groupBy`, the whole file is
+one document.
+
+A reader takes the values as they come, in any order, and stops at the first problem with the line,
+the byte and the place in the file: `/Export/Orders/Order/Lines/Line/@no` in XML, and a JSON Pointer
+such as `/orders/0/lines/1/quantity` in JSON. An element or a property that comes twice where the
+format describes one value is an error.
+
+### XML
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `root` | | Element of each document, or of each row. |
+| `wrapper` | | Element around the documents, or a path of elements (`Envelope/Body/Orders`), so that a file holds several; without it a file holds exactly one. |
+| `namespace` | | Default namespace, on the outermost element: the one of every element without a prefix. An attribute without a prefix is in no namespace, as XML has it. |
+| `namespaces` | | The namespace of each prefix used in the paths. A reader compares namespaces, whatever prefixes the file uses. |
+| `encoding`, `bom`, `lineEnding` | `utf-8`, `false`, `lf` | See above. A character the encoding lacks is written as a character reference. A file that names another encoding than the format is refused. |
+| `declaration` | `true` | Writes `<?xml version="1.0" encoding="..."?>`; needed for any encoding but UTF-8. |
+| `indent` | `2` | Spaces per level; `0` writes the document on one line. |
+
+A file is untrusted input, and its reader is strict: XML 1.0 that is well formed, no document type
+declaration (so no entity but the five of XML, and nothing read from elsewhere), 100 elements deep
+and 1,000 attributes on an element at most. `xsi:nil="true"` is no value, and the other attributes
+of XML Schema (`xsi:schemaLocation`) are passed over, as comments and processing instructions are.
+
+Examples: [`despatches.xml.yaml`](v1/examples/despatches.xml.yaml) (two namespaces, pallets that hold
+lines) and the format of [`xml-to-desadv`](../../examples/flows/xml-to-desadv/despatches.xml.yaml).
+
+### JSON and JSON Lines
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `layout` | `document` | `document`: one document per file. `array`: the documents of a file in an array. `lines`: one document per line (JSON Lines). |
+| `wrapper` | | With the `array` layout: where the array is in the object that is the file, such as `data/orders`. |
+| `numbers` | `number` | What a `decimal` or an `integer` is in the file: a JSON number, or a text (`string`), written with `decimalMark`, `thousandsSeparator` and `sign`. A field may set its own. |
+| `blankLines` | `error` | With the `lines` layout: `skip` reads on after an empty line. |
 | `indent` | `2` | Spaces per level; `0` writes one line. The `lines` layout never indents. |
 | `bom`, `lineEnding` | `false`, `lf` | See above. JSON is always UTF-8. |
 
-Values are written as they are, in the order of their properties (as in JavaScript, a property
-whose name is a whole number, such as `"10"`, comes first): decimal strings stay strings.
-A value JSON cannot hold, such as `NaN`, `-0`, `undefined`, a hole in an array or a cycle, is an
+**A number keeps its digits.** `2.50` is read as `"2.50"` and written back as `2.50`; so is a number
+of thirty digits. Neither goes through floating point, where `2.50` is `2.5` and
+`12345678901234567890` is `12345678901234567000`. A number with an exponent is read as the decimal it
+stands for (`1.25e2` is `"125"`). A number where the format reads a text, such as an item number that
+the ERP writes without quotes, is an error that says so: give the field a type.
+
+The reader is strict (RFC 8259): no comments, no comma after the last item, no name twice in an
+object, 100 objects and arrays deep at most.
+
+Examples: [`invoice-rows.json.yaml`](v1/examples/invoice-rows.json.yaml) (JSON Lines, rows put together
+into invoices) and the format of [`orders-to-json`](../../examples/flows/orders-to-json/orders.json.yaml).
+
+### Documents as they are
+
+Without `fields` and `records`, a format writes any document, and reads none.
+
+**JSON** writes the values as they are, in the order of their properties (as in JavaScript, a
+property whose name is a whole number, such as `"10"`, comes first): decimal strings stay strings. A
+value JSON cannot hold, such as `NaN`, `-0`, `undefined`, a hole in an array or a cycle, is an
 error, not silently dropped or changed.
 Example: [`order.json.yaml`](v1/examples/order.json.yaml).
 
-## XML
+**XML** writes an object as an element with one child per property, in order. A string, a number or
+a boolean becomes the text of an element, or an attribute:
 
 ```yaml
 formatVersion: 1
@@ -322,20 +449,11 @@ items: { lines: Line }
 attributes: [lineNumber]
 ```
 
-An object becomes an element with one child per property, in order. A string, a number or a
-boolean becomes the text of an element, or an attribute.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `root` | | Element of each document. |
-| `wrapper` | | Element around the documents, so that a file holds several; without it a file holds exactly one. |
-| `namespace` | | Default namespace, on the outermost element. |
-| `names` | | Element or attribute name of a property, when it differs from the property name. A property whose name is not a valid XML name needs one. |
-| `items` | | For an array property, the element of each item: the array becomes one element holding them. Without an entry, each item is an element named after the property. |
-| `attributes` | | Properties written as attributes of their parent. |
-| `encoding`, `bom`, `lineEnding` | `utf-8`, `false`, `lf` | See above. A character the encoding lacks is written as a character reference. |
-| `declaration` | `true` | Writes `<?xml version="1.0" encoding="..."?>`; needed for any encoding but UTF-8. |
-| `indent` | `2` | Spaces per level; `0` writes the document on one line. |
+| Key | Meaning |
+| --- | --- |
+| `names` | Element or attribute name of a property, when it differs from the property name. A property whose name is not a valid XML name needs one. |
+| `items` | For an array property, the element of each item: the array becomes one element holding them. Without an entry, each item is an element named after the property. |
+| `attributes` | Properties written as attributes of their parent. |
 
 `null`, an array directly inside an array, two attributes of the same name, a number that
 JavaScript writes with an exponent (`1e21`; give it as a decimal string) and characters that
@@ -346,4 +464,4 @@ Example: [`orders.xml.yaml`](v1/examples/orders.xml.yaml).
 
 The tests of [`packages/erp-formats`](../../packages/erp-formats) load every example against its
 schema, check that broken variants fail, write the canonical examples with every format, and
-read the CSV and fixed-width files back to the same documents, including with random documents.
+read the files back to the same documents, including with random documents and damaged files.

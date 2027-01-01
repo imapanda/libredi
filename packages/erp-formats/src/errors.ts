@@ -12,6 +12,8 @@ export interface Position {
   record?: string;
   /** Column, as the format names it. */
   column?: string;
+  /** Place in an XML or JSON file, such as /Orders/Order/Lines/Line/@no or /orders/0/lines/1/qty. */
+  node?: string;
   /** Document given to a renderer, from 1. */
   document?: number;
   /** Path of the value in that document, such as lines[1].unitPrice.amount. */
@@ -25,6 +27,7 @@ function describe(position: Position): string {
   if (position.line !== undefined) parts.push(`line ${position.line}`);
   if (position.character !== undefined) parts.push(`character ${position.character}`);
   if (position.offset !== undefined) parts.push(`byte ${position.offset}`);
+  if (position.node !== undefined) parts.push(position.node);
   if (position.record !== undefined) parts.push(`record ${position.record}`);
   if (position.column !== undefined) parts.push(`column ${position.column}`);
   if (position.path !== undefined) parts.push(position.path);

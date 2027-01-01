@@ -19,8 +19,8 @@ import {
   type ValueDefaults,
   validateSchema,
 } from "./layout.ts";
-import { assemble, type ReadRecord, renderRecords } from "./records.ts";
-import { type DecimalMark, type JsonObject, withMark, withoutMark } from "./values.ts";
+import { assemble, fromFileText, type ReadRecord, renderRecords, toFileText } from "./records.ts";
+import type { DecimalMark, JsonObject } from "./values.ts";
 
 /**
  * What a text value that a spreadsheet would read as a formula becomes: `quote` (the default) puts
@@ -184,7 +184,7 @@ function trimSpaces(text: string): string {
 function cellText(format: CsvFormat, column: Column, cell: string, where: Position): string {
   // What stands for no value is the format's own text, not a value of the document.
   if (column.value !== undefined || cell === "" || cell === column.emptyAs) return cell;
-  if (column.type !== "string") return withoutMark(column, cell);
+  if (column.type !== "string") return toFileText(column, cell, where);
   if (format.trimValues && trimSpaces(cell) !== cell) {
     throw new FormatError(
       `${JSON.stringify(cell)} starts or ends with a space, which a reader would drop (trimValues)`,
@@ -479,7 +479,7 @@ export function* readCsvRecords(
       cells: record.columns.map((column, index) => {
         const cell = found[places?.[index] ?? index] ?? "";
         if (column.value !== undefined || cell === "" || cell === column.emptyAs) return cell;
-        if (column.type !== "string") return withMark(column, cell, () => cellWhere(index));
+        if (column.type !== "string") return fromFileText(column, cell, () => cellWhere(index));
         return format.unquoteFormulaGuard ? unguardFormula(cell) : cell;
       }),
       where: { ...where, record: record.name },

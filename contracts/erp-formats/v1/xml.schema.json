@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/erp-formats/v1/xml.schema.json",
   "title": "XML format",
-  "description": "How documents are written as an XML file (version 1). An object becomes an element with one child per property, in order; a string, a number or a boolean becomes the text of an element, or an attribute.",
+  "description": "How documents are written as an XML file, and read from one (version 1). With fields and records, the format describes the file: where each value is and which elements repeat; it is read and written. Without them, a document is written as it is: an object becomes an element with one child per property, in order; a string, a number or a boolean becomes the text of an element, or an attribute.",
   "type": "object",
   "properties": {
     "formatVersion": { "description": "Version of this format.", "const": 1 },
@@ -10,18 +10,58 @@
     "name": { "$ref": "common.schema.json#/$defs/name" },
     "description": { "type": "string" },
     "root": {
-      "description": "Element of each document.",
-      "$ref": "#/$defs/elementName"
+      "description": "Element of each document, or of each row with rows.",
+      "$ref": "common.schema.json#/$defs/nodePath"
     },
     "wrapper": {
-      "description": "Element around the documents, so that one file holds several. Without it, a file holds exactly one document.",
-      "$ref": "#/$defs/elementName"
+      "description": "Element around the documents, so that one file holds several. Without it, a file holds exactly one document. With fields or records, it may be a path of elements, such as Envelope/Body/Orders.",
+      "$ref": "common.schema.json#/$defs/nodePath"
     },
     "namespace": {
-      "description": "Default namespace, declared on the outermost element.",
+      "description": "Default namespace, declared on the outermost element: the one of every element of the format without a prefix. An attribute without a prefix is in no namespace.",
       "type": "string",
       "minLength": 1
     },
+    "namespaces": {
+      "description": "With fields or records: the namespace of each prefix that the paths use. They are declared on the outermost element; a reader compares namespaces, whatever the prefixes of the file.",
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "file": {
+      "description": "Values outside the documents, from the outermost element of the wrapper, such as Header/Sender. They are the same in every document of the file, and a reader gives them to each.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/field" }
+    },
+    "fields": {
+      "description": "The values of a document, from its element.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/field" }
+    },
+    "records": {
+      "description": "The elements that repeat in a document, such as its lines.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/record" }
+    },
+    "rows": { "$ref": "common.schema.json#/$defs/valueRows" },
+    "unknown": { "$ref": "common.schema.json#/$defs/unknown" },
+    "missingValues": {
+      "description": "With fields or records, what is written for a missing value: nothing (omit, the default), or its element or attribute without a value (empty). A reader takes both as no value.",
+      "enum": ["omit", "empty"],
+      "default": "omit"
+    },
+    "trimValues": {
+      "description": "With fields or records: spaces and line breaks at the start and the end of a text are padding. A reader drops them, and a text that has some is an error when writing. Around numbers and dates they never count.",
+      "type": "boolean",
+      "default": false
+    },
+    "decimalMark": { "$ref": "common.schema.json#/$defs/decimalMark" },
+    "thousandsSeparator": { "$ref": "common.schema.json#/$defs/thousandsSeparator" },
+    "sign": { "$ref": "common.schema.json#/$defs/sign" },
+    "datePattern": { "$ref": "common.schema.json#/$defs/datePattern" },
+    "twoDigitYearsFrom": { "$ref": "common.schema.json#/$defs/twoDigitYearsFrom" },
     "encoding": { "$ref": "common.schema.json#/$defs/textEncoding" },
     "bom": { "$ref": "common.schema.json#/$defs/bom" },
     "declaration": {
@@ -59,6 +99,60 @@
   "required": ["formatVersion", "format", "root"],
   "additionalProperties": false,
   "$defs": {
+    "field": {
+      "description": "One value of the file. Exactly one of field and value says where it comes from.",
+      "type": "object",
+      "properties": {
+        "path": { "$ref": "common.schema.json#/$defs/nodePath" },
+        "field": {
+          "description": "Path of the value in the document, or in the item of its record.",
+          "$ref": "common.schema.json#/$defs/path"
+        },
+        "value": {
+          "description": "A constant, such as the version of the file. Written as is, and checked by a reader.",
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "description": "string: copied as is. decimal: a decimal string of the document. integer: a whole number, read as a JSON number. date: a date in ISO 8601, written as datePattern says. boolean: true or false.",
+          "enum": ["string", "decimal", "integer", "date", "boolean"],
+          "default": "string"
+        },
+        "required": { "$ref": "common.schema.json#/$defs/column/properties/required" },
+        "scale": { "$ref": "common.schema.json#/$defs/column/properties/scale" },
+        "impliedDecimals": {
+          "$ref": "common.schema.json#/$defs/column/properties/impliedDecimals"
+        },
+        "decimalMark": { "$ref": "common.schema.json#/$defs/column/properties/decimalMark" },
+        "thousandsSeparator": {
+          "$ref": "common.schema.json#/$defs/column/properties/thousandsSeparator"
+        },
+        "sign": { "$ref": "common.schema.json#/$defs/column/properties/sign" },
+        "datePattern": { "$ref": "common.schema.json#/$defs/column/properties/datePattern" },
+        "twoDigitYearsFrom": {
+          "$ref": "common.schema.json#/$defs/column/properties/twoDigitYearsFrom"
+        },
+        "emptyAs": { "$ref": "common.schema.json#/$defs/column/properties/emptyAs" }
+      },
+      "required": ["path"],
+      "oneOf": [{ "required": ["field"] }, { "required": ["value"] }],
+      "additionalProperties": false
+    },
+    "record": {
+      "description": "An element that repeats: its path, the last name being the one that repeats, such as Lines/Line.",
+      "type": "object",
+      "properties": {
+        "path": { "$ref": "common.schema.json#/$defs/nodePath" },
+        "source": {
+          "description": "Path of the list whose items it gives, such as lines.",
+          "$ref": "common.schema.json#/$defs/path"
+        },
+        "fields": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/field" } },
+        "records": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/record" } }
+      },
+      "required": ["path", "source"],
+      "additionalProperties": false
+    },
     "elementName": {
       "description": "An XML name, limited to ASCII letters, digits, '_', '-' and '.', starting with a letter or '_'.",
       "type": "string",

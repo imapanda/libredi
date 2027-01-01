@@ -1,0 +1,29 @@
+# A reference flow: the despatches the ERP exports, as XML, to the DESADV messages a fictitious
+# distributor receives before the goods arrive. Run it with
+#   libredi convert examples/flows/xml-to-desadv/fixtures/des-0100.xml \
+#     --flow examples/flows/xml-to-desadv/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000910
+formatVersion: 1
+name: ERP despatches in XML to the distributor
+description: >-
+  Reads the XML export of the despatches, where each pallet holds its own lines, turns each
+  despatch into a canonical despatch advice (an ERP mapping), then into a DESADV D.96A message (the
+  distributor's mapping), in one interchange.
+mappings:
+  - despatch.mapping.yaml
+  - desadv.mapping.yaml
+format: despatches.xml.yaml
+message:
+  associationCode: EAN007
+envelope:
+  syntax: { identifier: UNOC, version: 3 }
+  sender: { id: "9520000000035", qualifier: "14" }
+  recipient: { id: "9520000000011", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: two despatches, the first on two pallets that share a line
+    input:
+      despatches.xml: fixtures/des-0100.xml
+    reference: IC000910
+    preparedAt: "2030-10-20T08:30"
+    expected: fixtures/des-0100.edi

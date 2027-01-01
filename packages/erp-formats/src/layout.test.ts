@@ -69,7 +69,7 @@ describe("format configurations", () => {
       "/indent must be <= 8",
     );
     expect(problems(loadXmlFormat, { formatVersion: 1, format: "xml", root: "1x" })).toContain(
-      '/root must match pattern "^[A-Za-z_][A-Za-z0-9._-]*$"',
+      "/root is the name of one element without a prefix, unless fields describe the file",
     );
     expect(
       problems(

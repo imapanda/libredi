@@ -168,7 +168,11 @@ const DATES_ONLY = ["datePattern", "twoDigitYearsFrom"] as const;
 const NOT_COUNTED = ["type", "required", "groupBy", "emptyAs"] as const;
 
 /** The options of a column that do not go together, whatever the record type. */
-function columnProblems(column: Column, raw: ColumnConfig, defaults: RawFiles): LayoutProblem[] {
+export function columnProblems(
+  column: Column,
+  raw: ColumnConfig,
+  defaults: ValueDefaults,
+): LayoutProblem[] {
   const problems: LayoutProblem[] = [];
   const problem = (key: string, message: string) => problems.push({ path: `/${key}`, message });
   const number = column.type === "decimal" || column.type === "integer";

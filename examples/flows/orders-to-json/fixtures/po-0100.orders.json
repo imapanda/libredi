@@ -1,0 +1,58 @@
+{
+  "import": "purchase-orders",
+  "version": 1,
+  "source": {
+    "kind": "order",
+    "schema": 1
+  },
+  "orders": [
+    {
+      "number": "PO-0100",
+      "orderedOn": "2030-10-15",
+      "deliverOn": "2030-10-22",
+      "currency": "EUR",
+      "customer": {
+        "gln": "9520000000011",
+        "name": "SAMPLE RETAIL SA"
+      },
+      "shipTo": {
+        "gln": "9520000000028"
+      },
+      "lines": [
+        {
+          "line": 1,
+          "item": {
+            "gtin": "9520000010010",
+            "code": "SUP-001",
+            "label": "SAMPLE BISCUITS 200G"
+          },
+          "quantity": 12,
+          "unit": "PCE",
+          "unitPrice": 1.00
+        },
+        {
+          "line": 2,
+          "item": {
+            "gtin": "9520000010027",
+            "code": "SUP-002",
+            "label": "SAMPLE JUICE 1L"
+          },
+          "quantity": 24,
+          "unit": "PCE",
+          "unitPrice": 2.50
+        },
+        {
+          "line": 3,
+          "item": {
+            "gtin": "9520000010034",
+            "code": "SUP-003",
+            "label": "SAMPLE COFFEE 250G"
+          },
+          "quantity": 6,
+          "unit": "PCE",
+          "unitPrice": 12.00
+        }
+      ]
+    }
+  ]
+}

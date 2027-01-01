@@ -10,15 +10,7 @@ import {
   serializeData,
   validate,
 } from "@libredi/edifact";
-import {
-  FormatError,
-  readCsv,
-  readFixedWidth,
-  renderCsv,
-  renderFixedWidth,
-  renderJson,
-  renderXml,
-} from "@libredi/erp-formats";
+import { FormatError, readFiles, renderFiles } from "@libredi/erp-formats";
 import { MappingError } from "@libredi/mapping";
 import type { MappingPool } from "@libredi/mapping/pool";
 import type { Flow } from "./flow.ts";
@@ -144,16 +136,7 @@ export async function convertInbound(
   });
   const outputs = await mapped(flow, pool, documents);
   try {
-    switch (flow.format.format) {
-      case "csv":
-        return renderCsv(flow.format, outputs);
-      case "fixed-width":
-        return renderFixedWidth(flow.format, outputs);
-      case "json":
-        return [{ name: flow.outputName, bytes: renderJson(flow.format, outputs) }];
-      case "xml":
-        return [{ name: flow.outputName, bytes: renderXml(flow.format, outputs) }];
-    }
+    return renderFiles(flow.format, outputs, flow.outputName);
   } catch (error) {
     if (error instanceof FormatError) {
       throw new ConvertError("output", `The ERP file cannot be written: ${error.message}`);
@@ -172,9 +155,7 @@ export async function convertOutbound(
 ): Promise<Uint8Array> {
   let documents: unknown[];
   try {
-    if (flow.format.format === "csv") documents = readCsv(flow.format, files);
-    else if (flow.format.format === "fixed-width") documents = readFixedWidth(flow.format, files);
-    else throw new ConvertError("input", `A ${flow.format.format} format cannot be read.`);
+    documents = readFiles(flow.format, files);
   } catch (error) {
     if (error instanceof FormatError) {
       throw new ConvertError("input", `The ERP file cannot be read: ${error.message}`);

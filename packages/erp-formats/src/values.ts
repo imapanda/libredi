@@ -3,7 +3,7 @@ import { FormatError, type Position } from "./errors.ts";
 export type DecimalMark = "." | ",";
 export type ThousandsSeparator = "." | "," | " " | "\u00a0" | "\u202f" | "'" | "\u2019";
 export type SignPlace = "leading" | "trailing";
-export type ColumnType = "string" | "decimal" | "integer" | "date";
+export type ColumnType = "string" | "decimal" | "integer" | "date" | "boolean";
 
 /** How the numbers of a column are written. */
 export interface NumberStyle {
@@ -259,4 +259,15 @@ export function withMark(
   const marked = `${digits.slice(0, -scale)}${column.decimalMark}${digits.slice(-scale)}`;
   if (!number.negative) return marked;
   return column.sign === "trailing" ? `${marked}-` : `-${marked}`;
+}
+
+/** A text without the spaces and the line breaks around it, as XML and JSON have them. */
+export function trimSpace(text: string): string {
+  const space = (char: string | undefined) =>
+    char === " " || char === "\n" || char === "\t" || char === "\r";
+  let start = 0;
+  let end = text.length;
+  while (start < end && space(text[start])) start++;
+  while (end > start && space(text[end - 1])) end--;
+  return text.slice(start, end);
 }

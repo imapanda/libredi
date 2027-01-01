@@ -46,7 +46,7 @@ describe("the reference flows", () => {
   const pool = createMappingPool({ size: 2 });
   afterAll(() => pool.close());
 
-  it("are the seven of the examples", () => {
+  it("are the nine of the examples", () => {
     expect(names.sort()).toEqual([
       "csv-to-desadv",
       "csv-to-invoic",
@@ -54,7 +54,9 @@ describe("the reference flows", () => {
       "desadv-to-csv",
       "invoic-to-csv",
       "orders-to-csv",
+      "orders-to-json",
       "ordrsp-to-csv",
+      "xml-to-desadv",
     ]);
   });
 

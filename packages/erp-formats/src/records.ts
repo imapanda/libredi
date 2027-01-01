@@ -21,6 +21,8 @@ import {
   parseDecimal,
   parseInteger,
   setPath,
+  withMark,
+  withoutMark,
 } from "./values.ts";
 
 /** The text of each column of one record, before the syntax of the file. */
@@ -55,8 +57,39 @@ export function formatCell(column: Column, value: unknown, where: Position): str
   return text;
 }
 
+/**
+ * What the file holds for a cell that `formatCell` gave: the digits alone for a number with implied
+ * decimals. Refuses a value that would then read as no value.
+ */
+export function toFileText(
+  column: Column,
+  cell: string,
+  where: Position,
+  finish: (text: string) => string = (text) => text,
+): string {
+  if (column.value !== undefined || cell === "" || cell === column.emptyAs) return cell;
+  const text = finish(withoutMark(column, cell));
+  if (text === column.emptyAs) {
+    throw new FormatError(
+      `would be written ${JSON.stringify(text)}, which stands for no value (emptyAs)`,
+      where,
+    );
+  }
+  return text;
+}
+
+/** The inverse of toFileText: the cell that `parseCell` takes, from what the file holds. */
+export function fromFileText(column: Column, text: string, where: () => Position): string {
+  if (column.value !== undefined || text === "" || text === column.emptyAs) return text;
+  return withMark(column, text, where);
+}
+
 function formatValue(column: Column, value: unknown, where: Position): string {
   if (column.type === "integer") return formatInteger(value, column, where);
+  if (column.type === "boolean") {
+    if (typeof value === "boolean") return String(value);
+    throw new FormatError(`is ${kind(value)}, not true or false`, where);
+  }
   if (typeof value !== "string") {
     if (column.type === "decimal") {
       throw new FormatError(
@@ -76,7 +109,7 @@ function formatValue(column: Column, value: unknown, where: Position): string {
 }
 
 /** The items a record type with a source writes for a document, with their paths. */
-function itemsOf(document: JsonObject, source: string, at: Position): [unknown, string][] {
+export function itemsOf(document: JsonObject, source: string, at: Position): [unknown, string][] {
   const list = getPath(document, source, { ...at, path: source });
   if (list !== undefined && !Array.isArray(list)) {
     throw new FormatError(`is ${kind(list)}, not an array`, { ...at, path: source });
@@ -108,7 +141,11 @@ const sumOf = (counts: ReadonlyMap<string, number>, names: readonly string[]) =>
   names.reduce((total, name) => total + (counts.get(name) ?? 0), 0);
 
 /** The value that every document has at `path`: a record of the file holds one for all. */
-function sharedValue(documents: readonly JsonObject[], path: string, where: Position): unknown {
+export function sharedValue(
+  documents: readonly JsonObject[],
+  path: string,
+  where: Position,
+): unknown {
   const first = getPath(documents[0] ?? {}, path, { ...where, document: 1 });
   for (const [d, document] of documents.entries()) {
     const at = { ...where, document: d + 1, path };
@@ -213,6 +250,11 @@ export function parseCell(column: Column, text: string, where: Position): JsonVa
   if (column.type === "decimal") return parseDecimal(text, column, where);
   if (column.type === "integer") return parseInteger(text, column, where);
   if (column.date !== undefined) return parseDate(text, column.date, where);
+  if (column.type === "boolean") {
+    if (text === "true" || text === "1") return true;
+    if (text === "false" || text === "0") return false;
+    throw new FormatError(`${JSON.stringify(text)} is not true or false`, where);
+  }
   return text;
 }
 

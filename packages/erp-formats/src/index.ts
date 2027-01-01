@@ -27,10 +27,14 @@ export {
   readFixedWidthRecords,
   renderFixedWidth,
 } from "./fixed-width.ts";
+export type { ErpFormat } from "./formats.ts";
+export { loadFormat, readFiles, renderFiles, whyNotReadable } from "./formats.ts";
 export type { JsonFormat } from "./json.ts";
-export { loadJsonFormat, renderJson } from "./json.ts";
+export { isDescribedJson, loadJsonFormat, renderJson } from "./json.ts";
+export { readJson } from "./json-read.ts";
 export type { Column, RecordFile, RecordType } from "./layout.ts";
 export type { ReadRecord } from "./records.ts";
 export type { JsonObject, JsonValue } from "./values.ts";
 export type { XmlFormat } from "./xml.ts";
-export { loadXmlFormat, renderXml } from "./xml.ts";
+export { isDescribedXml, loadXmlFormat, renderXml } from "./xml.ts";
+export { readXml } from "./xml-read.ts";

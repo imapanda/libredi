@@ -10,6 +10,7 @@ import {
   loadFixedWidthFormat,
   loadJsonFormat,
   loadXmlFormat,
+  whyNotReadable,
   type XmlFormat,
 } from "@libredi/erp-formats";
 import { parse } from "yaml";
@@ -178,12 +179,21 @@ async function canonicalProperties(documentType: string): Promise<Set<string>> {
 /**
  * The top-level properties of the documents a format reads or writes: the first name of each
  * path of a record type without source, of each `documentField`, and the source of a record type
- * with one (`lines`, `rows`). JSON and XML write whole documents: they say nothing of their shape.
+ * with one (`lines`, `rows`), and the same for the fields and records that describe a JSON or an
+ * XML file. Without them, JSON and XML write whole documents and say nothing of their shape.
  */
 function formatProperties(format: ErpFormat): Set<string> | null {
-  if (!("files" in format)) return null;
   const names = new Set<string>();
   const first = (path: string) => path.split(/[.[]/)[0] as string;
+  if (!("files" in format)) {
+    const { tree } = format;
+    if (tree === undefined) return null;
+    const { file, fields, records, rows } = tree;
+    const own = rows === undefined ? [...file, ...fields] : file;
+    for (const { field } of own) if (field !== undefined) names.add(first(field));
+    for (const { source } of rows === undefined ? records : [rows]) names.add(first(source));
+    return names;
+  }
   for (const file of format.files) {
     for (const record of file.records) {
       if (record.source !== undefined) names.add(first(record.source));
@@ -282,10 +292,9 @@ export async function loadFlow(path: string): Promise<Flow> {
       `${mappingFile}: the message of a flow is an EDIFACT message with a version such as D.96A, not ${syntax} ${version}`,
     );
   }
-  if (direction === "outbound" && (format.format === "json" || format.format === "xml")) {
-    throw new FlowError(
-      `${flow.format}: an outbound flow reads ERP files, and ${format.format} is written only`,
-    );
+  const unreadable = direction === "outbound" ? whyNotReadable(format) : undefined;
+  if (unreadable !== undefined) {
+    throw new FlowError(`${flow.format}: an outbound flow reads ERP files, and ${unreadable}`);
   }
   await checkFormat(format, flow.format, mappings, flow.mappings, direction);
 

@@ -1,0 +1,136 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP despatches (XML) to canonical despatch advice
+description: >-
+  Reads a despatch of the XML export of a fictitious ERP, as its format gives it, and builds the
+  canonical despatch advice: its lines, and one pallet per SSCC with what it holds.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: xml
+    type: despatch
+    version: "3"
+  canonical:
+    documentType: despatchAdvice
+    schemaVersion: 1
+fields:
+  documentType:
+    expression: '"despatchAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: number
+  issueDate:
+    expression: shippedOn
+  despatchDate:
+    expression: shippedOn
+  estimatedDeliveryDate:
+    expression: expectedOn
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: supplierGln }
+      buyer:
+        fields:
+          gln: { expression: customerGln }
+      shipTo:
+        fields:
+          gln: { expression: deliverToGln }
+  references:
+    forEach: orderNumber
+    fields:
+      type: { expression: '"order"' }
+      value: { expression: $ }
+  lines:
+    forEach: lines
+    fields:
+      lineNumber: { expression: line }
+      product:
+        fields:
+          gtin: { expression: gtin }
+      quantity:
+        fields:
+          value: { expression: quantity }
+          unit: { expression: unit }
+  packages:
+    forEach: pallets
+    fields:
+      type: { expression: '"pallet"' }
+      sscc: { expression: sscc }
+      contents:
+        forEach: contents
+        fields:
+          lineNumber: { expression: line }
+          quantity:
+            fields:
+              value: { expression: quantity }
+              unit: { expression: unit }
+          batchNumber: { expression: batch }
+fixtures:
+  - name: a despatch of two lines on two pallets
+    input:
+      number: DES-0100
+      shippedOn: "2030-10-20"
+      expectedOn: "2030-10-21"
+      orderNumber: PO-0100
+      supplierGln: "9520000000035"
+      customerGln: "9520000000011"
+      deliverToGln: "9520000000028"
+      lines:
+        - { line: 1, gtin: "9520000010010", quantity: "48", unit: PCE }
+        - { line: 2, gtin: "9520000010027", quantity: "24", unit: PCE }
+      pallets:
+        - sscc: "395200000000000012"
+          contents:
+            - { line: 1, quantity: "40", unit: PCE, batch: LOT-0001 }
+        - sscc: "395200000000000029"
+          contents:
+            - { line: 1, quantity: "8", unit: PCE, batch: LOT-0002 }
+            - { line: 2, quantity: "24", unit: PCE }
+    expected:
+      documentType: despatchAdvice
+      schemaVersion: 1
+      documentNumber: DES-0100
+      issueDate: "2030-10-20"
+      despatchDate: "2030-10-20"
+      estimatedDeliveryDate: "2030-10-21"
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+        shipTo: { gln: "9520000000028" }
+      references:
+        - { type: order, value: PO-0100 }
+      lines:
+        - { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "48", unit: PCE } }
+        - { lineNumber: 2, product: { gtin: "9520000010027" }, quantity: { value: "24", unit: PCE } }
+      packages:
+        - type: pallet
+          sscc: "395200000000000012"
+          contents:
+            - { lineNumber: 1, quantity: { value: "40", unit: PCE }, batchNumber: LOT-0001 }
+        - type: pallet
+          sscc: "395200000000000029"
+          contents:
+            - { lineNumber: 1, quantity: { value: "8", unit: PCE }, batchNumber: LOT-0002 }
+            - { lineNumber: 2, quantity: { value: "24", unit: PCE } }
+  - name: a despatch without pallets
+    input:
+      number: DES-0101
+      shippedOn: "2030-10-20"
+      supplierGln: "9520000000035"
+      customerGln: "9520000000011"
+      lines:
+        - { line: 1, gtin: "9520000010034", quantity: "6", unit: PCE }
+    expected:
+      documentType: despatchAdvice
+      schemaVersion: 1
+      documentNumber: DES-0101
+      issueDate: "2030-10-20"
+      despatchDate: "2030-10-20"
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      lines:
+        - { lineNumber: 1, product: { gtin: "9520000010034" }, quantity: { value: "6", unit: PCE } }
