@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
@@ -256,5 +258,50 @@ func TestATransientArchiveFailureLeavesTheFileInPlace(t *testing.T) {
 	}
 	if _, err := w.Scan(t.Context()); err != nil || len(delivered) != 1 {
 		t.Fatalf("next scan: %v, %v", delivered, err)
+	}
+}
+
+// What a name of the folder holds can change between the scan and the read: a FIFO, which a plain
+// open would wait on for ever, and a folder are refused at once; a link is not the file listed.
+func TestAFileIsOpenedOnlyWhenItIsOne(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo.edi"), 0o600); err != nil {
+		t.Skipf("no FIFO here: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "real.edi"), []byte("UNB'"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.edi", filepath.Join(dir, "link.edi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "folder.edi"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	delivered := false
+	w := &Watcher{Config: Config{Dir: dir, DoneDir: "done"}, Archive: &archive.Memory{},
+		Deliver: func(context.Context, Received) error { delivered = true; return nil }}
+	for _, name := range []string{"fifo.edi", "link.edi", "folder.edi"} {
+		done := make(chan error, 1)
+		go func() { _, err := w.take(t.Context(), root, nil, name, observation{size: 4}); done <- err }()
+		select {
+		case err := <-done:
+			if delivered || err == nil && name != "link.edi" {
+				t.Errorf("%s: %v, delivered %v", name, err, delivered)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the scan waits on it", name)
+		}
+	}
+	info, err := os.Lstat(filepath.Join(dir, "real.edi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.take(t.Context(), root, nil, "real.edi", observation{info.Size(), info.ModTime()}); err != nil || !delivered {
+		t.Errorf("the file: %v, delivered %v", err, delivered)
 	}
 }

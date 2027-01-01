@@ -37,7 +37,7 @@ type ClaimedJob struct {
 type Stats struct {
 	Depth            int64 // jobs ready to be claimed now
 	InFlight         int64 // jobs claimed whose lease has not run out
-	OldestAgeSeconds int64 // age of the oldest ready job; 0 when none is
+	OldestAgeSeconds int64 // how long the oldest ready job has been ready; 0 when none is
 	DeadLettered     int64 // jobs given up on
 }
 

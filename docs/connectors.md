@@ -24,7 +24,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
-| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `retryFor` (24 hours by default, 7 days at most) is how long a delivery to a server that is down is tried again; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
@@ -346,7 +346,8 @@ mails; a refusal of the connectors or of their configuration (a token the api re
 it does not have) leaves the mail unseen, and
 each poll reports it, until it is fixed.
 
-A login the server refuses for its credentials stops the mailbox's poller until the service
+A login the server refuses for its credentials pauses the mailbox's poller for an hour (`polling
+paused` in the log, and the alert `LibrediEndpointDisabled`) or until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
 `NO` without a code, or with `AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED` or another
 code that does not say it is temporary. So does a certificate that fails verification. A
@@ -359,12 +360,10 @@ an hour; a poll that does not fail at the login goes back to the interval.
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
 `contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
-reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
-will not change (422: the object is missing or of another size; 413: over what the partner may
-send, #398), anything else is tried again (429: a rate or a quota of the partner, later). A file
-of a remote server refused for good (413 or 422) stays in place and is not downloaded again until
-it changes, or for an hour; it does not stop the polling of its endpoint. Any other refusal (a
-token refused, a role missing) is the endpoint's, and stops its poller, which says why.
+reading of the answers are written once: a 413 (over what the partner may send, #398) refuses the
+file for good, and sets it aside; anything else leaves it at its source, to be tried again (429: a
+rate or a quota of the partner, later; any other 4xx: once the token or the configuration is
+fixed). See [files that keep failing](#files-that-keep-failing).
 
 ## Files out
 
@@ -511,9 +510,10 @@ is fixed). The Prometheus rule `LibrediEndpointUntrusted` alerts on it
 alerts it sent: with several replicas, one incident may be alerted once by each replica that
 saw a refused transfer.
 
-- **A host key that is not the pinned one:** the endpoint's polling stops (`polling stopped`
-  in the logs), and its deliveries fail at once and are dead-lettered. Nothing is retried, as a
-  key that changed without notice may be an attack.
+- **A host key that is not the pinned one:** the endpoint's polling is paused (`polling paused`
+  in the logs; each hour, the key is looked at again), and its deliveries fail at once and are
+  dead-lettered. Nothing is sent to a server whose key changed without notice, which may be an
+  attack.
 - **A certificate that is not trusted, or expired:** polls are tried again at every interval,
   and deliveries with their retries. They go through again as soon as the server presents a
   trusted certificate.
@@ -548,8 +548,11 @@ service restarted; this check then reads the key the server presents and alerts 
 
   The file stays at its source, nothing is delivered or set aside, and the next poll connects
   again. No goroutine stays stuck on the dead connection.
-- **A poll is bounded twice:**
+- **A poll is bounded three times:**
   - by `PollTimeout` (10 minutes);
+  - by the listing of the folder: 100,000 entries or 48 MiB at most, over SFTP and FTP. Beyond, the
+    poll fails with `LISTING_TOO_LARGE` and takes nothing: archive or remove the files that stay in
+    the folder, or poll another one. An FTP server's answer to one command is bounded too, 1 MiB;
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
     polls, each short, a second apart rather than an interval. Each poll starts after the last
     file the one before took, so names that sort first do not keep the others waiting. The
@@ -566,9 +569,22 @@ service restarted; this check then reads the key the server presents and alerts 
     at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
     at most, with as much again at random;
   - once no slot of the endpoint was freed for 30 minutes, the endpoint is taken as stuck: a job
-    that meets it fails as any other, its attempts counted, and ends dead-lettered, where a
-    person sees it. An endpoint that is slow but delivers frees its slots, so its jobs only wait,
-    whatever their age.
+    that meets it fails as any other for what may pass (next point). An endpoint that is slow but
+    delivers frees its slots, so its jobs only wait, whatever their age.
+- **A server that is down for hours** (#664): a delivery that fails for what may pass (a connection
+  refused or cut, a 5xx, a disk full) is tried again for `deliver.retryFor` after its job was sent,
+  24 hours by default and 7 days at most:
+  - it waits a fifth of the time it has failed for, 2 seconds at least and 5 minutes at most, and as
+    much again at random, so it goes out within 10 minutes of the server's return or so;
+  - one delivery at a time tries an endpoint that is down, per replica. The others wait for it
+    without a connection of their own, so a thousand messages cost a server that comes back no more
+    than one does;
+  - `libredi_connector_endpoint_unreachable` is 1 meanwhile, and the alert
+    `LibrediEndpointUnreachable` fires after 15 minutes: long before the messages fail;
+  - after that time, five more tries, then the message is `failed` with `UNREACHABLE`.
+
+  What cannot pass fails at once: another file under the same name (`CONFLICT`), a login or a file
+  refused (`REJECTED`), a destination that is not allowed (`DESTINATION_FORBIDDEN`).
 
   One poll runs at a time per endpoint, under its lease.
 - **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
@@ -600,7 +616,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` |
 | `libredi_queue_depth` | gauge | `queue` (read every 15 s) |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` (how long the oldest job ready to run has been ready) |
 | `libredi_connector_files_received_total` | counter | `endpoint` |
 | `libredi_connector_files_delivered_total` | counter | `endpoint` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
@@ -608,7 +624,10 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
-| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose server refuses the connectors, which try it again every hour (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_endpoint_unreachable` | gauge | `endpoint`, `environment`: 1 while the last delivery failed for what may pass (alert `LibrediEndpointUnreachable`) |
+| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll without an error, or the start of the service |
+| `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
 | `libredi_connector_intake_refused` | gauge | `endpoint`, `environment`: 1 while the api refuses the connectors rather than a file (alert `LibrediIntakeRefused`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |

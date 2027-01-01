@@ -229,8 +229,28 @@ tests:
           - exp_labels: { severity: critical, endpoint: old-mailbox, environment: production }
             exp_annotations:
               summary: "The endpoint old-mailbox of production is disabled"
-              description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+              description: "The connectors' log says why (endpoint disabled, polling paused): fix connectors.json and restart them."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
+
+  - name: an endpoint that takes no delivery for 15 minutes is a warning, a short outage is not
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_endpoint_unreachable{service="connectors",endpoint="partner-sftp",environment="production"}'
+        values: '0x5 1x60'
+      - series: 'libredi_connector_endpoint_unreachable{service="connectors",endpoint="erp-hook",environment="production"}'
+        values: '0x5 1x10 0x50'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: LibrediEndpointUnreachable
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: LibrediEndpointUnreachable
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: partner-sftp, environment: production }
+            exp_annotations:
+              summary: "The endpoint partner-sftp of production takes no delivery"
+              description: "Its server is down or refuses the connectors for now. The deliveries wait and are tried again for a day (deliver.retryFor), then their messages fail: ask the partner, or look at the ERP's server or the mail relay."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointunreachable"
 
   - name: the api refusing the connectors' token is critical, once it lasts
     interval: 1m

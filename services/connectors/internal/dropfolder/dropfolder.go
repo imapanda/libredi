@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -465,7 +466,7 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 
 func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
 	c := w.Config
-	f, err := root.Open(name)
+	f, err := openRegular(root, name)
 	if err != nil {
 		return Received{}, err
 	}
@@ -496,6 +497,28 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
 	return r, nil
+}
+
+// errNotRegular is a name of the folder that is no longer a regular file when it is opened.
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens a file of the folder to read it, and refuses anything else, whatever the
+// listing said: what the name holds may have changed since. It never waits for it, as the open of
+// a FIFO would.
+func openRegular(root *os.Root, name string) (*os.File, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s: %w", name, errNotRegular)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func unchanged(root *os.Root, name string, listed observation) bool {

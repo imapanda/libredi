@@ -144,7 +144,8 @@ groups:
           description: "Read the logs of the service: every request carries its request id."
 
       # An endpoint the connectors left off at start because its configuration cannot be used,
-      # such as a mailbox without authServId: the others run, this one moves no file.
+      # such as a mailbox without authServId, or whose server refuses them (#650): the others run,
+      # this one moves no file.
       - alert: LibrediEndpointDisabled
         expr: max by (endpoint, environment) (libredi_connector_endpoint_disabled) > 0
         for: 0m
@@ -152,8 +153,19 @@ groups:
           severity: critical
         annotations:
           summary: "The endpoint {{ $labels.endpoint }} of {{ $labels.environment }} is disabled"
-          description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+          description: "The connectors' log says why (endpoint disabled, polling paused): fix connectors.json and restart them."
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
+
+      # A partner's server down (#664): its deliveries wait, and are tried again for a day.
+      - alert: LibrediEndpointUnreachable
+        expr: max by (endpoint, environment) (libredi_connector_endpoint_unreachable) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The endpoint {{ $labels.endpoint }} of {{ $labels.environment }} takes no delivery"
+          description: "Its server is down or refuses the connectors for now. The deliveries wait and are tried again for a day (deliver.retryFor), then their messages fail: ask the partner, or look at the ERP's server or the mail relay."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointunreachable"
 
       # The api refuses the connectors rather than their files (#648): the files wait at their
       # source until the token or the configuration is fixed.

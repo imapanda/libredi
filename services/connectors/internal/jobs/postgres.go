@@ -267,7 +267,8 @@ func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	err = p.Pool.QueryRow(ctx, `select
 		count(*) filter (where vt <= clock_timestamp()),
 		count(*) filter (where vt > clock_timestamp() and read_ct > 0),
-		coalesce(extract(epoch from clock_timestamp() - min(enqueued_at) filter (where vt <= clock_timestamp())), 0)::bigint
+		-- since it was ready: a job that waited between two tries was sent long before
+		coalesce(extract(epoch from clock_timestamp() - min(vt) filter (where vt <= clock_timestamp())), 0)::bigint
 	from `+q).Scan(&s.Depth, &s.InFlight, &s.OldestAgeSeconds)
 	if err != nil || checkWithDeadLetter(queue) != nil {
 		return s, err // a queue with no room for "_dlq" has no dead-letter queue

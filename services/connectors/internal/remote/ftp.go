@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -117,11 +118,17 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			if err != nil {
 				return nil, err
 			}
-			first := s.track(conn)
-			if tlsConfig == nil || (first && c.TLS != FTPImplicitTLS) {
-				return conn, nil
+			if s.track(conn) { // the control connection
+				control := &controlConn{Conn: conn}
+				if c.TLS != FTPImplicitTLS {
+					return control, nil
+				}
+				return tls.Client(control, tlsConfig), nil
 			}
-			return tls.Client(conn, tlsConfig), nil
+			if tlsConfig == nil {
+				return s.data(conn), nil
+			}
+			return s.data(tls.Client(conn, tlsConfig)), nil
 		})}
 		if c.TLS != FTPPlaintext && c.TLS != FTPImplicitTLS {
 			options = append(options, ftp.DialWithExplicitTLS(tlsConfig))
@@ -149,6 +156,19 @@ type ftpSession struct {
 	mu    sync.Mutex
 	conns []net.Conn
 	done  bool
+	// listing is true while List runs: its data connection is bounded.
+	listing bool
+	bound   listingBound
+}
+
+// data is a new data connection: that of a listing stops at the bounds of a listing.
+func (s *ftpSession) data(conn net.Conn) net.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listing {
+		return listingConn{conn, &s.bound}
+	}
+	return conn
 }
 
 // track records a new connection and reports whether it is the first (the control one).
@@ -181,8 +201,21 @@ func notExist(err error) error {
 	return err
 }
 
+// List lists a folder of at most MaxListedFiles entries (ErrListingTooLarge beyond).
 func (s *ftpSession) List(dir string) ([]Entry, error) {
+	listing := func(on bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.listing = on
+	}
+	listing(true)
+	s.bound.start()
 	list, err := s.c.List(dir)
+	listing(false)
+	if s.bound.stop() || errors.Is(err, bufio.ErrTooLong) { // or a line of more than 64 KiB
+		_ = s.Close() // the server may still be sending
+		return nil, ErrListingTooLarge
+	}
 	if err != nil {
 		return nil, notExist(err)
 	}

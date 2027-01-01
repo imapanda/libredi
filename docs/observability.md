@@ -83,7 +83,7 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
 | `libredi_queue_depth` | gauge | `queue` | Messages waiting in a queue |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | Age of the oldest message waiting: a queue that is not drained |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the oldest job ready to run has been ready: a queue that is not drained |
 | `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the previous reading: each reading starts a new window, so one scraper should read them) |
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |

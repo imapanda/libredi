@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2/imapclient"
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
@@ -142,7 +141,7 @@ func (t *Tester) sftp(r *run, req Request) error {
 	// Close the connection itself when done: a polite SFTP close could wait on a server
 	// that never answers, past the time the test has.
 	defer func() { _ = conn.Close() }()
-	sc, err := sftp.NewClient(client)
+	session, err := remote.NewSFTPSession(client)
 	if err != nil {
 		r.step("list", func(*Step) string { return "LIST_FAILED" })
 		return nil
@@ -152,13 +151,13 @@ func (t *Tester) sftp(r *run, req Request) error {
 		dir = "."
 	}
 	if !r.step("list", func(st *Step) string {
-		infos, err := sc.ReadDir(dir)
+		entries, err := session.List(dir)
 		if err != nil {
 			return fsCode(err, "LIST_FAILED")
 		}
 		n := 0
-		for _, fi := range infos {
-			if fi.Mode().IsRegular() {
+		for _, e := range entries {
+			if !e.Dir {
 				n++
 			}
 		}
@@ -169,12 +168,12 @@ func (t *Tester) sftp(r *run, req Request) error {
 	}
 	r.step("write", func(*Step) string {
 		name := path.Join(dir, testName())
-		f, err := sc.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		f, err := session.Create(name)
 		if err != nil {
 			return fsCode(err, "WRITE_FAILED")
 		}
 		_, werr := f.Write([]byte("libredi connection test\n"))
-		if err := errors.Join(werr, f.Close(), sc.Remove(name)); err != nil {
+		if err := errors.Join(werr, f.Close(), session.Remove(name)); err != nil {
 			return fsCode(err, "WRITE_FAILED")
 		}
 		return ""

@@ -69,6 +69,14 @@ func (f *faults) Filecmd(r *sftp.Request) error {
 // that trusts its host key.
 func startSFTP(t *testing.T) (SFTPConfig, *faults) {
 	t.Helper()
+	mem := sftp.InMemHandler()
+	f := &faults{FileWriter: mem.FilePut, FileCmder: mem.FileCmd}
+	return startSFTPWith(t, sftp.Handlers{FileGet: mem.FileGet, FilePut: f, FileCmd: f, FileList: mem.FileList}), f
+}
+
+// startSFTPWith is startSFTP over other handlers.
+func startSFTPWith(t *testing.T, handlers sftp.Handlers) SFTPConfig {
+	t.Helper()
 	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -84,10 +92,6 @@ func startSFTP(t *testing.T) (SFTPConfig, *faults) {
 		return nil, errors.New("denied")
 	}}
 	config.AddHostKey(signer)
-	mem := sftp.InMemHandler()
-	f := &faults{FileWriter: mem.FilePut, FileCmder: mem.FileCmd}
-	handlers := sftp.Handlers{FileGet: mem.FileGet, FilePut: f, FileCmd: f, FileList: mem.FileList}
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +110,7 @@ func startSFTP(t *testing.T) (SFTPConfig, *faults) {
 	return SFTPConfig{
 		Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "TEST_PASSWORD"},
 		HostKeyFingerprint: ssh.FingerprintSHA256(signer.PublicKey()), Timeout: connconfig.Duration(5 * time.Second),
-	}, f
+	}
 }
 
 func serveSSH(conn net.Conn, config *ssh.ServerConfig, handlers sftp.Handlers) {

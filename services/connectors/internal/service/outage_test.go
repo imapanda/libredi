@@ -1,0 +1,154 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+)
+
+// #664: while an endpoint does not answer, one delivery at a time tries it, less and less often,
+// and the others wait without trying, their attempts not counted: an outage of a partner with a
+// thousand messages to send costs a try every few minutes, not a thousand.
+func TestOneDeliveryAtATimeTriesAnEndpointThatIsDown(t *testing.T) {
+	clock := time.Now()
+	down, tries := true, 0
+	registry := obs.NewRegistry()
+	s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), retryFor: DefaultRetryFor, metrics: newServiceMetrics(registry),
+		now: func() time.Time { return clock },
+		senders: map[string]sender{
+			senderKey("test", "partner"): func(context.Context, Delivery) error {
+				tries++
+				if down {
+					return errors.New("connection refused")
+				}
+				return nil
+			},
+			senderKey("test", "erp"): func(context.Context, Delivery) error { return nil },
+		}}
+	sent := clock
+	deliver := func(endpoint string) error {
+		return s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: sent, Message: envelope(t, "55555555-5555-4555-8555-555555555555",
+			map[string]any{"endpoint": endpoint, "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
+	}
+	gauge := `libredi_connector_endpoint_unreachable{endpoint="partner",environment="test"} `
+	// Twelve hours of an outage, with a hundred deliveries offered every ten seconds.
+	waits := 0
+	for range 12 * 360 {
+		for range 10 {
+			err := deliver("partner")
+			if wait, later := retry.AfterOf(err); errors.Is(err, jobs.ErrBusy) {
+				if !later || wait <= 0 || wait > 12*time.Minute {
+					t.Fatalf("a delivery waits %v", wait)
+				}
+				waits++
+			} else if err == nil {
+				t.Fatal("delivered to an endpoint that is down")
+			}
+		}
+		clock = clock.Add(10 * time.Second)
+	}
+	if tries < 70 || tries > 170 { // every 5 to 10 minutes, once the outage lasts
+		t.Errorf("%d tries in twelve hours, and %d waits", tries, waits)
+	}
+	if text := registry.Render(); !strings.Contains(text, gauge+"1") {
+		t.Errorf("the gauge does not say that the endpoint is down:\n%s", text)
+	}
+	if err := deliver("erp"); err != nil {
+		t.Errorf("another endpoint: %v", err)
+	}
+	// Back up: the next try goes through, and then every delivery.
+	down = false
+	clock = clock.Add(11 * time.Minute)
+	for range 3 {
+		if err := deliver("partner"); err != nil {
+			t.Fatalf("once the endpoint is back: %v", err)
+		}
+	}
+	if text := registry.Render(); !strings.Contains(text, gauge+"0") {
+		t.Errorf("the gauge still says that the endpoint is down:\n%s", text)
+	}
+}
+
+// What is not the endpoint's outage holds no other delivery back: a refusal for good, the archive
+// unable to answer. And a job older than the window does not wait for the endpoint: it is tried,
+// so that it ends.
+func TestWhatIsNotAnOutage(t *testing.T) {
+	clock := time.Now()
+	var answer error
+	tries := 0
+	s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), retryFor: DefaultRetryFor,
+		now:     func() time.Time { return clock },
+		senders: map[string]sender{senderKey("test", "partner"): func(context.Context, Delivery) error { tries++; return answer }}}
+	deliver := func(age time.Duration) error {
+		return s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: clock.Add(-age), Message: envelope(t, "66666666-6666-4666-8666-666666666666",
+			map[string]any{"endpoint": "partner", "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
+	}
+	for _, err := range []error{retry.Permanent(errors.New("conflict")), fmt.Errorf("read: %w", archive.ErrUnavailable)} {
+		answer, tries = err, 0
+		for range 2 {
+			if got := deliver(0); !errors.Is(got, err) {
+				t.Fatalf("%v: got %v", err, got)
+			}
+		}
+		if tries != 2 {
+			t.Errorf("%v: %d tries, want each delivery tried", err, tries)
+		}
+	}
+	answer, tries = errors.New("connection refused"), 0
+	_ = deliver(0)
+	if err := deliver(0); !errors.Is(err, jobs.ErrBusy) {
+		t.Errorf("a delivery right after a failure: %v, want it to wait", err)
+	}
+	if err := deliver(DefaultRetryFor + time.Minute); errors.Is(err, jobs.ErrBusy) || err == nil {
+		t.Errorf("a delivery past its window: %v, want it tried", err)
+	}
+	if tries != 2 {
+		t.Errorf("%d tries, want the first and the old one", tries)
+	}
+}
+
+// #650: an endpoint that refuses its poller for good is said to be off, and is tried again after a
+// pause rather than never; the gauges say when it was last polled without an error.
+func TestAnEndpointThatRefusesItsPollerIsTriedAgain(t *testing.T) {
+	registry := obs.NewRegistry()
+	clock := time.Unix(1_800_000_000, 0)
+	s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), metrics: newServiceMetrics(registry),
+		refusedPause: time.Millisecond, now: func() time.Time { return clock }}
+	has := func(line string) {
+		t.Helper()
+		if text := registry.Render(); !strings.Contains(text, line+"\n") {
+			t.Errorf("no %s in:\n%s", line, text)
+		}
+	}
+	const labels = `{endpoint="partner",environment="test"} `
+	polled := s.source("partner", "test", 5*time.Minute)
+	has("libredi_connector_poll_interval_seconds" + labels + "300")
+	has("libredi_connector_last_poll_timestamp_seconds" + labels + "1.8e+09")
+	runs := 0
+	ctx, cancel := context.WithCancel(t.Context())
+	s.keepPolling(ctx, "partner", "test", func(ctx context.Context) error {
+		if runs++; runs < 3 {
+			return retry.Permanent(errors.New("ssh: unable to authenticate"))
+		}
+		has("libredi_connector_endpoint_disabled" + labels + "1")
+		clock = clock.Add(time.Hour)
+		polled()
+		has("libredi_connector_endpoint_disabled" + labels + "0")
+		has("libredi_connector_last_poll_timestamp_seconds" + labels + "1.8000036e+09")
+		cancel()
+		return nil
+	})
+	if runs != 3 {
+		t.Errorf("%d runs, want the two refused and the one that went through", runs)
+	}
+}

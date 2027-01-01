@@ -266,12 +266,11 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			return nil, noPinnedType(addr, err)
 		}
 		client := ssh.NewClient(sshConn, chans, reqs)
-		sc, err := sftp.NewClient(client)
+		s, err := newSFTPSession(client)
 		if err != nil {
 			_ = client.Close()
 			return nil, err
 		}
-		s := &sftpSession{c: sc, ssh: client, done: make(chan struct{})}
 		go s.keepAlive(timeout / 3)
 		return s, nil
 	}, nil
@@ -311,10 +310,56 @@ func knownHostKey(known ssh.HostKeyCallback) ssh.HostKeyCallback {
 }
 
 type sftpSession struct {
-	c    *sftp.Client
-	ssh  *ssh.Client
-	done chan struct{}
-	once sync.Once
+	c     *sftp.Client
+	ssh   *ssh.Client
+	done  chan struct{}
+	once  sync.Once
+	bound listingBound
+}
+
+// NewSFTPSession opens an SFTP session on an SSH connection already authenticated, with the bounds
+// of a poll. The caller closes the connection.
+func NewSFTPSession(client *ssh.Client) (Session, error) {
+	s, err := newSFTPSession(client)
+	if err != nil {
+		return nil, err // not a nil *sftpSession in a Session
+	}
+	return s, nil
+}
+
+func newSFTPSession(client *ssh.Client) (*sftpSession, error) {
+	s := &sftpSession{ssh: client, done: make(chan struct{})}
+	var err error
+	if s.c, err = boundedClient(client, &s.bound); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// boundedClient is sftp.NewClient over a stream that stops at the bounds of a listing.
+func boundedClient(client *ssh.Client, bound *listingBound) (*sftp.Client, error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	in, err := session.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := session.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	diagnostics, err := session.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := session.RequestSubsystem("sftp"); err != nil {
+		return nil, err
+	}
+	// Read and dropped, as sftp.NewClient does: left unread, it would fill the window of the channel.
+	go func() { _, _ = io.Copy(io.Discard, diagnostics) }()
+	return sftp.NewClientPipe(&listingPackets{Reader: out, bound: bound}, in)
 }
 
 // keepAlive sends an SSH keepalive every interval. The answers keep an idle but healthy
@@ -336,8 +381,14 @@ func (s *sftpSession) keepAlive(interval time.Duration) {
 	}
 }
 
+// List lists a folder of at most MaxListedFiles entries (ErrListingTooLarge beyond).
 func (s *sftpSession) List(dir string) ([]Entry, error) {
+	s.bound.start()
 	infos, err := s.c.ReadDir(dir)
+	if s.bound.stop() {
+		_ = s.Close() // the stream ends where the bound was passed
+		return nil, ErrListingTooLarge
+	}
 	if err != nil {
 		return nil, err
 	}

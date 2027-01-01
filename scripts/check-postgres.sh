@@ -87,8 +87,12 @@ fi
 # The queues, apart: before the first migration there is no pgmq to read.
 if [ "$up" -eq 1 ] && ! psql_into "$work.queues" <<'SQL'; then
 SELECT format('queue_length{queue="%s"} %s', queue_name, queue_length) FROM pgmq.metrics_all();
-SELECT format('queue_oldest_message_age_seconds{queue="%s"} %s', queue_name, coalesce(oldest_msg_age_sec, 0))
-  FROM pgmq.metrics_all();
+-- How long the oldest job ready to run has been ready (vt), not how long ago it was sent, as
+-- pgmq.metrics_all gives: a delivery tried again through a partner's outage was sent hours ago, and
+-- its queue is drained all the same.
+SELECT format('SELECT %L || coalesce(extract(epoch FROM clock_timestamp() - min(vt) FILTER (WHERE vt <= clock_timestamp())), 0)::bigint FROM pgmq.%I',
+    format('queue_oldest_message_age_seconds{queue="%s"} ', queue_name), 'q_' || queue_name)
+  FROM pgmq.meta ORDER BY queue_name \gexec
 SQL
   echo "check-postgres: cannot read the queues: $(tail -n 1 "$work.queues.err")" >&2
   status=2

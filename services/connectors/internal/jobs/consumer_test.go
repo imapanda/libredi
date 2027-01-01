@@ -390,3 +390,89 @@ func TestConsumerDefersABusyJobWithoutCountingItsAttempts(t *testing.T) {
 		t.Fatalf("dead letters %v, attempt %d: a busy job ran out of attempts", q.Dead("deliver"), attempt.Load())
 	}
 }
+
+// #664: a job that fails for what may pass is tried again for RetryFor, whatever the number of
+// its attempts, less and less often; after that, its attempts count, and it is given up on.
+func TestRetryForOutlastsAnOutage(t *testing.T) {
+	for age, want := range map[time.Duration][2]time.Duration{
+		0:                {2 * time.Second, 4 * time.Second},
+		20 * time.Second: {4 * time.Second, 8 * time.Second},
+		10 * time.Minute: {2 * time.Minute, 4 * time.Minute},
+		12 * time.Hour:   {5 * time.Minute, 10 * time.Minute},
+	} {
+		for range 50 {
+			if d := RetryDelay(age); d < want[0] || d > want[1] {
+				t.Fatalf("a job sent %v ago waits %v, want %v to %v", age, d, want[0], want[1])
+			}
+		}
+	}
+
+	down := errors.New("connection refused")
+	for name, c := range map[string]struct {
+		age     time.Duration
+		err     error
+		counted bool // the attempt counts: the job is dead-lettered after MaxAttempts
+	}{
+		"just sent":                   {0, down, false},
+		"after a night":               {14 * time.Hour, down, false},
+		"after RetryFor":              {25 * time.Hour, down, true},
+		"refused for good, just sent": {0, retry.Permanent(errors.New("conflict")), true},
+		"past the timeout of a run":   {0, errTimeout, true},
+	} {
+		q := &recordingQueue{}
+		c2, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 1, RetryFor: 24 * time.Hour, Logger: quiet,
+			Handler: func(context.Context, ClaimedJob, JobContext) error { return nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := ClaimedJob{Claim: Claim{Queue: "deliver", ID: "1", Attempt: 1}, EnqueuedAt: time.Now().Add(-c.age)}
+		c2.fail(t.Context(), job, "transport.deliver", quiet, c.err)
+		if c.counted && (q.deferred != 0 || q.dead != 1) || !c.counted && (q.deferred != 1 || q.dead != 0) {
+			t.Errorf("%s: deferred %d, dead-lettered %d", name, q.deferred, q.dead)
+		}
+	}
+	// A queue that does not say when the job was sent: its attempts count, as without RetryFor.
+	q := &recordingQueue{}
+	c, _ := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 1, RetryFor: time.Hour, Logger: quiet,
+		Handler: func(context.Context, ClaimedJob, JobContext) error { return nil }})
+	c.fail(t.Context(), ClaimedJob{Claim: Claim{Queue: "deliver", ID: "1", Attempt: 1}}, "transport.deliver", quiet, down)
+	if q.dead != 1 {
+		t.Errorf("a job without its time of sending: deferred %d, dead-lettered %d", q.deferred, q.dead)
+	}
+}
+
+// recordingQueue counts how jobs end.
+type recordingQueue struct {
+	Queue
+	deferred, dead int
+}
+
+func (q *recordingQueue) Defer(context.Context, Claim, time.Duration) (bool, error) {
+	q.deferred++
+	return true, nil
+}
+
+func (q *recordingQueue) DeadLetter(context.Context, Claim, string, ...Outgoing) (bool, error) {
+	q.dead++
+	return true, nil
+}
+
+// The age of a queue is how long its oldest job ready to run has been ready: a job waiting between
+// two tries of a partner's outage, sent hours ago, does not make the queue look stuck.
+func TestStatsCountFromWhenAJobIsReady(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	q := &Memory{Now: func() time.Time { return now }}
+	send(t, q, `{"type":"transport.deliver"}`)
+	now = now.Add(6 * time.Hour)
+	claimed, err := q.Claim(t.Context(), "deliver", 1, 30*time.Second)
+	if err != nil || len(claimed) != 1 {
+		t.Fatal(claimed, err)
+	}
+	if ok, err := q.Defer(t.Context(), claimed[0].Claim, 5*time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	now = now.Add(5*time.Minute + 3*time.Second)
+	if s, err := q.Stats(t.Context(), "deliver"); err != nil || s.Depth != 1 || s.OldestAgeSeconds != 3 {
+		t.Fatalf("stats %+v, %v; want a job ready for 3 s", s, err)
+	}
+}

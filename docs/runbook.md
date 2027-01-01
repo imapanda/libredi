@@ -42,7 +42,8 @@ needs someone now, even at night; `warning` the same day.
 - **Means**: more than 10 % of the jobs of a queue are retried or dead-lettered over 15 minutes.
 - **Confirm**: `docker compose logs --since 30m worker | grep '"job"'` (or `connectors`): the
   error code of each failure, with its message id.
-- **Do**: a partner server or the ERP down (the retries will pass once it is back: check it); a
+- **Do**: a partner server or the ERP down (the retries will pass once it is back, for a day:
+  [LibrediEndpointUnreachable](#librediendpointunreachable)); a
   configuration error (an endpoint, a flow); a bug (the same error on every job: report it with
   the code and the message id).
 - **Resolved when**: the rate falls under 10 %.
@@ -88,14 +89,28 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediEndpointDisabled
 
 - **Means**: the connectors left an endpoint off at start, because its configuration cannot be
-  used (such as a mailbox without `authServId` while the sender check is on). The other
-  endpoints run; this one moves no file.
-- **Confirm**: the line `endpoint disabled` of the connectors' log, with its error code:
-  `docker compose logs connectors | grep 'endpoint disabled'`.
+  used (such as a mailbox without `authServId` while the sender check is on); or its server refuses
+  them for good (the login, a host key that is not the pinned one, a folder that is not there), and
+  they try it again every hour. The other endpoints run; this one takes no file.
+- **Confirm**: the line `endpoint disabled` or `polling paused` of the connectors' log, with its
+  error code: `docker compose logs connectors | grep -E 'endpoint disabled|polling paused'`.
 - **Do**: fix the endpoint in `connectors.json` ([files in](connectors.md#files-in) for a
   mailbox), then `docker compose restart connectors`.
-- **Resolved when**: the connectors start the endpoint
+- **Resolved when**: the connectors start the endpoint, or poll it without an error
   (`libredi_connector_endpoint_disabled` back at 0).
+
+### LibrediEndpointUnreachable
+
+- **Means**: the deliveries to an endpoint have failed for 15 minutes for what may pass: its server
+  is down, refuses connections, or cannot take files for now. Nothing is lost: its messages stay
+  `mapped`, and are tried again for a day (`deliver.retryFor`), then are `failed`.
+- **Confirm**: the console, *Endpoints*, *Test the connection*; or the connectors' log:
+  `docker compose logs --since 30m connectors | grep 'will be tried again'`.
+- **Do**: ask the partner, or look at the ERP's server or the mail relay. Nothing to replay: the
+  files leave within about 10 minutes of its return. An outage longer than a day: raise
+  `deliver.retryFor` (7 days at most) and restart the connectors, or replay the messages after.
+- **Resolved when**: a delivery to the endpoint goes through
+  (`libredi_connector_endpoint_unreachable` back at 0).
 
 ### LibrediIntakeRefused
 
@@ -145,7 +160,8 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: the console, *Messages*, filtered on those states; its history shows the step.
 - **Do**: the service of that step is down or its queue does not drain:
   [LibrediServiceDown](#librediservicedown), [LibrediQueueStuck](#librediqueuestuck). Once it runs
-  again, the message goes on by itself.
+  again, the message goes on by itself. A message that stays `mapped` may wait for the server of its
+  endpoint: [LibrediEndpointUnreachable](#librediendpointunreachable).
 - **Resolved when**: no message stays in a step for an hour.
 
 ### LibrediAcknowledgementsOverdue
