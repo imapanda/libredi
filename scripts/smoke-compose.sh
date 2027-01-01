@@ -38,6 +38,10 @@ LIBREDI_GID=$(id -g)
 mkdir -p "$run/archive" "$run/config/connectors" "$run/config/secrets" \
   "$run/config/registries" "$run/config/alerts" "$run/config/retention"
 cp services/connectors/connectors.compose.json "$run/config/connectors/connectors.json"
+# An invented directory, and a token to ask the api for a check against it.
+cp contracts/registry/examples/fictitious-registry.json "$run/config/registries/"
+export LIBREDI_ADMIN_TOKEN
+LIBREDI_ADMIN_TOKEN="libredi_fedcba9876543210_$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 43)"
 
 cleanup() {
   status=$?
@@ -199,6 +203,16 @@ while [ "$tries" -lt 15 ]; do
 done
 [ "$logins" = "$expected" ] ||
   fail "expected the api, the connectors and the worker connected with their login roles, got: $logins"
+
+# "Validate a sample" checks a file against the registries the worker reads (#713): a segment that
+# the directory does not have is an error, and not a sample "valid" by its envelopes alone.
+sample="UNB+UNOA:4+A:1+B:1+20301015:0830+R1'UNH+1+SAMPLE:Z:00A:ZZ'XXX+NONSENSE'UNT+3+1'UNZ+1+R1'"
+checked=$(printf '{"content":"%s"}' "$(printf '%s' "$sample" | base64 | tr -d '\n')" |
+  curl --fail --silent --show-error --max-time 30 --header "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" \
+    --header 'Content-Type: application/json' --data-binary @- \
+    "$base/api/environments/test/samples/validate") || fail "the api did not check a sample"
+echo "$checked" | jq -e '.registries == ["Z.00A (ZZ)"] and .valid == false and any(.issues[]; .tag == "XXX")' \
+  >/dev/null || fail "a sample is not checked against the registries of config/registries: $checked"
 
 # Backup, check and restore: a table and an archive object survive their loss. The backup is
 # encrypted to a key of this run only, made with the age of the PostgreSQL image, and signed with

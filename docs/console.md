@@ -368,7 +368,10 @@ file of 1 MiB at most as Libredi would on reception, against the directories ins
 chosen, a partner's overrides ([partner overrides](partner-overrides.md)), without keeping it:
 nothing is recorded, sent or processed. The result lists each problem with its line, column and
 segment, in plain words ([validation errors](validation-errors.md)), and says what was checked
-(the envelopes only when no directory is installed).
+(the envelopes only when no directory is installed). The directories are the registries of
+`config/registries` ([install](install.md#first-partner-over-sftp), step 6), which the api reads when
+it starts. Compose gives it no overrides yet
+([#711](https://github.com/imapanda/libredi/issues/711)): the list of them is empty.
 
 ## Usage
 

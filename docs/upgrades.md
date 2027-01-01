@@ -342,6 +342,13 @@ From this version, the api writes its log lines as the other services do
 `time` is an ISO date (it was a number of milliseconds), and `service` replaces `pid` and `hostname`.
 Change what reads them: a search, a filter or an alert of your log collector.
 
+### The sample check reads the registries (#713)
+
+On Compose, *Validate a sample* and the MCP tool `validate_sample` checked the envelopes of a file
+only. The api now reads `config/registries`, as the worker does, when it starts: a sample that was
+"valid" can show the errors that its file would meet in a flow. A registry that the api cannot use is
+in its log (`no sample can be checked`), and stops nothing else.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous

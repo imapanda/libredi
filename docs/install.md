@@ -434,11 +434,12 @@ next message, without a restart. A mapping alone can also be sent from the machi
 [partner onboarding](partner-onboarding.md), step 7).
 
 Last, the **registries** of the UN/EDIFACT directories your partners use (D.96A, D.01B), without
-which the worker cannot read their files. On the machine, in the folder of the installation:
+which the worker cannot read their files, nor the console check a sample. On the machine, in the
+folder of the installation:
 
 ```bash
 scripts/build-registries.sh            # or --offline <folder>, below
-docker compose restart worker          # it reads them when it starts
+docker compose restart worker api      # they read them when they start
 ```
 
 It runs `libredi registry build` in the Node.js image of the services, so the machine needs no
@@ -526,7 +527,7 @@ endpoint](connectors.md#testing-an-endpoint)).
   [backup and restore](backup.md)).
 - **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
   `connectors/connectors.json` and `secrets/` for the connectors
-  ([connectors](connectors.md#in-compose)); `registries/` for the worker, and
+  ([connectors](connectors.md#in-compose)); `registries/` for the worker and the api, and
   `alerts/alerts.json`, who the worker tells of a failed or stuck message
   ([alerts](operations.md#alerts)); and `retention/retention.json`, how long each environment keeps
   its messages and files ([retention](operations.md#retention), Libredi's defaults without it).

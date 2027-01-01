@@ -20,6 +20,8 @@ export interface SampleLibrary {
   readonly registries: readonly RegistryView[];
   /** Overrides by name: the `name` of the document, or its file name without `.json`. */
   readonly overrides: ReadonlyMap<string, OverridesView>;
+  /** Why what the deployment configures cannot be used: no sample is then checked at all. */
+  readonly problem?: string;
 }
 
 export const EMPTY_LIBRARY: SampleLibrary = { registries: [], overrides: new Map() };
@@ -34,7 +36,10 @@ const key = ({ directory }: { directory: { agency: string; version: string; rele
   `${directory.agency} ${directory.version} ${directory.release}`;
 
 async function jsonFiles(folder: string): Promise<{ name: string; document: unknown }[]> {
-  const names = (await readdir(folder)).filter((name) => name.endsWith(".json")).sort();
+  // As the worker reads the same folder: a hidden file is one that is being written.
+  const names = (await readdir(folder))
+    .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+    .sort();
   const files = [];
   for (const name of names) {
     const text = await readFile(join(folder, name), "utf8");
@@ -51,10 +56,10 @@ async function jsonFiles(folder: string): Promise<{ name: string; document: unkn
  * Reads LIBREDI_REGISTRY_DIR and LIBREDI_OVERRIDES_DIR (folders of `.json` files), each optional,
  * and checks every document as `libredi validate` does: a registry against contracts/registry and
  * its own rules, a document of overrides against contracts/overrides and the registry of its
- * directory. A document that does not pass stops the start-up, saying which and why: a sample
+ * directory. A document that does not pass is refused with the rest, saying which and why: a sample
  * checked against half a configuration would mislead.
  */
-export async function loadSampleLibrary(env: NodeJS.ProcessEnv): Promise<SampleLibrary> {
+export async function readSampleLibrary(env: NodeJS.ProcessEnv): Promise<SampleLibrary> {
   const registryDir = env["LIBREDI_REGISTRY_DIR"] ?? "";
   const overridesDir = env["LIBREDI_OVERRIDES_DIR"] ?? "";
   const registries = new Map<string, Registry>();
@@ -90,4 +95,22 @@ export async function loadSampleLibrary(env: NodeJS.ProcessEnv): Promise<SampleL
     }
   }
   return { registries: [...registries.values()], overrides };
+}
+
+/**
+ * {@link readSampleLibrary}, for the start of the api: a folder that cannot be used stops the check
+ * of the samples, not the api, which takes the partners' files. `report` gets the reason, and so
+ * does whoever asks for a check.
+ */
+export async function loadSampleLibrary(
+  env: NodeJS.ProcessEnv,
+  report: (problem: string) => void,
+): Promise<SampleLibrary> {
+  try {
+    return await readSampleLibrary(env);
+  } catch (error) {
+    const problem = error instanceof Error ? error.message : String(error);
+    report(problem);
+    return { ...EMPTY_LIBRARY, problem };
+  }
 }

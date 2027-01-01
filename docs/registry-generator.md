@@ -53,7 +53,7 @@ The command writes one file per directory, `d96a.json` and `d01b.json`, in the o
   as an init container sharing its volume), with `LIBREDI_REGISTRY_DIR` on the volume and, without
   Internet access, `LIBREDI_REGISTRY_OFFLINE_DIR` on a read-only mount of the archives. The images
   do not contain the command. In Compose, `scripts/build-registries.sh` runs it in the Node.js
-  image of the services and writes `config/registries`, which the worker reads.
+  image of the services and writes `config/registries`, which the worker and the api read.
 
 ## Supported directories
 

@@ -173,6 +173,10 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
+  let unusable: string | undefined;
+  const library = await loadSampleLibrary(env, (problem) => {
+    unusable = problem;
+  });
   // Who may say the address of a client (the proxy, the MCP server): LIBREDI_TRUSTED_FORWARDERS.
   const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
   // The settings and the incidents are in the database when there is one: the worker's sweeps
@@ -194,7 +198,7 @@ export async function createApiServer(
     shutdown,
     tokens,
     endpointTester: endpointTesterFromEnv(env),
-    samples: new SampleValidator(await loadSampleLibrary(env), {
+    samples: new SampleValidator(library, {
       ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
     }),
     readiness: { database: databaseCheck(env) },
@@ -208,6 +212,10 @@ export async function createApiServer(
   });
   app.addHook("onClose", async () => forwarders.close());
   await app.ready();
+  if (unusable !== undefined) {
+    // A file of the configuration, not one of a partner: its name and its fault can be told.
+    app.log.error({ reason: unusable }, "no sample can be checked: the registries cannot be used");
+  }
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
   }
