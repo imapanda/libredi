@@ -104,9 +104,10 @@
 		}
 
 		handle_path /mcp/* {
-			# The MCP server accepts JSON-RPC requests of 1 MiB at most.
+			# The MCP server accepts JSON-RPC requests of 1.5 MiB at most: a sample of 1 MiB as
+			# base64, with its envelope (services/mcp/src/http.ts, #529).
 			request_body {
-				max_size 1MiB
+				max_size 1536KiB
 			}
 			import upstream mcp
 		}

@@ -11,6 +11,8 @@ export const detailFr: DetailMessages = {
   "detail.failure.title": "Pourquoi il a échoué",
   "detail.failure.code": "Code",
   "detail.failure.where": "Voir où dans le fichier",
+  "detail.failure.stopped":
+    "Le worker a abandonné ce message après ses nouvelles tentatives : un service dont il a besoin, ou le disque, était sans doute indisponible. Une fois la cause corrigée, rejouez-le avec les versions de son flux : il repart de son fichier, comme un nouveau message.",
   "detail.replays": "Rejoué comme",
   "detail.event.received": "Reçu.",
   "detail.event.duplicate": "Enregistré comme doublon : non traité.",

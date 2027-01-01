@@ -208,6 +208,56 @@ describe("UNA", () => {
   });
 });
 
+describe("padding after the last UNZ (#544)", () => {
+  const interchange = "UNB+UNOA:3+S+R+261211:1200+IC1'UNH+1+X:D:96A:UN'UNT+2+1'UNZ+1+IC1'";
+  const tags = (input: string) =>
+    show(input)
+      .filter((token) => token.startsWith("tag:"))
+      .map((token) => token.slice(4));
+
+  it.each([
+    ["three spaces", "   "],
+    ["the end of file of DOS tools (0x1A)", "\x1a"],
+    ["NUL bytes up to a block size", "\0\0\0\0"],
+    ["a tab and a line feed", "\t\n"],
+    ["a line break, then spaces and 0x1A", "\r\n  \x1a"],
+  ])("is skipped: %s", (_name, tail) => {
+    expect(tags(`${interchange}${tail}`)).toEqual(["UNB", "UNH", "UNT", "UNZ"]);
+  });
+
+  it("is skipped after the last of several interchanges", () => {
+    expect(tags(`${interchange}\n${interchange}   \0`)).toEqual([
+      "UNB",
+      "UNH",
+      "UNT",
+      "UNZ",
+      "UNB",
+      "UNH",
+      "UNT",
+      "UNZ",
+    ]);
+  });
+
+  it("is still an error between two interchanges: only the end of the file is padding", () => {
+    const error = failure(`${interchange}   ${interchange}`);
+    expect(error.code).toBe("INVALID_SEGMENT_TAG");
+  });
+
+  it("is still an error after a segment that is not UNZ: the interchange is not over", () => {
+    expect(failure("UNB+UNOA:3+S+R+261211:1200+IC1'UNH+1+X:D:96A:UN'   ").code).toBe(
+      "INVALID_SEGMENT_TAG",
+    );
+  });
+
+  it("is still an error after a UNA that starts another interchange", () => {
+    expect(failure(`${interchange}UNA:+.? '   `).code).toBe("INVALID_SEGMENT_TAG");
+  });
+
+  it("is still an error when anything but padding follows, even far after", () => {
+    expect(failure(`${interchange}   \0X`).code).toBe("INVALID_SEGMENT_TAG");
+  });
+});
+
 describe("release character", () => {
   it("keeps an escaped separator inside the text and flags the text as escaped", () => {
     expect(show("FTX+A?+B?:C?'D'")).toEqual(["tag:FTX", "elem:+", "esc:A?+B?:C?'D", "end:'"]);

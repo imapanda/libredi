@@ -52,11 +52,14 @@ anything.
   (#478): a message of a flow configured from a folder of `config/flows` (`LIBREDI_FLOW_FOLDERS`)
   fails `FLOW_NOT_CONFIGURED` until that flow is imported with `libredi flow import`
   ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/upgrades.md#flows-from-files-to-the-database-452)).
-- **Set the master keys of the endpoints' secrets.** The passwords, keys and webhook secrets of the
-  endpoints are now stored sealed (#475), under the master keys `LIBREDI_MASTER_KEYS` of `.env`:
-  `scripts/init-env.sh`, which `install.sh` runs, adds one. Keep a copy of it apart from the
-  backups: without it, the stored secrets cannot be opened
-  ([operations](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/operations.md#the-master-key-of-the-secrets)).
+- **Set the sealing keys of the endpoints' secrets.** The passwords, keys and webhook secrets of
+  the endpoints are now stored sealed to a public key (#475, #509): the api has the public key
+  (`LIBREDI_SEAL_PUBLIC_KEY`) and cannot open what it stores; only the connectors have the private
+  keys (`LIBREDI_SEAL_PRIVATE_KEYS`). `scripts/init-env.sh`, which `install.sh` runs, adds a pair
+  to `.env`. Keep a copy of the private keys apart from the backups: without them, the stored
+  secrets cannot be opened. Upgrade the api and the connectors together across migration 0022
+  ([operations](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/operations.md#the-sealing-keys-of-the-secrets),
+  [upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/upgrades.md#supported-upgrades)).
 - **Name the mail server's authserv-id on each mailbox endpoint.** Mailbox endpoints
   (`"kind": "imap"`) now take mail only with the DMARC pass of your receiving mail server by
   default (#489). Before upgrading, add `"authServId": "<the authserv-id your mail server writes at
@@ -75,8 +78,8 @@ anything.
 - **The SFTP gateway's users** are created through SFTPGo's REST API (the install guide has the
   commands), not from the console; files for a partner go to its own server, by mail or by webhook,
   not into its folder on the gateway.
-- **The master keys of the endpoints' secrets** live in `.env`: lose `.env` and its copy, and the
-  stored secrets have to be entered again.
+- **The private sealing keys of the endpoints' secrets** live in `.env`: lose `.env` and its copy,
+  and the stored secrets have to be entered again.
 - **One machine**: no high availability, no managed PostgreSQL or S3 archive in production yet.
 
 ### What is in it

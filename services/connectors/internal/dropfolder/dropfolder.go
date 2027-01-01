@@ -8,6 +8,7 @@
 package dropfolder
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -206,6 +208,11 @@ type Watcher struct {
 	// Leases, when set, lets replicas that share the folder scan it one at a time.
 	Leases lease.Leaser
 	Owner  string
+	// Name is the endpoint's identity, for Quarantine; the folder when empty.
+	Name string
+	// Quarantine, when set, counts the failures of each file and moves one that keeps failing,
+	// or that the intake refuses for good (#275), to the error folder, where a person sees it.
+	Quarantine *quarantine.Policy
 
 	mu   sync.Mutex
 	seen map[string]observation
@@ -263,7 +270,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	seen := map[string]observation{}
 	var got []Received
 	var errs []error
-	for _, e := range entries {
+	endpoint := cmp.Or(w.Name, c.Dir)
+	setAside := w.Quarantine.Skipper(ctx, endpoint) // one read of the store per scan
+	for i, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || CheckName(name) != nil {
 			continue // folders, links, hidden temporary files
@@ -291,19 +300,85 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		}
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
+			w.observe(seen, entries[i+1:])
 			break
+		}
+		key := quarantine.Key{Endpoint: endpoint, Name: name, Size: info.Size(), ModTime: info.ModTime()}
+		if setAside(key) {
+			continue // set aside and left in place: until released, or until it changes
 		}
 		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
 		}
-		if err != nil {
-			errs = append(errs, err)
+		if err == nil {
+			w.Quarantine.Taken(ctx, key)
+			continue
 		}
+		if _, later := retry.AfterOf(err); later || errors.Is(err, archive.ErrUnavailable) {
+			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
+			// not the file's failure, and the next file would get the same. The scan stops here.
+			errs = append(errs, err)
+			w.observe(seen, entries[i+1:])
+			break
+		}
+		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
+			// Delivered, then not moved to done (the intake knows it: taken again, it gives the
+			// same message), or the scan's problem: not a failure of the file.
+			errs = append(errs, err)
+			continue
+		}
+		if _, statErr := root.Lstat(name); errors.Is(statErr, fs.ErrNotExist) {
+			errs = append(errs, err) // gone meanwhile: it failed nothing
+			continue
+		}
+		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
 	return got, errors.Join(errs...)
+}
+
+// observe records the size and time of the files a scan stopped before, so that they need not
+// wait one more scan to be seen stable.
+func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry) {
+	if w.Config.Pickup == PickupMarker {
+		return
+	}
+	for _, e := range rest {
+		if !e.Type().IsRegular() || CheckName(e.Name()) != nil {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			seen[e.Name()] = observation{info.Size(), info.ModTime()}
+		}
+	}
+}
+
+// failed counts a failure of a file, and moves it to the error folder when it is refused for
+// good (too large for the archive, refused by the intake) or keeps failing. Its error never
+// stops the scans.
+func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key, err error) error {
+	c := w.Config
+	code, forGood := "FAILED", retry.IsPermanent(err)
+	switch {
+	case errors.Is(err, archive.ErrTooLarge):
+		code, forGood = "TOO_LARGE", true
+	case forGood:
+		code = "REFUSED"
+	}
+	if !w.Quarantine.Failed(ctx, key, code, forGood) {
+		return retry.NotPermanent(err)
+	}
+	where, moveErr := moveAsideTo(root, key.Name, c.ErrorDir)
+	if moveErr == nil && c.Pickup == PickupMarker {
+		_ = root.Remove(key.Name + c.MarkerSuffix) // the marker of a file that is not there
+	}
+	// Left in place when the move failed: skipped all the same, until it changes.
+	if qErr := w.Quarantine.SetAside(ctx, key, code, where); qErr != nil {
+		return errors.Join(retry.NotPermanent(err), moveErr, qErr)
+	}
+	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
 func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
@@ -315,11 +390,8 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 	ref, size, err := w.Archive.Put(ctx, f)
 	_ = f.Close()
 	if err != nil {
-		// Only a refusal that will not change sends the file to the error folder; a
+		// failed sends a refusal that will not change (too large) to the error folder; a
 		// transient failure (disk full, backend unreachable) leaves it for the next scan.
-		if errors.Is(err, archive.ErrTooLarge) || retry.IsPermanent(err) {
-			err = errors.Join(err, moveAside(root, name, c.ErrorDir))
-		}
 		return Received{}, fmt.Errorf("archive %s: %w", name, err)
 	}
 	// The ERP may have rewritten the file while it was read: leave it for the next scan.
@@ -351,18 +423,28 @@ func unchanged(root *os.Root, name string, listed observation) bool {
 
 // moveAside moves name into the subfolder sub, adding a timestamp when the name is taken.
 func moveAside(root *os.Root, name, sub string) error {
+	_, err := moveAsideTo(root, name, sub)
+	return err
+}
+
+// moveAsideTo moves name into the subfolder sub, and returns where it went: a name already
+// there gets a suffix.
+func moveAsideTo(root *os.Root, name, sub string) (string, error) {
 	if err := root.Mkdir(sub, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+		return "", err
 	}
 	target := path.Join(sub, name)
 	if _, err := root.Lstat(target); err == nil {
 		target += "." + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
 	if err := root.Rename(name, target); err != nil {
-		return fmt.Errorf("move %s to %s: %w", name, sub, err)
+		return "", fmt.Errorf("move %s to %s: %w", name, sub, err)
 	}
-	return nil
+	return target, nil
 }
+
+// ContextReader reads r until ctx is done.
+func ContextReader(ctx context.Context, r io.Reader) io.Reader { return contextReader{ctx, r} }
 
 type contextReader struct {
 	ctx context.Context

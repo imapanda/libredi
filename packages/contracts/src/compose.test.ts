@@ -10,6 +10,7 @@ import { parse } from "yaml";
  */
 
 interface Service {
+  environment?: Record<string, string>;
   logging?: { driver?: string; options?: Record<string, string> };
   mem_limit?: string;
   memswap_limit?: string;
@@ -93,5 +94,14 @@ describe("compose.yaml gives every container a limit", () => {
     const translator = compose.services["translator"];
     // A process of the pool has about ten threads of its own.
     expect(translator?.pids_limit).toBeGreaterThanOrEqual(64 + 24 * (translator?.cpus ?? 0));
+  });
+});
+
+describe("the SFTP gateway of compose.yaml", () => {
+  // SFTPGo writes an upload in place unless upload_mode is 1: a stalled or broken upload would sit
+  // in the partner's in/ folder, where the connectors' sweeper (#421) takes files older than a
+  // few minutes, and be recorded cut short.
+  it("writes uploads atomically, so that in/ only ever holds whole files", () => {
+    expect(compose.services["sftp-gateway"]?.environment?.["SFTPGO_COMMON__UPLOAD_MODE"]).toBe("1");
   });
 });

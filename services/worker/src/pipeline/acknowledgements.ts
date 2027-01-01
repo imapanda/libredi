@@ -1,4 +1,8 @@
-import type { InterchangeAcknowledgement, MessageAcknowledgement } from "@libredi/edifact";
+import {
+  type InterchangeAcknowledgement,
+  type MessageAcknowledgement,
+  syntaxErrorWords,
+} from "@libredi/edifact";
 import type { StoredMessage } from "./ports.ts";
 
 /*
@@ -6,31 +10,8 @@ import type { StoredMessage } from "./ports.ts";
  * missing acknowledgement (@libredi/alerts, #281).
  */
 
-/** The syntax error codes (UN/EDIFACT 0085) a CONTRL carries, in plain words. */
-const SYNTAX_ERRORS: Readonly<Record<string, string>> = {
-  "2": "the syntax level or version is not supported",
-  "7": "the interchange recipient is not the actual recipient",
-  "12": "a value is not valid",
-  "13": "a mandatory segment or data element is missing",
-  "14": "the value of an element is not supported in this position",
-  "15": "a code is not supported in this position",
-  "16": "a segment appears too many times",
-  "18": "an unspecified error",
-  "21": "a character is not valid in the character set",
-  "22": "a service segment is missing or misplaced",
-  "23": "the interchange or message reference is not known",
-  "26": "a duplicate interchange or message was detected",
-  "28": "the control references do not match",
-  "29": "the control count does not match what was received",
-  "32": "the message or segment is too long",
-  "35": "a segment repeats too often",
-  "37": "an element repeats too often",
-  "39": "a data element is too long",
-  "40": "a data element is too short",
-};
-
-const words = (code: string | null): string =>
-  code === null ? "no reason given" : `${SYNTAX_ERRORS[code] ?? "an error"} (code ${code})`;
+/** A syntax error code in plain words, as @libredi/edifact writes and reads them, one table. */
+const words = syntaxErrorWords;
 
 function where(report: {
   segment: string | null;
@@ -38,10 +19,13 @@ function where(report: {
   component: number | null;
 }) {
   if (report.segment === null) return "";
+  // In Libredi's numbering (readContrl takes the CONTRL's one off): 0 is the tag itself.
   const element =
     report.element === null
       ? ""
-      : `, element ${report.element}${report.component === null ? "" : `.${report.component}`}`;
+      : report.element === 0
+        ? ", its tag"
+        : `, element ${report.element}${report.component === null ? "" : `.${report.component}`}`;
   return ` in ${report.segment}${element}`;
 }
 

@@ -243,6 +243,8 @@
       "propertyNames": {
         "enum": [
           "ELEMENT_REPEATED_TOO_OFTEN",
+          "EMPTY_GROUP",
+          "EMPTY_INTERCHANGE",
           "INVALID_DATA_TYPE",
           "MESSAGE_NOT_CHECKED",
           "MISSING_ENVELOPE_SEGMENT",

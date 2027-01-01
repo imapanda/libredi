@@ -138,6 +138,7 @@ Each result below was computed by the runner on the message above, with
 | A decimal comma to a point | `$replace("12,50", ",", ".")` | `"12.50"` |
 | Pad with zeros | `$pad("12", -6, "0")` | `"000012"` |
 | Trim and join | `$trim("  A  B ")`, `$join(SG2.NAD.e1, ",")` | `"A B"`, `"BY,SU"` |
+| Build a text from values (JSONata 2.3) | `«Order {BGM.e2}»` | `"Order PO-0001"` |
 
 Pitfalls:
 
@@ -162,6 +163,17 @@ the input alone. A document is also stopped by limits on time (1 s), recursion d
 length, string length, padding, the size of its output (10,000,000 characters of JSON) and memory;
 [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
 error codes.
+
+## Checking the parties of a message
+
+A mapping reads the parties of a message (`NAD` with its party function, `BY`, `SU`...) but does
+not decide which ones are acceptable. A flow can: it checks the parties of a message against the
+flow's expected parties, listed under `parties` in the flow file, by environment, with the
+identifiers each party may have ([contracts/flow](../contracts/flow/README.md#the-expected-parties)).
+The check runs before the mapping inbound and after it outbound, and a message whose parties do not
+match fails with `MISSING_PARTY` or `UNEXPECTED_PARTY`: the mapping never sees it. Keep the
+mapping free of such checks (no `$error` on a GLN), so that the list of a partner's parties lives in
+one place, per environment.
 
 ## Testing and reviewing
 

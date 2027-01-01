@@ -14,6 +14,8 @@ export function fakeApi() {
   const messages: Message[] = [];
   /** The replays asked, with their idempotency key and body. */
   const replays: { id: string; key: string | null; body: unknown }[] = [];
+  /** The bulk replays asked (#124), with their idempotency key and body. */
+  const bulkReplays: { environment: string; key: string | null; body: unknown }[] = [];
   const contents = new Map<string, Uint8Array<ArrayBuffer>>();
   /** What the worker recorded of each message (#122), and the archived files they name. */
   const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
@@ -23,9 +25,9 @@ export function fakeApi() {
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
     flows: [] as Schemas["Flow"][],
-    alerts: new Map<string, Schemas["AlertSettingsView"]>(),
-    /** Bodies of the PUTs of alert settings, as sent (secrets included). */
-    alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
+    /** The incidents the alerts list answers, by environment, and the acknowledgements asked. */
+    incidents: [] as { environment: string; item: Schemas["AlertIncident"] }[],
+    acknowledgements: [] as { environment: string; incident: string; body: unknown }[],
     /** Newest last, as the api appends them. */
     audit: [] as Schemas["AuditEntry"][],
     /** What the connection test answers, and the queries it was called with. */
@@ -35,7 +37,7 @@ export function fakeApi() {
     secrets: new Map<string, Schemas["EndpointSecret"][]>(),
     /** The PUTs of sealed secrets, as sent (the value included, so a test can check it). */
     secretPuts: [] as { path: string; body: unknown }[],
-    /** True when the api has no master keys: every secret route answers 503. */
+    /** True when the api has no public sealing key: every secret route answers 503. */
     secretsUnavailable: false,
     /** What sample validation answers, and the bodies it received. */
     sampleLibrary: { registries: [], overrides: [] } as Schemas["SampleLibraryView"],
@@ -48,15 +50,6 @@ export function fakeApi() {
   };
   /** The Libredi-Client header of each call. */
   const clients: (string | null)[] = [];
-  const alertsOf = (environment: string): Schemas["AlertSettingsView"] =>
-    config.alerts.get(environment) ?? {
-      environment: environment as "test" | "production",
-      failed: true,
-      stuckAfterMinutes: 60,
-      acknowledgementWithinMinutes: null,
-      consoleUrl: "http://localhost:8080",
-      channels: [],
-    };
   let nextId = 100;
   /** The report of a flow whose name contains "broken": a failing fixture and a low field. */
   const refusedReport = {
@@ -158,6 +151,7 @@ export function fakeApi() {
         state: "received",
         replayOf: original.id,
         receivedAt: "2026-11-02T10:00:00.000Z",
+        error: null,
       };
       messages.push(replay);
       replays.push({
@@ -166,6 +160,77 @@ export function fakeApi() {
         body: JSON.parse(String(init?.body ?? "{}")),
       });
       return json(201, replay);
+    }
+    const bulkRoute = /^\/environments\/(\w+)\/messages\/replays$/.exec(path);
+    if (bulkRoute !== null && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      if (bulkRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
+      const key = new Headers(init?.headers).get("idempotency-key");
+      const body = JSON.parse(String(init?.body ?? "{}")) as { messageIds: string[] };
+      bulkReplays.push({ environment: bulkRoute[1] ?? "", key, body });
+      const items = body.messageIds.map((messageId) => {
+        const original = messages.find((m) => m.id === messageId && m.environment === bulkRoute[1]);
+        if (
+          original === undefined ||
+          !["failed", "delivered", "acknowledged"].includes(original.state)
+        ) {
+          return {
+            messageId,
+            outcome: "refused" as const,
+            replayId: null,
+            status: original === undefined ? 404 : 409,
+            detail:
+              original === undefined
+                ? "There is no message with this id in this environment."
+                : `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
+          };
+        }
+        const n = String(messages.length + 1).padStart(12, "0");
+        const replay: Message = {
+          ...original,
+          id: `01900000-0000-7000-8000-${n}`,
+          state: "received",
+          replayOf: original.id,
+          receivedAt: "2026-11-02T10:00:00.000Z",
+          error: null,
+        };
+        messages.push(replay);
+        return {
+          messageId,
+          outcome: "replayed" as const,
+          replayId: replay.id,
+          status: null,
+          detail: null,
+        };
+      });
+      const count = (outcome: string) => items.filter((item) => item.outcome === outcome).length;
+      return json(200, {
+        replayed: count("replayed"),
+        alreadyReplayed: 0,
+        refused: count("refused"),
+        items,
+      });
+    }
+    if (path === "/messages/counts" && method === "GET") {
+      const counts = new Map<
+        string,
+        { partnerId: string | null; state: Message["state"]; count: number }
+      >();
+      for (const m of messages.filter(
+        (m) => m.environment === url.searchParams.get("environment"),
+      )) {
+        const slot = JSON.stringify([m.partnerId, m.state]);
+        counts.set(slot, {
+          partnerId: m.partnerId,
+          state: m.state,
+          count: (counts.get(slot)?.count ?? 0) + 1,
+        });
+      }
+      return json(200, {
+        environment: url.searchParams.get("environment"),
+        since: "2026-10-25T10:00:00.000Z",
+        rows: [...counts.values()],
+      });
     }
     const messageRoute =
       /^\/messages\/([\w-]+)(\/content|\/history|\/files\/([0-9a-f]{64}))?$/.exec(path);
@@ -233,7 +298,36 @@ export function fakeApi() {
       if (path.endsWith("/flows")) {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
-      if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
+      if (path.endsWith("/alerts")) {
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const all = config.incidents
+          .filter((entry) => entry.environment === environment)
+          .map((entry) => entry.item);
+        return json(200, { items: all.slice(0, limit), truncated: all.length > limit });
+      }
+    }
+    const acknowledge = /^\/environments\/(\w+)\/alerts\/(\w+)\/acknowledge$/.exec(path);
+    if (acknowledge !== null && method === "POST") {
+      const [, forEnvironment = "", incident = ""] = acknowledge;
+      if (me.role === "viewer" || (forEnvironment === "production" && me.role !== "admin")) {
+        return problem(403, "Forbidden");
+      }
+      const found = config.incidents.find(
+        (entry) => entry.environment === forEnvironment && entry.item.incident === incident,
+      );
+      if (found === undefined) return problem(404, "Not Found");
+      const asked = JSON.parse(String(init?.body ?? "{}")) as { note?: string };
+      config.acknowledgements.push({ environment: forEnvironment, incident, body: asked });
+      const first = found.item.acknowledged === null;
+      found.item = {
+        ...found.item,
+        acknowledged: found.item.acknowledged ?? {
+          at: "2026-12-12T09:30:00.000Z",
+          tokenId: me.id,
+          note: asked.note ?? null,
+        },
+      };
+      return json(first ? 201 : 200, found.item);
     }
     if (path === "/environments/test/samples/library" && method === "GET") {
       if (me.role === "viewer") return problem(403, "Forbidden");
@@ -257,7 +351,7 @@ export function fakeApi() {
           type: "about:blank",
           title: "Service Unavailable",
           status: 503,
-          detail: "Set LIBREDI_MASTER_KEYS to store secrets.",
+          detail: "Set LIBREDI_SEAL_PUBLIC_KEY to store secrets.",
         });
       }
       if (field === undefined && method === "GET") return json(200, { items: stored });
@@ -306,45 +400,11 @@ export function fakeApi() {
       const matching = newest
         .slice(start)
         .filter((e) => !query.has("action") || e.action === query.get("action"))
-        .filter((e) => !query.has("environment") || e.environment === query.get("environment"));
+        .filter((e) => !query.has("environment") || e.environment === query.get("environment"))
+        .filter((e) => !query.has("tokenId") || e.tokenId === query.get("tokenId"));
       const page = matching.slice(0, limit);
       const next = matching.length > limit ? (page.at(-1)?.id ?? null) : null;
       return json(200, { items: page, nextCursor: next });
-    }
-    if (path.endsWith("/alert-settings") && method === "PUT") {
-      const update = body() as unknown as Schemas["AlertSettingsUpdate"];
-      config.alertUpdates.push(update);
-      const before = alertsOf(environment ?? "");
-      const saved: Schemas["AlertSettingsView"] = {
-        ...update,
-        environment: before.environment,
-        channels: update.channels.map((channel) =>
-          channel.type === "email"
-            ? channel
-            : {
-                type: "webhook",
-                url: channel.url,
-                secretSet:
-                  channel.secret !== undefined ||
-                  before.channels.some((old) => old.type === "webhook" && old.url === channel.url),
-              },
-        ),
-      };
-      if (saved.channels.some((channel) => channel.type === "webhook" && !channel.secretSet)) {
-        return json(400, {
-          type: "about:blank",
-          title: "Bad Request",
-          status: 400,
-          detail: "The settings cannot be saved: channels[0]: a new webhook needs a secret.",
-        });
-      }
-      config.alerts.set(before.environment, saved);
-      return json(200, saved);
-    }
-    if (path.endsWith("/alert-settings/test") && method === "POST") {
-      const channels = alertsOf(environment ?? "").channels.length;
-      if (channels === 0) return problem(409, "Conflict");
-      return json(202, { id: "test-1", channels });
     }
     if (path === "/usage" && method === "GET") {
       const totals = config.usage.reduce(
@@ -459,6 +519,21 @@ export function fakeApi() {
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);
     if (revoke !== null && method === "DELETE") {
+      // As the api: the last active admin token is never revoked (409, with what to do). The api
+      // also refuses the last admin of one environment, and counts retiring tokens apart: not
+      // modelled here.
+      const activeAdmins = [...tokens.values()].filter(
+        (token) => token.role === "admin" && token.revokedAt == null,
+      );
+      if (activeAdmins.length === 1 && activeAdmins[0]?.id === revoke[1]) {
+        return json(409, {
+          type: "about:blank",
+          title: "Conflict",
+          status: 409,
+          detail:
+            "This is the last active admin token: revoking it would lock every administrator out. Create another admin token first.",
+        });
+      }
       for (const [secret, token] of tokens) {
         if (token.id === revoke[1])
           tokens.set(secret, { ...token, revokedAt: "2026-11-02T00:00:00.000Z" });
@@ -486,6 +561,7 @@ export function fakeApi() {
       duplicateOf: null,
       replayOf: null,
       receivedAt: "2026-11-01T10:00:00.000Z",
+      error: null,
       ...fields,
     });
     return `01900000-0000-7000-8000-${n}`;
@@ -502,6 +578,9 @@ export function fakeApi() {
     fetch,
     calls,
     replays,
+    bulkReplays,
+    /** The messages as the api has them: a test may change one behind the console's back. */
+    messages,
     histories,
     addFile,
     clients,

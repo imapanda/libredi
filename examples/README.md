@@ -99,3 +99,18 @@ run the flows you trust, as you would a script.
 
 Fixture files are kept byte for byte (`.gitattributes`, `.editorconfig`): an ERP file may have
 CRLF, a byte order mark or another character set.
+
+## Onboarding a partner
+
+[`onboarding/fictitious-grocer`](onboarding/fictitious-grocer) is an invented partner to try the
+way from a specification to a flow in test with an AI assistant
+([partner onboarding](../docs/partner-onboarding.md#from-a-specification-to-a-flow-in-test-a-walkthrough)):
+
+- `specification.txt`, a three-page guide for its ORDERS D.96A, pages cut at form feeds;
+- `samples/`, two sample orders: one with a requested delivery date, one without and with a line
+  sold by weight;
+- `draft/mapping.yaml`, what an assistant drafts from them through the local MCP server: every
+  field with its confidence and the page it comes from, a fixture for each sample.
+
+The ERP side is the format of [`orders-to-csv`](flows/orders-to-csv), as a company keeps one ERP
+format for all its partners. `services/api/src/onboarding.test.ts` runs the whole way.

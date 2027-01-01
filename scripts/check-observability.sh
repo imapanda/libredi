@@ -1,16 +1,17 @@
 #!/bin/sh
 # Checks the Prometheus files of infra/observability with promtool: the alert rules (syntax, PromQL,
 # templates of the annotations), their unit tests (alerts.test.yml), and the scrape configuration,
-# with the rule files it loads. Nothing is started and nothing is reached: the DNS names of the
-# scrape configuration are not resolved.
+# with the rule files it loads; and the example configuration of Alertmanager with amtool. Nothing is
+# started and nothing is reached: the DNS names of the scrape configuration are not resolved.
 # Used by CI when infra/observability changes (.github/workflows/ci.yml), and by developers:
 #
 #   scripts/check-observability.sh
 #
-# promtool comes in the release of Prometheus, downloaded here at the version and with the checksum
-# that are pinned below; it needs `curl` and `tar`. To update it, change PROMETHEUS_VERSION and the
-# four checksums, taken from the sha256sums.txt of the release. PROMTOOL_BIN names a promtool to use
-# instead, with no download and no check of its checksum.
+# promtool and amtool come in the releases of Prometheus and Alertmanager, downloaded here at the
+# versions and with the checksums that are pinned below (those of compose.monitoring.yaml); it needs
+# `curl` and `tar`. To update one, change its version and its four checksums, taken from the
+# sha256sums.txt of the release. PROMTOOL_BIN and AMTOOL_BIN name tools to use instead, with no
+# download and no check of their checksums.
 set -eu
 
 PROMETHEUS_VERSION=3.16.0
@@ -18,50 +19,86 @@ PROMETHEUS_SHA256_LINUX_AMD64=68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c
 PROMETHEUS_SHA256_LINUX_ARM64=fd8571b8162f4020232d886f17340bcf92e1722985ae3b4c1d096157826c0fbe
 PROMETHEUS_SHA256_DARWIN_AMD64=998fb3301c1d77452bdfc481f61353e2e4a3b16c97a6b725c2b7beee5464c8c2
 PROMETHEUS_SHA256_DARWIN_ARM64=f7c71b553316f822bdd860a3ea527ebefb2f8e944e5b7dfd419ae2653cf3ba01
+ALERTMANAGER_VERSION=0.35.1
+ALERTMANAGER_SHA256_LINUX_AMD64=626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069
+ALERTMANAGER_SHA256_LINUX_ARM64=780c75de6941bcb31f2663679d190c9b62a714f5de5fb1e449213b4240e1279c
+ALERTMANAGER_SHA256_DARWIN_AMD64=cf13ed90ced6bbde4d5d4ada0dfe43a71a6c12eff4065755492826468b0d396a
+ALERTMANAGER_SHA256_DARWIN_ARM64=c4d75dabccde271a4cb9d1df07386776070c0c60bc4e3e9888278067bba43455
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 config=$root/infra/observability/prometheus/prometheus.yml
 rules=$root/infra/observability/prometheus/alerts.yml
 tests=$root/infra/observability/prometheus/alerts.test.yml
+alertmanager=$root/infra/observability/alertmanager/alertmanager.example.yml
+
+platform="" prometheus_sha256="" alertmanager_sha256=""
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)
+    platform=linux-amd64
+    prometheus_sha256=$PROMETHEUS_SHA256_LINUX_AMD64
+    alertmanager_sha256=$ALERTMANAGER_SHA256_LINUX_AMD64
+    ;;
+  Linux-aarch64 | Linux-arm64)
+    platform=linux-arm64
+    prometheus_sha256=$PROMETHEUS_SHA256_LINUX_ARM64
+    alertmanager_sha256=$ALERTMANAGER_SHA256_LINUX_ARM64
+    ;;
+  Darwin-x86_64)
+    platform=darwin-amd64
+    prometheus_sha256=$PROMETHEUS_SHA256_DARWIN_AMD64
+    alertmanager_sha256=$ALERTMANAGER_SHA256_DARWIN_AMD64
+    ;;
+  Darwin-arm64)
+    platform=darwin-arm64
+    prometheus_sha256=$PROMETHEUS_SHA256_DARWIN_ARM64
+    alertmanager_sha256=$ALERTMANAGER_SHA256_DARWIN_ARM64
+    ;;
+esac
+
+# tool <project> <name> <version> <checksum>: the path of a tool of a release, downloaded once.
+tool() {
+  if [ -z "$platform" ] || [ -z "$4" ]; then
+    echo "check-observability: no $1 $3 is pinned for $(uname -s) $(uname -m); set PROMTOOL_BIN and AMTOOL_BIN" >&2
+    exit 2
+  fi
+  for needed in curl tar; do
+    command -v "$needed" >/dev/null 2>&1 || {
+      echo "check-observability: $needed is needed" >&2
+      exit 2
+    }
+  done
+  name=$1-$3.$platform
+  # A folder of the user's (not a name in a shared /tmp, which another user could fill first).
+  work=${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}/libredi/tools/$name
+  if [ ! -x "$work/$name/$2" ]; then
+    mkdir -p "$work"
+    curl --fail --silent --show-error --location --retry 3 --output "$work/$name.tar.gz" \
+      "https://github.com/prometheus/$1/releases/download/v$3/$name.tar.gz" >&2
+    actual=$( (sha256sum "$work/$name.tar.gz" 2>/dev/null || shasum -a 256 "$work/$name.tar.gz") | cut -d ' ' -f 1)
+    if [ "$actual" != "$4" ]; then
+      echo "check-observability: $name.tar.gz has the checksum $actual, expected $4" >&2
+      rm -f "$work/$name.tar.gz"
+      exit 1
+    fi
+    tar -xzf "$work/$name.tar.gz" -C "$work" "$name/$2"
+    rm -f "$work/$name.tar.gz"
+  fi
+  echo "$work/$name/$2"
+}
 
 if [ -n "${PROMTOOL_BIN:-}" ]; then
   promtool=$PROMTOOL_BIN
 else
-  case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) platform=linux-amd64 expected=$PROMETHEUS_SHA256_LINUX_AMD64 ;;
-    Linux-aarch64 | Linux-arm64) platform=linux-arm64 expected=$PROMETHEUS_SHA256_LINUX_ARM64 ;;
-    Darwin-x86_64) platform=darwin-amd64 expected=$PROMETHEUS_SHA256_DARWIN_AMD64 ;;
-    Darwin-arm64) platform=darwin-arm64 expected=$PROMETHEUS_SHA256_DARWIN_ARM64 ;;
-    *)
-      echo "check-observability: no Prometheus $PROMETHEUS_VERSION is pinned for $(uname -s) $(uname -m); set PROMTOOL_BIN" >&2
-      exit 2
-      ;;
-  esac
-  for tool in curl tar; do
-    command -v "$tool" >/dev/null 2>&1 || {
-      echo "check-observability: $tool is needed" >&2
-      exit 2
-    }
-  done
-  name=prometheus-$PROMETHEUS_VERSION.$platform
-  work=${RUNNER_TEMP:-${TMPDIR:-/tmp}}/libredi-$name
-  promtool=$work/$name/promtool
-  if [ ! -x "$promtool" ]; then
-    mkdir -p "$work"
-    curl --fail --silent --show-error --location --retry 3 --output "$work/$name.tar.gz" \
-      "https://github.com/prometheus/prometheus/releases/download/v$PROMETHEUS_VERSION/$name.tar.gz"
-    actual=$( (sha256sum "$work/$name.tar.gz" 2>/dev/null || shasum -a 256 "$work/$name.tar.gz") | cut -d ' ' -f 1)
-    if [ "$actual" != "$expected" ]; then
-      echo "check-observability: $name.tar.gz has the checksum $actual, expected $expected" >&2
-      rm -f "$work/$name.tar.gz"
-      exit 1
-    fi
-    tar -xzf "$work/$name.tar.gz" -C "$work" "$name/promtool"
-    rm -f "$work/$name.tar.gz"
-  fi
+  promtool=$(tool prometheus promtool "$PROMETHEUS_VERSION" "$prometheus_sha256")
+fi
+if [ -n "${AMTOOL_BIN:-}" ]; then
+  amtool=$AMTOOL_BIN
+else
+  amtool=$(tool alertmanager amtool "$ALERTMANAGER_VERSION" "$alertmanager_sha256")
 fi
 
 "$promtool" check rules "$rules"
 "$promtool" test rules "$tests"
 # Also loads and checks the rule files that the configuration names.
 "$promtool" check config "$config"
+"$amtool" check-config "$alertmanager"

@@ -1,0 +1,259 @@
+import type { Components } from "@libredi/contracts/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useEffect, useId, useRef, useState } from "react";
+import { useI18n } from "../../i18n/i18n.tsx";
+import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
+import { useSession } from "../../session.tsx";
+import { FileProblem } from "../message-detail/FileProblem.tsx";
+import { useBulkText } from "./messages.ts";
+
+type Message = Components["schemas"]["Message"];
+
+/** Messages one replay takes at most, as the api has it (BULK_REPLAY_LIMIT). */
+export const BULK_LIMIT = 100;
+
+/**
+ * A replay being confirmed, frozen when it was reviewed: what the confirmation shows is what is
+ * sent, whatever changes on the page meanwhile.
+ */
+interface Review {
+  readonly key: string;
+  readonly environment: string;
+  /** Undefined: each message runs the versions its flow runs now (#439). */
+  readonly mapping:
+    | { readonly id: string; readonly name: string; readonly version: number }
+    | undefined;
+  readonly reason: string;
+  readonly messages: readonly { readonly id: string; readonly name: string }[];
+}
+
+/**
+ * Replays the messages selected in the list (#124), each as a new message linked to it, with one
+ * mapping version for all. Two steps: the form, then a confirmation that says how many messages,
+ * where and with what, before anything is sent. The key of the action is made at the review, so
+ * that sending it again (a second click, a retry) gives back the replays already made. The api
+ * reports each message: replayed, already replayed by this action, or refused and why.
+ */
+export function BulkReplayPanel({
+  environment,
+  selected,
+  capped,
+  onClear,
+  onReplayed,
+}: {
+  environment: string;
+  selected: readonly Message[];
+  /** Selecting all stopped at the limit. */
+  capped: boolean;
+  onClear: () => void;
+  /** The messages an action sent, to take out of the selection. */
+  onReplayed: (ids: readonly string[]) => void;
+}) {
+  const { t } = useI18n();
+  const bt = useBulkText();
+  const { api } = useSession();
+  const queryClient = useQueryClient();
+  const id = useId();
+  const confirmTitle = useRef<HTMLHeadingElement>(null);
+  const reviewButton = useRef<HTMLButtonElement>(null);
+  const outcome = useRef<HTMLDivElement>(null);
+  const [mode, setMode] = useState<VersionMode>("flow");
+  const mappings = useQuery({
+    queryKey: ["mappings"],
+    queryFn: () => api.listMappings(),
+    enabled: mode === "chosen",
+  });
+  const [mappingId, setMappingId] = useState("");
+  const [version, setVersion] = useState("");
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [review, setReview] = useState<Review | undefined>();
+  const redelivers = selected.some((message) => message.state !== "failed");
+  const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
+  const nameOfEnvironment = (key: string) =>
+    key === "test" || key === "production" ? t(`environment.${key}`) : key;
+
+  const replay = useMutation({
+    mutationFn: (order: Review) =>
+      api.replayMessages({
+        params: { environment: order.environment },
+        headers: { "Idempotency-Key": order.key },
+        body: {
+          // Never empty: a review needs a selection.
+          messageIds: order.messages.map((message) => message.id) as [string, ...string[]],
+          ...(order.mapping === undefined
+            ? {}
+            : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
+          ...(order.reason === "" ? {} : { reason: order.reason }),
+        },
+      }),
+    onSuccess: async (_result, order) => {
+      setReview(undefined);
+      setConfirmed(false);
+      setFocus("outcome");
+      onReplayed(order.messages.map((message) => message.id));
+      await queryClient.invalidateQueries({ queryKey: ["messages"] });
+    },
+  });
+
+  // Where the focus goes once rendered: the confirmation when it opens, the outcome when the
+  // action is done, and the review button again when the confirmation is cancelled.
+  const [focus, setFocus] = useState<"confirmation" | "outcome" | "review" | undefined>();
+  useEffect(() => {
+    if (focus === undefined) return;
+    const target = { confirmation: confirmTitle, outcome, review: reviewButton }[focus];
+    target.current?.focus();
+    setFocus(undefined);
+  }, [focus]);
+
+  const names = new Map(
+    (review ?? replay.variables)?.messages.map((message) => [message.id, message.name]) ?? [],
+  );
+  const nameOf = (messageId: string) => names.get(messageId) ?? messageId;
+
+  return (
+    <section aria-labelledby={`${id}-title`} className="bulk-replay">
+      <h2 id={`${id}-title`}>{bt("bulk.title")}</h2>
+      <p className="hint">{bt("bulk.intro")}</p>
+      <p role="status">
+        {bt("bulk.selected", { count: String(selected.length), limit: String(BULK_LIMIT) })}
+        {capped && ` ${bt("bulk.limit", { limit: String(BULK_LIMIT) })}`}
+      </p>
+      {review === undefined ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            replay.reset();
+            setReview({
+              key: `bulk-${crypto.randomUUID()}`,
+              environment,
+              mapping:
+                mode === "flow"
+                  ? undefined
+                  : { id: mappingId, name: chosen?.name ?? mappingId, version: Number(version) },
+              reason: reason.trim(),
+              messages: selected.map((message) => ({
+                id: message.id,
+                name: message.fileName ?? message.id,
+              })),
+            });
+            setFocus("confirmation");
+          }}
+        >
+          <VersionChoice
+            idPrefix={id}
+            mode={mode}
+            onMode={setMode}
+            mappings={mappings.data?.items}
+            mappingId={mappingId}
+            onMapping={(chosenId, latest) => {
+              setMappingId(chosenId);
+              setVersion(latest);
+            }}
+            version={version}
+            onVersion={setVersion}
+          />
+          <p>
+            <label htmlFor={`${id}-reason`}>{t("replay.reason")}</label>
+            <input
+              id={`${id}-reason`}
+              maxLength={500}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </p>
+          {redelivers && (
+            <p>
+              <input
+                id={`${id}-redeliver`}
+                type="checkbox"
+                required
+                checked={confirmed}
+                onChange={(event) => setConfirmed(event.target.checked)}
+              />{" "}
+              <label htmlFor={`${id}-redeliver`}>{bt("bulk.redeliver")}</label>
+            </p>
+          )}
+          <p className="actions">
+            <button
+              ref={reviewButton}
+              type="submit"
+              disabled={
+                selected.length === 0 ||
+                (mode === "chosen" && (mappingId === "" || version === "")) ||
+                (redelivers && !confirmed)
+              }
+            >
+              {bt("bulk.review", { count: String(selected.length) })}
+            </button>{" "}
+            <button type="button" disabled={selected.length === 0} onClick={onClear}>
+              {bt("bulk.clear")}
+            </button>
+          </p>
+        </form>
+      ) : (
+        <div className="confirmation">
+          <h3 ref={confirmTitle} tabIndex={-1}>
+            {bt("bulk.confirmTitle", { environment: nameOfEnvironment(review.environment) })}
+          </h3>
+          <p>{bt("bulk.confirmCount", { count: String(review.messages.length) })}</p>
+          <p>
+            {review.mapping === undefined
+              ? bt("bulk.confirmFlow")
+              : bt("bulk.confirmText", {
+                  version: String(review.mapping.version),
+                  mapping: review.mapping.name,
+                })}
+          </p>
+          <p className="actions">
+            <button type="button" disabled={replay.isPending} onClick={() => replay.mutate(review)}>
+              {bt("bulk.confirm", { count: String(review.messages.length) })}
+            </button>{" "}
+            <button
+              type="button"
+              disabled={replay.isPending}
+              onClick={() => {
+                setReview(undefined);
+                setFocus("review");
+              }}
+            >
+              {bt("bulk.cancel")}
+            </button>
+          </p>
+        </div>
+      )}
+      {replay.isError && <FileProblem error={replay.error} text={bt("bulk.error")} />}
+      {replay.isSuccess && (
+        <div className="bulk-result" ref={outcome} tabIndex={-1}>
+          <p>
+            {bt("bulk.result", {
+              replayed: String(replay.data.replayed),
+              already: String(replay.data.alreadyReplayed),
+              refused: String(replay.data.refused),
+            })}
+          </p>
+          <ul>
+            {replay.data.items.map((item) => (
+              <li key={item.messageId}>
+                {item.replayId === null ? (
+                  <>
+                    {bt("bulk.refusedBecause", { message: nameOf(item.messageId) })}{" "}
+                    <span lang="en">{item.detail}</span>
+                  </>
+                ) : (
+                  <>
+                    {bt("bulk.replayedAs", { message: nameOf(item.messageId) })}{" "}
+                    <Link to="/messages/$id" params={{ id: item.replayId }}>
+                      <code>{item.replayId}</code>
+                    </Link>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}

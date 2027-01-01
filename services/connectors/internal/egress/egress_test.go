@@ -58,6 +58,37 @@ func TestTheDefaultPolicyRefusesEveryInternalRange(t *testing.T) {
 	}
 }
 
+// An IPv6 address with a zone (fe80::1%eth0) is the same address for the guard: the zone
+// names an interface, it does not move the address out of a refused range.
+func TestAnAddressWithAZoneIsCheckedWithoutIt(t *testing.T) {
+	var p Policy
+	for _, a := range []string{"fe80::1%eth0", "fe80::a:b:c:d%1", "::1%lo", "fd00::1%eth1", "::ffff:127.0.0.1%x"} {
+		if p.Allowed(netip.MustParseAddr(a)) {
+			t.Errorf("%s allowed", a)
+		}
+	}
+	if !p.Allowed(netip.MustParseAddr("2001:4860:4860::8888%eth0")) {
+		t.Error("a public address with a zone refused")
+	}
+	if err := p.control("tcp6", "[fe80::1%eth0]:22", nil); err == nil {
+		t.Error("a link-local address with a zone passed the check at connect")
+	}
+	// An allowed range matches the address without its zone too.
+	allow, err := ParseAllow([]string{"fd00::/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allow.Allowed(netip.MustParseAddr("fd00::1%eth0")) {
+		t.Error("an allowed address with a zone refused")
+	}
+	// An entry of the allow-list with a zone would open the address on every interface.
+	for _, e := range []string{"fe80::1%eth0", "fe80::1%eth0/64"} {
+		if _, err := ParseAllow([]string{e}); err == nil {
+			t.Errorf("the entry %s accepted", e)
+		}
+	}
+}
+
 func TestTheAllowListOpensExceptions(t *testing.T) {
 	p, err := ParseAllow([]string{"10.20.0.0/16", " 192.168.1.10 ", "fd12:3456::/32", "ERP.Internal.", ""})
 	if err != nil {

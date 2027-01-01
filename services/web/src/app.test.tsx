@@ -175,6 +175,20 @@ describe("API tokens page", () => {
     await waitFor(() => expect(row?.textContent).toContain("Revoked"));
   });
 
+  it("says why a revoke is refused, with the api's reason (#585)", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByRole("table");
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Revoke the token “root”" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The token could not be revoked.");
+    expect(alert.textContent).toContain("This is the last active admin token");
+    const row = within(screen.getByRole("table")).getByRole("rowheader", { name: "root" });
+    expect(row.closest("tr")?.textContent).toContain("Active");
+  });
+
   it("shows the environments of each token and gives test only unless production is ticked (#274)", async () => {
     const api = fakeApi();
     renderApp(api, "/tokens");
@@ -223,11 +237,12 @@ describe("environments of the token (#274)", () => {
     renderApp(api, "/alerts");
     const user = await signIn(api.add("reader", "viewer", ["test"]));
     // The alerts page prefers production; this token has test only.
-    expect(
-      await screen.findByRole("heading", { name: "Alerts of the test environment" }),
-    ).toBeTruthy();
+    await screen.findByRole("region", { name: "Where the alerts are set" });
     const select = screen.getByLabelText("Environment") as HTMLSelectElement;
     expect([...select.options].map((option) => option.value)).toEqual(["test"]);
+    await waitFor(() =>
+      expect(api.calls.some((call) => call.includes("/environments/test/alerts"))).toBe(true),
+    );
     await user.click(screen.getByRole("link", { name: "Messages" }));
     const messages = (await screen.findByLabelText("Environment")) as HTMLSelectElement;
     expect([...messages.options].map((option) => option.value)).toEqual(["test"]);
@@ -539,6 +554,33 @@ describe("configuration screens", () => {
     expect(api.config.endpoints).toHaveLength(1);
   });
 
+  it("closes the new-endpoint form when the environment changes (#586)", async () => {
+    const api = fakeApi();
+    api.config.partners.push({
+      id: "7",
+      environment: "test",
+      name: "Retailer (test)",
+      active: true,
+      identifiers: [],
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    });
+    renderApp(api, "/endpoints");
+    const user = await signIn(api.add("root", "admin"));
+    await user.selectOptions(await screen.findByLabelText("Environment"), "test");
+    await user.click(await screen.findByRole("button", { name: "New endpoint" }));
+    await user.type(screen.getByLabelText("Name"), "retailer sftp");
+    await user.selectOptions(await screen.findByLabelText("Partner"), "Retailer (test)");
+    // Partners are per environment: the form begun in test does not follow into production.
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "New endpoint" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("");
+    // No partner of test is carried over: the form starts on the ERP.
+    expect((screen.getByLabelText("Partner") as HTMLSelectElement).value).toBe("");
+    expect(api.calls.filter((call) => call.startsWith("POST"))).toEqual([]);
+  });
+
   it("creates a flow in test, and shows why a promotion is refused", async () => {
     const api = fakeApi();
     api.config.partners.push({
@@ -600,112 +642,45 @@ describe("configuration screens", () => {
 });
 
 describe("alerts", () => {
-  it("shows the settings to anyone signed in, read-only below admin", async () => {
+  it("says where the alerts are set, and offers no settings that nothing would use (#548)", async () => {
     const api = fakeApi();
     renderApp(api, "/alerts");
-    await signIn(api.add("reader", "viewer"));
+    await signIn(api.add("root", "admin"));
     expect(await screen.findByRole("heading", { name: "Alerts" })).toBeTruthy();
-    expect(await screen.findByText("No channel yet: alerts go nowhere.")).toBeTruthy();
-    expect((screen.getByLabelText("A message failed") as HTMLInputElement).checked).toBe(true);
-    // Disabled through its fieldset: the property stays false, the state does not.
-    expect(screen.getByLabelText("A message failed").matches(":disabled")).toBe(true);
+    // Once the page has asked what it asks, so that a later request would be seen below.
+    await waitFor(() =>
+      expect(api.calls.some((call) => call.includes("/environments/production/alerts"))).toBe(true),
+    );
+    const where = screen.getByRole("region", { name: "Where the alerts are set" });
+    expect(where.textContent).toContain("alerts/alerts.json");
+    expect(where.textContent).toContain("docker compose up --detach worker");
+    expect(where.textContent).toContain("This page does not change the alerts.");
+    expect(
+      within(where).getByRole("link", {
+        name: "How to set up the alerts (operations guide, opens in a new tab)",
+      }),
+    ).toMatchObject({
+      href: "https://github.com/imapanda/libredi/blob/main/docs/operations.md#alerts",
+      target: "_blank",
+    });
+    // Not even for an administrator: no field, no save, no test alert, and no request for them.
+    expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send a test alert" })).toBeNull();
+    expect(api.calls.filter((call) => call.includes("/alert-settings"))).toEqual([]);
   });
 
-  it("saves channels, keeps a webhook secret it never shows, and sends a test alert", async () => {
+  it("says the same to a viewer, in each environment", async () => {
     const api = fakeApi();
     renderApp(api, "/alerts");
-    const user = await signIn(api.add("root", "admin"));
-    await screen.findByText("No channel yet: alerts go nowhere.");
-    expect(
-      (screen.getByRole("button", { name: "Send a test alert" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-
-    await user.clear(screen.getByLabelText("A message stays in a step for (minutes)"));
-    await user.type(
-      screen.getByLabelText("A delivered message has no acknowledgement after (minutes)"),
-      "120",
-    );
-    await user.clear(screen.getByLabelText("Address of the console, which alerts link to"));
-    await user.type(
-      screen.getByLabelText("Address of the console, which alerts link to"),
-      "https://libredi.example.com",
-    );
-    await user.click(screen.getByRole("button", { name: "Add an email channel" }));
-    await user.type(
-      screen.getByLabelText("Addresses, one per line"),
-      "ops@example.com{Enter}edi@example.com",
-    );
-    await user.click(screen.getByRole("button", { name: "Add a webhook" }));
-    await user.type(screen.getByLabelText("Webhook URL"), "https://hooks.example.com/libredi");
-    await user.type(screen.getByLabelText("Signing secret"), "s".repeat(32));
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(await screen.findByText("The alert settings are saved.")).toBeTruthy();
-    expect(api.config.alertUpdates.at(-1)).toEqual({
-      failed: true,
-      stuckAfterMinutes: null,
-      acknowledgementWithinMinutes: 120,
-      consoleUrl: "https://libredi.example.com",
-      channels: [
-        { type: "email", to: ["ops@example.com", "edi@example.com"] },
-        { type: "webhook", url: "https://hooks.example.com/libredi", secret: "s".repeat(32) },
-      ],
-    });
-    // The form starts over from what was saved: the secret field is empty, and says it is kept.
-    expect((screen.getByLabelText("Signing secret") as HTMLInputElement).value).toBe("");
-    expect(screen.getByText("A secret is saved. Leave the field empty to keep it.")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(api.config.alertUpdates).toHaveLength(2));
-    expect(api.config.alertUpdates[1]?.channels[1]).toEqual({
-      type: "webhook",
-      url: "https://hooks.example.com/libredi",
-    });
-
-    await user.click(screen.getByRole("button", { name: "Send a test alert" }));
-    expect(await screen.findByText("A test alert is on its way (channels: 2).")).toBeTruthy();
-    expect(api.calls).toContain("POST /api/environments/production/alert-settings/test");
-  });
-
-  it("shows why the api refuses the settings", async () => {
-    const api = fakeApi();
-    renderApp(api, "/alerts");
-    const user = await signIn(api.add("root", "admin"));
-    await screen.findByText("No channel yet: alerts go nowhere.");
-    await user.click(screen.getByRole("button", { name: "Add a webhook" }));
-    await user.type(screen.getByLabelText("Webhook URL"), "https://hooks.example.com/libredi");
-    // The browser would refuse an empty required secret; the api is the one that decides.
-    screen.getByLabelText("Signing secret").removeAttribute("required");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/a new webhook needs a secret/);
-    expect(api.config.alerts.size).toBe(0);
-  });
-
-  it("edits each environment apart", async () => {
-    const api = fakeApi();
-    api.config.alerts.set("test", {
-      environment: "test",
-      failed: false,
-      stuckAfterMinutes: null,
-      acknowledgementWithinMinutes: null,
-      consoleUrl: "http://localhost:8080",
-      channels: [{ type: "email", to: ["dev@example.com"] }],
-    });
-    renderApp(api, "/alerts");
-    const user = await signIn(api.add("root", "admin"));
-    expect(
-      await screen.findByRole("heading", { name: "Alerts of the production environment" }),
-    ).toBeTruthy();
+    const user = await signIn(api.add("reader", "viewer"));
+    expect(await screen.findByRole("region", { name: "Where the alerts are set" })).toBeTruthy();
     await user.selectOptions(screen.getByLabelText("Environment"), "test");
-    expect(
-      await screen.findByRole("heading", { name: "Alerts of the test environment" }),
-    ).toBeTruthy();
-    expect((screen.getByLabelText("Addresses, one per line") as HTMLTextAreaElement).value).toBe(
-      "dev@example.com",
+    await waitFor(() =>
+      expect(api.calls.some((call) => call.includes("/environments/test/alerts"))).toBe(true),
     );
-    expect((screen.getByLabelText("A message failed") as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByRole("region", { name: "Where the alerts are set" })).toBeTruthy();
+    expect(api.calls.filter((call) => call.includes("/alert-settings"))).toEqual([]);
   });
 });
 
@@ -814,13 +789,14 @@ describe("message detail", () => {
     ).toBeTruthy();
     await user.click(screen.getByRole("tab", { name: "File as received" }));
     const table = await screen.findByRole("table", { name: "File as received" });
-    // The UNB of this file lacks its mandatory elements: the error panel marks its row.
+    // The UNB of this file lacks its mandatory elements, and its interchange holds no message
+    // (at its UNZ): the error panel marks both rows.
     await screen.findByText(/^Errors: /);
     expect(
       within(table)
         .getAllByRole("row")
         .map((row) => row.textContent),
-    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "2⚠Has a problem15UNZ+0+1'"]);
 
     await user.click(screen.getByRole("link", { name: original }));
     expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
@@ -994,6 +970,8 @@ describe("promotion screen", () => {
         buyer: { expression: "buyer" },
       },
     });
+    // The check and the promotion wait as long as the api allows them (#590), not 10 seconds.
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
     renderApp(api, "/flows/10/promotion");
     const user = await signIn(api.add("root", "admin"));
     expect(await screen.findByRole("heading", { name: "Promote “Orders”", level: 1 })).toBeTruthy();
@@ -1021,6 +999,11 @@ describe("promotion screen", () => {
     await user.click(screen.getByRole("button", { name: "Promote to production" }));
     expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
     expect(api.calls).toContain("POST /api/environments/test/flows/10/promotion");
+    // Two slow calls (the check and the promotion) at 125 s; the others at the client's 10 s.
+    const limits = timeouts.mock.calls.map(([ms]) => ms);
+    expect(limits.filter((ms) => ms === 125_000)).toHaveLength(2);
+    expect(limits.filter((ms) => ms !== 125_000 && ms !== 10_000)).toEqual([]);
+    timeouts.mockRestore();
   });
 
   it("lets a viewer see the differences, without the promote button", async () => {

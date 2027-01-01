@@ -87,9 +87,13 @@ type Tester struct {
 	// AllowedDirs are the folders a test may read files from (secrets, CA bundles, known
 	// hosts) and test as drop folders, symbolic links resolved; DefaultAllowedDirs when nil.
 	AllowedDirs []string
-	// AllowedEnvs are the environment variables a test may read a secret from: those the
-	// configuration uses for its endpoints. AllowedEnvPrefixes opens more, for endpoints
-	// not configured yet. The service's own variables are always refused (forbiddenEnv).
+	// Pins are the variables and files the endpoints of the configuration name, each with the
+	// endpoints that use it (PinsFrom): a test reads one only for a test of such an endpoint,
+	// by its id, connecting where, and as, it does. AllowedEnvPrefixes opens the variables no
+	// endpoint names, for endpoints not configured yet; AllowedEnvs, the same for a list of
+	// names, which only the tests set; AllowedDirs, the files no endpoint names. The service's own
+	// variables are always refused (forbiddenEnv).
+	Pins               Pins
 	AllowedEnvs        []string
 	AllowedEnvPrefixes []string
 	// Opener opens the stored secrets a request may use; nil refuses every request that has
@@ -268,6 +272,10 @@ func (t *Tester) folder(r *run, req Request) error {
 	}
 	if err := t.allowFile(&s.Dir); err != nil {
 		return err
+	}
+	// The drop folder of an endpoint is listed, and written to, for a test of that endpoint only.
+	if pins, named := pinsOf(t.Pins.Dirs, s.Dir); named && !ownedBy(pins, req.EndpointID) {
+		return errPath
 	}
 	var root *os.Root
 	ok := r.step("list", func(st *Step) string {

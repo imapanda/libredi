@@ -98,11 +98,18 @@ func (c *Config) EgressPolicy() (egress.Policy, error) {
 }
 
 // SFTPGatewayConfig holds the HTTP basic credentials SFTPGo's upload action sends, and
-// the partner of each SFTPGo user.
+// for each SFTPGo user the api endpoint, the partner and the environment of its uploads.
 type SFTPGatewayConfig struct {
-	Username string            `json:"username"`
-	Password secret.Ref        `json:"password"`
-	Partners map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
+	Username string     `json:"username"`
+	Password secret.Ref `json:"password"`
+	// Endpoints gives the api endpoint each SFTPGo user's uploads are recorded through (#546).
+	// The api takes the direction and the partner from that endpoint: one of a partner makes
+	// inbound files of that partner, one of the ERP (no partner) outbound files. So each
+	// partner, and the ERP, has an SFTPGo user of its own, and an endpoint of its own in the api,
+	// in each environment it uses. Once it names a user, the users it does not name are refused;
+	// without it, every user goes through `sftp-gateway`.
+	Endpoints map[string]string `json:"endpoints,omitempty"`
+	Partners  map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
 	// Environments gives the environment of an SFTPGo user's uploads, test or production
 	// (#437); a user absent from it uploads to intake.environment.
 	Environments map[string]string `json:"environments,omitempty"`
@@ -110,12 +117,14 @@ type SFTPGatewayConfig struct {
 	Sweep *SweepConfig `json:"sweep,omitempty"`
 }
 
-// sweepUsers are the users whose in folder the sweeper looks at: those of the partners and
-// the others Sweep names, once each, sorted.
+// sweepUsers are the users whose in folder the sweeper looks at: those of the partners and of
+// the endpoints, and the others Sweep names, once each, sorted.
 func sweepUsers(g *SFTPGatewayConfig) []string {
-	users := make([]string, 0, len(g.Partners))
-	for user := range g.Partners {
-		users = append(users, user)
+	users := make([]string, 0, len(g.Partners)+len(g.Endpoints))
+	for _, m := range []map[string]string{g.Partners, g.Endpoints} {
+		for user := range m {
+			users = append(users, user)
+		}
 	}
 	if g.Sweep != nil {
 		users = append(users, g.Sweep.Users...)
@@ -174,16 +183,20 @@ type Endpoint struct {
 	// a file received at the endpoint is recorded in it. intake.environment when empty. Two
 	// endpoints may share a name in two environments: a test flow and its production copy
 	// name the same endpoint, and each reaches its own.
-	Environment string             `json:"environment,omitempty"`
-	Partner     string             `json:"partner,omitempty"` // partner id given to the intake
-	SFTP        *remote.SFTPConfig `json:"sftp,omitempty"`
-	FTP         *remote.FTPConfig  `json:"ftp,omitempty"`
-	Folder      *dropfolder.Config `json:"folder,omitempty"`
-	IMAP        *email.IMAPConfig  `json:"imap,omitempty"`
-	SMTP        *SMTPEndpoint      `json:"smtp,omitempty"`
-	Webhook     *webhook.Config    `json:"webhook,omitempty"`
-	Poll        *PollConfig        `json:"poll,omitempty"`
-	Push        *PushConfig        `json:"push,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	Partner     string `json:"partner,omitempty"` // partner id given to the intake
+	// MaxFileBytes is the largest file the endpoint takes in, when it polls: a larger one is
+	// left at its source, reported once, and never downloaded past the limit.
+	// DefaultMaxFileBytes when zero, as the api's intake.
+	MaxFileBytes int64              `json:"maxFileBytes,omitempty"`
+	SFTP         *remote.SFTPConfig `json:"sftp,omitempty"`
+	FTP          *remote.FTPConfig  `json:"ftp,omitempty"`
+	Folder       *dropfolder.Config `json:"folder,omitempty"`
+	IMAP         *email.IMAPConfig  `json:"imap,omitempty"`
+	SMTP         *SMTPEndpoint      `json:"smtp,omitempty"`
+	Webhook      *webhook.Config    `json:"webhook,omitempty"`
+	Poll         *PollConfig        `json:"poll,omitempty"`
+	Push         *PushConfig        `json:"push,omitempty"`
 }
 
 // PollConfig makes an endpoint a source.
@@ -192,6 +205,11 @@ type PollConfig struct {
 	Dir      string   `json:"dir,omitempty"`     // remote directory (sftp, ftp)
 	Pattern  string   `json:"pattern,omitempty"` // remote file names (sftp, ftp)
 	MoveTo   string   `json:"moveTo,omitempty"`  // remote directory for delivered files (sftp, ftp)
+	// QuarantineDir is the remote directory a file that keeps failing moves to (sftp, ftp);
+	// left in place, and skipped, when empty. A drop folder uses its error folder (#275).
+	QuarantineDir string `json:"quarantineDir,omitempty"`
+	// MaxFailures is how many polls in a row a file may fail before it is set aside; 5 when zero.
+	MaxFailures int `json:"maxFailures,omitempty"`
 }
 
 // PushConfig makes an sftp or ftp endpoint a destination.
@@ -261,6 +279,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Deliver != nil && c.Database.IsZero() {
 		errs = append(errs, errors.New("deliver needs database"))
+	}
+	if c.Deliver != nil && (c.Deliver.Concurrency < 0 || c.Deliver.Concurrency > maxDeliverConcurrency) {
+		errs = append(errs, fmt.Errorf("deliver.concurrency must be from 1 to %d, or unset for the default", maxDeliverConcurrency))
 	}
 	if !c.Database.IsZero() {
 		errs = append(errs, c.Database.Validate())
@@ -334,6 +355,11 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("sftpGateway.environments: user %q: %q is not test or production", user, env))
 			}
 		}
+		for user, name := range g.Endpoints {
+			if user == "" || !endpointName.MatchString(name) {
+				errs = append(errs, fmt.Errorf("sftpGateway.endpoints: user %q: %q is not an endpoint name", user, name))
+			}
+		}
 	}
 	sources := 0
 	seen, ids := map[string]bool{}, map[string]bool{}
@@ -382,6 +408,25 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// maxDeliverConcurrency bounds the deliveries a replica makes at once: each streams its file,
+// but holds a connection, buffers and a file of the archive open.
+const maxDeliverConcurrency = 16
+
+// DefaultMaxFileBytes is the largest file an endpoint takes in without a maxFileBytes of its own:
+// the default of the api's intake (LIBREDI_PARTNER_MAX_FILE_BYTES), 50 MiB.
+const DefaultMaxFileBytes = 50 << 20
+
+// maxFileBytesCeiling bounds maxFileBytes: a file goes through the archive and the intake whole.
+const maxFileBytesCeiling = 1 << 30
+
+// MaxFile is the largest file e takes in.
+func (e Endpoint) MaxFile() int64 {
+	if e.MaxFileBytes > 0 {
+		return e.MaxFileBytes
+	}
+	return DefaultMaxFileBytes
+}
+
 // Environments a configuration names: those of the api's environments table (#274).
 func validEnvironment(env string) bool { return env == "test" || env == "production" }
 
@@ -410,6 +455,17 @@ func (c *Config) GatewayEnvironment(user string) string {
 func (e *Endpoint) validate() error {
 	if !endpointName.MatchString(e.Name) {
 		return errors.New("name must be lower case letters, digits, '.', '_' or '-'")
+	}
+	if e.MaxFileBytes < 0 || e.MaxFileBytes > maxFileBytesCeiling {
+		return fmt.Errorf("maxFileBytes must be from 1 to %d", maxFileBytesCeiling)
+	}
+	if p := e.Poll; p != nil {
+		if p.MaxFailures < 0 || p.MaxFailures > 1000 {
+			return errors.New("poll.maxFailures must be from 1 to 1000")
+		}
+		if p.QuarantineDir != "" && e.Kind != KindSFTP && e.Kind != KindFTP {
+			return errors.New("poll.quarantineDir is for sftp and ftp endpoints: a drop folder sets aside to its error folder")
+		}
 	}
 	if e.ID != "" && !endpointID.MatchString(e.ID) {
 		return errors.New("id must be the api's endpoint id: digits, without a leading zero")

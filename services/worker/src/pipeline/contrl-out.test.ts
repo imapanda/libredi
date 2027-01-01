@@ -36,11 +36,11 @@ let db: PGlite;
 let archive: MemoryArchive;
 let store: MemoryMessageStore;
 
-async function flow(acknowledgements: boolean): Promise<InboundFlow> {
+async function flow(acknowledgements: boolean, release = "01B"): Promise<InboundFlow> {
   return {
     direction: "inbound",
     id: "distributor-orders",
-    message: { type: "ORDERS", version: "D", release: "01B", agency: "UN" },
+    message: { type: "ORDERS", version: "D", release, agency: "UN" },
     registries: corpusRegistries,
     mappings: [
       (await yaml(
@@ -56,7 +56,11 @@ async function flow(acknowledgements: boolean): Promise<InboundFlow> {
   };
 }
 
-async function receive(bytes: Uint8Array, withAcknowledgements = true): Promise<string> {
+async function receive(
+  bytes: Uint8Array,
+  withAcknowledgements = true,
+  release = "01B",
+): Promise<string> {
   const id = randomUUID();
   const fileSha256 = await archive.put(bytes);
   store.add({
@@ -79,7 +83,7 @@ async function receive(bytes: Uint8Array, withAcknowledgements = true): Promise<
     store,
     archive,
     translator: new LocalTranslator(archive),
-    flows: new MemoryFlows([await flow(withAcknowledgements)]),
+    flows: new MemoryFlows([await flow(withAcknowledgements, release)]),
     references: new MemoryReferences({ prefix: "CT", first: 1 }),
     now: () => new Date("2030-10-15T09:00Z"),
   });
@@ -145,6 +149,69 @@ describe("the CONTRL the worker sends back", () => {
     const [first] = await contrls();
     expect(first?.reading.acknowledgements[0]?.outcome).not.toBe("accepted");
     expect(JSON.stringify(first?.reading.acknowledgements[0])).toContain('"29"');
+  });
+
+  it("rejects the whole interchange when one of its messages is wrong, as the file is not processed (#540)", async () => {
+    // Two orders; the second has no qualifier in its DTM. The worker takes a file whole or not at
+    // all, so the CONTRL must not accept the first order: it would never reach the ERP.
+    const text = new TextDecoder().decode(await read(ASKS));
+    const message = text.slice(text.indexOf("UNH+"), text.indexOf("UNZ+"));
+    const wrong = message
+      .replace("UNH+1+", "UNH+2+")
+      .replace("UNT+10+1'", "UNT+10+2'")
+      .replace("DTM+137:", "DTM+:");
+    const two = text.replace("UNZ+1+", `${wrong}UNZ+2+`);
+    const id = await receive(new TextEncoder().encode(two));
+    expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+      "received>parsed",
+      "parsed>failed",
+    ]);
+    const [first, ...more] = await contrls();
+    expect(more).toEqual([]);
+    const [answer] = first?.reading.acknowledgements ?? [];
+    expect(answer).toMatchObject({ reference: "IC000112", action: "4", outcome: "rejected" });
+    // The message at fault says why; the other is rejected with the interchange, not accepted.
+    expect(answer?.messages.map((m) => [m.reference, m.status])).toEqual([["2", "rejected"]]);
+  });
+
+  it("rejects the interchange of a file the flow does not read, though its syntax is right", async () => {
+    // A valid ORDERS D.01B, to a flow of ORDERS D.96A: the file fails, so it is not accepted.
+    const id = await receive(new Uint8Array(await read(ASKS)), true, "96A");
+    expect(store.transitions.get(id)?.at(-1)?.error?.code).toBe("UNEXPECTED_MESSAGE");
+    const [first] = await contrls();
+    // The message is named, with 17: no agreement for a message of its type.
+    expect(first?.reading.acknowledgements).toMatchObject([
+      {
+        reference: "IC000112",
+        action: "4",
+        outcome: "rejected",
+        messages: [{ reference: "1", action: "4", code: "17" }],
+      },
+    ]);
+  });
+
+  it("rejects an interchange without a message with 32, lower level empty (#573)", async () => {
+    const empty =
+      "UNA:+.? 'UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+R1++++1'UNZ+0+R1'";
+    const id = await receive(new TextEncoder().encode(empty));
+    expect(store.transitions.get(id)?.map((t) => [t.to, t.error?.code])).toEqual([
+      ["failed", "EMPTY_INTERCHANGE"],
+    ]);
+    const [first] = await contrls();
+    expect(first?.reading.acknowledgements).toMatchObject([
+      { reference: "R1", action: "4", outcome: "rejected", code: "32" },
+    ]);
+    // After an interchange with an order, in the same file: the file fails, both are rejected.
+    const text = new TextDecoder().decode(await read(ASKS));
+    const both = await receive(
+      new TextEncoder().encode(`${text}${empty.replace("UNA:+.? '", "").replaceAll("R1", "R2")}`),
+    );
+    expect(store.transitions.get(both)?.at(-1)?.error?.code).toBe("EMPTY_INTERCHANGE");
+    const answers = (await contrls()).slice(1).flatMap((c) => c.reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.action, a.code])).toEqual([
+      ["IC000112", "4", null],
+      ["R2", "4", "32"],
+    ]);
   });
 
   it("sends no CONTRL for an interchange that is not from the partner of its endpoint", async () => {

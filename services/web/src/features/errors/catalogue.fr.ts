@@ -44,6 +44,14 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "Un segment d’enveloppe manque",
     hint: "Chaque UNB est fermé par un UNZ, chaque UNG par un UNE et chaque UNH par un UNT. Ajouter le segment manquant, ou vérifier que le fichier n’a pas été coupé.",
   },
+  EMPTY_INTERCHANGE: {
+    title: "Un échange ne contient aucun message",
+    hint: "N’envoyer un échange qu’avec les messages qu’il transporte.",
+  },
+  EMPTY_GROUP: {
+    title: "Un groupe ne contient aucun message",
+    hint: "N’envoyer un groupe qu’avec les messages qu’il transporte, ou ne pas utiliser de groupe.",
+  },
   UNEXPECTED_SEGMENT: {
     title: "Un segment se trouve là où aucun segment ne peut être",
     hint: "Les segments autres que ceux de l’enveloppe se placent entre un UNH et son UNT. Déplacer le segment dans son message, ou le retirer.",

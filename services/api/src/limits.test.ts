@@ -6,6 +6,7 @@ import { TokenService } from "./auth/service.ts";
 import {
   type ApiLimits,
   DEFAULT_LIMITS,
+  databaseConnectionsFromEnv,
   idleInTransactionTimeoutMs,
   LIMIT_VARIABLES,
   limitsFromEnv,
@@ -85,6 +86,18 @@ describe("limits from the environment", () => {
     },
   );
 
+  it("sizes the pool of PostgreSQL connections from LIBREDI_API_DATABASE_CONNECTIONS (#557)", () => {
+    expect(databaseConnectionsFromEnv({})).toBe(10);
+    expect(databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: "" })).toBe(10);
+    expect(databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: "4" })).toBe(4);
+    expect(databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: "100" })).toBe(100);
+    for (const value of ["0", "101", "-1", "1.5", "ten", "010"]) {
+      expect(() => databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: value })).toThrow(
+        "LIBREDI_API_DATABASE_CONNECTIONS must be a whole number from 1 to 100",
+      );
+    }
+  });
+
   it("keeps a transaction open longer than the longest route, a promotion running its fixtures", () => {
     expect(idleInTransactionTimeoutMs(DEFAULT_LIMITS)).toBe(2 * SLOW_ROUTE_TIMEOUT_MS);
     expect(idleInTransactionTimeoutMs({ ...DEFAULT_LIMITS, routeTimeoutMs: 600_000 })).toBe(
@@ -153,6 +166,54 @@ describe("requests per token", () => {
     for (let n = 0; n < 3; n++) {
       expect((await app.inject("/healthz")).statusCode).toBe(200);
     }
+  });
+});
+
+describe("requests per address, through a service on the private network", () => {
+  it("counts each client a service forwards on its own: one client at its limit stops no other", async () => {
+    // As the MCP server calls the api: from its container's private address, with the address of
+    // its client in X-Forwarded-For, the first call of a request checking the token.
+    const { app, first } = await setup({ requestsPerMinute: 3 });
+    const from = (client: string, headers: Record<string, string>) =>
+      app.inject({
+        url: "/auth/me",
+        remoteAddress: "172.20.0.5",
+        headers: { ...headers, "x-forwarded-for": client },
+      });
+    const madeUp = { authorization: `Bearer libredi_ffffffffffffffff_${"a".repeat(43)}` };
+    for (let n = 0; n < 3; n++) {
+      expect((await from("203.0.113.7", madeUp)).statusCode).toBe(401);
+    }
+    const limited = await from("203.0.113.7", madeUp);
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    // Another client of the same service, with a real token, is not concerned.
+    expect((await from("198.51.100.9", first)).statusCode).toBe(200);
+  });
+});
+
+describe("the forwarders the api believes (LIBREDI_TRUSTED_FORWARDERS)", () => {
+  it("counts a client by the address a named forwarder gives, and any other peer by its own", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const app = buildApp({
+      tokens,
+      limits: { requestsPerMinute: 2 },
+      trustForwarder: (address) => address === "172.20.0.5",
+    });
+    const call = (peer: string, client: string) =>
+      app.inject({
+        url: "/auth/me",
+        remoteAddress: peer,
+        headers: { "x-forwarded-for": client },
+      });
+    // Through the proxy: three clients, each under its limit.
+    for (const client of ["203.0.113.1", "203.0.113.2", "203.0.113.3"]) {
+      expect((await call("172.20.0.5", client)).statusCode).toBe(401);
+    }
+    // Another service of the private network that says other addresses is counted as itself.
+    expect((await call("172.20.0.9", "203.0.113.4")).statusCode).toBe(401);
+    expect((await call("172.20.0.9", "203.0.113.5")).statusCode).toBe(401);
+    expect((await call("172.20.0.9", "203.0.113.6")).statusCode).toBe(429);
   });
 });
 

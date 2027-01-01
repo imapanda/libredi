@@ -2,7 +2,7 @@
   "sample": "contrl-s3-unoa-rejected.edi",
   "kind": "valid",
   "description": "Syntax 3 CONTRL rejecting the whole interchange because the UNZ reference does not match UNB.",
-  "notes": "Answers invalid/unz-reference-mismatch.edi. 28 stands for references that do not match; the code is written from memory of ISO 9735 and is unverified.",
+  "notes": "Answers invalid/unz-reference-mismatch.edi. 28 stands for references that do not match; the code is written from memory of ISO 9735 and is unverified. The position 3 is the interchange control reference of UNZ: the data element position of the acknowledgement counts the segment tag as 1.",
   "interchange": {
     "syntaxIdentifier": "UNOA",
     "syntaxVersion": 3,
@@ -34,7 +34,7 @@
         ["4"],
         ["28"],
         ["UNZ"],
-        ["2"]
+        ["3"]
       ]
     },
     { "tag": "UNT", "elements": [["3"], ["1"]] },

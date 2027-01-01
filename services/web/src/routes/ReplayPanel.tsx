@@ -9,7 +9,14 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 type Message = Components["schemas"]["Message"];
 
 /** The states a message is replayed from (decided for #98 on 2026-12-04). */
-const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
+export const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
+
+/** Whether a token replays in an environment: operators in test, admins of production there. */
+export function mayReplay(me: ReturnType<typeof useMe>, environment: string): boolean {
+  return environment === "production"
+    ? roleAllows(me.role, "admin") && me.environments.includes("production")
+    : roleAllows(me.role, "operator");
+}
 
 /**
  * Replays a message as a new one, linked to it (#124), with the mapping version chosen: a failed,
@@ -25,15 +32,14 @@ export function ReplayPanel({ message }: { message: Message }) {
   const id = useId();
   const me = useMe();
   const production = message.environment === "production";
-  const allowed = production
-    ? roleAllows(me.role, "admin") && me.environments.includes("production")
-    : roleAllows(me.role, "operator");
+  const allowed = mayReplay(me, message.environment);
   const offered = allowed && REPLAYABLE.includes(message.state);
   const redelivers = message.state !== "failed";
+  const [mode, setMode] = useState<VersionMode>("flow");
   const mappings = useQuery({
     queryKey: ["mappings"],
     queryFn: () => api.listMappings(),
-    enabled: offered,
+    enabled: offered && mode === "chosen",
   });
   const [mappingId, setMappingId] = useState("");
   const [version, setVersion] = useState("");
@@ -47,7 +53,8 @@ export function ReplayPanel({ message }: { message: Message }) {
         params: { environment: message.environment, id: message.id },
         headers: { "Idempotency-Key": key },
         body: {
-          mappings: [{ mappingId, version: Number(version) }],
+          // Without versions, the api runs those of the message's flow.
+          ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
         },
       }),
@@ -60,7 +67,6 @@ export function ReplayPanel({ message }: { message: Message }) {
   });
 
   if (!offered) return null;
-  const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
   return (
     <section aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>{t("replay.title")}</h2>
@@ -80,38 +86,19 @@ export function ReplayPanel({ message }: { message: Message }) {
             replay.mutate();
           }}
         >
-          <p>
-            <label htmlFor={`${id}-mapping`}>{t("replay.mapping")}</label>
-            <select
-              id={`${id}-mapping`}
-              value={mappingId}
-              required
-              onChange={(event) => {
-                setMappingId(event.target.value);
-                const found = mappings.data?.items.find((m) => m.id === event.target.value);
-                setVersion(found === undefined ? "" : String(found.latestVersion));
-              }}
-            >
-              <option value="">{t("replay.chooseMapping")}</option>
-              {mappings.data?.items.map((mapping) => (
-                <option key={mapping.id} value={mapping.id}>
-                  {mapping.name}
-                </option>
-              ))}
-            </select>
-          </p>
-          <p>
-            <label htmlFor={`${id}-version`}>{t("replay.version")}</label>
-            <input
-              id={`${id}-version`}
-              type="number"
-              min={1}
-              max={chosen?.latestVersion ?? undefined}
-              required
-              value={version}
-              onChange={(event) => setVersion(event.target.value)}
-            />
-          </p>
+          <VersionChoice
+            idPrefix={id}
+            mode={mode}
+            onMode={setMode}
+            mappings={mappings.data?.items}
+            mappingId={mappingId}
+            onMapping={(chosenId, latest) => {
+              setMappingId(chosenId);
+              setVersion(latest);
+            }}
+            version={version}
+            onVersion={setVersion}
+          />
           <p>
             <label htmlFor={`${id}-reason`}>{t("replay.reason")}</label>
             <input
@@ -136,7 +123,9 @@ export function ReplayPanel({ message }: { message: Message }) {
           <button
             type="submit"
             disabled={
-              replay.isPending || mappingId === "" || version === "" || (redelivers && !confirmed)
+              replay.isPending ||
+              (mode === "chosen" && (mappingId === "" || version === "")) ||
+              (redelivers && !confirmed)
             }
           >
             {t("replay.submit", { environment: message.environment })}
@@ -145,5 +134,103 @@ export function ReplayPanel({ message }: { message: Message }) {
         </form>
       )}
     </section>
+  );
+}
+
+type Mapping = Components["schemas"]["Mapping"];
+
+/** Which mapping versions a replay runs: those of the message's flow, or one chosen (#439). */
+export type VersionMode = "flow" | "chosen";
+
+/**
+ * The choice of the mapping versions of a replay. By default those the flow of each message runs
+ * now: what sends back a message whose processing stopped, as it would have run. Or one mapping
+ * version, chosen, to try a fix.
+ */
+export function VersionChoice({
+  idPrefix,
+  mode,
+  onMode,
+  mappings,
+  mappingId,
+  onMapping,
+  version,
+  onVersion,
+}: {
+  idPrefix: string;
+  mode: VersionMode;
+  onMode: (mode: VersionMode) => void;
+  mappings: readonly Mapping[] | undefined;
+  mappingId: string;
+  onMapping: (mappingId: string, latestVersion: string) => void;
+  version: string;
+  onVersion: (version: string) => void;
+}) {
+  const { t } = useI18n();
+  const chosen = mappings?.find((mapping) => mapping.id === mappingId);
+  return (
+    <>
+      <fieldset>
+        <legend>{t("replay.versions")}</legend>
+        <p>
+          <input
+            id={`${idPrefix}-flow`}
+            type="radio"
+            name={`${idPrefix}-versions`}
+            checked={mode === "flow"}
+            onChange={() => onMode("flow")}
+          />{" "}
+          <label htmlFor={`${idPrefix}-flow`}>{t("replay.fromFlow")}</label>
+        </p>
+        <p>
+          <input
+            id={`${idPrefix}-chosen`}
+            type="radio"
+            name={`${idPrefix}-versions`}
+            checked={mode === "chosen"}
+            onChange={() => onMode("chosen")}
+          />{" "}
+          <label htmlFor={`${idPrefix}-chosen`}>{t("replay.choose")}</label>
+        </p>
+      </fieldset>
+      {mode === "chosen" && (
+        <>
+          <p>
+            <label htmlFor={`${idPrefix}-mapping`}>{t("replay.mapping")}</label>
+            <select
+              id={`${idPrefix}-mapping`}
+              value={mappingId}
+              required
+              onChange={(event) => {
+                const found = mappings?.find((m) => m.id === event.target.value);
+                onMapping(
+                  event.target.value,
+                  found === undefined ? "" : String(found.latestVersion),
+                );
+              }}
+            >
+              <option value="">{t("replay.chooseMapping")}</option>
+              {mappings?.map((mapping) => (
+                <option key={mapping.id} value={mapping.id}>
+                  {mapping.name}
+                </option>
+              ))}
+            </select>
+          </p>
+          <p>
+            <label htmlFor={`${idPrefix}-version`}>{t("replay.version")}</label>
+            <input
+              id={`${idPrefix}-version`}
+              type="number"
+              min={1}
+              max={chosen?.latestVersion ?? undefined}
+              required
+              value={version}
+              onChange={(event) => onVersion(event.target.value)}
+            />
+          </p>
+        </>
+      )}
+    </>
   );
 }

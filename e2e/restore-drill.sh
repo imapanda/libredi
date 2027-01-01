@@ -13,7 +13,7 @@
 #     numbering, the queues and the migrations are the same, row for row (counts and checksums);
 #   - the files of the archive are the same, byte for byte, and so are those of the configuration
 #     folder (#455), which the loss empties but for its secrets/, kept apart with .env;
-#   - the worker loads its flows from the restored folder, and the connectors their endpoints;
+#   - the worker loads the registries of the restored folder, and the connectors their endpoints;
 #   - the SFTP gateway kept its host key and its partner: the partner uploads a new order with a
 #     client that refuses any other host key than the one it saw before, and the order reaches the
 #     ERP;
@@ -97,8 +97,9 @@ sed 's/^/  /' "$drill/after"
 # 5. The stack works again, with the same host key and the numbering where it was. Counted from
 # where they are, so that the drill also follows E2E_MEASURE or E2E_CHAOS.
 services up --detach --wait api worker translator connectors sftp-gateway
-compose logs --no-log-prefix worker | grep '"flows loaded"' | grep -q 'orders-to-csv' ||
-  { echo "The worker did not load the flows of the restored configuration" >&2; compose logs worker | tail -n 20 >&2; exit 1; }
+# The registries of the restored folder (the flows are in the database since #452).
+compose logs --no-log-prefix worker | grep '"registries loaded"' | grep -q '"registries":[1-9]' ||
+  { echo "The worker did not load the registries of the restored configuration" >&2; compose logs worker | tail -n 20 >&2; exit 1; }
 delivered=$(query "SELECT count(*) FROM api.messages WHERE direction = 'inbound' AND state = 'delivered'")
 next=$(query "SELECT prefix || lpad(next_value::text, width, '0') FROM api.reference_counters WHERE partner_id = 1 AND kind = 'interchange'")
 ssh-keyscan -T 5 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>/dev/null | sort | cmp -s - "$drill/known_hosts" ||

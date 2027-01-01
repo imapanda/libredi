@@ -2,6 +2,8 @@ package remote
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +24,12 @@ import (
 )
 
 // SFTPConfig describes an SFTP endpoint. The server's host key is always checked: set
-// HostKeyFingerprint (as printed by ssh-keygen -lf, "SHA256:...") or KnownHostsFile.
+// HostKeyFingerprint or KnownHostsFile.
+//
+// A server has host keys of several types, and presents the one of the first type the client
+// asks for. So the client asks for the pinned key's type: the one HostKeyFingerprint names
+// ("SHA256:... (ED25519)", as ssh-keygen -l prints it), or those of KnownHostsFile's lines for
+// the host. HostKeyAlgorithms, when set, is asked for instead.
 type SFTPConfig struct {
 	Host               string     `json:"host"`
 	Port               int        `json:"port,omitempty"` // 22 when zero
@@ -30,8 +38,8 @@ type SFTPConfig struct {
 	PrivateKey         secret.Ref `json:"privateKey,omitzero"` // PEM or OpenSSH private key
 	HostKeyFingerprint string     `json:"hostKeyFingerprint,omitempty"`
 	KnownHostsFile     string     `json:"knownHostsFile,omitempty"`
-	// HostKeyAlgorithms limits the host key types accepted, for example
-	// ["ssh-ed25519"], so the server cannot negotiate a type other than the pinned key's.
+	// HostKeyAlgorithms limits the host key types accepted, for example ["ssh-ed25519"],
+	// so the server presents the pinned key's type. Taken from the pinned key when empty.
 	HostKeyAlgorithms []string `json:"hostKeyAlgorithms,omitempty"`
 	// Timeout bounds the connection and the handshake, and is the idle timeout of every
 	// read and write afterwards; 30 s when zero.
@@ -61,6 +69,9 @@ func (c SFTPConfig) Validate() error {
 	if (c.HostKeyFingerprint == "") == (c.KnownHostsFile == "") {
 		errs = append(errs, errors.New("set exactly one of hostKeyFingerprint or knownHostsFile: the host key is always verified"))
 	}
+	if _, _, err := parseFingerprint(c.HostKeyFingerprint); err != nil {
+		errs = append(errs, err)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("sftp %s: %w", c.Host, err)
 	}
@@ -73,7 +84,7 @@ func (c SFTPConfig) ClientConfig(getenv func(string) string) (*ssh.ClientConfig,
 	if err := c.Validate(); err != nil {
 		return nil, "", err
 	}
-	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: time.Duration(c.Timeout), HostKeyAlgorithms: c.HostKeyAlgorithms}
+	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: time.Duration(c.Timeout)}
 	if sshConfig.Timeout == 0 {
 		sshConfig.Timeout = 30 * time.Second
 	}
@@ -95,22 +106,141 @@ func (c SFTPConfig) ClientConfig(getenv func(string) string) (*ssh.ClientConfig,
 		}
 		sshConfig.Auth = append(sshConfig.Auth, ssh.Password(string(password)))
 	}
-	if c.KnownHostsFile != "" {
-		callback, err := knownhosts.New(c.KnownHostsFile)
-		if err != nil {
-			return nil, "", fmt.Errorf("sftp %s: known hosts: %w", c.Host, err)
-		}
-		sshConfig.HostKeyCallback = callback
-	} else {
-		sshConfig.HostKeyCallback = pinnedHostKey(c.HostKeyFingerprint)
+	addr := c.addr()
+	pin, err := c.HostKeyPin()
+	if err != nil {
+		return nil, "", err
 	}
+	sshConfig.HostKeyAlgorithms = pin.Algorithms
+	if c.KnownHostsFile != "" {
+		sshConfig.HostKeyCallback = knownHostKey(pin.known)
+	} else {
+		sshConfig.HostKeyCallback = pinnedHostKey(pin.Fingerprint)
+	}
+	return sshConfig, addr, nil
+}
+
+func (c SFTPConfig) addr() string {
 	port := c.Port
 	if port == 0 {
 		port = 22
 	}
-	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
-	return sshConfig, addr, nil
+	return net.JoinHostPort(c.Host, strconv.Itoa(port))
 }
+
+// HostKeyPin is how a host key is verified: by Fingerprint, or by the known_hosts file.
+type HostKeyPin struct {
+	Fingerprint string // "SHA256:...", without the key type that may follow it in the configuration
+	// Algorithms are the host key algorithms to ask the server for: the configured ones, or
+	// those of the pinned key's type. Nil means Go's default order (ECDSA, then RSA, then
+	// Ed25519), for a fingerprint that names no type.
+	Algorithms []string
+	known      ssh.HostKeyCallback
+}
+
+// HostKeyPin reads the pinned key: the fingerprint and its type, or the known_hosts file and
+// the types of its keys for the host. The transfers and the certificate check both use it, so
+// they ask the server for the same key.
+func (c SFTPConfig) HostKeyPin() (HostKeyPin, error) {
+	fingerprint, algorithms, err := parseFingerprint(c.HostKeyFingerprint)
+	if err != nil {
+		return HostKeyPin{}, fmt.Errorf("sftp %s: %w", c.Host, err)
+	}
+	pin := HostKeyPin{Fingerprint: fingerprint, Algorithms: algorithms}
+	if c.KnownHostsFile != "" {
+		if pin.known, err = knownhosts.New(c.KnownHostsFile); err != nil {
+			return HostKeyPin{}, fmt.Errorf("sftp %s: known hosts: %w", c.Host, err)
+		}
+		pin.Algorithms = knownAlgorithms(pin.known, c.addr())
+	}
+	if len(c.HostKeyAlgorithms) > 0 {
+		pin.Algorithms = c.HostKeyAlgorithms
+	}
+	return pin, nil
+}
+
+// keyTypeAlgorithms maps a key type, as ssh-keygen -l prints it, to the host key algorithms
+// that present a key of that type, in Go's order of preference. RSA's leave out ssh-rsa, signed
+// with SHA-1: a server that has only that one needs hostKeyAlgorithms.
+var keyTypeAlgorithms = map[string][]string{
+	"ED25519": {ssh.KeyAlgoED25519},
+	"ECDSA":   {ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
+	"RSA":     {ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256},
+}
+
+// keyType is the type of a key as ssh-keygen -l prints it: ED25519, ECDSA, RSA.
+func keyType(key ssh.PublicKey) string {
+	switch t := key.Type(); {
+	case t == ssh.KeyAlgoED25519:
+		return "ED25519"
+	case strings.HasPrefix(t, "ecdsa-sha2-"):
+		return "ECDSA"
+	case t == ssh.KeyAlgoRSA:
+		return "RSA"
+	default:
+		return t
+	}
+}
+
+// parseFingerprint reads a pinned fingerprint: "SHA256:...", optionally followed by its key
+// type, as ssh-keygen -l prints it ("SHA256:... (ED25519)", or the whole line
+// "256 SHA256:... comment (ED25519)"). It returns the fingerprint and the host key
+// algorithms of its type, nil when it names none.
+func parseFingerprint(s string) (string, []string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil, nil
+	}
+	var algorithms []string
+	if open := strings.LastIndex(s, "("); open >= 0 && strings.HasSuffix(s, ")") {
+		typ := strings.ToUpper(strings.TrimSpace(s[open+1 : len(s)-1]))
+		if algorithms = keyTypeAlgorithms[typ]; algorithms == nil {
+			return "", nil, fmt.Errorf("hostKeyFingerprint: unknown key type %q: use ED25519, ECDSA or RSA, or set hostKeyAlgorithms", typ)
+		}
+		s = strings.TrimSpace(s[:open])
+	}
+	for _, field := range strings.Fields(s) {
+		if strings.HasPrefix(field, "SHA256:") && len(field) > len("SHA256:") {
+			return field, algorithms, nil
+		}
+	}
+	return "", nil, errors.New(`hostKeyFingerprint: write the key's SHA-256 fingerprint as ssh-keygen -l prints it, "SHA256:... (ED25519)"`)
+}
+
+// knownAlgorithms returns the host key algorithms of the key types known_hosts has for addr,
+// Ed25519 first, or nil when it has none (a host it knows only through a certificate
+// authority, or not at all). Go would otherwise ask for ECDSA first, and a server that has
+// both keys would present its ECDSA key where known_hosts has its Ed25519 one (golang/go#29286).
+func knownAlgorithms(known ssh.HostKeyCallback, addr string) []string {
+	var keyErr *knownhosts.KeyError
+	if !errors.As(known(addr, &net.TCPAddr{IP: net.IPv4zero}, probeKey()), &keyErr) {
+		return nil
+	}
+	types := map[string]bool{}
+	for _, k := range keyErr.Want {
+		types[keyType(k.Key)] = true
+	}
+	var algorithms []string
+	for _, typ := range []string{"ED25519", "ECDSA", "RSA"} {
+		if types[typ] {
+			algorithms = append(algorithms, keyTypeAlgorithms[typ]...)
+		}
+	}
+	return algorithms
+}
+
+// probeKey is a key no known_hosts file has: checked against it, it lists the host's keys.
+var probeKey = sync.OnceValue(func() ssh.PublicKey {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
 
 // Dialer validates the configuration, reads its secrets once and returns a Dialer.
 func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
@@ -133,7 +263,7 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		conn.until.Store(0)
 		if err != nil {
 			_ = conn.Close()
-			return nil, err
+			return nil, noPinnedType(addr, err)
 		}
 		client := ssh.NewClient(sshConn, chans, reqs)
 		sc, err := sftp.NewClient(client)
@@ -151,9 +281,32 @@ func pinnedHostKey(fingerprint string) ssh.HostKeyCallback {
 	return func(hostname string, _ net.Addr, key ssh.PublicKey) error {
 		got := ssh.FingerprintSHA256(key)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(fingerprint)) != 1 {
-			return fmt.Errorf("%w for %s: got %s", ErrHostKey, hostname, got)
+			return fmt.Errorf("%w for %s: got %s (%s)", ErrHostKey, hostname, got, keyType(key))
 		}
 		return nil
+	}
+}
+
+// noPinnedType reports a server that has no key of the pinned type as ErrHostKey: its keys
+// changed, or the pin is wrong, and trying again will not help.
+func noPinnedType(addr string, err error) error {
+	if err != nil && strings.Contains(err.Error(), "no common algorithm for host key") {
+		return fmt.Errorf("%w for %s: the server has no key of the pinned type: %w", ErrHostKey, addr, err)
+	}
+	return err
+}
+
+// knownHostKey checks the key against known_hosts, and reports a key it does not have, or a
+// revoked one, as ErrHostKey, like a fingerprint that does not match: refused for good.
+func knownHostKey(known ssh.HostKeyCallback) ssh.HostKeyCallback {
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		err := known(hostname, remote, key)
+		var keyErr *knownhosts.KeyError
+		var revoked *knownhosts.RevokedError
+		if errors.As(err, &keyErr) || errors.As(err, &revoked) {
+			return fmt.Errorf("%w for %s: got %s (%s): %w", ErrHostKey, hostname, ssh.FingerprintSHA256(key), keyType(key), err)
+		}
+		return err
 	}
 }
 

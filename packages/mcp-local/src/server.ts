@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { run } from "@libredi/cli";
+import { FlowError, loadFlow } from "@libredi/cli/flow";
 import {
   formatIssue,
   ISSUE_CATALOGUE,
@@ -12,6 +13,7 @@ import {
   type ValidationIssue,
 } from "@libredi/edifact";
 import { McpServer } from "@modelcontextprotocol/server";
+import { stringify } from "yaml";
 import { z } from "zod";
 import {
   type Drafts,
@@ -377,7 +379,7 @@ export function createServer(
   return server;
 }
 
-const DRAFT_INSTRUCTIONS = `This server was also given a drafts folder. To draft a mapping from a partner's specification: take it in with ingest_specification when it is a PDF (or to keep a copy), and the partner's sample files with ingest_samples; read it with read_specification, write the mapping (contracts/mapping) with a confidence and a specRef citing the page for every field that reads the input, and save it with draft_mapping; then run its fixtures with run_draft_fixtures. What is taken in stays in the user's drafts folder, private and out of any repository; but what you read from it is part of this conversation: quote as little of it as you need, and use fictitious values in fixtures. Drafts are for the test environment. Never present a draft as ready for production: promotion is for a person, who reviews REVIEW.md; no tool of this server promotes anything.`;
+const DRAFT_INSTRUCTIONS = `This server was also given a drafts folder. To draft a mapping from a partner's specification: take it in with ingest_specification when it is a PDF (or to keep a copy), and the partner's sample files with ingest_samples; read it with read_specification, write the mapping (contracts/mapping) with a confidence and a specRef citing the page for every field that reads the input, and save it with draft_mapping; then run its fixtures with run_draft_fixtures, and save the flow around it with draft_flow (the ERP format in use, the samples converted through it). What is taken in stays in the user's drafts folder, private and out of any repository; but what you read from it is part of this conversation: quote as little of it as you need, and use fictitious values in fixtures. Drafts are for the test environment. Never present a draft as ready for production: promotion is for a person, who reviews REVIEW.md; no tool of this server promotes anything.`;
 
 /** Runs `libredi test` on a mapping file. */
 async function testMapping(file: string, cwd: string) {
@@ -567,10 +569,24 @@ function registerDraftTools(
         "mapping.yaml",
         `${header}${input.content.endsWith("\n") ? input.content : `${input.content}\n`}`,
       );
+      // A flow drafted around the earlier mapping was checked against it, not this one.
+      const hadFlow = await readFile(join(folder, "flow.yaml")).then(
+        () => true,
+        () => false,
+      );
+      const review = withFixtures(
+        reviewDocument(input.name, specification, fields),
+        fixtureSummary(outcome),
+      );
       await drafts.write(
         folder,
         "REVIEW.md",
-        withFixtures(reviewDocument(input.name, specification, fields), fixtureSummary(outcome)),
+        hadFlow
+          ? withFlow(
+              review,
+              "flow.yaml was drafted around an earlier version of this mapping, and converted/ holds what that version gave: run draft_flow again before the draft is imported.",
+            )
+          : review,
       );
       const low = fields.filter((field) => field.confidence === "low").map((field) => field.path);
       return result(
@@ -619,7 +635,208 @@ function registerDraftTools(
       );
     }),
   );
+
+  server.registerTool(
+    "draft_flow",
+    {
+      title: "Save a draft flow",
+      description:
+        "Saves the flow of a draft written with draft_mapping: a flow file (contracts/flow) that chains its mapping to the ERP format you name, a format of the ERP already in use, in a folder of the server, copied into the draft. The flow is checked as `libredi convert` checks it, and each sample given is converted through it, with the registries given; the ERP files they give are kept in the draft for the person who reviews it, and only their count is reported. A person then imports the draft into the test environment of Libredi and promotes it: neither is a tool.",
+      inputSchema: z.object({
+        name: z.string().describe("Name of the draft written with draft_mapping."),
+        title: z
+          .string()
+          .min(1)
+          .max(200)
+          .describe("Name of the flow, such as 'Grocer orders to the ERP'."),
+        format: z
+          .string()
+          .min(1)
+          .describe(
+            "Path of the ERP format file (contracts/erp-formats), in a folder of the server.",
+          ),
+        associationCode: z
+          .string()
+          .regex(/^[A-Z0-9]{1,6}$/)
+          .optional()
+          .describe(
+            "The association code of UNH, when the specification gives one, such as EAN008.",
+          ),
+        envelope: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe("Outbound only: the envelope of the interchanges, as in a flow file."),
+        samples: z
+          .array(z.string().min(1))
+          .max(MAX_SAMPLES)
+          .optional()
+          .describe(
+            "Sample files to convert through the flow, such as those taken in with ingest_samples.",
+          ),
+        registries: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Registries of the directory of the message, to convert the samples."),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    guarded(async (input) => {
+      if ((await drafts.isDraft(input.name)) !== true)
+        throw new ToolProblem(`There is no draft ${input.name} written by draft_mapping.`);
+      const folder = await drafts.folder(input.name, false);
+      const formatFile = await folders.file(input.format);
+      const format = formatName(formatFile);
+      // Read once: the format checked is the one kept.
+      const formatBytes = await readFile(formatFile);
+      if (formatBytes.length > MAX_FORMAT_BYTES) {
+        throw new ToolProblem(`${basename(formatFile)} is not an ERP format: it is over 1 MB.`);
+      }
+      const flowText = `# Flow written by an AI assistant around the draft mapping, for the test environment.\n# To be reviewed (REVIEW.md), imported into test and promoted by a person.\n${stringify(
+        {
+          formatVersion: 1,
+          name: input.title,
+          mappings: ["mapping.yaml"],
+          format,
+          ...(input.associationCode === undefined
+            ? {}
+            : { message: { associationCode: input.associationCode } }),
+          ...(input.envelope === undefined ? {} : { envelope: input.envelope }),
+        },
+      )}`;
+      // Checked in a folder of its own first: the draft keeps a flow only once it loads.
+      const scratch = await mkdtemp(join(tmpdir(), "libredi-mcp-"));
+      const converted: string[] = [];
+      const outputs: { file: string; bytes: Buffer }[] = [];
+      try {
+        await copyFile(join(folder, "mapping.yaml"), join(scratch, "mapping.yaml"));
+        await writeFile(join(scratch, format), formatBytes, { mode: 0o600 });
+        await writeFile(join(scratch, "flow.yaml"), flowText, { mode: 0o600 });
+        let multiple = false;
+        try {
+          const flow = await loadFlow(join(scratch, "flow.yaml"));
+          multiple = "files" in flow.format && flow.format.files.length > 1;
+        } catch (error) {
+          if (!(error instanceof FlowError)) throw error;
+          throw new ToolProblem(
+            `The flow cannot be used: ${error.message.replaceAll(scratch, "the draft")}`,
+          );
+        }
+        const registries: string[] = [];
+        for (const path of input.registries ?? []) {
+          for (const file of await folders.registries(path)) registries.push("--registry", file);
+        }
+        for (const [i, path] of (input.samples ?? []).entries()) {
+          const sample = await folders.file(path);
+          const out = join(scratch, `out-${i}`);
+          const outcome = await libredi(
+            [
+              "convert",
+              sample,
+              "--flow",
+              join(scratch, "flow.yaml"),
+              ...registries,
+              "--output",
+              out,
+            ],
+            cwd,
+          );
+          // A sample's name is the partner's: kept short and plain, and numbered, so that two
+          // samples of one name never take each other's place.
+          const name = `${i + 1}-${basename(sample)
+            .replace(/[^A-Za-z0-9._-]/g, "_")
+            .slice(0, 80)}`;
+          if (outcome.status !== 0) {
+            // Why is not quoted: the converter's message can quote the sample.
+            converted.push(
+              `- ${name}: not converted (libredi convert ended with status ${outcome.status}; run it on the sample to see why)`,
+            );
+            continue;
+          }
+          if (multiple) {
+            const files = await readdir(out);
+            for (const file of files) {
+              outputs.push({ file: `${name}.${file}`, bytes: await readFile(join(out, file)) });
+            }
+            converted.push(`- ${name}: converted, ${files.length} files in converted/${name}.*`);
+          } else {
+            const bytes = await readFile(out);
+            outputs.push({ file: `${name}.out`, bytes });
+            converted.push(`- ${name}: converted, ${bytes.length} bytes, in converted/${name}.out`);
+          }
+        }
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+      // What an earlier run converted goes, then this run's outputs, the format, the review, and the
+      // flow last: a flow file in the draft is always one whose review says what it gives.
+      const target = await drafts.subfolder(folder, "converted");
+      for (const entry of await readdir(target, { withFileTypes: true })) {
+        if (entry.isFile()) await rm(join(target, entry.name));
+      }
+      for (const output of outputs) await drafts.write(target, output.file, output.bytes);
+      await drafts.write(folder, format, formatBytes);
+      const summary = [
+        `The flow \`${input.title.replace(/[\r\n`]/g, " ")}\` (flow.yaml) chains mapping.yaml to the ERP format ${format}, copied from ${basename(formatFile)}. It loads as \`libredi convert\` loads a flow.`,
+        "",
+        converted.length === 0
+          ? "No sample was converted through it."
+          : `The samples, converted through it (the ERP files they give are in converted/, to compare with what the ERP expects):\n\n${converted.join("\n")}`,
+      ].join("\n");
+      const review = await readFile(join(folder, "REVIEW.md"), "utf8");
+      await drafts.write(folder, "REVIEW.md", withFlow(review, summary));
+      await drafts.write(folder, "flow.yaml", flowText);
+      const failed = converted.filter((line) => line.includes(": not converted")).length;
+      return result(
+        [
+          `Flow of the draft ${input.name} saved: flow.yaml and ${format}. It loads as libredi convert loads a flow.`,
+          converted.length === 0
+            ? "No sample converted: give samples and registries to check it on them."
+            : `${converted.length - failed} of ${converted.length} sample${converted.length === 1 ? "" : "s"} converted; ${failed === 0 ? "the ERP files they give are in converted/, for the person who reviews the draft." : "see REVIEW.md for those that were not."}`,
+          FLOW_HANDOVER,
+        ].join("\n"),
+      );
+    }),
+  );
 }
+
+/** The largest ERP format file a draft copies. */
+const MAX_FORMAT_BYTES = 1024 * 1024;
+
+/** The name a format file keeps in a draft: its own, unless it would take a file of the draft. */
+function formatName(file: string): string {
+  const name = basename(file);
+  return /^[a-z0-9][a-z0-9._-]{0,100}\.ya?ml$/i.test(name) &&
+    !["mapping.yaml", "flow.yaml"].includes(name.toLowerCase())
+    ? name
+    : "format.yaml";
+}
+
+/** Replaces the Flow section of a REVIEW.md, which comes before its Fixtures. */
+export function withFlow(review: string, summary: string): string {
+  const start = review.indexOf("\n## Flow\n");
+  const cut =
+    start === -1
+      ? review
+      : review.slice(0, start) +
+        review.slice(
+          review.indexOf("\n## ", start + 1) === -1
+            ? review.length
+            : review.indexOf("\n## ", start + 1),
+        );
+  const section = `\n## Flow\n\n${summary.trim()}\n`;
+  const at = cut.indexOf("\n## Fixtures\n");
+  return at === -1
+    ? `${cut.trimEnd()}\n${section}`
+    : `${cut.slice(0, at)}${section}${cut.slice(at)}`;
+}
+
+const FLOW_HANDOVER =
+  "Next: a person reviews REVIEW.md, imports the draft into the test environment of Libredi with `libredi flow import <drafts>/<name>/flow.yaml --api <url> --partner <partner> --source <endpoint> --destination <endpoint>`, runs test files through it, and promotes it in the console. Neither the import nor the promotion is a tool: do not tell the user the flow runs in production.";
 
 const HANDOVER =
   "Next: a person reviews REVIEW.md (every low and medium field against the page cited, and the fixtures), then promotes the mapping with the tools of Libredi. Do not tell the user the draft is ready for production.";

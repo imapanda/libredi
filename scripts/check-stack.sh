@@ -178,10 +178,12 @@ EOF
     problem "cannot read the queues (pgmq), or no answer within ${limit} s"
   fi
 
-  # 4. The messages that need a person, by environment.
+  # 4. The messages that need a person, by environment: a failed one that was replayed does not,
+  # its replay carries it on.
   section "Messages"
   if figures=$(psql "SELECT e.key,
-      count(m.id) FILTER (WHERE m.state = 'failed'),
+      count(m.id) FILTER (WHERE m.state = 'failed'
+        AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)),
       count(m.id) FILTER (WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
         AND m.updated_at < now() - interval '1 hour')
     FROM api.environments e LEFT JOIN api.messages m ON m.environment_id = e.id

@@ -59,7 +59,7 @@ func (r Ref) Resolve(getenv func(string) string) ([]byte, error) {
 	}
 	if r.Stored != "" {
 		if r.opened == nil {
-			return nil, fmt.Errorf("secret: the stored secret %q was not opened: the endpoint needs its \"id\", and the connectors a database and LIBREDI_MASTER_KEYS", r.Stored)
+			return nil, fmt.Errorf("secret: the stored secret %q was not opened: the endpoint needs its \"id\", and the connectors a database and %s", r.Stored, KeysVariable)
 		}
 		if len(*r.opened) == 0 {
 			return nil, fmt.Errorf("secret: the stored secret %q is empty", r.Stored)
@@ -175,6 +175,18 @@ func WithStored(field string, value []byte) Ref {
 // EnvNames lists the environment variables the references in v name, at any depth of
 // its structs, pointers, slices and maps: the variables a configuration already uses.
 func EnvNames(v any) []string {
+	return refNames(v, func(r Ref) string { return r.Env })
+}
+
+// FileNames lists the files the references in v name, at any depth, as EnvNames does for
+// variables.
+func FileNames(v any) []string {
+	return refNames(v, func(r Ref) string { return r.File })
+}
+
+// refNames lists the non-empty names pick gives of the references in v, at any depth of its
+// structs, pointers, slices and maps, sorted and without repeats.
+func refNames(v any, pick func(Ref) string) []string {
 	seen := map[string]bool{}
 	var walk func(reflect.Value)
 	walk = func(x reflect.Value) {
@@ -185,8 +197,8 @@ func EnvNames(v any) []string {
 			}
 		case reflect.Struct:
 			if r, ok := x.Interface().(Ref); ok {
-				if r.Env != "" {
-					seen[r.Env] = true
+				if name := pick(r); name != "" {
+					seen[name] = true
 				}
 				return
 			}

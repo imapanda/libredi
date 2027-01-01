@@ -8,6 +8,7 @@ import {
   deadLetterQueue,
   JobTimeoutError,
   LeaseLostError,
+  PermanentError,
   processJobs,
   type SqlClient,
   sendJob,
@@ -90,6 +91,32 @@ describe("fencing, poison jobs and time limits", () => {
       )
     ).rows;
     expect(left?.hidden).toBe(true);
+  });
+
+  it("keeps nothing of the dead-letter hook when the lease is lost meanwhile: the job stays for its holder", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    const outcomes = await processJobs(
+      db,
+      types,
+      QUEUE,
+      async () => {
+        throw new PermanentError("given up");
+      },
+      {
+        onDeadLetter: async (client, letter) => {
+          // The hook fails the message, then the lease turns out to be another worker's.
+          await client.query("INSERT INTO handled VALUES ('failed by the hook')");
+          await readByAnother(client, letter.id);
+        },
+      },
+    );
+    expect(outcomes).toEqual([{ msgId: "1", result: "lost" }]);
+    // Neither the hook's write nor the letter: the message is as the other worker will find it.
+    expect(await handled()).toBe(0);
+    // Still queued, as the other worker holds it (the simulated read rolls back with the rest).
+    expect(await inQueue()).toEqual([{ msg_id: 1, read_ct: 1 }]);
+    const letters = await db.query(`SELECT * FROM pgmq.q_${deadLetterQueue(QUEUE)}`);
+    expect(letters.rows).toEqual([]);
   });
 
   it("gives up a poison job without running it: read more often than allowed, its worker died each time", async () => {

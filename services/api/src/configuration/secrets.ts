@@ -1,13 +1,14 @@
-import { type Keyring, keyringFrom, seal } from "@libredi/secrets";
+import { type SealKey, seal, sealKeyFrom } from "@libredi/secrets";
 import type { ConfigurationService } from "./service.ts";
 
 /*
  * The secrets of the endpoints (#397): passwords, private keys, webhook secrets. An admin enters
- * one; the api seals it at once (packages/secrets, envelope encryption under the current master key
- * of LIBREDI_MASTER_KEYS) for the context `endpoint:<id>:<field>` and stores the sealed value. The
- * api never reads a stored value back, sealed or not (the database does not let it, 0015): it knows
- * which fields are set, under which master key and since when. The connectors open a value when
- * they connect, for the endpoint whose settings name it as `{"stored": "<field>"}`.
+ * one; the api seals it at once (packages/secrets) to the public sealing key of
+ * LIBREDI_SEAL_PUBLIC_KEY, for the context `endpoint:<environment>:<id>:<field>`, and stores the
+ * sealed value. The api never reads a stored value back, sealed or not (the database does not let
+ * it, migration 0018), and could not open one: only the connectors hold the private keys. It knows
+ * which fields are set, to which sealing key and since when. The connectors open a value when they
+ * connect, for the endpoint whose settings name it as `{"stored": "<field>"}`.
  */
 
 /** The setting a secret fills, such as `password`, `privateKey` or `secret`. */
@@ -31,9 +32,12 @@ export interface EndpointSecretRepository {
   delete(endpointId: string, field: string): Promise<boolean>;
 }
 
-/** The place a secret is sealed for: a sealed value copied elsewhere does not open. */
-export const secretContext = (endpointId: string, field: string): string =>
-  `endpoint:${endpointId}:${field}`;
+/**
+ * The place a secret is sealed for: a sealed value copied to another field, endpoint or
+ * environment does not open there.
+ */
+export const secretContext = (environment: string, endpointId: string, field: string): string =>
+  `endpoint:${environment}:${endpointId}:${field}`;
 
 const keyIdOf = (sealed: string): string => sealed.split(".")[1] ?? "";
 
@@ -69,7 +73,7 @@ export class InMemoryEndpointSecretRepository implements EndpointSecretRepositor
   }
 }
 
-/** The api has no master key: it cannot seal (503). */
+/** The api has no public sealing key: it cannot seal (503). */
 export class EndpointSecretsUnavailable extends Error {
   override readonly name = "EndpointSecretsUnavailable";
   readonly statusCode = 503;
@@ -84,29 +88,29 @@ export class EndpointSecretNotFound extends Error {
 }
 
 /**
- * The keyring of `LIBREDI_MASTER_KEYS`, or undefined when it is not set: the api then refuses to
- * store a secret (503) and works otherwise. A malformed value stops the start-up, its message
- * naming what is wrong and never a key.
+ * The public sealing key of `LIBREDI_SEAL_PUBLIC_KEY`, or undefined when it is not set: the api
+ * then refuses to store a secret (503) and works otherwise. A malformed value stops the start-up,
+ * its message naming what is wrong. The api has no private key: it cannot open what it seals.
  */
-export function keyringFromEnv(env: NodeJS.ProcessEnv): Keyring | undefined {
-  const value = env["LIBREDI_MASTER_KEYS"];
+export function sealKeyFromEnv(env: NodeJS.ProcessEnv): SealKey | undefined {
+  const value = env["LIBREDI_SEAL_PUBLIC_KEY"];
   if (value === undefined || value.trim() === "") return undefined;
-  return keyringFrom(value);
+  return sealKeyFrom(value);
 }
 
 export class EndpointSecretService {
   readonly #configuration: ConfigurationService;
   readonly #repository: EndpointSecretRepository;
-  readonly #keyring: Keyring | undefined;
+  readonly #sealKey: SealKey | undefined;
 
   constructor(options: {
     readonly configuration: ConfigurationService;
     readonly repository?: EndpointSecretRepository | undefined;
-    readonly keyring?: Keyring | undefined;
+    readonly sealKey?: SealKey | undefined;
   }) {
     this.#configuration = options.configuration;
     this.#repository = options.repository ?? new InMemoryEndpointSecretRepository();
-    this.#keyring = options.keyring;
+    this.#sealKey = options.sealKey;
   }
 
   /** The stored secrets of an endpoint of the environment (404 when there is no such endpoint). */
@@ -127,12 +131,12 @@ export class EndpointSecretService {
       throw new RangeError(`a secret is 1 to ${SECRET_MAX_BYTES} bytes in UTF-8`);
     }
     const endpoint = await this.#configuration.getEndpoint(environment, endpointId);
-    if (this.#keyring === undefined) {
+    if (this.#sealKey === undefined) {
       throw new EndpointSecretsUnavailable(
-        "Secrets cannot be stored: set LIBREDI_MASTER_KEYS for the api and the connectors (docs/operations.md, the master key of the secrets).",
+        "Secrets cannot be stored: set LIBREDI_SEAL_PRIVATE_KEYS for the connectors and LIBREDI_SEAL_PUBLIC_KEY for the api (docs/operations.md, the sealing keys of the secrets).",
       );
     }
-    const sealed = seal(this.#keyring, secretContext(endpoint.id, field), value);
+    const sealed = seal(this.#sealKey, secretContext(environment, endpoint.id, field), value);
     return {
       endpointName: endpoint.name,
       info: await this.#repository.put(endpoint.id, field, sealed),

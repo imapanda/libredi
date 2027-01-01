@@ -5,9 +5,9 @@ server is [SFTPGo](https://github.com/drakkan/sftpgo), run as an unmodified cont
 ([ADR 3](adr/0003-reuse-before-build.md)): Libredi writes no SFTP server code. This page
 records the design of the `sftp-gateway` service and the licence terms that come with it.
 
-Status: the Compose service and its database exist, behind the `sftp` profile (below).
-The upload hook (#105) lands with the api intake. The configuration names below were
-checked against SFTPGo v2.7.6.
+Status: the Compose service and its database exist, behind the `sftp` profile (below), and the
+connectors serve its upload hook (#105, below). The configuration names below were checked
+against SFTPGo v2.7.6.
 
 Outbound transfers to a partner's own SFTP server are not the gateway's job: the
 `connectors` service pushes and polls those (`services/connectors/internal/remote`).
@@ -87,10 +87,27 @@ handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
 ## Users, folders and storage
 
-- **One SFTPGo user per partner endpoint, and one for the ERP**, each with an `in/` folder
-  (files to Libredi) and an `out/` folder (files from Libredi). Partners log in with a
-  public key, or a password when they cannot; passwords and keys never live in the
-  repository.
+- **One SFTPGo user per partner, and one for the ERP**, each with an `in/` folder (files to
+  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or a
+  password when they cannot; passwords and keys never live in the repository.
+- **One api endpoint per SFTPGo user** (#546): the connectors' `sftpGateway.endpoints` maps
+  each user to the endpoint its uploads are recorded through. The api takes the direction and
+  the partner of a file from its endpoint: a partner's endpoint makes inbound files of that
+  partner, the ERP's (no partner) outbound files. So two partners never share an endpoint, and
+  the ERP's uploads are never taken for a partner's. Each environment has its endpoints:
+  `sftpGateway.environments` says a user's.
+  - **A user `endpoints` does not name is refused**, once it names any: each upload is logged at
+    the `error` level with the user, and the file stays in the user's `in/`. Once the user is
+    named (and the connectors restarted), the sweeper records what it left there. A forgotten
+    user's files are never recorded through another's endpoint. Without `endpoints`, every user
+    goes through `sftp-gateway`.
+  - **A user of a partner mapped to the ERP's endpoint by mistake is refused** too: the api
+    takes no partner on the ERP's endpoint of the gateway (kind `sftp-folder`), so name the
+    partner of each partner's user in `partners`.
+- **The ERP's user can make Libredi send EDI to partners**: whatever it uploads is converted
+  and sent on as the ERP's own. On a gateway that partners reach from the Internet, restrict it
+  (SFTPGo's `filters.allowed_ip` set to the ERP's addresses, a key and no password,
+  `max_sessions`), or keep the ERP on a folder endpoint of the connectors, off the gateway.
 - **Storage shared by every replica**: SFTPGo's S3 backend (the same bucket family as the
   archive, under its own prefix) or a shared volume. A replica keeps nothing on its local
   disk.
@@ -143,8 +160,9 @@ backends, plugins). In production, close that path:
 The acceptance rule is "an upload produces one message, even with retries". The archive
 comes first ([architecture](architecture.md), "Archive first"):
 
-1. A partner uploads `in/orders.edi`. SFTPGo writes it atomically (`upload_mode`) and fires
-   an `upload` event.
+1. A partner uploads `in/orders.edi`. SFTPGo writes it atomically (`upload_mode` 1, set in
+   `compose.yaml`: under a hidden temporary name, renamed once complete, removed if the upload
+   fails) and fires an `upload` event.
 2. The event rule `libredi-upload-to-intake` (`infra/sftpgo/upload-rule.json`), restricted
    to `/in/*`, runs an **HTTP action**: a multipart `POST` to the connectors service,
    `http://connectors:8080/hooks/sftpgo/upload`, on the private network, with the user
@@ -165,6 +183,10 @@ comes first ([architecture](architecture.md), "Archive first"):
    creating a second one: an upload produces one message, even with retries. The sweeper of
    the connectors sends again the files left in `in/` ([below](#files-left-in-in)).
 
+The hook writes the uploaded file to the archive as it reads it, never holding it whole, and
+handles 8 uploads at once; the others wait for their turn as long as SFTPGo waits for them. A file
+over 50 MiB is refused (413) as soon as it passes the limit, and the archive keeps nothing of it.
+
 The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
 than the connectors losing an answer SFTPGo was still waiting for.
@@ -182,11 +204,18 @@ rule would have moved it. A file the intake refuses for good, or one over 50 MiB
 `in/.rejected/` for a person to look at. Each file found is logged at the `error` level
 (`an upload was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what
 the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
+The sweeper relies on atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that
+stalls or breaks stays in `in/` cut short, and would be recorded as it is.
 
 - A sweep takes at most 100 files per user; the next one takes the others.
 - A file whose download is not the size listed is still being written, and is left.
-- A file that fails three sweeps in a row (for example one recorded that cannot be moved) is
-  left alone until the connectors restart, with a last `error` line: a person must look.
+- A file recorded (or refused for good) that cannot be moved out of `in/` after three sweeps is
+  left alone until the connectors restart, with a last `error` line: a person must look. Any
+  other failure (the intake, the archive or SFTPGo unavailable) leaves the file for the next
+  sweep, however many times (#510): after an outage of the api, the files are recorded.
+- When the intake is unavailable, or asks to wait (429: the partner's quota), the sweep of that
+  user stops at the file; after a 429, its files are not downloaded again before the time the
+  intake gave (a minute when it gave none, a day at most).
 - A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
   fits in 255 bytes. Names with control characters are not swept.
 
@@ -209,7 +238,8 @@ API key of the user scope bound to no user:
    }
    ```
 
-The users are those of `partners`, plus `users`. The key can act as any user that allows it:
+The users are those of `endpoints` and `partners`, plus `users`. The key can act
+as any user that allows it:
 keep it with the connectors' secrets, and give the option only to the users of the gateway.
 
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP

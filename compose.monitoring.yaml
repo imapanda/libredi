@@ -1,0 +1,164 @@
+# Monitoring of Libredi on its own machine (docs/monitoring.md): Prometheus scrapes the services
+# and node_exporter, evaluates infra/observability/prometheus/alerts.yml, and Alertmanager sends
+# what fires to the operator by email or webhook, plus a heartbeat to a URL outside this machine
+# (the dead man's switch). Added to compose.yaml, after compose.images.yaml when it is used:
+#
+#   COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.monitoring.yaml   in .env
+#
+# Nothing is published on the host. Prometheus reaches the services on their internal networks
+# only, and never the Internet; Alertmanager alone reaches the Internet, on a network of its own. The receivers
+# are in ${LIBREDI_CONFIG_PATH}/alertmanager/alertmanager.yml, which scripts/init-env.sh creates
+# from infra/observability/alertmanager/alertmanager.example.yml.
+#
+# packages/contracts/src/compose-monitoring.test.ts checks the pins, the limits, the logs and that
+# every service Prometheus scrapes serves its metrics.
+
+networks:
+  # Prometheus, Alertmanager and node_exporter. No Internet access.
+  monitoring:
+    internal: true
+  # The MCP server, which is on `edge` only, and Prometheus, which must not join `edge` (it would
+  # reach the Internet). No Internet access.
+  metrics-mcp:
+    internal: true
+  # Alertmanager only, for the mail relay, the webhooks and the heartbeat.
+  alerting:
+
+# Like the services of compose.yaml: read-only, no capability, bounded logs.
+x-monitoring: &monitoring
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 20s
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "5"
+
+# The services serve their metrics on this port of their internal networks (docs/observability.md).
+x-metrics: &metrics
+  METRICS_PORT: "9464"
+
+services:
+  api:
+    environment: *metrics
+  worker:
+    environment: *metrics
+  translator:
+    environment: *metrics
+  mcp:
+    environment: *metrics
+    networks: [metrics-mcp]
+  connectors:
+    environment: *metrics
+
+  prometheus:
+    <<: *monitoring
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 128
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Fifteen days, and never more than 2 GB of the disk the database and the archive share.
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+      # No admin API, no remote write, no reload over HTTP: it only scrapes and evaluates.
+      - --web.listen-address=:9090
+    # The services on their internal networks: db (api, worker, connectors), work (translator),
+    # metrics-mcp (mcp). Never edge or egress, which reach the Internet.
+    networks: [monitoring, db, work, metrics-mcp]
+    volumes:
+      # Its configuration and rules: the shipped ones, or a copy of your own (docs/monitoring.md).
+      - type: bind
+        source: ${LIBREDI_PROMETHEUS_PATH:-./infra/observability/prometheus}
+        target: /etc/prometheus
+        read_only: true
+        bind:
+          create_host_path: false
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  alertmanager:
+    <<: *monitoring
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    # The user who owns the configuration folder, so that its secret files can stay readable by
+    # that user only (mode 600).
+    user: "${LIBREDI_UID:?LIBREDI_UID is missing from .env, run scripts/init-env.sh}:${LIBREDI_GID:?LIBREDI_GID is missing from .env, run scripts/init-env.sh}"
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.listen-address=:9093
+      # One instance: no cluster, no gossip port.
+      - --cluster.listen-address=
+    networks: [monitoring, alerting]
+    volumes:
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/alertmanager
+        target: /etc/alertmanager
+        read_only: true
+        bind:
+          create_host_path: false
+      # Silences and what was already sent, kept across restarts; created by scripts/init-env.sh.
+      - type: bind
+        source: ${LIBREDI_ALERTMANAGER_DATA_PATH:-./data/alertmanager}
+        target: /alertmanager
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # Only the textfile collector: the figures that scripts/check-storage.sh, check-postgres.sh,
+  # backup.sh and verify-backup.sh write with --metrics (docs/backup.md#alerts).
+  node-exporter:
+    <<: *monitoring
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    # The user who owns the folder (scripts/init-env.sh creates it for LIBREDI_UID, mode 700); the
+    # scripts' files in it are readable by all, whoever writes them.
+    user: "${LIBREDI_UID:?LIBREDI_UID is missing from .env, run scripts/init-env.sh}:${LIBREDI_GID:?LIBREDI_GID is missing from .env, run scripts/init-env.sh}"
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    command:
+      - --collector.disable-defaults
+      - --collector.textfile
+      - --collector.textfile.directory=/textfile
+      - --web.listen-address=:9100
+    networks: [monitoring]
+    volumes:
+      - type: bind
+        # Created by scripts/init-env.sh; point the scripts' --metrics at it (docs/monitoring.md).
+        source: ${LIBREDI_METRICS_PATH:-./data/metrics}
+        target: /textfile
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  prometheus-data:

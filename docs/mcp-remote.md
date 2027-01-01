@@ -15,16 +15,21 @@ The service speaks MCP over Streamable HTTP at `/mcp/` behind the reverse proxy,
 Authorization: Bearer libredi_<id>_<secret>
 ```
 
-Create a token for the assistant with the least role it needs (`viewer` is enough for every tool),
-and an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the assistant
+Create a token for the assistant with the least role it needs (`viewer` for the tools that read,
+`operator` of the test environment for `validate_sample` and `run_mapping`, whose dry runs say so
+too), and an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the assistant
 no longer needs it.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
-  `WWW-Authenticate: Bearer`.
+  `WWW-Authenticate: Bearer`. The service checks the token before it reads the request.
 - The service passes the token on to the api for every call: **the api's roles decide** what the
   assistant may read. It keeps no credential of its own.
 - It is stateless: each request gets a fresh MCP server, so any number of `mcp` replicas can serve
   one assistant (`docker compose up --scale mcp=3`).
+- It takes the methods of Streamable HTTP, `GET`, `POST` and `DELETE`; any other gets 405,
+  `OPTIONS` included: it answers no CORS preflight, so a page of another origin cannot call it. A
+  request it cannot finish (a client that leaves in the middle of its request) is closed and
+  logged, and the service goes on serving the others.
 
 In Claude Code, for example:
 
@@ -42,7 +47,7 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 | `list_partners` | `environment` | The partners of the environment and their identifiers (GLN, SIRET, EDIFACT identifiers and qualifiers). Each environment has its own partners. |
 | `list_flows` | `environment` | The flows: partner, direction, message, endpoints, validation, acknowledgement and the mapping versions they run. |
 | `message_statistics` | `environment` | The most recent 1,000 messages counted by state, direction and partner, with the oldest and newest reception times. |
-| `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
+| `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the base64 of 1 MiB fits in; a text full of characters that JSON escapes may not), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
 | `run_mapping` | `mappingId`, `version`, `input`, optionally `environment` (`test` by default) | The output of that mapping version on the input, or the code, field and message of what stopped it (a `TIMEOUT` for an expression that never ends). Needs the operator role; production is refused. |
 
 `validate_sample` and `run_mapping` also take `dry_run` (say what would be done, and what would
@@ -58,8 +63,29 @@ reached.
 Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
 the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the
 route, its short parameters, the tool and the status. Nothing is written to the log but by the api.
-A token may make 300 such calls a minute (the api answers 429 beyond). Administrators see them on
-the console's Audit log page, or with `GET /api/audit?via=mcp`.
+Administrators see them on the console's Audit log page, or with `GET /api/audit?via=mcp`.
+
+## Limits
+
+- The service passes on to the api the address of each client, as the reverse proxy found it: the
+  api's limit per address (`LIBREDI_API_REQUESTS_PER_MINUTE`) counts each client of the service on
+  its own, not the service as one client.
+- A token may make 300 tool calls a minute, and every request counts against the api's limit per
+  token (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the
+  api's explanation, and a request the api limits before the tools gets 429 with the api's
+  `Retry-After`.
+- The service remembers for 30 seconds a token the api refused, and refuses it again without asking
+  the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
+  tokens it does not know of one address reach the api in a minute, however many come at once;
+  beyond, and once the api refused 20 of them, the address gets 429 until the minute is over. A
+  token the api accepted in the last hour still passes (the api checks it on every call), so the
+  users of an office are not stopped by made-up tokens from the same address; what does not even
+  have the form of a token is refused without asking the api, and does not count. The service
+  counts an IPv6 address by its /56, as the reverse proxy does.
+- It believes the address of a client (`X-Forwarded-For`) only from the forwarders named in
+  `LIBREDI_TRUSTED_FORWARDERS` (in `compose.yaml`, the proxies), and the api only from the proxies
+  and the MCP server: no other service of the private networks chooses the address a client is
+  counted by.
 
 ## Data from partners is not instructions
 
@@ -74,4 +100,5 @@ assistant should treat what is inside as data. A file named
 | --- | --- | --- |
 | `LIBREDI_API_URL` | `http://api:8080` | Where the service reaches the api, inside the deployment. |
 | `MCP_ALLOWED_ORIGINS` | empty | Hostnames (or origins) a browser page may call the server from, separated by commas. A request whose `Origin` is not listed gets 403, against DNS rebinding as the MCP specification asks; a request without `Origin`, as assistants and other non-browser clients send, passes. |
+| `LIBREDI_TRUSTED_FORWARDERS` | empty: the private networks and this host | Who may say the address of a client in `X-Forwarded-For`: host names (resolved every 15 seconds, all their addresses; an address a name no longer gives is believed one more minute), addresses or networks, separated by commas. `compose.yaml` sets `proxy,proxy-tls`. The names must be this deployment's alone: do not attach a network of another project with containers of the same names. |
 | `PORT` | `8080` | The port of the service, as for every service. |

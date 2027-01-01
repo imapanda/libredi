@@ -51,6 +51,7 @@ const GUIDE_ORDER = [
   "mcp-remote",
   "console",
   "operations",
+  "security-operations",
   "troubleshooting",
   "observability",
   "health-dashboards",

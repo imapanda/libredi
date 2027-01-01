@@ -15,13 +15,13 @@
 #             about who wrote a file.
 # --unsigned  restore a backup without checking where it comes from (an old or unsigned backup).
 # --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
-# --advance-numbering  moves every counter of interchange and message references (UNB 0020, UNH
-#             0062) <n> past where the backup left it, before any service numbers again: what was
-#             sent to partners after the backup is never numbered twice (docs/disaster-recovery.md).
 # --config    where the configuration folder of the backup goes; default LIBREDI_CONFIG_PATH (of
 #             .env), or ./config, beside compose.yaml, which scripts/init-env.sh creates. Restored
 #             as root, its files are given to the owner of the folder (LIBREDI_UID).
 # --no-config leave the configuration folder as it is.
+# --advance-numbering  moves every counter of interchange and message references (UNB 0020, UNH
+#             0062) <n> past where the backup left it, before any service numbers again: what was
+#             sent to partners after the backup is never numbered twice (docs/disaster-recovery.md).
 #
 # Everything is checked, decrypted and unpacked before anything changes. The stack must be running
 # (docker compose up); stop the services that write first (api, worker, connectors, sftp-gateway).
@@ -51,9 +51,9 @@ fail() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
-    --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
     --config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
     --no-config) no_config=1; shift ;;
+    --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
     --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
     --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
@@ -64,11 +64,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$backup" ] || usage
+[ -z "$config" ] || [ -z "$no_config" ] || fail "give --config or --no-config, not both"
 case "$advance" in
   "") ;;
   *[!0-9]* | 0*) fail "--advance-numbering takes a whole number above 0" ;;
 esac
-[ -z "$config" ] || [ -z "$no_config" ] || fail "give --config or --no-config, not both"
 [ -n "$signer" ] || [ -n "$unsigned" ] ||
   fail "give the public key of the server that signed the backup (--signer), or --unsigned to restore it without checking where it comes from"
 
@@ -91,7 +91,8 @@ cleanup() {
   status=$?
   rm -rf "$work"
   if [ -n "$staging" ]; then
-    chmod -R u+w "$staging" 2>/dev/null || true
+    # Its folders only: its files are linked into the archive, and share their modes with it.
+    find "$staging" -type d -exec chmod u+w {} + 2>/dev/null || true
     rm -rf "$staging"
   fi
   exit "$status"
@@ -187,33 +188,22 @@ if [ -n "$archive" ]; then
     check_failed "nothing was changed"
     objects="$staging/objects"
   else
-    # Copied first into a staging folder of its own, beside the archive, links as links: what is
-    # checked below is then what is written, whatever happens to the backup's folder meanwhile.
-    staging=$(mktemp -d "$archive/.restore.XXXXXX")
-    cp -R -P "$backup/archive-objects" "$staging/objects" || echo "copying the archive" >>"$work/failed"
-    check_failed "nothing was changed"
-    objects="$staging/objects"
+    objects=$(cd "$backup/archive-objects" && pwd)
   fi
   [ -d "$objects" ] || fail "the backup holds no objects/ folder"
   # Only folders and objects at their place: <2 hex>/<2 hex>/<64 hex>, named by their SHA-256.
   odd=$(find "$objects" ! -type f ! -type d | head -n 5)
   [ -z "$odd" ] || fail "the backup's archive holds links or special files: $odd"
-  # One sha256sum for them all: a few processes per object took minutes for 20,000 objects
-  # (e2e/disaster-drill.sh), and would take hours for the archive of a year. A name that
-  # sha256sum has to escape (a backslash, a line break) starts its line with a backslash; an
-  # object it cannot read fails the check. Compared as strings: awk compares two strings that
-  # look like numbers as numbers, and a hash of digits only would then equal another name.
-  bad=$(cd "$objects" && { find . -type f -exec sha256sum -- {} + || echo "unreadable"; } | awk '
-    $0 == "unreadable" { print "(an object that cannot be read)"; next }
-    {
-      hash = $1 ""
-      file = substr($0, 67)
-      n = split(file, part, "/")
-      name = part[n] ""
-      if (substr($0, 1, 1) == "\\" || n != 4 || length(name) != 64 || name !~ /^[0-9a-f]+$/ ||
-        (part[2] "") != substr(name, 1, 2) || (part[3] "") != substr(name, 3, 2) || hash != name)
-        print file
-    }') || fail "cannot check the objects of the backup"
+  bad=$(cd "$objects" && find . -type f | while read -r file; do
+    name=$(basename "$file")
+    case "$file" in
+      ./[0-9a-f][0-9a-f]/[0-9a-f][0-9a-f]/*) ;;
+      *) echo "$file"; continue ;;
+    esac
+    prefix=$(echo "$name" | cut -c1-2)/$(echo "$name" | cut -c3-4)
+    [ "$file" = "./$prefix/$name" ] && [ "$(sha256sum <"$file" | cut -d' ' -f1)" = "$name" ] ||
+      echo "$file"
+  done)
   [ -z "$bad" ] || fail "damaged or misplaced objects in the backup: $(echo "$bad" | head -n 5 | tr '\n' ' ')"
 fi
 
@@ -369,28 +359,80 @@ if [ -n "$config_files" ]; then
   check_failed "the databases are restored, the configuration may be incomplete: run again"
 fi
 
-# 6. The archive: objects never change, so only missing or damaged ones are written, each under a
-# temporary name first, so that no service ever reads half an object.
+# 6. The archive: objects never change, so only missing or damaged ones are written, a few
+# processes for all of them (#503). Each is linked into place from a staging folder beside the
+# archive, on its file system: a link appears whole, so no service ever reads half an object.
 restored=0
 if [ -n "$archive" ]; then
   # Folders and files as the archive makes them: readable by the group of the services.
   umask 027
   mkdir -p "$archive/objects"
-  (cd "$objects" && find . -type f) >"$work/objects"
-  while read -r file; do
-    name=$(basename "$file")
-    target="$archive/objects/$file"
-    if [ -f "$target" ] && [ "$(sha256sum <"$target" | cut -d' ' -f1)" = "$name" ]; then
-      continue
+  # Every name has been checked above: <2 hex>/<2 hex>/<64 hex>, nothing to quote.
+  (cd "$objects" && find . -type f | sed 's|^\./||' | sort) >"$work/wanted"
+  # Those the archive has, and among them those whose bytes match their name, in one pass.
+  (cd "$archive/objects" && while read -r file; do
+    if [ -f "$file" ]; then echo "$file"; fi
+  done <"$work/wanted") >"$work/present"
+  : >"$work/good"
+  if [ -s "$work/present" ]; then
+    (cd "$archive/objects" && xargs sha256sum -- <"$work/present" >"$work/sums") ||
+      echo "checking the objects of the archive" >>"$work/failed"
+    check_failed "the database is restored, the archive is as it was: run again"
+    awk '{ n = split($2, part, "/"); if (($1 "") == (part[n] "")) print $2 }' "$work/sums" |
+      sort >"$work/good"
+  fi
+  comm -23 "$work/wanted" "$work/good" >"$work/write"
+  if [ -s "$work/write" ]; then
+    source=$objects
+    case "$objects" in
+      "$archive"/.restore.*) ;;
+      *)
+        # Not beside the archive (the folder of a backup that is not encrypted): its objects are
+        # copied there first, so that they can be linked, and so that the backup is left as it is.
+        staging=$(mktemp -d "$archive/.restore.XXXXXX")
+        (cd "$objects" && xargs cp --parents -t "$staging" -- <"$work/write") ||
+          echo "copying the objects beside the archive" >>"$work/failed"
+        source=$staging
+        ;;
+    esac
+    (cd "$source" && xargs chmod 0440 -- <"$work/write") || echo "the modes of the objects" >>"$work/failed"
+    # Their folders, made under the archive's umask: cp --parents would copy those of the source,
+    # which a plaintext backup keeps readable by its owner only.
+    sed 's|/[^/]*$||' "$work/write" | sort -u | (cd "$archive/objects" && xargs mkdir -p --) ||
+      echo "the folders of the objects" >>"$work/failed"
+    check_failed "the database is restored, the archive is as it was: run again"
+    # A link cannot cross file systems: when objects/ is one of its own, each object is copied under
+    # a temporary name and renamed instead.
+    linked=""
+    if [ "$(stat -c %d "$source")" = "$(stat -c %d "$archive/objects")" ]; then linked=1; fi
+    # A damaged one (rare) is replaced under a temporary name, then renamed over it.
+    comm -12 "$work/present" "$work/write" >"$work/damaged"
+    while read -r file; do
+      target="$archive/objects/$file"
+      { rm -f "$target.restoring" && if [ -n "$linked" ]; then
+        ln "$source/$file" "$target.restoring"
+      else
+        cp "$source/$file" "$target.restoring"
+      fi && mv -f "$target.restoring" "$target"; } ||
+        { echo "replacing the object $file" >>"$work/failed"; break; }
+    done <"$work/damaged"
+    # The missing ones, linked in one pass.
+    comm -23 "$work/write" "$work/damaged" >"$work/missing"
+    if [ ! -s "$work/failed" ] && [ -s "$work/missing" ]; then
+      if [ -n "$linked" ]; then
+        (cd "$source" && xargs cp -l --parents -t "$archive/objects" -- <"$work/missing") ||
+          echo "linking the objects into the archive" >>"$work/failed"
+      else
+        while read -r file; do
+          target="$archive/objects/$file"
+          { rm -f "$target.restoring" &&
+            cp "$source/$file" "$target.restoring" && mv -f "$target.restoring" "$target"; } ||
+            { echo "writing the object $file" >>"$work/failed"; break; }
+        done <"$work/missing"
+      fi
     fi
-    if ! { mkdir -p "$(dirname "$target")" && rm -f "$target.restoring" &&
-      cp "$objects/$file" "$target.restoring" && chmod 0440 "$target.restoring" &&
-      mv -f "$target.restoring" "$target"; }; then
-      echo "writing the object $name" >>"$work/failed"
-      break
-    fi
-    restored=$((restored + 1))
-  done <"$work/objects"
+    restored=$(wc -l <"$work/write" | tr -d ' ')
+  fi
   check_failed "the database is restored, the archive is not complete: fix the cause and run again"
 fi
 

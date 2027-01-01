@@ -530,7 +530,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Create an endpoint",
-        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\n",
+        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer\nincluded, reads its settings.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.create",
         "parameters": [
@@ -578,6 +578,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Change an endpoint",
+        "description": "The settings are checked as for a new endpoint: a secret is named by reference, never\ngiven (400).\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.update",
         "parameters": [
@@ -633,7 +634,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Which secrets of an endpoint are stored",
-        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the master key that\nseals each and when an admin last set it. Never a value: the api cannot read them, sealed\nor not, and only the connectors open them when they connect.\n",
+        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the sealing key each\nis sealed to and when an admin last set it. Never a value: the api can neither read nor\nopen them, and only the connectors open them when they connect.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -678,7 +679,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Store a secret of an endpoint, sealed",
-        "description": "Seals the value (envelope encryption under the current master key of\n`LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one\nbefore. The value is in this request only: no answer, log or audit entry ever contains it.\nThe endpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when\nthey connect, and read it again when they restart. 503 when the api has no master key.\n",
+        "description": "Seals the value to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` (X25519 and\nAES-256-GCM, bound to `endpoint:<environment>:<id>:<field>`) and stores it, replacing the\none before. The api cannot open what it seals: only the connectors hold the private keys.\nThe value is in this request only: no answer, log or audit entry ever contains it. The\nendpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when they\nconnect, and read it again when they restart. 503 when the api has no public sealing key.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint-secret.set",
         "parameters": [
@@ -789,7 +790,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Test the connection to an endpoint",
-        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, a file outside `connectionTest.allowedDirs`,\nor a stored secret (`{\"stored\": \"<field>\"}`, #397) of an endpoint their configuration does\nnot have or reaches another way (host, port, user, TLS mode, CA, SSH host key): a stored\nsecret only goes where, and as, their configuration sends it.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test: a variable, a file or a stored secret\n(`{\"stored\": \"<field>\"}`, #397) of an endpoint their configuration does not have under this\nid or reaches another way (host, port, user, TLS mode, CA, SSH host key), a variable no\nendpoint uses and without a prefix of `connectionTest.allowedEnvPrefixes`, or a file\noutside `connectionTest.allowedDirs`. A secret of an endpoint is used for that endpoint's\ntest only, and only goes where, and as, their configuration sends it.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
         "x-libredi-role": "operator",
         "x-libredi-audit": "endpoint.test",
         "parameters": [
@@ -1107,7 +1108,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Add a version to a mapping",
-        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version.\n",
+        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`: one document, unique keys, at most 100 aliases, only values that\nJSON holds), which is read into the same document and checked the same way; a YAML body\nthat cannot be read is refused (400) with its line and column only.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "mapping-version.create",
         "parameters": [
@@ -1126,6 +1127,12 @@ export const openapi: { readonly [key: string]: unknown } = {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NewMappingVersion"
+              }
+            },
+            "application/yaml": {
+              "schema": {
+                "type": "string",
+                "description": "The mapping file, as written (contracts/mapping)."
               }
             }
           }
@@ -1434,7 +1441,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Replay a message, as a new message",
-        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. The replay is in the audit log as\n`message.replay`. An `Idempotency-Key` makes a repeated request return the same replay\n(200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
+        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. The `Idempotency-Key` is required: a repeated request returns the same\nreplay (200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
         "x-libredi-audit": "message.replay",
         "parameters": [
@@ -1458,7 +1465,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "Chosen by the caller, the same for every retry of one replay.",
+            "required": true,
+            "description": "Chosen by the caller, the same for every retry of one replay, so that a retry never\nreplays twice (a delivered message would be delivered again).\n",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9._:-]{1,255}$"
@@ -1492,6 +1500,64 @@ export const openapi: { readonly [key: string]: unknown } = {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/messages/replays": {
+      "post": {
+        "operationId": "replayMessages",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Replay several messages, each as a new message",
+        "description": "Replays the messages named, at most 100, one after the other, as `replayMessage` does\neach: a new message linked to its original, the same mapping versions for all, and the\nsame rules (states, roles, promoted versions in production). A message the rules refuse\nis reported with its status and reason, and the others go on. Each replay is in the audit\nlog as `message.replay`, and the action as `message.bulk-replay`, with the messages named\nand the replays made. The `Idempotency-Key` is required: each message is replayed with\n`<key>:<its id>`, so the same action sent again gives back the replays it made\n(`already-replayed`) and makes only those that are missing. A token asks for 30 of these\nactions a minute at most (429 past them, with `Retry-After`).\n",
+        "x-libredi-audit": "message.bulk-replay",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Chosen by the caller, the same for every retry of one action.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,200}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageBulkReplay"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What became of each message named, in the order given.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageBulkReplayResult"
                 }
               }
             }
@@ -1818,6 +1884,51 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/messages/counts": {
+      "get": {
+        "operationId": "getMessageCounts",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Count the messages per partner and state",
+        "description": "The messages of one environment received in the last `days` days (7 by default, 90 at\nmost), counted per partner and state: what the dashboard shows. Only the pairs that have\nmessages are given.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9]|[1-8][0-9]|90)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The counts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageCounts"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/messages/{id}/history": {
       "get": {
         "operationId": "getMessageHistory",
@@ -1987,7 +2098,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is\nkept. Before anything is saved, the defaults are returned (alerts on failed messages, no\nchannel).\n",
+        "description": "What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is\nkept. Before anything is saved, the defaults are returned (alerts on failed messages, no\nchannel).\n\n**The worker does not read these settings** (#548): it alerts from `alerts/alerts.json` of\nthe configuration folder (docs/operations.md, Alerts). The api keeps them in memory, lost\nwhen it restarts, and uses them only as the thresholds of the list of incidents.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2025,7 +2136,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Save the alert settings of an environment",
-        "description": "Replaces the settings. A webhook channel without `secret` keeps the secret of the saved\nchannel with the same URL; a new URL needs one. Settings that the alerts package refuses\n(an address that is not one, http to another machine, a secret shorter than 32\ncharacters...) are 400 with every problem.\n",
+        "description": "Replaces the settings. A webhook channel without `secret` keeps the secret of the saved\nchannel with the same URL; a new URL needs one. Settings that the alerts package refuses\n(an address that is not one, http to another machine, a secret shorter than 32\ncharacters...) are 400 with every problem.\n\n**Nothing is alerted from what is saved here** (#548): the worker reads its own file. The\nconsole no longer offers this form.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.save",
         "parameters": [
@@ -2076,7 +2187,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Send a test alert",
-        "description": "Hands a test alert for every channel of the saved settings to the connectors, the only\nservice that reaches the Internet (ADR 10). It answers once they are handed over; delivery\nfollows. Without a channel, 409.\n",
+        "description": "Records a test alert for every channel of the saved settings. Without a channel, 409.\n\n**Nothing is sent** (#548): the api keeps test alerts in memory and hands nothing to the\nconnectors. The alerts the worker sends from its file are checked in its logs and in\n`worker.alert_sends` (docs/operations.md, Alerts).\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.test",
         "parameters": [
@@ -2100,6 +2211,125 @@ export const openapi: { readonly [key: string]: unknown } = {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AlertTestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/alerts": {
+      "get": {
+        "operationId": "listAlertIncidents",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "List what waits for a person",
+        "description": "The incidents of the environment now, oldest first: messages that failed, that stay in a\nstep of processing longer than `stuckAfterMinutes`, or that were delivered and not\nacknowledged within `acknowledgementWithinMinutes`, as the alert settings of the\nenvironment say and as the worker's sweeps find them, among the messages received in the\nlast 9 days. `incident` is the identifier the alerts carry. `acknowledged` says who is on it.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Incidents to list, 1 to 500, 100 by default.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The incidents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertIncidentList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/alerts/{incident}/acknowledge": {
+      "post": {
+        "operationId": "acknowledgeAlertIncident",
+        "tags": [
+          "alerts"
+        ],
+        "x-libredi-audit": "alert.acknowledge",
+        "summary": "Say \"I am on it\" for an incident",
+        "description": "Records, once, that the token is on the incident, with an optional note. Acknowledging does\nnot stop the worker's alerts: it tells the team that someone is on it. The same incident\nacknowledged again answers 200 with the first acknowledgement. An incident that is not\ncurrent in the environment: 404. Operators acknowledge in test; in production, admins of\nproduction (403 otherwise). It is in the audit log as `alert.acknowledge`.\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            }
+          },
+          {
+            "name": "incident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertAcknowledge"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The incident, as it was already acknowledged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertIncident"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The incident, acknowledged by this call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertIncident"
                 }
               }
             }
@@ -2731,7 +2961,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "keyId": {
             "type": "string",
-            "description": "The master key that seals it; another than the current one until a rewrap."
+            "description": "The sealing key it is sealed to; another than the current one until a rewrap."
           },
           "updatedAt": {
             "type": "string",
@@ -3309,7 +3539,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "state",
           "duplicateOf",
           "replayOf",
-          "receivedAt"
+          "receivedAt",
+          "error"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3387,6 +3618,83 @@ export const openapi: { readonly [key: string]: unknown } = {
           "receivedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "error": {
+            "description": "Why it failed, while it is `failed`: the code and the sentence the worker recorded. The\nhistory (GET /messages/{id}/history) has the positions in the file and every earlier\nerror.\n",
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "MessageCounts": {
+        "type": "object",
+        "description": "How many messages of an environment, per partner and state, since a moment.",
+        "required": [
+          "environment",
+          "since",
+          "rows"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "partnerId",
+                "state",
+                "count"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "partnerId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Null for the messages without a partner (from the ERP)."
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "received",
+                    "duplicate",
+                    "parsed",
+                    "validated",
+                    "mapped",
+                    "delivered",
+                    "acknowledged",
+                    "failed"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
           }
         }
       },
@@ -3905,14 +4213,11 @@ export const openapi: { readonly [key: string]: unknown } = {
       "MessageReplay": {
         "type": "object",
         "description": "How a message is replayed.",
-        "required": [
-          "mappings"
-        ],
         "additionalProperties": false,
         "properties": {
           "mappings": {
             "type": "array",
-            "description": "The mapping versions to run, in the order they run; each must exist.",
+            "description": "The mapping versions to run, in the order they run; each must exist. Left out, the\nversions the message's flow runs now: what sends back a message whose processing\nstopped (#439).\n",
             "minItems": 1,
             "maxItems": 10,
             "items": {
@@ -3923,6 +4228,115 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "string",
             "maxLength": 500,
             "description": "Why it is replayed, for the people who read its history."
+          }
+        }
+      },
+      "MessageBulkReplay": {
+        "type": "object",
+        "description": "Several messages to replay with the same mapping versions, and why.",
+        "required": [
+          "messageIds"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "messageIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          },
+          "mappings": {
+            "type": "array",
+            "description": "The mapping versions to run, in the order they run; each must exist. Left out, each\nmessage runs the versions its own flow runs now.\n",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/FlowMapping"
+            }
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Why they are replayed, for the people who read their history."
+          }
+        }
+      },
+      "MessageBulkReplayItem": {
+        "type": "object",
+        "description": "What became of one message of a bulk replay.",
+        "required": [
+          "messageId",
+          "outcome",
+          "replayId",
+          "status",
+          "detail"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "messageId": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "replayed",
+              "already-replayed",
+              "refused"
+            ]
+          },
+          "replayId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new message, when it was replayed now or by an earlier send."
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "For a refusal, the status a single replay would have had (404, 409, 422)."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a refusal, why."
+          }
+        }
+      },
+      "MessageBulkReplayResult": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "alreadyReplayed",
+          "refused",
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "replayed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "alreadyReplayed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageBulkReplayItem"
+            }
           }
         }
       },
@@ -4404,7 +4818,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "sample.validate",
           "mcp.call",
           "message.replay",
-          "message.receive"
+          "message.receive",
+          "message.bulk-replay",
+          "alert.acknowledge"
         ]
       },
       "AuditVia": {
@@ -4719,6 +5135,149 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "integer",
             "minimum": 1,
             "description": "How many channels it was handed over for."
+          }
+        }
+      },
+      "AlertIncidentKind": {
+        "type": "string",
+        "enum": [
+          "failed",
+          "stuck",
+          "missing-acknowledgement"
+        ]
+      },
+      "AlertAcknowledgement": {
+        "type": "object",
+        "required": [
+          "at",
+          "tokenId",
+          "note"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tokenId": {
+            "type": "string",
+            "description": "The id of the token that acknowledged."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AlertIncident": {
+        "type": "object",
+        "required": [
+          "incident",
+          "kind",
+          "messageId",
+          "fileName",
+          "partner",
+          "state",
+          "since",
+          "error",
+          "acknowledged"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "incident": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The identifier of the incident, the one the alerts carry."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertIncidentKind"
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the partner, when the message has one."
+          },
+          "state": {
+            "type": "string",
+            "description": "The state of the message."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the message entered its state."
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "description": "Why the message failed, when it did."
+          },
+          "acknowledged": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertAcknowledgement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AlertIncidentList": {
+        "type": "object",
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertIncident"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More incidents than listed: past `limit`, or past the 5,000 messages one listing reads\n(the newest are then not listed, and cannot be acknowledged until older ones end).\n"
+          }
+        }
+      },
+      "AlertAcknowledge": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500
           }
         }
       },
