@@ -94,10 +94,11 @@ in the file, and a promotion drops the one an earlier version stored (#604).
 | A CONTRL | `<reference>.contrl.edi` | `<reference>.test.contrl.edi` |
 | With `fileNames`: `per-message` | `<reference>-<message id>.edi` | `<reference>-<message id>.test.edi` |
 
-The reference is the interchange control reference (UNB 0020), numbered per partner and environment,
-so two partners reach the same number. Where the files of several partners go to one folder (a VAN, a
-hub), set `fileNames` to `per-message` on their flows, or give their counters prefixes of their own:
-otherwise the second file of a name is refused (`CONFLICT`) and its message fails (#608).
+The reference is the interchange control reference (UNB 0020), numbered per partner and
+environment, so two partners reach the same number. Where the files of several partners go to one
+folder (a VAN, a hub), set `fileNames` to `per-message` on their flows, or give their counters
+prefixes of their own: otherwise the second file of a name is refused (`CONFLICT`) and its message
+fails (#608).
 
 ## The expected parties
 

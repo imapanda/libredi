@@ -129,10 +129,11 @@ openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # mus
 - **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, modern cipher
   suites, certificates renewed well before they expire. An external test of the server (SSL Labs'
   for example) should show the same.
-- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`), never
-  for `localhost`, and without `includeSubDomains` or `preload`: the other names of your domain are
-  not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that name until
-  `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain up.
+- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`),
+  never for `localhost`, and without `includeSubDomains` or `preload`: the other names of your
+  domain are not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that
+  name until `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain
+  up.
 - **Who the client is.** The proxy counts requests by client address, and passes that address,
   alone, to the api in `X-Forwarded-For`. The `tls` profile takes the address of the connection.
   The plain proxy is behind your own front (a tunnel, a reverse proxy): it believes the
@@ -535,11 +536,11 @@ What a delivery sent twice does depends on the endpoint:
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
 
-A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
-their control reference) means that something else writes those names in that folder, usually another
-partner, whose references are numbered apart: set `fileNames` to `per-message` in the settings of
-their flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
-message.
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
+after their control reference) means that something else writes those names in that folder, usually
+another partner, whose references are numbered apart: set `fileNames` to `per-message` in the
+settings of their flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)),
+then replay the message.
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
@@ -928,10 +929,10 @@ the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows 
   at every poll and retry, and go through again once the partner presents a trusted
   certificate. For a partner's private authority, put its new certificate in the endpoint's
   `caFile`, then restart the connectors.
-- A transfer refused for either reason checks the endpoint at once and alerts, without waiting
-  for the next check. `LibrediEndpointUntrusted` fires while
-  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked again
-  every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
+- A transfer refused for either reason checks the endpoint at once and alerts, without waiting for
+  the next check. `LibrediEndpointUntrusted` fires while
+  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
+  again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
 - Uploading our own certificates and rotating them (AS2) is not built yet.
 
 ## API tokens

@@ -236,8 +236,9 @@ CONTRL in the `message.parse` step, whatever its check found: written by
 [`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
 rejected with the syntax error codes), numbered by the `References` port (only interchanges that
 will be answered take a number), archived, and sent as `<reference>.contrl.edi`
-([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
-flow without that endpoint sends none.
+([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's
+`acknowledgements.endpoint`, in the transaction of the step. A flow without that endpoint sends
+none.
 
 A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
 delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at
