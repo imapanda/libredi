@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  FIXTURE_INVALID,
+  fixtureProblems,
+  type MappingFixtures,
+} from "@libredi/contracts/fixtures";
 import { mappingSchema } from "@libredi/contracts/mapping-schema";
 import {
   compileMapping,
@@ -109,6 +114,28 @@ export interface FixtureRunner {
   runInput?(document: Readonly<Record<string, unknown>>, input: unknown): Promise<MappingRun>;
   /** Releases what the runner holds, such as worker threads. */
   close?(): Promise<void>;
+}
+
+/**
+ * The results of a run of fixtures, with what a run cannot show (#537): a fixture whose canonical
+ * side is not a valid canonical document, or whose input no EDIFACT message gives, fails, as in
+ * `libredi test`, whichever runner ran it.
+ */
+export function withFixtureChecks(
+  document: Readonly<Record<string, unknown>>,
+  results: readonly FixtureResult[],
+): FixtureResult[] {
+  const problems = fixtureProblems(document as MappingFixtures);
+  return results.map((result) => {
+    const problem = problems.get(result.name);
+    if (problem === undefined) return result;
+    const said = `${FIXTURE_INVALID}: ${problem}`;
+    return {
+      ...result,
+      passed: false,
+      error: result.error === null ? said : `${result.error}; ${said}`,
+    };
+  });
 }
 
 /** One line per difference, as `libredi test` shows them. */
