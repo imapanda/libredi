@@ -137,7 +137,7 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, body)
 		if err != nil {
 			_ = body.Close()
-			return retry.Permanent(err)
+			return retry.Permanent(withoutURL(err))
 		}
 		req.ContentLength = size
 		req.Header.Set("Content-Type", contentType)
@@ -146,12 +146,7 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 		req.Header.Set(HeaderIdempotency, idempotencyKey)
 		resp, err := s.client.Do(req)
 		if err != nil {
-			// The client's error quotes the whole URL: its cause alone (#469).
-			var urlErr *url.Error
-			if errors.As(err, &urlErr) {
-				return urlErr.Err
-			}
-			return err
+			return withoutURL(err)
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
@@ -187,6 +182,16 @@ func signFrom(secret []byte, ts int64, open func() (io.ReadCloser, error)) (stri
 		return "", 0, err
 	}
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil)), size, nil
+}
+
+// withoutURL is err without the URL that net/http's errors quote whole (#469): its cause, which
+// keeps its class (a destination the egress policy forbids, a permanent failure).
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // redacted is a webhook URL as errors and logs show it (#469): its scheme and host only. The

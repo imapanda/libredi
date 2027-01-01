@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -226,5 +227,17 @@ func TestErrorsDoNotQuoteTheSecretsOfTheURL(t *testing.T) {
 	broken := Config{URL: "https://x/%zz?token=QUERYSECRET", Secret: secret.Ref{Env: "HOOK_SECRET"}}.Validate()
 	if broken == nil || strings.Contains(broken.Error(), "QUERYSECRET") {
 		t.Errorf("parse error: %v", broken)
+	}
+}
+
+// The cause of a net/http error, without the URL it quotes, keeps its class (#469).
+func TestWithoutURLKeepsTheCause(t *testing.T) {
+	cause := retry.Permanent(io.ErrUnexpectedEOF)
+	err := withoutURL(&url.Error{Op: "Post", URL: "https://hooks.example.org/PATHSECRET", Err: cause})
+	if strings.Contains(err.Error(), "PATHSECRET") || !retry.IsPermanent(err) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("got %v", err)
+	}
+	if withoutURL(io.EOF) != io.EOF {
+		t.Fatal("an error that quotes no URL is changed")
 	}
 }
