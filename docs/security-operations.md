@@ -51,7 +51,8 @@ cannot open what it stores (#509).
 | Backup private key | When a holder leaves; once a year | Add the new public key to `backup-recipients.txt`, keep the old private key while backups made with it are kept ([backup](backup.md#the-keys)) |
 | Backup signing key | When the server is rebuilt or may be compromised | Below |
 | `CONNECTORS_API_SECRET`, database passwords | When someone who had `.env` leaves | Below (the owner's and the gateway's in the database first) |
-| Partners' SSH keys | When the partner renews its key | Replace the user's `public_keys` in the gateway |
+| Partners' SSH keys | When the partner renews its key | `scripts/sftp-gateway.sh user <username> --key <file>`, with the gateway's administrator ([install](install.md#first-partner-over-sftp), steps 2 and 5) |
+| The sweeper's API key | At once when someone who could read `config/secrets/` leaves, or it may have leaked: it reads the files of every partner's `in/` | `scripts/sftp-gateway.sh sweeper --new-key`, then `docker compose restart connectors`: every earlier key of the account is deleted |
 | Gateway host keys | Only when they may be compromised | New keys, and the new fingerprint to every partner first |
 
 Every week, list the tokens that expire within 30 days ([API tokens](operations.md#api-tokens) has
@@ -93,9 +94,14 @@ ssh-keygen -t ed25519 -N '' -C libredi-backup -f /etc/libredi/backup-signing.key
 In every case: **cut first, look second, tell third**. Write down what you saw and did, with the
 times, somewhere off the server. The audit log is the api's, on the console's *Audit log* page or
 `GET /api/audit` (admin): it is kept in the database, shared by the replicas, and nothing but the
-api writes to it (#484). Data-protection law may oblige you to notify a breach of personal data
-within a short time: involve whoever is responsible for that in your organisation as soon as
-personal data may be involved.
+api writes to it (#484). A change that cannot be recorded there is not made, the revocation of a
+token and the turning off of a partner included. When the database refuses to write (a full disk),
+the api answers with an error: cut by stopping what lets them in instead
+(`docker compose stop proxy` for the api and the console, `sftp-gateway` and `connectors` for the
+partners), or disable the partner's gateway user.
+
+Data-protection law may oblige you to notify a breach of personal data within a short time: involve
+whoever is responsible for that in your organisation as soon as personal data may be involved.
 
 ```bash
 # The audit log, newest first, a page at a time (nextCursor), as JSON lines:
@@ -137,21 +143,14 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 **The partner's key to the SFTP gateway** (it tells you its private key leaked, or you see logins
 you do not expect):
 
-1. Disable its user, or replace its public key with the new one it sends. This takes an SFTPGo
-   admin token: open the administrator's door again as the [install guide](install.md) says at the
-   end of step 5 (`SFTPGO_ADMIN_PASSWORD` in `.env` and the gateway's part of
-   `compose.override.yaml`), and get a token as its step 5 does (it expires: get a new one when a
-   call answers 401). SFTPGo's `PUT` replaces the whole user, so read it, change it and write it
-   back:
+1. Disable its user, or replace its public key with the new one it sends; either closes its open
+   sessions. This takes the gateway's administrator: open its door again as the
+   [install guide](install.md) says at the end of step 5 (`SFTPGO_ADMIN_PASSWORD` in `.env` and the
+   gateway's part of `compose.override.yaml`), then:
 
    ```bash
-   sftpgo=http://127.0.0.1:8090/api/v2
-   user() { curl -sf -H @.sftpgo-auth "$sftpgo/users/$1"; }
-   put() { curl -sf -X PUT -H @.sftpgo-auth -H 'content-type: application/json' -d @- \
-     "$sftpgo/users/$1"; }
-   user <username> | jq '.status = 0' | put <username>                       # disabled
-   user <username> | jq --arg key "$(cat new.pub)" '.status = 1 | .public_keys = [$key]' |
-     put <username>                                                           # new key
+   scripts/sftp-gateway.sh user <username> --disable
+   scripts/sftp-gateway.sh user <username> --key new.pub --enable
    ```
 
    Then close the door again, as the install guide says.
@@ -217,10 +216,10 @@ Someone sends as the partner, or the partner's own system is compromised.
    every file of the partner, whichever way it comes, and the connectors leave those files where they
    are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
    To stop one way in only, disable its endpoint (`.../endpoints/<id>` with `{"enabled": false}`).
-   Over the SFTP gateway, disable its gateway user too (above), so that nobody uploads or reads
-   there with its credentials. To stop reaching its servers or its mailbox, remove the `poll` of
-   their endpoints from `config/connectors/connectors.json` and restart the connectors
-   (`docker compose restart connectors`).
+   Over the SFTP gateway, disable its gateway user too (above), which also closes its open sessions:
+   nobody uploads or reads there with its credentials. To stop reaching its servers or its mailbox,
+   remove the `poll` of their endpoints from `config/connectors/connectors.json` and restart the
+   connectors (`docker compose restart connectors`).
 2. **Stop deliveries** to it if what receives them is compromised: remove its outbound endpoints
    from `connectors.json` and restart the connectors. A delivery for an endpoint they no longer have
    goes to the dead-letter queue at once (`UNKNOWN_ENDPOINT`), from which you send it again later

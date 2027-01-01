@@ -50,17 +50,17 @@ export const isRowId = (id: string): boolean =>
 
 /** lock_not_available: a lock waited for longer than lock_timeout. */
 const LOCK_NOT_AVAILABLE = "55P03";
-/** Longest a change of the partners of an environment waits for the others. */
+/** Longest a change waits for the others that were made before it, and hold what it changes. */
 export const PARTNERS_LOCK_TIMEOUT_MS = 5_000;
 
-/** The partners of an environment are being changed by others, for longer than a caller waits. */
-export class PartnersBusy extends Error {
-  override readonly name = "PartnersBusy";
+/** What a change is about is being changed by others, for longer than a caller waits. */
+export class ConfigurationBusy extends Error {
+  override readonly name = "ConfigurationBusy";
   readonly statusCode = 503;
   readonly expose = true;
   readonly retryAfterSeconds = 5;
-  constructor(environment: string) {
-    super(`The partners of ${environment} are being changed by others: try again in a moment.`);
+  constructor(what: string) {
+    super(`${what} being changed by others: try again in a moment.`);
   }
 }
 
@@ -114,26 +114,32 @@ export class PgConfigurationRepository implements ConfigurationRepository {
    * COMMIT or ROLLBACK): a second registration waits, then reads what the first wrote. Outside a
    * transaction it would end at once, so it is refused there, as an environment that does not
    * exist is: nothing would be locked. Each waits with a connection of the pool: past
-   * PARTNERS_LOCK_TIMEOUT_MS, it gives it back and says so (PartnersBusy, #655).
+   * PARTNERS_LOCK_TIMEOUT_MS, it gives it back and says so (ConfigurationBusy, #655).
    */
   async lockPartners(environment: string): Promise<void> {
-    const client = this.#pool;
-    if (!inOpenTransaction(client)) {
+    if (!inOpenTransaction(this.#pool)) {
       throw new Error("the partners are locked inside a transaction only");
     }
+    const found = await this.#lock(
+      `The partners of ${environment} are`,
+      "SELECT pg_advisory_xact_lock(hashtext('api.partners'), e.id) FROM api.environments e WHERE e.key = $1",
+      environment,
+    );
+    if (found === 0) throw new EnvironmentMissing(environment);
+  }
+
+  /** Takes a lock for the rest of the transaction, or says that it waited too long for it. */
+  async #lock(what: string, sql: string, value: string): Promise<number | null> {
+    const client = this.#pool;
     await client.query("SELECT set_config('lock_timeout', $1, true)", [`${this.#lockTimeoutMs}ms`]);
-    let found: { rowCount: number | null };
     try {
-      found = await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext('api.partners'), e.id) FROM api.environments e WHERE e.key = $1",
-        [environment],
-      );
+      const { rowCount } = await client.query(sql, [value]);
+      await client.query("SET LOCAL lock_timeout = DEFAULT");
+      return rowCount;
     } catch (error) {
       if ((error as { code?: unknown }).code !== LOCK_NOT_AVAILABLE) throw error;
-      throw new PartnersBusy(environment);
+      throw new ConfigurationBusy(what);
     }
-    await client.query("SET LOCAL lock_timeout = DEFAULT");
-    if (found.rowCount === 0) throw new EnvironmentMissing(environment);
   }
 
   async nextId(): Promise<string> {
@@ -259,9 +265,11 @@ export class PgConfigurationRepository implements ConfigurationRepository {
    */
   async lockEndpoint(id: string): Promise<void> {
     if (!isRowId(id)) return;
-    await this.#pool.query("SELECT FROM api.endpoints WHERE id = $1::bigint FOR NO KEY UPDATE", [
+    await this.#lock(
+      "The endpoint is",
+      "SELECT FROM api.endpoints WHERE id = $1::bigint FOR NO KEY UPDATE",
       id,
-    ]);
+    );
   }
 
   /** One row by the primary key or by the name, which is unique in an environment. */
@@ -335,9 +343,11 @@ export class PgConfigurationRepository implements ConfigurationRepository {
    */
   async lockMapping(id: string): Promise<void> {
     if (!isRowId(id)) return;
-    await this.#pool.query("SELECT FROM api.mappings WHERE id = $1::bigint FOR NO KEY UPDATE", [
+    await this.#lock(
+      "The mapping is",
+      "SELECT FROM api.mappings WHERE id = $1::bigint FOR NO KEY UPDATE",
       id,
-    ]);
+    );
   }
 
   async saveMapping(mapping: Mapping) {
@@ -464,7 +474,11 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   async lockFlow(id: string): Promise<void> {
     if (!isRowId(id)) return;
-    await this.#pool.query("SELECT FROM api.flows WHERE id = $1::bigint FOR NO KEY UPDATE", [id]);
+    await this.#lock(
+      "The flow is",
+      "SELECT FROM api.flows WHERE id = $1::bigint FOR NO KEY UPDATE",
+      id,
+    );
   }
 
   async saveFlow(flow: Flow) {

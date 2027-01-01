@@ -945,6 +945,8 @@ describe("configuration over HTTP", () => {
       "partner.create success",
       "flow.promote success",
       "flow.promote success",
+      // Asked for with another report.
+      "flow.promote refused",
       "flow.create success",
       "mapping-version.create success",
       "mapping.create success",
