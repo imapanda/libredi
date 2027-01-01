@@ -111,10 +111,12 @@ func createQueueState(t *testing.T, pool *pgxpool.Pool) {
 	for _, role := range []string{"libredi_owner", "libredi_api", "libredi_worker", "libredi_connectors"} {
 		stub += `do $$ begin create role ` + role + ` nologin; exception when duplicate_object then null; end $$;`
 	}
-	stub += `create schema if not exists api; grant usage, create on schema api to libredi_owner;
-		drop function if exists api.queue_state;`
+	stub += `create schema if not exists api; create schema if not exists connectors;
+		grant usage, create on schema api, connectors to libredi_owner;
+		drop function if exists connectors.queue_state; drop function if exists api.queue_state;`
 	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		for _, script := range []string{stub, string(sql), `reset role; alter function api.queue_state owner to current_user`} {
+		for _, script := range []string{stub, string(sql), `reset role; alter function api.queue_state owner to current_user;
+			alter function connectors.queue_state owner to current_user`} {
 			if _, err := tx.Exec(t.Context(), script); err != nil {
 				return err
 			}

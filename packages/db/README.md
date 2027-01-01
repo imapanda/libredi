@@ -429,7 +429,8 @@ ready the longest has waited, for the whole queue or one group of it (#811). The
 through `queueState` of `packages/queue`: the gauges of the worker and of the connectors, and a
 producer that must slow down. It runs with the rights of its owner, so that a service that may only
 send to a queue learns how long it is: numbers, never a job nor whose they are. It counts up to its
-cap, and never reads the table whole, whatever the statistics say.
+cap, and never reads the table whole, whatever the statistics say. The connectors, which have no
+access to `api`, call `connectors.queue_state(queue, cap)`.
 
 ## What the load test of PR #201 changed
 

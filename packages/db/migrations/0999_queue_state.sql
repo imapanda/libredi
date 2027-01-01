@@ -1,7 +1,7 @@
 -- The state of a queue, for a producer that must slow down before the queue overflows and for the
 -- gauges (#811): how many jobs are ready, and how long the one ready the longest has waited. Its
 -- cost does not depend on the queue: the jobs are counted up to a cap, and the longest wait is read
--- from the head of each group, by the indexes of api.prepare_queue (0099).
+-- from the head of each group, by the indexes of api.prepare_queue (0043).
 --
 -- It runs with the rights of its owner: a service that may only send to a queue (0032) learns how
 -- long it is. It gives numbers, never a job, nor whose jobs wait.
@@ -71,5 +71,18 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION api.queue_state FROM PUBLIC;
--- lint: allow excess-grant: numbers only, never a job nor whose it is: a service that sends to a queue must know that it does not drain, and the connectors and the worker show theirs
-GRANT EXECUTE ON FUNCTION api.queue_state TO libredi_api, libredi_worker, libredi_connectors;
+-- lint: allow excess-grant: numbers only, never a job nor whose it is: a service that sends to a queue must know that it does not drain, and the worker shows its own
+GRANT EXECUTE ON FUNCTION api.queue_state TO libredi_api, libredi_worker;
+
+-- The same for the connectors, in their own schema: they have no access to api (0001).
+CREATE FUNCTION connectors.queue_state(p_queue text, p_cap integer DEFAULT 10000)
+RETURNS TABLE (ready bigint, estimated boolean, oldest_seconds double precision)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT ready, estimated, oldest_seconds FROM api.queue_state(p_queue, p_cap)
+$$;
+REVOKE ALL ON FUNCTION connectors.queue_state FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION connectors.queue_state TO libredi_connectors;

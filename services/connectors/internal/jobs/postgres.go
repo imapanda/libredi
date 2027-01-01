@@ -258,8 +258,8 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then 
 	return done, err
 }
 
-// Stats implements Queue. The depth and the age are those of api.queue_state (packages/db), the
-// one definition of both services and of the api.
+// Stats implements Queue. The depth and the age are those of queue_state (packages/db), the one
+// definition of the services.
 func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	q, _, err := tables(queue)
 	if err != nil {
@@ -269,7 +269,7 @@ func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	err = p.Pool.QueryRow(ctx, `select state.ready, state.oldest_seconds::bigint, (select count(*) from (
 			select from `+q+` where read_ct > 0 and vt > (select clock_timestamp())
 			order by `+jobGroup+`, vt limit $2) as held)
-		from api.queue_state($1, $2) as state`, queue, countCap).
+		from connectors.queue_state($1, $2) as state`, queue, countCap).
 		Scan(&s.Depth, &s.OldestAgeSeconds, &s.InFlight)
 	if err != nil || checkWithDeadLetter(queue) != nil {
 		return s, err // a queue with no room for "_dlq" has no dead-letter queue

@@ -41,6 +41,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
 
   /** What a service is told, with its own rights. */
   const state = async (role: string, queue: string, cap = 10_000, group: string | null = null) => {
+    // The connectors have a function of their own schema, without the group: none of api is theirs.
+    const own = role === "libredi_connectors";
     const client = new pg.Client({
       connectionString: database.url,
       options: `-c role=${role}`,
@@ -49,8 +51,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
     try {
       const { rows } = await client.query<{ ready: number; estimated: boolean; oldest: number }>(
         `SELECT ready::int, estimated, round(oldest_seconds / 60)::int AS oldest
-          FROM api.queue_state($1, $2, $3)`,
-        [queue, cap, group],
+          FROM ${own ? "connectors.queue_state($1, $2)" : "api.queue_state($1, $2, $3)"}`,
+        own ? [queue, cap] : [queue, cap, group],
       );
       return rows[0];
     } finally {
