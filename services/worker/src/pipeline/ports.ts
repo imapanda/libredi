@@ -146,16 +146,15 @@ export interface MessageStore {
   /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
   partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
   /**
-   * How many partners of the environment could own a sender: those with an identifier of its value
-   * whose qualifier is the same or empty (which takes any). More than one: the sender is
-   * ambiguous. A count, never who they are.
+   * How many partners of the environment could own each of these senders, in their order: those
+   * with an identifier of its value whose qualifier is the same or empty (which takes any). More
+   * than one: the sender is ambiguous. Counts, never who they are, in one query.
    */
   senderPartners(
     client: SqlClient,
     environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number>;
+    senders: readonly PartnerIdentifier[],
+  ): Promise<number[]>;
 }
 
 /** An identifier of a partner, as its settings give it: what its interchanges say it is. */
@@ -226,7 +225,11 @@ export interface InboundFlow {
    * Where the CONTRL of an interchange that asks for one (UNB 0031) goes: an outbound endpoint of
    * the connectors, back to the partner. Without it, no CONTRL is written.
    */
-  readonly acknowledgements?: { readonly endpoint: string };
+  readonly acknowledgements?: {
+    readonly endpoint: string;
+    /** As {@link OutboundFlow.fileNames}, for the CONTRLs. */
+    readonly fileNames?: "per-message";
+  };
   /** The parties each message must name (NAD), for this environment; no check without them. */
   readonly parties?: readonly PartyExpectation[];
 }
@@ -248,10 +251,19 @@ export interface OutboundFlow {
   readonly mappings: readonly FlowMapping[];
   /** The ERP format it reads: CSV or fixed width. */
   readonly format: CsvFormat | FixedWidthFormat;
-  /** The envelope of the interchanges, without the reference and the date of each. */
-  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
+  /**
+   * The envelope of the interchanges, without the reference and the date of each, nor the test
+   * indicator, which the environment of the message gives (#604).
+   */
+  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt" | "test">;
   /** The outbound endpoint of the connectors that sends the interchanges to the partner. */
   readonly endpoint: string;
+  /**
+   * How the interchanges are named: by their control reference, `<reference>.edi`, unless
+   * `per-message`, which adds the id of the message. References are numbered per partner, so two
+   * partners whose interchanges go to one folder write the same names without it (#608).
+   */
+  readonly fileNames?: "per-message";
   /** The parties each message it writes must name (NAD), for this environment. */
   readonly parties?: readonly PartyExpectation[];
 }

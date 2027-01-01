@@ -14,7 +14,7 @@ reference flows of [`examples/flows`](../../examples/README.md) are its examples
 | `mappings` | The mapping files, in the order they run (below). |
 | `format` | The ERP format file: CSV or fixed width both ways, JSON and XML written only. |
 | `message` | `agency` (default `UN`) and `associationCode` of UNH; the type and version are those of the partner mapping. |
-| `envelope` | Outbound only: `syntax` (`identifier` UNOA to UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. |
+| `envelope` | Outbound only: `syntax` (`identifier` UNOA to UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. `test` is for `libredi convert`: on the platform, the environment marks the tests (below). |
 | `fixtures` | Files a conversion reads and the files it must give, byte for byte. |
 | `parties` | Optional: the parties each message must name, by environment ([below](#the-expected-parties)). |
 
@@ -70,11 +70,11 @@ file there, through the api. What it needs that a column does not say is in `set
 | Key | Content |
 | --- | --- |
 | `format` | The ERP format, as a document (the content of the format file, not its path) |
-| `envelope` | Outbound: the envelope, as in the flow file (`lineBreak` is `lf` or `crlf`) |
+| `envelope` | Outbound: the envelope, as in the flow file (`lineBreak` is `lf` or `crlf`), without `test` |
 | `message` | `{ "agency": "UN" }`: UNH 0051, `UN` when absent |
 | `outputName` | The file name of a JSON or XML format, which names none; `output.json` or `output.xml` when absent. It follows the rule below |
-| `fileNames` | `per-message` (the default: the message id before the extension) or `as-configured` |
-| `acknowledgements` | `{ "endpoint": "<name>" }`: where the CONTRLs of an inbound flow with `acknowledgement` `contrl` go |
+| `fileNames` | Inbound: `per-message` (the default: the message id before the extension) or `as-configured`. Outbound: `per-message` adds the message id to the name of each interchange ([below](#the-names-of-what-goes-to-a-partner)) |
+| `acknowledgements` | `{ "endpoint": "<name>" }`: where the CONTRLs of an inbound flow with `acknowledgement` `contrl` go; `"fileNames": "per-message"` beside it adds the message id to their names |
 | `parties` | The expected parties, by environment, as in the file ([below](#the-expected-parties)) |
 
 **The names of the files** an inbound flow writes (`outputName`, or those of its CSV or fixed-width
@@ -87,6 +87,25 @@ the setting and the rule, and the worker does not run one (#637).
 The worker delivers to the flow's destination endpoint, by its name, which must be one of the
 connectors' (lowercase letters, digits, `.`, `_`, `-`). A message whose flow lacks what it needs
 fails with `FLOW_NOT_CONFIGURED` and the reason.
+
+**The test indicator** (UNB 0035) is not a setting: every interchange and CONTRL of the test
+environment is marked as a test, and none of production is, except the CONTRL of an interchange that
+was itself marked as one. The api refuses `settings.envelope.test`, `libredi flow import` leaves it
+in the file, and a promotion drops the one an earlier version stored (#604).
+
+### The names of what goes to a partner
+
+| | In production | In test |
+| --- | --- | --- |
+| An interchange | `<reference>.edi` | `<reference>.test.edi` |
+| A CONTRL | `<reference>.contrl.edi` | `<reference>.test.contrl.edi` |
+| With `fileNames`: `per-message` | `<reference>-<message id>.edi` | `<reference>-<message id>.test.edi` |
+
+The reference is the interchange control reference (UNB 0020), numbered per partner and
+environment, so two partners reach the same number. Where the files of several partners go to one
+folder (a VAN, a hub), set `fileNames` to `per-message` on their flows, or give their counters
+prefixes of their own: otherwise the second file of a name is refused (`CONFLICT`) and its message
+fails (#608).
 
 ## The expected parties
 

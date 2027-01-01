@@ -276,18 +276,19 @@ echo
 echo "Dropping a fictitious despatch CSV in the ERP's folder..."
 cp examples/flows/csv-to-desadv/fixtures/des-0001.csv "$work/erp/out/despatch.csv"
 tries=0
-until [ -f "$work/partner/in/IC000901.edi" ]; do
+until [ -f "$work/partner/in/IC000901.test.edi" ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 90 ] || { echo "No DESADV in the partner's folder after 90 s" >&2; ls -R "$work/partner" "$work/erp" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
   sleep 1
 done
-# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019).
-produced partner/in/IC000901.edi >"$work/desadv.edi"
+# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019),
+# and marked as a test, as all that leaves the test environment (UNB 0035, #604).
+produced partner/in/IC000901.test.edi >"$work/desadv.edi"
 undated() { sed -E 's/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/\1<prepared>/' "$1"; }
 undated "$work/desadv.edi" >"$work/desadv.got"
-undated examples/flows/csv-to-desadv/fixtures/des-0001.edi >"$work/desadv.expected"
+undated examples/flows/csv-to-desadv/fixtures/des-0001.edi | sed "/^UNB/s/'\$/++++++1'/" >"$work/desadv.expected"
 cmp "$work/desadv.got" "$work/desadv.expected"
-echo "The partner's folder has IC000901.edi, the reference flow's DESADV but for the time it was prepared."
+echo "The partner's folder has IC000901.test.edi, the reference flow's DESADV, marked as a test, but for the time it was prepared."
 tries=0
 until [ "$(query "SELECT state FROM api.messages WHERE direction = 'outbound'")" = "delivered" ]; do
   tries=$((tries + 1))

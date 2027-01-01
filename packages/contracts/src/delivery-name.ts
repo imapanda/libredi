@@ -16,6 +16,17 @@ export const MAX_DELIVERY_NAME_BYTES = 200;
 const allowed = new RegExp(deliveryNameRule.pattern, "u");
 const refused = deliveryNameRule.refused.map((pattern) => new RegExp(pattern, "u"));
 
+/** What a name may break of the contract, in the order it is said (#654). The contract decides. */
+const REASONS: readonly (readonly [RegExp, string])[] = [
+  [/[/\\:*?"<>|]/u, 'has a character Windows refuses (/ \\ : * ? " < > |)'],
+  [/\p{Cc}/u, "has a control character"],
+  [
+    /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u,
+    "has an invisible character, which could make it read as another name",
+  ],
+  [/^[ .]|[ .]$/u, "starts or ends with a space or a dot"],
+];
+
 /**
  * Which rule a file name breaks, as the end of a sentence about it, or undefined when a delivery may
  * have it. Never the name itself, which can hold values of a document (#435).
@@ -26,18 +37,17 @@ export function deliveryNameProblem(name: string): string | undefined {
     return `is ${bytes} bytes of UTF-8, more than ${MAX_DELIVERY_NAME_BYTES}`;
   }
   if (name === "") return "is empty";
-  // The contract decides; what follows only says which of its rules the name breaks.
   const follows =
     name.isWellFormed() &&
     [...name].length <= deliveryNameRule.maxLength &&
     allowed.test(name) &&
     !refused.some((pattern) => pattern.test(name));
   if (follows) return undefined;
-  if (/^[ .]|[ .]$/u.test(name)) return "starts or ends with a space or a dot";
-  if (refused.some((pattern) => pattern.test(name))) {
-    return "is a name Windows reserves (such as CON, NUL or COM1)";
-  }
-  return 'has a character that not every system keeps (one of / \\ : * ? " < > |, a control or an invisible character)';
+  const reason = REASONS.find(([rule]) => rule.test(name))?.[1];
+  if (reason !== undefined) return reason;
+  return refused.some((pattern) => pattern.test(name))
+    ? "is a name Windows reserves (CON, NUL, COM1...)"
+    : "has a character that not every system keeps";
 }
 
 /** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */

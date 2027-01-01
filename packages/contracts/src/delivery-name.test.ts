@@ -33,20 +33,32 @@ describe("the file name of a delivery (#472, #637)", () => {
   it.each([
     ["é".repeat(101), `202 bytes of UTF-8, more than ${MAX_DELIVERY_NAME_BYTES}`],
     ["", "empty"],
-    ["PO-4711: daily.csv", "a character"],
-    ["../PO-4711.csv", "starts or ends with a space or a dot"],
-    ["in/PO-4711.csv", "a character"],
+    ["PO-4711: daily.csv", "a character Windows refuses"],
+    ["../PO-4711.csv", "a character Windows refuses"],
+    [".csv", "starts or ends with a space or a dot"],
+    ["in/PO-4711.csv", "a character Windows refuses"],
     ["PO-4711.", "starts or ends with a space or a dot"],
     ["PO-4711.csv ", "starts or ends with a space or a dot"],
     ["CON.txt", "a name Windows reserves"],
     ["lpt¹ .csv", "a name Windows reserves"],
-    ["PO-4711\u202evsc.exe", "a character"],
-    ["PO-4711\n.csv", "a character"],
-    ["PO-4711\ud800.csv", "a character"],
+    ["PO-4711\u202evsc.exe", "an invisible character"],
+    ["PO-4711\n.csv", "a control character"],
+    ["PO-4711\ud800.csv", "a character that not every system keeps"],
   ])("refuses %j, and says which rule without the name", (name, rule) => {
     const problem = deliveryNameProblem(name);
     expect(problem).toContain(rule);
     expect(problem).not.toContain("PO-4711");
+  });
+
+  it("says more than a general reason of every character the contract refuses", () => {
+    for (let code = 0; code < 0x2100; code += 1) {
+      const c = String.fromCodePoint(code);
+      for (const name of [`a${c}b.csv`, `${c}b.csv`, `a.csv${c}`]) {
+        const problem = deliveryNameProblem(name);
+        expect(problem === undefined, JSON.stringify(name)).toBe(inContract(name));
+        expect(problem ?? "", JSON.stringify(name)).not.toContain("not every system keeps");
+      }
+    }
   });
 
   it("refuses what the contract of the job refuses, and the names over its length in bytes", () => {
@@ -90,7 +102,7 @@ describe("the files of an inbound flow (#637)", () => {
     [
       "an outputName with a colon",
       { format: { format: "json" }, outputName: "orders: daily.json" },
-      /^settings\.outputName cannot .*a character that not every system keeps/,
+      /^settings\.outputName cannot .*a character Windows refuses/,
     ],
     [
       "the second file of a format",

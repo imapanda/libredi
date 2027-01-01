@@ -18,6 +18,7 @@ import {
   FlowNotConfigured,
   type FlowRequest,
   type Flows,
+  type InboundFlow,
   type OutboundFlow,
 } from "../pipeline/ports.ts";
 
@@ -32,9 +33,15 @@ import {
  *   envelope         outbound: UNB, as in a flow file (syntax, sender, recipient, lineBreak...)
  *   message          { agency }: UNH 0051, UN when not given
  *   outputName       the file name of a JSON or XML format, which names none
- *   fileNames        per-message (the default) or as-configured
- *   acknowledgements { endpoint }: where the CONTRLs of an inbound flow with acknowledgement
- *                    `contrl` go, an endpoint of the connectors
+ *   fileNames        inbound: per-message (the default) or as-configured; outbound: per-message
+ *                    adds the message id to `<reference>.edi`, for a folder that other partners'
+ *                    interchanges go to as well (#608)
+ *   acknowledgements { endpoint, fileNames }: where the CONTRLs of an inbound flow with
+ *                    acknowledgement `contrl` go, an endpoint of the connectors, and their names,
+ *                    as for outbound interchanges
+ *
+ * `envelope.test` is not read: the environment of a message says whether what it sends is a test
+ * (#604).
  *
  * The ERP files go to the flow's destination endpoint. A flow that cannot run as stored fails the
  * message with FLOW_NOT_CONFIGURED and the reason (the pipeline's flowOf), never a dead letter.
@@ -90,6 +97,10 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
       throw new Error("its format must be csv, fixed-width, json or xml");
   }
 }
+
+/** The names of what goes to a partner hold the message id, when its settings ask for it. */
+const perMessage = (asked: unknown): { fileNames?: "per-message" } =>
+  asked === "per-message" ? { fileNames: "per-message" } : {};
 
 /** `D.96A` or `D96A`: the version and release of UNH (0052, 0054). */
 function versionAndRelease(text: string): { version: string; release: string } | undefined {
@@ -201,7 +212,7 @@ export function flowOfRecord(
     ...(parties === undefined ? {} : { parties }),
   };
   if (record.direction === "inbound") {
-    let acknowledgements: { endpoint: string } | undefined;
+    let acknowledgements: InboundFlow["acknowledgements"];
     if (record.acknowledgement === "contrl") {
       const ack = isObject(settings["acknowledgements"]) ? settings["acknowledgements"] : {};
       if (typeof ack["endpoint"] !== "string") {
@@ -211,9 +222,12 @@ export function flowOfRecord(
       }
       acknowledgements = {
         endpoint: connectorsEndpoint(ack["endpoint"], "its acknowledgement endpoint"),
+        ...perMessage(ack["fileNames"]),
       };
     }
     const fileNames = settings["fileNames"];
+    // Before any file of the partner is accepted (#654): a name the connectors refuse would fail
+    // each message once its CONTRL is sent.
     const names = flowFileNamesProblem(settings);
     if (names !== undefined) throw problem(`its files could not be delivered: ${names}`);
     return {
@@ -247,7 +261,7 @@ export function flowOfRecord(
       "an outbound flow needs the envelope of its interchanges (settings.envelope: syntax with its identifier and version, sender and recipient with their id).",
     );
   }
-  const { lineBreak, ...rest } = envelope;
+  const { lineBreak, test: _environmentSays, ...rest } = envelope;
   if (lineBreak !== undefined && (typeof lineBreak !== "string" || !(lineBreak in LINE_BREAKS))) {
     throw problem("settings.envelope.lineBreak is lf, crlf or none.");
   }
@@ -261,6 +275,7 @@ export function flowOfRecord(
       ...(record.associationCode === "" ? {} : { associationCode: record.associationCode }),
     },
     format,
+    ...perMessage(settings["fileNames"]),
     envelope: {
       ...rest,
       ...(typeof lineBreak === "string" ? { lineBreak: LINE_BREAKS[lineBreak] } : {}),

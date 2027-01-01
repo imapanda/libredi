@@ -59,7 +59,10 @@
           "description": "Ask the recipient for a CONTRL (UNB 0031).",
           "type": "boolean"
         },
-        "test": { "description": "A test interchange (UNB 0035).", "type": "boolean" },
+        "test": {
+          "description": "A test interchange (UNB 0035), for libredi convert only: on the platform, the environment says it. Every interchange of the test environment is marked as a test, and none of production is.",
+          "type": "boolean"
+        },
         "una": { "description": "Write the UNA string. Default true.", "type": "boolean" },
         "lineBreak": { "description": "After each segment. Default none.", "enum": ["lf", "crlf"] }
       },
