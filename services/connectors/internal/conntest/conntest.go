@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 )
 
 // Request is an EndpointTest of the contract.
@@ -199,6 +200,8 @@ func (r *run) network(host string, port int) net.Conn {
 		if err != nil {
 			return connectFailure(r.ctx, err)
 		}
+		// A test reads answers and one listing, never a file.
+		conn = replies.Limit(conn, replies.Listing)
 		return ""
 	})
 	return conn

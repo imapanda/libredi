@@ -23,6 +23,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 )
 
 // tlsStep probes the certificate of target through a verified handshake.
@@ -359,6 +360,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		if err != nil {
 			return connectFailure(r.ctx, err)
 		}
+		raw = replies.Limit(raw, replies.Reply)
 		if d, ok := r.ctx.Deadline(); ok {
 			_ = raw.SetDeadline(d)
 		}
