@@ -501,9 +501,11 @@ async function compareDayAlone(
   const found = new Map<string, Iterable<FoundDifference>>();
   for (const flow of pilot.flows) {
     const { summary, differences } = await compareFlow(pilot, flow, day, context);
-    if (differences !== undefined) found.set(flow.name, differences);
     const because = summary.result === "empty" ? emptyBecause(flow, day) : undefined;
     flows.push(because === undefined ? summary : { ...summary, emptyBecause: because });
+    // With nothing left to compare, and nobody saying why, what was found before is not gone.
+    const settled = summary.result !== "empty" || because !== undefined;
+    if (differences !== undefined && settled) found.set(flow.name, differences);
   }
   await mkdir(folder, { recursive: true });
   const differences = await keepDifferences(pilot.reports, day, found, now.toISOString());

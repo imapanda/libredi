@@ -134,11 +134,19 @@ export function* edifactDifferences(report: EdifactReport): Generator<FoundDiffe
   }
 }
 
-/** The differences of a flow, each with its id: the second of two that are the same has its own. */
-function identified(flow: string, found: Iterable<FoundDifference>, now: string): DayDifference[] {
+/**
+ * The differences of a flow on a day, each with its id. The day is part of it, since a file without
+ * a reference has the same name each day; the second of two that are the same has its own.
+ */
+function identified(
+  day: string,
+  flow: string,
+  found: Iterable<FoundDifference>,
+  now: string,
+): DayDifference[] {
   const seen = new Map<string, number>();
   return Array.from(found, ({ identity, ...difference }) => {
-    const key = JSON.stringify([flow, difference.of, identity]);
+    const key = JSON.stringify([day, flow, difference.of, identity]);
     const times = (seen.get(key) ?? 0) + 1;
     seen.set(key, times);
     const hash = createHash("sha256").update(`${key}\n${times}`).digest("hex");
@@ -177,8 +185,16 @@ export async function differencesOf(reports: string, day: string): Promise<DayDi
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-  const differences: unknown = JSON.parse(text);
-  if (!isDifferences(differences)) throw new Error(`${day}/differences.json is not what it was`);
+  // The error of the parser quotes the file, which holds values: it is not repeated.
+  let differences: unknown;
+  try {
+    differences = JSON.parse(text);
+  } catch {
+    differences = undefined;
+  }
+  if (!isDifferences(differences)) {
+    throw new Error(`${day}/differences.json is not the list that libredi pilot day wrote`);
+  }
   return differences;
 }
 
@@ -195,7 +211,9 @@ export async function keepDifferences(
 ): Promise<DayDifference[]> {
   const before = await differencesOf(reports, day);
   const earlier = new Map(before.map((difference) => [difference.id, difference]));
-  const current = [...found].flatMap(([flow, differences]) => identified(flow, differences, now));
+  const current = [...found].flatMap(([flow, differences]) =>
+    identified(day, flow, differences, now),
+  );
   const ids = new Set(current.map((difference) => difference.id));
   const kept = [
     ...current.map((difference) => ({

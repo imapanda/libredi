@@ -5,7 +5,6 @@ import { addDays, isWorkingDay, weekdayOf } from "./pilot-days.ts";
 import { type DayDifference, differencesOf } from "./pilot-differences.ts";
 import type { Criteria, Pilot } from "./pilot-file.ts";
 import { CATEGORIES, type Category, type LogEntry, missingOf } from "./pilot-log.ts";
-import { reason } from "./plain.ts";
 
 /*
  * `libredi pilot report`: whether the shadow pilot may end. It computes each criterion of
@@ -56,8 +55,11 @@ export interface Recorded {
 /** A line of the report. */
 export interface Statement {
   readonly text: string;
-  /** The same for outside the private environment: counts, and no name. `text` names none without it. */
-  readonly outside?: string;
+  /**
+   * The same for outside the private environment: counts and types of messages, and no name, date,
+   * document, file or value. Always written on purpose, never `text` by default.
+   */
+  readonly outside: string;
 }
 
 export interface CriterionResult {
@@ -102,11 +104,18 @@ class Criterion {
   readonly missing: Statement[] = [];
   readonly evidence = new Set<string>();
 
-  found(text: string, outside?: string): void {
-    this.facts.push({ text, ...(outside === undefined ? {} : { outside }) });
+  found(text: string, outside: string): void {
+    this.facts.push({ text, outside });
   }
-  lacks(text: string, outside?: string): void {
-    this.missing.push({ text, ...(outside === undefined ? {} : { outside }) });
+  lacks(text: string, outside: string): void {
+    this.missing.push({ text, outside });
+  }
+  /** What names nothing is the same everywhere. */
+  foundCount(text: string): void {
+    this.found(text, text);
+  }
+  lacksCount(text: string): void {
+    this.lacks(text, text);
   }
   result(number: number, name: string): CriterionResult {
     const { facts, missing, evidence } = this;
@@ -121,21 +130,22 @@ function duration({ days, criteria }: Recorded): CriterionResult {
   const criterion = new Criterion();
   const [first, last] = [days[0], days.at(-1)];
   if (first === undefined || last === undefined) {
-    criterion.lacks("no day was compared");
+    criterion.lacksCount("no day was compared");
     return criterion.result(1, "Duration");
   }
-  criterion.found(`from ${first.date} to ${last.date}, ${plural(days.length, "day")}`);
+  const length = plural(days.length, "day");
+  criterion.found(`from ${first.date} to ${last.date}, ${length}`, length);
   for (const day of [first, last]) criterion.evidence.add(`${day.date}/summary.json`);
   if (days.length < REQUIRED.days) {
-    criterion.lacks(`${plural(days.length, "day")}, of the ${REQUIRED.days} required`);
+    criterion.lacksCount(`${length}, of the ${REQUIRED.days} required`);
   }
-  const holes = days.filter(
-    ({ date, summary }) =>
-      isWorkingDay(date) && (summary === undefined || summary.result === "failed"),
+  // A day that nobody works may have no summary; one whose comparison failed is a hole anyway.
+  const holes = days.filter(({ date, summary }) =>
+    summary === undefined ? isWorkingDay(date) : summary.result === "failed",
   );
   if (holes.length > 0) {
-    const dates = some(holes.map(({ date }) => date));
-    criterion.lacks(`not in a row: ${plural(holes.length, "working day")} not compared (${dates})`);
+    const what = `not in a row: ${plural(holes.length, "day")} not compared`;
+    criterion.lacks(`${what} (${some(holes.map(({ date }) => date))})`, what);
   }
   // A month that ends within the pilot, with files on its last working day.
   const monthEnds = days.filter(({ date }, i) => {
@@ -143,35 +153,40 @@ function duration({ days, criteria }: Recorded): CriterionResult {
     const lastWorked = days.slice(0, i + 1).findLast((day) => isWorkingDay(day.date));
     return lastWorked?.date.slice(0, 7) === date.slice(0, 7) && hasFiles(lastWorked);
   });
-  if (monthEnds.length === 0) criterion.lacks("no month end with files");
-  for (const { date } of monthEnds) criterion.found(`the month end of ${date.slice(0, 7)}`);
+  if (monthEnds.length === 0) criterion.lacksCount("no month end with files");
+  for (const { date } of monthEnds) {
+    criterion.found(`the month end of ${date.slice(0, 7)}`, "a month end");
+  }
   const weekday = criteria.busiestWeekday;
   const busiest = days.filter((day) => weekdayOf(day.date) === weekday && hasFiles(day));
-  if (busiest.length === 0) criterion.lacks(`no ${weekday} with files, the busiest weekday`);
-  else criterion.found(`${plural(busiest.length, weekday)} with files, the busiest weekday`);
+  const what = "the busiest weekday";
+  if (busiest.length === 0) criterion.lacks(`no ${weekday} with files, ${what}`, `not ${what}`);
+  else criterion.found(`${plural(busiest.length, weekday)} with files, ${what}`, what);
   return criterion.result(1, "Duration");
 }
 
 type Counts = Map<string, { both: number; oneSide: number }>;
 
-/** The messages compared, by partner and by type. */
-function volumes({ pilot, days }: Recorded): Map<string, Counts> {
+/** The messages compared, by partner and type; and those of flows no longer in the pilot file. */
+function volumes({ pilot, days }: Recorded): { byPartner: Map<string, Counts>; dropped: number } {
   const partnerOf = new Map(pilot.flows.map((flow) => [flow.name, flow.partner ?? ""]));
   const byPartner = new Map<string, Counts>();
-  for (const { summary } of days) {
-    for (const flow of summary?.flows ?? []) {
-      const partner = partnerOf.get(flow.name);
-      // A flow that is no longer in the pilot file: what it compared proves nothing of today's.
-      if (partner === undefined) continue;
-      const counts: Counts = byPartner.get(partner) ?? new Map();
-      byPartner.set(partner, counts);
-      for (const [type, { both, oneSide }] of Object.entries(flow.types ?? {})) {
-        const sum = counts.get(type) ?? { both: 0, oneSide: 0 };
-        counts.set(type, { both: sum.both + both, oneSide: sum.oneSide + oneSide });
-      }
+  let dropped = 0;
+  for (const { name, types = {} } of days.flatMap(({ summary }) => summary?.flows ?? [])) {
+    const partner = partnerOf.get(name);
+    // A flow that is no longer in the pilot file: what it compared proves nothing of today's.
+    if (partner === undefined) {
+      for (const { both } of Object.values(types)) dropped += both;
+      continue;
+    }
+    const counts: Counts = byPartner.get(partner) ?? new Map();
+    byPartner.set(partner, counts);
+    for (const [type, { both, oneSide }] of Object.entries(types)) {
+      const sum = counts.get(type) ?? { both: 0, oneSide: 0 };
+      counts.set(type, { both: sum.both + both, oneSide: sum.oneSide + oneSide });
     }
   }
-  return byPartner;
+  return { byPartner, dropped };
 }
 
 const everyDayWithFiles = (days: readonly RecordedDay[], criterion: Criterion) => {
@@ -182,23 +197,28 @@ const everyDayWithFiles = (days: readonly RecordedDay[], criterion: Criterion) =
 function volume(recorded: Recorded): CriterionResult {
   const criterion = new Criterion();
   everyDayWithFiles(recorded.days, criterion);
-  const all = [...volumes(recorded).values()];
+  const { byPartner, dropped } = volumes(recorded);
+  const all = [...byPartner.values()];
   const counts = recorded.criteria.types.map((type) => {
     const of = all.map((partner) => partner.get(type) ?? { both: 0, oneSide: 0 });
     const sum = (side: "both" | "oneSide") => of.reduce((total, count) => total + count[side], 0);
     return { type, both: sum("both"), oneSide: sum("oneSide") };
   });
   const total = counts.reduce((sum, { both }) => sum + both, 0);
-  criterion.found(`${plural(total, "message")} that both sides have, of the types in scope`);
+  criterion.foundCount(`${plural(total, "message")} that both sides have, of the types in scope`);
+  if (dropped > 0) {
+    const what = "of flows that are no longer in the pilot file, not counted";
+    criterion.foundCount(`${plural(dropped, "message")} ${what}`);
+  }
   if (total < REQUIRED.messages) {
-    criterion.lacks(`${plural(total, "message")}, of the ${REQUIRED.messages} required`);
+    criterion.lacksCount(`${plural(total, "message")}, of the ${REQUIRED.messages} required`);
   }
   for (const { type, both, oneSide } of counts) {
-    if (both === 0) criterion.lacks(`${type}: none, and it is in scope`);
-    else if (both >= REQUIRED.messagesOfType) criterion.found(`${type}: ${both}`);
-    else if (oneSide === 0) criterion.found(`${type}: ${both}, all that there were`);
+    if (both === 0) criterion.lacksCount(`${type}: none, and it is in scope`);
+    else if (both >= REQUIRED.messagesOfType) criterion.foundCount(`${type}: ${both}`);
+    else if (oneSide === 0) criterion.foundCount(`${type}: ${both}, all that there were`);
     else {
-      criterion.lacks(
+      criterion.lacksCount(
         `${type}: ${both}, fewer than ${REQUIRED.messagesOfType} and not all of them: ${oneSide} more on one side only`,
       );
     }
@@ -210,9 +230,9 @@ function volume(recorded: Recorded): CriterionResult {
 function partners(recorded: Recorded): CriterionResult {
   const criterion = new Criterion();
   everyDayWithFiles(recorded.days, criterion);
-  const byPartner = volumes(recorded);
+  const { byPartner } = volumes(recorded);
   const all = recorded.criteria.partners;
-  criterion.found(plural(all.length, "partner"));
+  criterion.foundCount(plural(all.length, "partner"));
   const few: string[] = [];
   for (const { name, exchanges } of all) {
     const counts = byPartner.get(name);
@@ -243,6 +263,7 @@ function sameFiles({ days }: Recorded): CriterionResult {
       const skipped = flow.skipped.ours + flow.skipped.theirs;
       const unexplained = flow.result === "empty" && flow.emptyBecause === undefined;
       const problems = [
+        ...(flow.result === "failed" ? ["not compared"] : []),
         ...(count("onlyOurs") === 0 ? [] : [`${count("onlyOurs")} only in ours`]),
         ...(count("onlyTheirs") === 0 ? [] : [`${count("onlyTheirs")} only in theirs`]),
         ...(skipped === 0 ? [] : [`${skipped} that could not be compared`]),
@@ -254,10 +275,9 @@ function sameFiles({ days }: Recorded): CriterionResult {
       criterion.evidence.add(`${date}/${flow.name}.json`);
     }
   }
-  criterion.found(
-    `${plural(compared, "file or message", "files and messages")} that both sides have`,
-  );
-  if (compared === 0) criterion.lacks("nothing was compared");
+  const both = plural(compared, "file or message", "files and messages");
+  criterion.foundCount(`${both} that both sides have`);
+  if (compared === 0) criterion.lacksCount("nothing was compared");
   if (criterion.evidence.size === 0) everyDayWithFiles(days, criterion);
   return criterion.result(4, "Same files");
 }
@@ -289,16 +309,37 @@ function reasons(items: readonly Unsettled[]): string {
   return [...counts].map(([why, count]) => `${count} ${why}`).join(", ");
 }
 
+/**
+ * Whether the differences kept of a day are those its summary counted. They are not when
+ * `differences.json` was lost or edited: then nobody knows what was found that day, and it has to be
+ * compared again.
+ */
+function isWhole({ summary, differences }: RecordedDay): boolean {
+  if (summary === undefined) return differences.length === 0;
+  const present = differences.filter((difference) => difference.present);
+  const counted = summary.differences;
+  if (counted.present !== present.length) return false;
+  if (counted.present + counted.gone !== differences.length) return false;
+  return summary.flows.every(({ name, summary: counts }) => {
+    const found = ["different", "onlyOurs", "onlyTheirs", "unreadable"].some(
+      (key) => (counts?.[key] ?? 0) > 0,
+    );
+    return !found || present.some(({ flow }) => flow === name);
+  });
+}
+
 /** The working days in a row that are clean at the end, and the one before them. */
 function cleanAtTheEnd({ days, log }: Recorded): { clean: number; before?: string } {
   let clean = 0;
   for (const { date, summary, differences } of days.toReversed()) {
-    if (!isWorkingDay(date) || summary?.result === "empty") continue;
+    if (!isWorkingDay(date)) continue;
     // What was Libredi's fault starts the count again, even fixed since.
     if (differences.some(({ id }) => log.get(id)?.category === "libredi")) {
       return { clean, before: `${date}, a day when Libredi was wrong` };
     }
-    if (summary?.result !== "identical") {
+    const present = differences.some((difference) => difference.present);
+    if (summary?.result === "empty" && !present) continue;
+    if (summary?.result !== "identical" || present) {
       return { clean, before: `${date}, ${summary?.result ?? "not compared"}` };
     }
     clean++;
@@ -312,11 +353,18 @@ function differences(recorded: Recorded): CriterionResult {
   const criterion = new Criterion();
   const all = days.flatMap((day) => day.differences);
   const open = unsettled(days, log, criteria.alone);
-  criterion.found(
-    `${plural(all.length, "difference")} reported, ${all.length - open.length} of them fixed or explained and agreed`,
+  const settled = all.length - open.length;
+  criterion.foundCount(
+    `${plural(all.length, "difference")} reported, ${settled} of them fixed or explained and agreed`,
   );
   if (open.length > 0) {
-    criterion.lacks(`${plural(open.length, "difference")} not settled: ${reasons(open)}`);
+    criterion.lacksCount(`${plural(open.length, "difference")} not settled: ${reasons(open)}`);
+  }
+  const torn = days.filter((day) => !isWhole(day)).map(({ date }) => date);
+  if (torn.length > 0) {
+    const what = `${plural(torn.length, "day")} to compare again: differences.json is not what the summary counted`;
+    criterion.lacks(`${what} (${some(torn)})`, what);
+    for (const date of torn) criterion.evidence.add(`${date}/summary.json`);
   }
   const known = new Set(all.map(({ id }) => id));
   const strangers = [...log.keys()].filter((id) => !known.has(id));
@@ -326,10 +374,10 @@ function differences(recorded: Recorded): CriterionResult {
   }
   const { clean, before } = cleanAtTheEnd(recorded);
   const inARow = `${plural(clean, "working day")} in a row without a difference at the end`;
-  if (clean >= REQUIRED.cleanWorkingDays) criterion.found(inARow);
+  if (clean >= REQUIRED.cleanWorkingDays) criterion.foundCount(inARow);
   else {
-    const why = before === undefined ? "" : ` (the one before: ${before})`;
-    criterion.lacks(`${inARow}, of the ${REQUIRED.cleanWorkingDays} required${why}`);
+    const what = `${inARow}, of the ${REQUIRED.cleanWorkingDays} required`;
+    criterion.lacks(before === undefined ? what : `${what} (the one before: ${before})`, what);
   }
   for (const day of days) {
     if (day.differences.length > 0) criterion.evidence.add(`${day.date}/differences.json`);
@@ -341,7 +389,7 @@ function differences(recorded: Recorded): CriterionResult {
 function nothingLost(recorded: Recorded): CriterionResult {
   const { pilot, criteria, days, log, inbound } = recorded;
   const criterion = new Criterion();
-  const byPartner = volumes(recorded);
+  const { byPartner } = volumes(recorded);
   for (const { name, noAcknowledgements } of criteria.partners) {
     if (noAcknowledgements !== undefined) {
       const what = "no acknowledgement to compare";
@@ -359,7 +407,7 @@ function nothingLost(recorded: Recorded): CriterionResult {
     ACKNOWLEDGEMENTS.has(difference.type ?? ""),
   );
   if (open.length > 0) {
-    criterion.lacks(
+    criterion.lacksCount(
       `${plural(open.length, "difference")} in the acknowledgements not settled: ${reasons(open)}`,
     );
   }
@@ -374,7 +422,7 @@ function nothingLost(recorded: Recorded): CriterionResult {
     }
   }
   if (inbound.every(({ waiting, refused }) => waiting + refused === 0)) {
-    criterion.found(`every copy taken in, of ${plural(inbound.length, "folder")}`);
+    criterion.foundCount(`every copy taken in, of ${plural(inbound.length, "folder")}`);
   }
   const acknowledged = pilot.flows.filter(
     ({ files }) => "edifact" in files && files.edifact.some((type) => ACKNOWLEDGEMENTS.has(type)),
@@ -434,20 +482,60 @@ export async function daysWithReports(reports: string): Promise<string[]> {
   return names.filter((name) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(name)).sort();
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const areCounts = (value: unknown, ...keys: string[]) =>
+  isObject(value) &&
+  keys.every((key) => key in value) &&
+  Object.values(value).every((count) => typeof count === "number" && count >= 0);
+
+const isFlowSummary = (flow: unknown) =>
+  isObject(flow) &&
+  typeof flow["name"] === "string" &&
+  typeof flow["result"] === "string" &&
+  areCounts(flow["skipped"], "ours", "theirs") &&
+  (flow["uncompared"] === undefined || areCounts(flow["uncompared"])) &&
+  (flow["absorbed"] === undefined || areCounts(flow["absorbed"])) &&
+  (flow["result"] === "failed" ||
+    (areCounts(flow["summary"], "identical", "different", "onlyOurs", "onlyTheirs", "unreadable") &&
+      isObject(flow["types"]) &&
+      Object.values(flow["types"]).every((type) => areCounts(type, "both", "oneSide"))));
+
+/** The summary of a day, when a text is one, with all that the criteria are computed from. */
+function summaryOf(text: string): DaySummary | undefined {
+  let summary: unknown;
+  try {
+    summary = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const whole =
+    isObject(summary) &&
+    typeof summary["result"] === "string" &&
+    typeof summary["files"] === "number" &&
+    areCounts(summary["differences"], "present", "gone") &&
+    Array.isArray(summary["flows"]) &&
+    summary["flows"].every(isFlowSummary);
+  return whole ? (summary as unknown as DaySummary) : undefined;
+}
+
 /** What was recorded of a day. Throws on a file that cannot be read: it is evidence. */
 export async function recordedDay(reports: string, date: string): Promise<RecordedDay> {
-  const path = join(reports, date, "summary.json");
-  let summary: DaySummary | undefined;
-  try {
-    summary = JSON.parse(await readFile(path, "utf8")) as DaySummary;
-    if (!Array.isArray(summary?.flows)) throw new Error("it has no flows");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new Error(`${date}/summary.json cannot be read: ${reason(error)}`);
-    }
-  }
   const differences = await differencesOf(reports, date);
-  return { date, ...(summary === undefined ? {} : { summary }), differences };
+  let text: string;
+  try {
+    text = await readFile(join(reports, date, "summary.json"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return { date, differences };
+  }
+  const summary = summaryOf(text);
+  if (summary === undefined) {
+    throw new Error(
+      `${date}/summary.json is not what this version of libredi pilot day writes: compare the day again`,
+    );
+  }
+  return { date, summary, differences };
 }
 
 /** Every day from `start` to `until`, or to the last one that has a report. */
@@ -466,10 +554,10 @@ export async function recordedDays(
 
 /** What is left in the folders that the copies of the partners' files come into. */
 export async function inboundOf(folders: readonly string[]): Promise<Inbound[]> {
+  // Everything but the folders of the connectors: a hidden file, or another folder, is no copy
+  // that was taken in either.
   const count = async (folder: string) =>
-    (await readdir(folder, { withFileTypes: true })).filter(
-      (entry) => !entry.isDirectory() && !entry.name.startsWith("."),
-    ).length;
+    (await readdir(folder)).filter((name) => name !== "done" && name !== "error").length;
   return Promise.all(
     folders.map(async (folder) => ({
       folder,
@@ -496,12 +584,12 @@ function counted(lines: readonly string[]): string[] {
  */
 export function reportText(report: PilotReport, outside = false): string {
   const show = (statements: readonly Statement[]) => {
-    const lines = statements.map((line) => (outside ? (line.outside ?? line.text) : line.text));
+    const lines = statements.map((line) => (outside ? line.outside : line.text));
     return outside ? counted(lines) : lines;
   };
   const notMet = report.criteria.filter(({ met }) => !met);
   const lines = [
-    `# Shadow pilot, ${report.start} to ${report.until}`,
+    outside ? "# Shadow pilot" : `# Shadow pilot, ${report.start} to ${report.until}`,
     "",
     report.met
       ? "Every criterion is **met**: the switch can be decided."
@@ -528,7 +616,9 @@ export function reportText(report: PilotReport, outside = false): string {
   } else {
     lines.push(...rules.map(({ flow, rule, reason }) => `- ${flow}: ${rule}, because ${reason}`));
   }
-  const absorbed = Object.entries(report.absorbed).map(([rule, count]) => `${rule} ${count}`);
+  const absorbed = Object.entries(report.absorbed)
+    .filter(([rule]) => !outside || !rule.startsWith("ignore "))
+    .map(([rule, count]) => `${rule} ${count}`);
   if (absorbed.length > 0) {
     lines.push("", `Values that the rules took as equal: ${absorbed.join(", ")}.`);
   }

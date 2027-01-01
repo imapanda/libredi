@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { parse } from "yaml";
-import { PilotError } from "./pilot-file.ts";
-import { reason } from "./plain.ts";
+import { PilotError, yamlReason } from "./pilot-file.ts";
 
 /*
  * The log of differences of the pilot (docs/pilot-exit-criteria.md, "What is done with a
@@ -41,7 +40,7 @@ export async function readLog(path: string): Promise<Map<string, LogEntry>> {
   try {
     document = parse(await readFile(path, "utf8"));
   } catch (error) {
-    throw new PilotError(`cannot read the log of differences: ${reason(error)}`);
+    throw new PilotError(`cannot read the log of differences: ${yamlReason(error)}`);
   }
   const entries = new Map<string, LogEntry>();
   // An empty file: nothing is explained yet.
@@ -72,9 +71,7 @@ export async function readLog(path: string): Promise<Map<string, LogEntry>> {
     };
     const category = text("category") || "open";
     if (!Object.hasOwn(CATEGORIES, category)) {
-      throw new PilotError(
-        `${where}: category is ${Object.keys(CATEGORIES).join(", ")}, not ${category}`,
-      );
+      throw new PilotError(`${where}: category is one of ${Object.keys(CATEGORIES).join(", ")}`);
     }
     const read: LogEntry = {
       ids,

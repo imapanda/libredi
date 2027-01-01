@@ -238,6 +238,8 @@ export async function pilotCommand(
     }
   }
   const on = (option: string) => values[option] === true;
+  // The JSON has everything: never the two together, for who means to paste what is printed.
+  if (on("outside") && on("json")) return wrong("--outside is a text: not with --json");
   const day = (option: string) =>
     typeof values[option] === "string" ? { [option]: values[option] } : {};
   try {

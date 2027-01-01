@@ -6,13 +6,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 /*
- * scripts/check-real-data.sh in a Git repository of its own: what it refuses, as CI runs it and as a
+ * scripts/check-real-data.mjs in a Git repository of its own: what it refuses, as CI runs it and as a
  * pre-commit hook, and that it never shows what a file holds. The parties that stand for real ones
  * are written in two parts, so that this file is not refused itself.
  */
 
 const root = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
-const script = join(root, "scripts/check-real-data.sh");
+const script = join(root, "scripts/check-real-data.mjs");
 /** Thirteen digits of no example prefix; no company's: 0299 is for use inside a shop. */
 const REAL = `0299${"9".repeat(9)}`;
 
@@ -32,16 +32,16 @@ const run = (cwd: string, command: string, ...args: string[]) => {
 };
 
 /** A repository with these files added to the index. */
-function repository(files: Record<string, string>): string {
+function repository(files: Record<string, string | Buffer>): string {
   const dir = mkdtempSync(join(tmpdir(), "libredi-real-data-"));
   created.push(dir);
   mkdirSync(join(dir, "scripts"));
-  copyFileSync(script, join(dir, "scripts/check-real-data.sh"));
+  copyFileSync(script, join(dir, "scripts/check-real-data.mjs"));
   run(dir, "git", "init", "-q");
   add(dir, files);
   return dir;
 }
-function add(dir: string, files: Record<string, string>) {
+function add(dir: string, files: Record<string, string | Buffer>) {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), content);
@@ -49,16 +49,16 @@ function add(dir: string, files: Record<string, string>) {
   run(dir, "git", "add", "-A");
 }
 const check = (dir: string, ...args: string[]) =>
-  run(dir, "sh", "scripts/check-real-data.sh", ...args);
+  run(dir, process.execPath, "scripts/check-real-data.mjs", ...args);
 
 const interchange = (sender: string) =>
   `UNB+UNOA:3+${sender}:14+9520000000035:14+301015:0830+IC1'UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNZ+1+IC1'`;
 
-describe("scripts/check-real-data.sh", () => {
+describe("scripts/check-real-data.mjs", () => {
   it("passes on this repository", () => {
-    expect(run(root, "sh", script)).toEqual({
+    expect(run(root, process.execPath, script)).toEqual({
       status: 0,
-      output: "No file of a pilot and no interchange between real parties is tracked.\n",
+      output: "No file of a pilot and no real party in an EDIFACT segment is tracked.\n",
     });
   });
 
@@ -102,10 +102,56 @@ describe("scripts/check-real-data.sh", () => {
     expect(result.output).not.toContain(REAL);
   });
 
+  it.each([
+    ["a DUNS", `NAD+BY+${"9".repeat(9)}::16'`],
+    ["a SIRET", `UNB+UNOA:3+${"9".repeat(14)}:5+9520000000035:14'`],
+    ["a GLN of a JSON or a YAML file", `"gln": "${REAL}"`],
+    ["an interchange in UTF-16", Buffer.from(interchange(REAL), "utf16le")],
+    ["one in a file that Git takes as binary", Buffer.from(`\0\x01${interchange(REAL)}`)],
+  ])("refuses %s", (_what, content) => {
+    expect(check(repository({ "a.txt": content }))).toMatchObject({ status: 1 });
+  });
+
+  it("takes dates, references and examples for what they are", () => {
+    const dir = repository({
+      "a.edi": `UNB+UNOA:3+9520000000011:14+9520000000035:14+20301015:0830+${"7".repeat(12)}'`,
+      "b.ts": `const a = { NAD: { e1: "BY" }, at: "20301015" };\n`,
+      "c.edi": "GIN+BJ+395200000000000012'LIN+1++09520000010010:EN'",
+    });
+    expect(check(dir).status).toBe(0);
+  });
+
+  it.each(["orders.zip", "a/prices.XLSX", "mail.eml"])(
+    "refuses a file that it cannot read: %s",
+    (path) => {
+      expect(check(repository({ [path]: "x" })).status).toBe(1);
+    },
+  );
+
+  it.each([":(exclude)x.edi", "a\nb.edi", "-dash.edi", "é ?.edi", "a\u001b[2Jb.edi"])(
+    "reads a file whatever its name: %j",
+    (name) => {
+      // A name that Git would take for a pattern does not turn the check off for the others.
+      const both = repository({ [name]: "nothing", "ok.edi": interchange(REAL) });
+      expect(check(both).output).toContain("  ok.edi\n");
+      const result = check(repository({ [name]: interchange(REAL) }));
+      expect(result.status).toBe(1);
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: what must not be there
+      expect(result.output).not.toMatch(/\u001b|a\nb/);
+    },
+  );
+
+  it("does not pass when it could not look", () => {
+    const dir = repository({ "a.edi": "x" });
+    rmSync(join(dir, ".git/objects"), { recursive: true });
+    mkdirSync(join(dir, ".git/objects"));
+    expect(check(dir).status).toBe(2);
+  });
+
   it("stops a commit as a pre-commit hook, for what the commit adds only", () => {
     const dir = repository({ "README.md": "# Hello\n" });
-    symlinkSync("../../scripts/check-real-data.sh", join(dir, ".git/hooks/pre-commit"));
-    run(dir, "chmod", "+x", "scripts/check-real-data.sh");
+    symlinkSync("../../scripts/check-real-data.mjs", join(dir, ".git/hooks/pre-commit"));
+    run(dir, "chmod", "+x", "scripts/check-real-data.mjs");
     expect(run(dir, "git", "commit", "-q", "-m", "first").status).toBe(0);
     add(dir, { "a.edi": interchange(REAL) });
     const refused = run(dir, "git", "commit", "-q", "-m", "second");

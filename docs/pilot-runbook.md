@@ -32,7 +32,7 @@ the private log.
 | 8 | Every type of message has its flow | `criteria.partners` of `pilot.yaml`, against what the partners exchange | One flow for each partner and type, the CONTRLs included |
 | 9 | The comparison runs by itself | `crontab -l`, and `reports/cron.log` the next morning | The summary of the day before is there |
 | 10 | The backups are encrypted, and one was restored | [Backup](backup.md#verify) | `verify-backup.sh` says so |
-| 11 | A commit cannot take a real file | The hook of [Real data stays off GitHub](#real-data-stays-off-github), in each checkout you work in | It refuses a file named `pilot.yaml` |
+| 11 | A commit does not take a real file | The hook of [Real data stays off GitHub](#real-data-stays-off-github), in each checkout you work in | It refuses a file named `pilot.yaml`, and a text with `NAD+BY+` and thirteen nines |
 | 12 | Two people are named | Who explains the differences, who agrees | Both know this page |
 
 `criteria.start` in `pilot.yaml` is the first day whose files both sides have whole: the next
@@ -131,24 +131,34 @@ The files of the pilot, its reports, its `pilot.yaml` and its log of differences
 of real companies. They stay on the pilot machine ([rules](pilot.md#rules-for-real-data)).
 
 - `libredi pilot` refuses to run on folders that are in a Git checkout.
-- `scripts/check-real-data.sh` refuses the names of a pilot's files and any interchange whose
-  parties are not fictitious (a GLN that is not of the prefix 952). CI runs it on every pull
-  request, when it is too late already: make it the pre-commit hook of each checkout you work in.
+- `scripts/check-real-data.mjs` refuses the names of a pilot's files, archives and office documents,
+  and any file with an EDIFACT segment whose party is not fictitious (a number that is not of the GS1
+  prefix 952). CI runs it on every pull request, when the file is on GitHub already: make it the
+  pre-commit hook of each checkout you work in.
 
   ```bash
-  ln -s ../../scripts/check-real-data.sh .git/hooks/pre-commit
+  ln -s ../../scripts/check-real-data.mjs .git/hooks/pre-commit
   ```
 
-- A bug found on a real file is reported with a fictitious one that shows it: the same segments,
-  GLNs, names and amounts of your own making. Never a screenshot of the console, a log or a report.
+  It sees the obvious only. An ERP file, a name without a number or a price looks like any other, and
+  a hook is easily skipped: the rule is to work on real files nowhere near a checkout.
+- A bug found on a real file is reported with a fictitious one that shows it: the same segments, GLNs,
+  names and amounts of your own making. Never a screenshot of the console, a log or a report.
 - An issue gets counts: `libredi pilot report pilot.yaml --outside` prints what may leave the
-  machine, without a name, a number or a value. Read it before you paste it.
+  machine, counts and types of messages, without a name, a date, a document or a value. Read it
+  before you paste it, and paste nothing else of `reports/`.
 
-**If real data got out** (a commit, an issue, a chat): it is out, and deleting it does not undo
-that. Stop, do not push anything over it, write down what and where, tell the maintainers [in
-private](../SECURITY.md) and the person in charge of personal data of your company the same day, and
-ask GitHub to remove it from its caches. Companies named in the files are told by who owns the
-relation with them.
+**If real data got out** of the machine:
+
+1. Into a commit that was never pushed: take it out of the commit, run the check again, and go on.
+   Nobody else has it.
+2. Pushed, in an issue, in a chat: it is out, and deleting it does not undo that. A closed pull
+   request, a deleted branch and a rewritten history leave the commit readable by its number, in the
+   forks, the caches and the logs of CI. Push nothing over it. Write down what, where and when.
+3. The same hour, tell the maintainers [in private](../SECURITY.md), who ask GitHub to purge it, and
+   the person in charge of personal data in your company: the names of people are personal data, and
+   the time to notify may run from now. They decide, not this page.
+4. The companies named in the files are told by who owns the relation with them.
 
 ## When to stop
 
@@ -161,7 +171,7 @@ goes on, so nothing is lost for the business, and the copies made meanwhile are 
 | `check-shadow.sh` finds a problem | Find what changed (`.env`, `compose.override.yaml`, an upgrade). Start again only once it says `OK` |
 | A partner, the ERP or a mailbox received anything from Libredi | Tell them. It is a fault of the shadow mode: report it [in private](../SECURITY.md), with no real data |
 | Files go missing at the provider, a partner or the ERP | Libredi polls a folder that is no copy: take the endpoint out |
-| Real data is found anywhere else than on the machine | [If real data got out](#real-data-stays-off-github) |
+| Real data is found anywhere else than on the machine, a checkout included | [If real data got out](#real-data-stays-off-github) |
 | The disk is nearly full, or not encrypted any more | A file that cannot be written whole is no evidence |
 | The provider changes its own exchanges (a migration, new formats) | Wait for the end of it: two things that move cannot be compared. `criteria.start` moves to the first day after |
 
@@ -174,8 +184,8 @@ a morning that was missed: compare the days one by one with `--date`.
 files that show it. It is written in `reports/end/`, and its exit status is 0 only when all six are
 met.
 
-- **Met**: put `reports/end/outside.md` in
-  [#162](https://github.com/imapanda/libredi/issues/162). The founder decides the switch from it;
+- **Met**: put what `--outside` prints in [#162](https://github.com/imapanda/libredi/issues/162),
+  once someone else has read it. The founder decides the switch from it;
   then the [go-live checklist](go-live-checklist.md), on the machine of production.
 - **Not met at the planned end**: two more weeks, at the end of which every criterion must hold.
 - **Not met after that**: stop and think again. The same place that differs each week, or a partner

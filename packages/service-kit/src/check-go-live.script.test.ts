@@ -389,33 +389,41 @@ describe("scripts/check-go-live.sh", () => {
     ]);
   });
 
-  it("takes the alert settings saved on the console over the file's", () => {
+  it("takes the alert settings saved on the console when the file has none", () => {
     rmSync(join(install, "config/alerts/alerts.json"));
-    let run = check({ STUB_SAVED_ALERTS: "2|0" });
+    const run = check({ STUB_SAVED_ALERTS: "2|0" });
     expect(problems(run.out)).toEqual([]);
     expect(run.out).toContain(
       "ok       the alerts of production go to 2 channels (saved on the console)",
     );
-    // Saved with no channel, they turn the alerts off even where the file has channels.
+  });
+
+  it.each([
+    [
+      "with no channel, which turns the alerts off",
+      { STUB_SAVED_ALERTS: "0|0" },
+      "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever ./config/alerts/alerts.json says (docs/operations.md#alerts)",
+    ],
+    [
+      "that still send to the example's addresses",
+      { STUB_SAVED_ALERTS: "1|1" },
+      "the alert settings of production saved on the console still send to the example's addresses (example.org)",
+    ],
+    [
+      "that cannot be read",
+      { STUB_SAVED_FAILS: "1" },
+      "cannot read the alert settings saved on the console (api.alert_settings)",
+    ],
+  ])("takes the alert settings saved on the console over the file's: %s", (_what, env, problem) => {
+    const channels = [{ type: "email", to: ["a@b.invalid"] }];
     writeFileSync(
       join(install, "config/alerts/alerts.json"),
-      JSON.stringify({
-        environments: { production: { channels: [{ type: "email", to: ["a@b.invalid"] }] } },
-      }),
+      JSON.stringify({ environments: { production: { channels } } }),
     );
-    expect(problems(check({ STUB_SAVED_ALERTS: "0|0" }).out)).toEqual([
-      "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever ./config/alerts/alerts.json says (docs/operations.md#alerts)",
-    ]);
-    expect(problems(check({ STUB_SAVED_ALERTS: "1|1" }).out)).toEqual([
-      "the alert settings of production saved on the console still send to the example's addresses (example.org)",
-    ]);
-    run = check({ STUB_SAVED_FAILS: "1" });
-    expect(problems(run.out)).toEqual([
-      "cannot read the alert settings saved on the console (api.alert_settings)",
-    ]);
-    expect(run.out).toContain(
-      "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)",
-    );
+    const run = check(env);
+    expect(problems(run.out)).toEqual([problem]);
+    const file = "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)";
+    expect(run.out.includes(file)).toBe("STUB_SAVED_FAILS" in env);
   });
 
   it("names the gateway's users that log in with a password or have no session limit", () => {

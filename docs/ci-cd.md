@@ -51,7 +51,7 @@ flowchart LR
   anchors, configured in `lychee.toml`.
 - **Derived data**: `scripts/check-derived-data.sh` fails when Git tracks a UN/EDIFACT directory
   file or a registry built from one ([ADR 7](adr/0007-standards-licensing.md)), and
-  `scripts/check-real-data.sh` when it tracks a file of a shadow pilot or an interchange whose
+  `scripts/check-real-data.mjs` when it tracks a file of a shadow pilot or an interchange whose
   parties are not fictitious ([pilot runbook](pilot-runbook.md#real-data-stays-off-github)). Unlike
   the jobs that wait for **Changes**, it runs on every pull request, because such a file can be
   committed anywhere in the tree.

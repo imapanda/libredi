@@ -1,6 +1,6 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { parse } from "yaml";
+import { parse, YAMLParseError } from "yaml";
 import { parseTarget, TargetError } from "./edifact-compare.ts";
 import { isRule, RULE_NAMES } from "./edifact-rules.ts";
 import { isDay, WEEKDAYS } from "./pilot-days.ts";
@@ -241,13 +241,23 @@ function criteriaOf(value: unknown, folder: string): Criteria {
  * from being public (docs/pilot.md, "Rules for real data").
  */
 async function outsideGit(path: string, where: string): Promise<void> {
-  for (let folder = path; ; folder = dirname(folder)) {
-    // A file in a linked worktree, a folder in any other checkout.
-    const found = await stat(join(folder, ".git")).then(
+  /** Whether it is there; an error that does not say stops the command, rather than pass. */
+  const exists = async (at: string) =>
+    stat(at).then(
       () => true,
-      () => false,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+        throw new PilotError(
+          `${where}: cannot tell whether it is in a Git checkout (${error.code})`,
+        );
+      },
     );
-    if (found) {
+  // Where the folder really is, links followed: from the nearest one that exists.
+  let folder = path;
+  while (!(await exists(folder)) && dirname(folder) !== folder) folder = dirname(folder);
+  for (folder = await realpath(folder); ; folder = dirname(folder)) {
+    // A file in a linked worktree, a folder in any other checkout.
+    if (await exists(join(folder, ".git"))) {
       throw new PilotError(
         `${where} is in a Git checkout (${folder}): the files of a pilot are real, and stay out of any`,
       );
@@ -273,13 +283,42 @@ const quietDays = (value: unknown, where: string) =>
     return { date, reason };
   });
 
+/**
+ * Why a YAML file cannot be read, without the line that the parser quotes: the pilot file names the
+ * partners, the log of differences explains them, and an error ends up in the log of cron.
+ */
+export function yamlReason(error: unknown): string {
+  if (!(error instanceof YAMLParseError)) return reason(error);
+  const line = error.linePos?.[0].line;
+  return `it is not valid YAML${line === undefined ? "" : `, line ${line}`} (${error.code})`;
+}
+
+/** Refuses two flows that read the same messages: each would be compared, and counted, twice. */
+function apart(flows: readonly PilotFlow[]): void {
+  for (const [i, flow] of flows.entries()) {
+    for (const other of flows.slice(0, i)) {
+      for (const side of ["ours", "theirs"] as const) {
+        if (flow[side] !== other[side]) continue;
+        const types = "edifact" in flow.files ? flow.files.edifact : [];
+        const same = "edifact" in other.files ? other.files.edifact : [];
+        const shared = types.filter((type) => same.includes(type));
+        // ERP files have no type to tell them apart.
+        if (types.length > 0 && same.length > 0 && shared.length === 0) continue;
+        throw new PilotError(
+          `the flows ${other.name} and ${flow.name} read the same folder ${side}${shared.length === 0 ? "" : ` for ${shared.join(", ")}`}: each message belongs to one flow`,
+        );
+      }
+    }
+  }
+}
+
 /** Reads and checks a pilot file; its paths become absolute. */
 export async function readPilot(path: string): Promise<Pilot> {
   let document: unknown;
   try {
     document = parse(await readFile(path, "utf8"));
   } catch (error) {
-    throw new PilotError(`cannot read the pilot file: ${reason(error)}`);
+    throw new PilotError(`cannot read the pilot file: ${yamlReason(error)}`);
   }
   if (!isObject(document)) throw new PilotError("the pilot file is not a YAML mapping");
   known(document, ["reports", "timeZone", "log", "criteria", "quiet", "flows"], "the pilot file");
@@ -372,11 +411,14 @@ export async function readPilot(path: string): Promise<Pilot> {
       };
     }),
   };
+  apart(pilot.flows);
+  await outsideGit(folder, "the pilot file");
   await outsideGit(reports, "reports");
   for (const [i, { ours, theirs }] of pilot.flows.entries()) {
     await outsideGit(ours, `flows[${i}].ours`);
     await outsideGit(theirs, `flows[${i}].theirs`);
   }
-  if (pilot.log !== undefined) await outsideGit(dirname(pilot.log), "log");
+  for (const path of criteria?.inbound ?? []) await outsideGit(path, "criteria.inbound");
+  if (pilot.log !== undefined) await outsideGit(pilot.log, "log");
   return pilot;
 }

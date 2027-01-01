@@ -14,7 +14,7 @@ import {
   type Unsettled,
   unsettled,
 } from "./pilot-report.ts";
-import { plain } from "./plain.ts";
+import { plain, reason } from "./plain.ts";
 import { writeWhole } from "./write-whole.ts";
 
 /*
@@ -115,9 +115,7 @@ export async function reportCommand(
   try {
     inbound = await inboundOf(criteria.inbound);
   } catch (error) {
-    throw new PilotError(
-      `a folder of criteria.inbound cannot be read: ${(error as Error).message}`,
-    );
+    throw new PilotError(`a folder of criteria.inbound cannot be read: ${reason(error)}`);
   }
   const days = await recordedDays(pilot.reports, criteria.start, options.until);
   const report = evaluate({ pilot, criteria, days, log, inbound });
