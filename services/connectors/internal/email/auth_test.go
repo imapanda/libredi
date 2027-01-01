@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,55 +19,296 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
+func resultsField(value string) Field { return Field{"Authentication-Results", value} }
+
+// signature is the DKIM-Signature a mail signed by domain carries.
+func signature(domain string) Field {
+	return Field{"DKIM-Signature", "v=1; a=rsa-sha256; c=relaxed/relaxed;\r\n\td=" + domain + "; s=s1; h=From:To:Subject; bh=aGFzaA==; b=c2lnbmF0dXJl"}
+}
+
 func TestAuthenticated(t *testing.T) {
-	const mx = "mx.libredi.test"
-	cases := []struct {
-		name    string
-		headers []string
-		domain  string
-		method  string
-		want    bool
+	const mx = testMX
+	for _, c := range []struct {
+		name   string
+		header string
+		domain string
+		method string
+		reason string // empty: authenticated
 	}{
-		{"dkim pass", []string{mx + "; dkim=pass header.d=partner.test header.s=s1"}, "partner.test", AuthDKIM, true},
-		{"dkim parent domain", []string{mx + "; dkim=pass header.d=partner.test"}, "mail.partner.test", AuthDKIM, true},
-		{"dkim header.i is the signer's choice", []string{mx + "; dkim=pass header.d=evil.test header.i=@partner.test"}, "partner.test", AuthDKIM, false},
-		{"dkim header.i alone", []string{mx + "; dkim=pass header.i=@partner.test"}, "partner.test", AuthDKIM, false},
-		{"dkim top-level domain", []string{mx + "; dkim=pass header.d=test"}, "partner.test", AuthDKIM, false},
-		{"a verdict quoted in the sender's address", []string{mx + `; spf=pass smtp.mailfrom="x;dmarc=pass header.from=partner.test x"@evil.test; dmarc=fail header.from=partner.test`}, "partner.test", AuthDMARC, false},
-		{"a verdict in an escaped quote", []string{mx + `; spf=pass smtp.mailfrom="x\";dmarc=pass header.from=partner.test"@evil.test`}, "partner.test", AuthDMARC, false},
-		{"a verdict in a nested comment", []string{mx + "; dmarc=fail (a (b) ; dmarc=pass header.from=partner.test) header.from=partner.test"}, "partner.test", AuthDMARC, false},
-		{"a quoted header.from", []string{mx + `; dmarc=pass header.from="partner.test"`}, "partner.test", AuthDMARC, true},
-		{"after a quoted string with a semicolon", []string{mx + `; spf=pass smtp.mailfrom="a;b"@partner.test; dmarc=pass header.from=partner.test`}, "partner.test", AuthDMARC, true},
-		{"dkim other domain", []string{mx + "; dkim=pass header.d=evil.test"}, "partner.test", AuthDKIM, false},
-		{"dkim suffix trick", []string{mx + "; dkim=pass header.d=rtner.test"}, "partner.test", AuthDKIM, false},
-		{"dkim fail", []string{mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"forged by the sender", []string{"mx.evil.test; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"another server above ours", []string{"mx.evil.test; dkim=pass header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"forged with our id below our fail", []string{mx + "; dkim=fail header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"our pass above another of our id", []string{mx + "; dkim=pass header.d=partner.test", mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"our pass above another server's", []string{mx + "; dkim=pass header.d=partner.test", "mx.other.test; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, true},
-		{"dmarc pass with comment", []string{mx + " 1; spf=pass smtp.mailfrom=partner.test; dmarc=pass (p=reject dis=none) header.from=Partner.Test"}, "partner.test", AuthDMARC, true},
-		{"dmarc other domain", []string{mx + "; dmarc=pass header.from=evil.test"}, "partner.test", AuthDMARC, false},
-		{"dkim does not satisfy dmarc", []string{mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDMARC, false},
-		{"no header", nil, "partner.test", AuthDKIM, false},
-		// From the review: forms RFC 8601 allows, and forms that must fail closed.
-		{"white space around =", []string{mx + "; dkim = pass header.d = partner.test"}, "partner.test", AuthDKIM, true},
-		{"dmarc with = apart", []string{mx + "; dmarc= pass header.from =partner.test"}, "partner.test", AuthDMARC, true},
-		{"a folded header", []string{mx + ";\r\n dkim=pass\r\n\theader.d=partner.test"}, "partner.test", AuthDKIM, true},
-		{"a method version", []string{mx + "; dkim/1=pass header.d=partner.test"}, "partner.test", AuthDKIM, true},
-		{"in upper case", []string{strings.ToUpper(mx) + "; DKIM=PASS HEADER.D=PARTNER.TEST"}, "partner.test", AuthDKIM, true},
-		{"a signature ending with = before header.d", []string{mx + "; dkim=pass header.b=abc= header.d=partner.test"}, "partner.test", AuthDKIM, true},
-		{"no authserv-id", []string{"; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"an unterminated quote", []string{mx + `; spf=pass smtp.mailfrom="x; dkim=pass header.d=partner.test`}, "partner.test", AuthDKIM, false},
-		{"an unterminated comment", []string{mx + "; dkim=fail (x; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"a no-break space is no white space", []string{mx + ";\u00a0dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"a fail and a pass for the same domain", []string{mx + "; dmarc=fail header.from=partner.test; dmarc=pass header.from=partner.test"}, "partner.test", AuthDMARC, false},
-		{"a pass, then a fail let in for the same domain", []string{mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"a pass, and a fail of another signer", []string{mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=esp.example"}, "partner.test", AuthDKIM, true},
+		{"dkim pass", mx + "; dkim=pass header.d=partner.test header.s=s1", "partner.test", AuthDKIM, ""},
+		{"dkim parent domain", mx + "; dkim=pass header.d=partner.test", "mail.partner.test", AuthDKIM, ""},
+		{"dkim of another signer, with our domain in header.i", mx + "; dkim=pass header.d=evil.test header.i=@partner.test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		// RFC 6376, section 3.5: header.i is in header.d, or the signature does not verify.
+		{"dkim header.i alone", mx + "; dkim=pass header.i=@partner.test header.s=s1 header.b=AbC=", "partner.test", AuthDKIM, ""},
+		{"dkim header.i alone, of an address", mx + "; dkim=pass header.i=orders@partner.test", "mail.partner.test", AuthDKIM, ""},
+		{"dkim header.i alone, of a subdomain", mx + "; dkim=pass header.i=@esp.partner.test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"dkim header.i alone, of another domain", mx + "; dkim=pass header.i=@evil.test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"dkim without a domain", mx + "; dkim=pass", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"dkim top-level domain", mx + "; dkim=pass header.d=test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"dkim other domain", mx + "; dkim=pass header.d=evil.test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"dkim suffix trick", mx + "; dkim=pass header.d=rtner.test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"dkim a domain twice", mx + "; dkim=pass header.d=partner.test header.d=evil.test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"a final dot", mx + "; dkim=pass header.d=partner.test.", "partner.test.", AuthDKIM, ""},
+
+		// Every result that is not a pass refuses, and says which.
+		{"dkim none", mx + "; dkim=none", "partner.test", AuthDKIM, "result_none"},
+		{"dkim fail", mx + "; dkim=fail (body hash did not verify) header.d=partner.test", "partner.test", AuthDKIM, "result_fail"},
+		{"dkim policy", mx + "; dkim=policy policy.dkim-rules=unsigned-subject header.d=partner.test", "partner.test", AuthDKIM, "result_policy"},
+		{"dkim neutral", mx + "; dkim=neutral header.d=partner.test", "partner.test", AuthDKIM, "result_neutral"},
+		{"dkim temperror", mx + "; dkim=temperror header.d=partner.test", "partner.test", AuthDKIM, "result_temperror"},
+		{"dkim permerror", mx + "; dkim=permerror header.d=partner.test", "partner.test", AuthDKIM, "result_permerror"},
+		{"dkim a result nobody knows", mx + "; dkim=passed header.d=partner.test", "partner.test", AuthDKIM, "result_other"},
+		{"dmarc none", mx + "; dmarc=none header.from=partner.test", "partner.test", AuthDMARC, "result_none"},
+		{"dmarc temperror", mx + "; dmarc=temperror header.from=partner.test", "partner.test", AuthDMARC, "result_temperror"},
+		{"dmarc permerror", mx + "; dmarc=permerror header.from=partner.test", "partner.test", AuthDMARC, "result_permerror"},
+		{"nothing checked", mx + "; none", "partner.test", AuthDMARC, ReasonNotChecked},
+		{"an id alone", mx, "partner.test", AuthDMARC, ReasonNotChecked},
+
+		// Several results of the method.
+		{"two signatures, the other signer's failed", mx + "; dkim=pass header.d=partner.test; dkim=fail header.d=esp.example", "partner.test", AuthDKIM, ""},
+		{"two signatures, the other signer's first", mx + "; dkim=pass header.d=esp.example; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"two signatures of the sender, one the server cannot check", mx + "; dkim=pass header.d=partner.test header.a=rsa-sha256; dkim=permerror (0-bit key) header.d=partner.test header.a=ed25519-sha256", "partner.test", AuthDKIM, ""},
+		{"two signatures of the sender, the first broken", mx + "; dkim=fail header.d=partner.test header.s=s1; dkim=pass header.d=partner.test header.s=s2", "partner.test", AuthDKIM, ""},
+		{"two signatures, both broken", mx + "; dkim=fail header.d=partner.test; dkim=fail header.d=esp.example", "partner.test", AuthDKIM, "result_fail"},
+		{"the sender's broken, another's passes", mx + "; dkim=pass header.d=esp.example; dkim=temperror header.d=partner.test", "partner.test", AuthDKIM, "result_temperror"},
+		{"dmarc, a fail and a pass", mx + "; dmarc=fail header.from=partner.test; dmarc=pass header.from=partner.test", "partner.test", AuthDMARC, ReasonAmbiguous},
+		{"dmarc, a pass and a fail", mx + "; dmarc=pass header.from=partner.test; dmarc=fail header.from=evil.test", "partner.test", AuthDMARC, ReasonAmbiguous},
+
+		// Other servers.
+		{"another server", "mx.evil.test; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonOtherServer},
+		{"an id that ends like ours", "evil." + mx + "; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonOtherServer},
+		{"an id that starts like ours", mx + ".evil.test; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonOtherServer},
+		{"no authserv-id", "; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonOtherServer},
+		{"an empty header", "", "partner.test", AuthDKIM, ReasonOtherServer},
+
+		{"dmarc pass with comments", mx + " (a filter) 1; spf=pass smtp.mailfrom=partner.test; dmarc=pass (p=reject dis=none) header.from=Partner.Test", "partner.test", AuthDMARC, ""},
+		{"dmarc other domain", mx + "; dmarc=pass header.from=evil.test", "partner.test", AuthDMARC, ReasonOtherDomain},
+		{"dmarc of the parent domain", mx + "; dmarc=pass header.from=partner.test", "mail.partner.test", AuthDMARC, ReasonOtherDomain},
+		{"dkim does not satisfy dmarc", mx + "; dkim=pass header.d=partner.test", "partner.test", AuthDMARC, ReasonNotChecked},
+
+		// Forms RFC 8601 allows.
+		{"white space around =", mx + "; dkim = pass header.d = partner.test", "partner.test", AuthDKIM, ""},
+		{"dmarc with = apart", mx + "; dmarc= pass header.from =partner.test", "partner.test", AuthDMARC, ""},
+		{"a folded header", mx + ";\r\n dkim=pass\r\n\theader.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"a comment wherever one may be", "(a) " + mx + " (b) 1 (c) ; (d) dkim (e) = (f) pass (g (h)) header.d=partner.test (i) ; (j)", "partner.test", AuthDKIM, ""},
+		{"a comment that touches the id and the result", mx + "(a); dkim=pass(good signature) header.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"a reason", mx + `; dkim=pass reason="good; signature" header.d=partner.test`, "partner.test", AuthDKIM, ""},
+		{"a method version", mx + "; dkim/1=pass header.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"a method version with white space", mx + "; dkim / 1 = pass header.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"a method version we do not know", mx + "; dkim/2=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonNotChecked},
+		{"a header version we do not know", mx + " 2; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonUnreadable},
+		{"words after the id", mx + " 1 x; dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonUnreadable},
+		{"in upper case", strings.ToUpper(mx) + "; DKIM=PASS HEADER.D=PARTNER.TEST", "partner.test", AuthDKIM, ""},
+		{"a quoted id", `"` + mx + `"; dkim=pass header.d=partner.test`, "partner.test", AuthDKIM, ""},
+		{"a quoted header.from", mx + `; dmarc=pass header.from="partner.test"`, "partner.test", AuthDMARC, ""},
+		{"a quoted string with a semicolon before", mx + `; spf=pass smtp.mailfrom="a;b"@partner.test; dmarc=pass header.from=partner.test`, "partner.test", AuthDMARC, ""},
+		{"a signature ending with = before header.d", mx + "; dkim=pass header.b=abc= header.d=partner.test", "partner.test", AuthDKIM, ""},
+		{"empty parts", mx + ";; dkim=pass header.d=partner.test;", "partner.test", AuthDKIM, ""},
+
+		// Text of the sender that a server copied into its header, and headers cut short.
+		{"a verdict quoted in the sender's address", mx + `; spf=pass smtp.mailfrom="x;dmarc=pass header.from=partner.test x"@evil.test; dmarc=fail header.from=partner.test`, "partner.test", AuthDMARC, "result_fail"},
+		{"a verdict in an escaped quote", mx + `; spf=pass smtp.mailfrom="x\";dmarc=pass header.from=partner.test"@evil.test`, "partner.test", AuthDMARC, ReasonNotChecked},
+		{"a verdict in a nested comment", mx + "; dmarc=fail (a (b) ; dmarc=pass header.from=partner.test) header.from=partner.test", "partner.test", AuthDMARC, "result_fail"},
+		{"a verdict copied without quotes", mx + "; spf=pass smtp.mailfrom=x;dmarc=pass header.from=partner.test x@evil.test; dmarc=fail header.from=partner.test", "partner.test", AuthDMARC, ReasonAmbiguous},
+		{"a verdict in a reason", mx + `; dmarc=fail reason="dmarc=pass header.from=partner.test" header.from=evil.test`, "partner.test", AuthDMARC, "result_fail"},
+		{"a parenthesis in a domain", mx + "; dkim=pass header.d=partner.test(x).evil.test", "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"a quote in a domain", mx + `; dkim=pass header.d=partner.test"x".evil.test`, "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"a quote that ends a domain", mx + `; dkim=pass header.d=partner.test""`, "partner.test", AuthDKIM, ReasonOtherDomain},
+		{"an unterminated quote", mx + `; spf=pass smtp.mailfrom="x; dkim=pass header.d=partner.test`, "partner.test", AuthDKIM, ReasonUnreadable},
+		{"an unterminated comment", mx + "; dkim=pass header.d=partner.test (x", "partner.test", AuthDKIM, ReasonUnreadable},
+		{"an unterminated comment in a domain", mx + "; dkim=pass header.d=partner.test(.evil.test header.s=s1", "partner.test", AuthDKIM, ReasonUnreadable},
+		{"a no-break space is no white space", mx + ";\u00a0dkim=pass header.d=partner.test", "partner.test", AuthDKIM, ReasonNotChecked},
+	} {
+		fields := []Field{resultsField(c.header), signature("partner.test")}
+		if ok, reason := Authenticated(fields, c.domain, mx, c.method); ok != (c.reason == "") || reason != c.reason {
+			t.Errorf("%s: got %v, %q; want %q", c.name, ok, reason, c.reason)
+		}
 	}
-	for _, c := range cases {
-		if got := Authenticated(c.headers, c.domain, mx, c.method); got != c.want {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+	if ok, reason := Authenticated([]Field{signature("partner.test")}, "partner.test", mx, AuthDKIM); ok || reason != ReasonNoVerdict {
+		t.Errorf("no header: got %v, %q", ok, reason)
+	}
+	for _, missing := range [][2]string{{"", mx}, {"partner.test", ""}} {
+		if ok, _ := Authenticated([]Field{resultsField("; dmarc=pass header.from=")}, missing[0], missing[1], AuthDMARC); ok {
+			t.Errorf("authenticated without a domain or an id: %q", missing)
+		}
+	}
+}
+
+// #662: a receiving server may write one header per check, one on top of the other (RFC 8601,
+// section 4), as OpenDKIM and OpenDMARC behind Postfix do.
+func TestAuthenticatedReadsOneHeaderPerCheck(t *testing.T) {
+	dmarc := resultsField(testMX + "; dmarc=pass (p=none dis=none) header.from=partner.test")
+	dkim := resultsField(testMX + "; dkim=pass (2048-bit key) header.d=partner.test header.i=@partner.test")
+	spf := Field{"authentication-results", testMX + "; spf=pass smtp.mailfrom=partner.test"}
+	relay := resultsField("relay.partner.test; dkim=pass header.d=partner.test")
+	received := Field{"Received", "from smtp.partner.test by mx.libredi.test"}
+	filter := Field{"DKIM-Filter", "OpenDKIM Filter v2.11.0 mx.libredi.test"}
+	signed := signature("partner.test")
+	for _, c := range []struct {
+		name        string
+		fields      []Field
+		dmarc, dkim string
+	}{
+		{"dmarc above dkim", []Field{dmarc, dkim, received, signed}, "", ""},
+		{"dkim above dmarc", []Field{dkim, dmarc, received, signed}, "", ""},
+		{"below the server's own Received, as Postfix writes them", []Field{{"Return-Path", "<orders@partner.test>"}, received, dmarc, spf, filter, dkim, received, signed}, "", ""},
+		{"another server's below ours", []Field{dmarc, dkim, relay, received, signed}, "", ""},
+		{"another server's above ours", []Field{relay, dmarc, dkim, signed}, ReasonOtherServer, ReasonOtherServer},
+		// RFC 8601, example B.5: two servers of ours, each with its checks.
+		{"ours again below the next Received", []Field{dmarc, dkim, received, resultsField(testMX + "; spf=fail; dkim=fail header.d=partner.test"), received, signed}, "", ""},
+		{"a check only below the next Received", []Field{dmarc, received, dkim, signed}, "", ReasonNotChecked},
+		{"a check only below another server's", []Field{dmarc, relay, dkim, signed}, "", ReasonNotChecked},
+		{"a check that failed, in its own header", []Field{resultsField(testMX + "; dmarc=fail header.from=partner.test"), dkim, signed}, "result_fail", ""},
+		{"a check written twice", []Field{dmarc, dkim, dkim, signed}, "", ""},
+		{"nothing to check, then a pass", []Field{dmarc, resultsField(testMX + "; dkim=none"), dkim, signed}, "", "result_none"},
+		{"an unreadable header above", []Field{resultsField(testMX + "; spf=pass (x"), dmarc, dkim, signed}, ReasonUnreadable, ReasonUnreadable},
+		{"a pass, and no signature in the mail", []Field{dmarc, dkim, received}, "", ReasonNoSignature},
+		{"a pass, and a signature of another domain", []Field{dmarc, dkim, received, signature("evil.test"), {"DKIM-Signature", "d"}}, "", ReasonNoSignature},
+		{"none of ours", []Field{received, filter, signed}, ReasonNoVerdict, ReasonNoVerdict},
+	} {
+		for method, want := range map[string]string{AuthDMARC: c.dmarc, AuthDKIM: c.dkim} {
+			if ok, reason := Authenticated(c.fields, "partner.test", testMX, method); ok != (want == "") || reason != want {
+				t.Errorf("%s: %s: got %v, %q; want %q", c.name, method, ok, reason, want)
+			}
+		}
+	}
+}
+
+// Whatever Authentication-Results headers come with a mail, and wherever they are in it, they
+// change nothing to what the receiving server's own say: a forged pass does not let a mail in, and
+// a forged fail does not keep one out. Each way servers lay out their headers is tried with each
+// verdict, and each header a sender may write at each place below the server's own.
+func TestAuthenticatedIgnoresWhatComesWithTheMail(t *testing.T) {
+	received := Field{"Received", "from smtp.partner.test by mx.libredi.test"}
+	type verdict struct {
+		dmarc, dkim string
+		pass        bool
+	}
+	verdicts := []verdict{
+		{"dmarc=pass header.from=partner.test", "dkim=pass header.d=partner.test", true},
+		{"dmarc=fail header.from=partner.test", "dkim=fail header.d=partner.test", false},
+		{"dmarc=none header.from=partner.test", "dkim=none", false},
+		{"dmarc=temperror header.from=partner.test", "dkim=temperror header.d=partner.test", false},
+		{"dmarc=permerror header.from=partner.test", "dkim=pass header.d=evil.test", false},
+	}
+	layouts := map[string]func(verdict) []Field{
+		"one header above Received": func(v verdict) []Field {
+			return []Field{resultsField(testMX + "; spf=pass; " + v.dkim + "; " + v.dmarc), received}
+		},
+		"one header below Received": func(v verdict) []Field {
+			return []Field{received, resultsField(testMX + "; " + v.dmarc + "; " + v.dkim)}
+		},
+		"a header per check above Received": func(v verdict) []Field {
+			return []Field{resultsField(testMX + "; " + v.dmarc), resultsField(testMX + "; " + v.dkim), received}
+		},
+		"a header per check below Received": func(v verdict) []Field {
+			return []Field{received, resultsField(testMX + "; " + v.dmarc), {"X-Filter", "yes"}, resultsField(testMX + "; " + v.dkim)}
+		},
+	}
+	// What a sender may write: names as servers compare them, or not; ids as ours; any verdict.
+	var written []Field
+	for _, name := range []string{"Authentication-Results", "AUTHENTICATION-RESULTS"} {
+		for _, id := range []string{testMX, strings.ToUpper(testMX), `"` + testMX + `"`, "(x) " + testMX + " 1", "mx.evil.test", ""} {
+			for _, v := range []string{"dmarc=pass header.from=partner.test; dkim=pass header.d=partner.test",
+				"dmarc=fail header.from=partner.test; dkim=fail header.d=partner.test", "none", "dkim=pass (x"} {
+				written = append(written, Field{name, id + "; " + v})
+			}
+		}
+	}
+	sent := []Field{received, signature("partner.test"), {"From", "orders@partner.test"}, {"Subject", "orders"}}
+	for layout, server := range layouts {
+		for _, v := range verdicts {
+			for _, forged := range written {
+				for at := range len(sent) + 1 {
+					// Twice, as a sender may write as many as it likes.
+					fields := slices.Concat(server(v), sent[:at], []Field{forged, forged}, sent[at:])
+					for _, method := range []string{AuthDMARC, AuthDKIM} {
+						if ok, reason := Authenticated(fields, "partner.test", testMX, method); ok != v.pass {
+							t.Fatalf("%s, %+v, %q written at %d: %s says %v (%s), want %v", layout, v, forged, at, method, ok, reason, v.pass)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// Text a sender chose, in the places a server copies it to as RFC 8601 asks (quoted, in a comment)
+// or below the server's header, never makes a refused mail pass, and no header makes the check panic.
+func FuzzAuthenticated(f *testing.F) {
+	for _, s := range []string{"", "x", "; dmarc=pass header.from=partner.test", `"; dmarc=pass header.from=partner.test; x="`,
+		`\"; dkim=pass header.d=partner.test`, "); dmarc=pass header.from=partner.test (", testMX + "; dmarc=pass header.from=partner.test",
+		testMX + " 1; dkim=pass header.d=partner.test", "dkim / 1 = pass header.d = partner.test", "(((", "\\", "\u00a0=\x00"} {
+		f.Add(s)
+	}
+	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	comment := strings.NewReplacer(`\`, `\\`, `(`, `\(`, `)`, `\)`)
+	f.Fuzz(func(t *testing.T, s string) {
+		for _, method := range []string{AuthDMARC, AuthDKIM} {
+			for _, header := range []string{
+				testMX + `; spf=pass smtp.mailfrom="` + quote.Replace(s) + `"@evil.test; dmarc=fail header.from=partner.test; dkim=fail header.d=partner.test`,
+				testMX + "; dmarc=fail (" + comment.Replace(s) + ") header.from=partner.test; dkim=fail (" + comment.Replace(s) + ") header.d=evil.test",
+			} {
+				fields := []Field{resultsField(header), resultsField(s), resultsField(testMX + ";" + s), {s, s}, signature("partner.test")}
+				if ok, reason := Authenticated(fields, "partner.test", testMX, method); ok || !strings.HasPrefix(reason, "result_") {
+					t.Fatalf("%s: %q gave %v, %q", method, s, ok, reason)
+				}
+			}
+			// The server's own pass is not undone by what lies below it.
+			pass := []Field{resultsField(testMX + "; dkim=pass header.d=partner.test; dmarc=pass header.from=partner.test"),
+				resultsField(s), {s, s}, signature("partner.test"), {"DKIM-Signature", s}}
+			if ok, reason := Authenticated(pass, "partner.test", testMX, method); !ok {
+				t.Fatalf("%s: %q below a pass gave %q", method, s, reason)
+			}
+			// A header of ours with any text: no panic, and a reason exactly when it is refused.
+			if ok, reason := Authenticated([]Field{resultsField(s), resultsField(testMX + s)}, "partner.test", testMX, method); ok != (reason == "") {
+				t.Fatalf("%s: %q gave %v, %q", method, s, ok, reason)
+			}
+		}
+	})
+}
+
+// The same over IMAP: a genuine mail with a header per check is taken, and a mail whose sender
+// wrote the same headers below the server's fail is not.
+func TestIMAPTakesAMailWithOneHeaderPerCheck(t *testing.T) {
+	ours := []string{
+		"Received: from smtp.partner.test by " + testMX + " (Postfix) with ESMTPS id 1",
+		"Authentication-Results: " + testMX + ";\r\n\tdmarc=pass (p=none dis=none) header.from=partner.test",
+		"Authentication-Results: " + testMX + ";\r\n\tdkim=pass (2048-bit key) header.d=partner.test\r\n\theader.i=@partner.test",
+		"Received: from erp.partner.test by smtp.partner.test",
+		"DKIM-Signature: v=1; a=rsa-sha256; d=partner.test; s=s1; h=From; bh=eA==; b=eA==",
+	}
+	forged := slices.Concat([]string{ours[0], "Authentication-Results: " + testMX + "; dmarc=fail header.from=partner.test; dkim=none"}, ours)
+	// The name as a filter that compares it strictly does not see it.
+	spaced := []string{"Authentication-Results: " + testMX + "; none", "Authentication-Results : " + testMX + "; dmarc=fail header.from=partner.test; dkim=none"}
+	for _, mode := range []string{"", AuthDKIM} {
+		cfg, user := startIMAP(t, raw("orders@partner.test", "1@partner.test", ours...), raw("orders@partner.test", "2@partner.test", forged...),
+			raw("orders@partner.test", "3@partner.test", slices.Concat(spaced, ours[3:])...))
+		if err := user.Create("Errors", nil); err != nil {
+			t.Fatal(err)
+		}
+		cfg.RequireAuthentication, cfg.AuthServID, cfg.ErrorMailbox = mode, testMX, "Errors"
+		p, err := NewPoller("mailbox-1", cfg, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refused []Refusal
+		p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+		p.Deliver = func(context.Context, Received) error { return nil }
+		p.Rejected = func(r Refusal) { refused = append(refused, r) }
+		got, err := p.PollOnce(t.Context())
+		if err != nil || len(got) != 1 || got[0].MessageID != "1@partner.test" {
+			t.Fatalf("%q: got %+v, %v; want the genuine mail", mode, got, err)
+		}
+		why := "result_fail"
+		if mode == AuthDKIM {
+			why = "result_none"
+		}
+		if len(refused) != 2 || refused[0].Code != RefusedAuthentication || refused[0].Reason != why || refused[1].Reason != why {
+			t.Fatalf("%q: refused %+v, want the two others: %s", mode, refused, why)
+		}
+		if n := mailboxCount(t, user, "Errors"); n != 2 {
+			t.Fatalf("%q: %d mails in Errors, want 2", mode, n)
 		}
 	}
 }
@@ -78,6 +320,7 @@ func signedMessage(t *testing.T, from, id string, results []string, content stri
 	for _, r := range results {
 		h.Add("Authentication-Results", r)
 	}
+	h.Add("DKIM-Signature", strings.ReplaceAll(signature(domainOf(from)).Value, "\r\n", ""))
 	h.SetAddressList("From", []*gomail.Address{{Address: from}})
 	h.SetMessageID(id)
 	h.SetSubject("orders")
@@ -108,7 +351,7 @@ func TestIMAPRequiresTheReceivingServersVerdict(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(_, _, id string) { rejected = append(rejected, id) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.MessageID) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
@@ -159,17 +402,18 @@ func raw(from, id string, headerLines ...string) []byte {
 // A sender's Authentication-Results with the receiving server's id, below the server's
 // own, never counts.
 func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
-	const mx = "mx.libredi.test"
+	const mx = testMX
+	signed := "DKIM-Signature: " + signature("partner.test").Value
 	cfg, _ := startIMAP(t,
 		raw("orders@partner.test", "1@partner.test",
 			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test",
-			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test"), // forged by the sender
+			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test", signed), // forged by the sender
 		raw("orders@partner.test", "2@partner.test",
 			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
-			"Authentication-Results: mx.other.test; dkim=fail header.d=partner.test"), // another server's below
+			"Authentication-Results: mx.other.test; dkim=fail header.d=partner.test", signed), // another server's below
 		raw("orders@partner.test", "3@partner.test",
 			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
-			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test"), // our id twice: not stripped
+			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test", signed), // what came with the mail
 	)
 	cfg.RequireAuthentication, cfg.AuthServID = AuthDKIM, mx
 	p, err := NewPoller("mailbox-1", cfg, env)
@@ -179,12 +423,12 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(_, _, id string) { rejected = append(rejected, id) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.MessageID) }
 	got, err := p.PollOnce(t.Context())
-	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
+	if err != nil || len(got) != 2 || got[0].MessageID != "2@partner.test" || got[1].MessageID != "3@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if len(rejected) != 2 || !strings.Contains(rejected[0], "1@partner.test") || !strings.Contains(rejected[1], "3@partner.test") {
+	if len(rejected) != 1 || !strings.Contains(rejected[0], "1@partner.test") {
 		t.Fatalf("rejected %v", rejected)
 	}
 }

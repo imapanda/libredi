@@ -60,7 +60,9 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   `authServId` of that server. Give it to every mailbox in the connectors' configuration before
   you upgrade: one without it stays off after the start, with `endpoint disabled` and
   `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
-  ([connectors](connectors.md#files-in)).
+  ([connectors](connectors.md#files-in)). After the start, look at the first mails of each
+  partner: `libredi_connector_mails_refused_total` counts the refused ones by reason, and the
+  same page says what each reason asks for.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could

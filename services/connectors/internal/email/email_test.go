@@ -213,7 +213,7 @@ func TestIMAPPollKeepsAllowedAttachmentsOnce(t *testing.T) {
 	}
 	p.Archive, p.Leases, p.Owner = a, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(reason, from, _ string) { rejected = append(rejected, reason+" "+from) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.Code+" "+r.From) }
 
 	// The third mail, from an allowed sender whatever the case, holds no file: an error, not a
 	// silent success.
@@ -607,14 +607,14 @@ func TestIMAPRequiresADMARCPassByDefault(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(reason, _, id string) { rejected = append(rejected, reason+" "+id) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.Code+" "+r.Reason+" "+r.MessageID) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "6@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	want := []string{RefusedAuthentication + " 1@partner.test", RefusedAuthentication + " 2@partner.test",
-		RefusedAuthentication + " 3@partner.test", RefusedAuthentication + " 4@partner.test",
-		RefusedAuthentication + " 5@other.test", RefusedAuthentication + " 8@partner.test"}
+	want := []string{RefusedAuthentication + " no_verdict 1@partner.test", RefusedAuthentication + " other_server 2@partner.test",
+		RefusedAuthentication + " result_fail 3@partner.test", RefusedAuthentication + " not_checked 4@partner.test",
+		RefusedAuthentication + " other_domain 5@other.test", RefusedAuthentication + " several_senders 8@partner.test"}
 	if strings.Join(rejected, ",") != strings.Join(want, ",") {
 		t.Fatalf("rejected %v, want %v", rejected, want)
 	}

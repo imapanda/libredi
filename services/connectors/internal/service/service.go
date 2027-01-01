@@ -193,7 +193,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 
 type serviceMetrics struct {
 	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
-	disabled                                                                                          *obs.Metric
+	disabled, mailsRefused                                                                            *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -212,7 +212,9 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		swept:       r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 		tooLarge:    r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined: r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
-		disabled:    r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
+		// The reasons are a bounded set (email.Refusal).
+		mailsRefused: r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "reason"),
+		disabled:     r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
 	}
 }
 
@@ -526,11 +528,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
 		}
 		p.TooLarge = tooLarge
-		// The reason is a code; who sent the mail and its id only go to the debug log.
-		p.Rejected = func(reason, from, id string) {
-			s.log.Warn("mail refused", "endpoint", e.Name, "errorCode", reason)
-			s.log.Debug("mail refused", "endpoint", e.Name, "errorCode", reason, "from", from, "mailMessageId", id)
-		}
+		p.Rejected = func(r email.Refusal) { s.mailRefused(e.Name, r) }
 		if e.IMAP.Authentication() == email.AuthNone {
 			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
 				"its From headers are taken as written", "endpoint", e.Name)
@@ -572,6 +570,19 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}
 	}
 	return nil
+}
+
+// mailRefused logs and counts a mail refused for its sender. The code and the reason are from
+// bounded sets; who sent the mail and its id only go to the debug log.
+func (s *Service) mailRefused(endpoint string, r email.Refusal) {
+	reason := r.Reason
+	if reason == "" {
+		reason = "sender_not_allowed"
+	}
+	s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.mailsRefused }, endpoint, reason)
+	s.log.Warn("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason)
+	s.log.Debug("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason,
+		"from", r.From, "mailMessageId", r.MessageID)
 }
 
 // every runs scan every interval until ctx is done; a lease held elsewhere is silent.

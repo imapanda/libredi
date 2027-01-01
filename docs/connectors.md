@@ -289,31 +289,65 @@ drop-folder file moved to `done/`, or the mail flagged.
 
 An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
 pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
-empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need not
-cover the From header, and its alignment here (the signing domain or a parent of it) goes without
-the public suffix list, which the receiving server applies for DMARC. The verdict is read in the topmost
-`Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
-server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
-mail must have a single From header, the address the allow-list checks.
+empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: the alignment of a DKIM
+pass here (the domain of the signature is the From domain or a parent of it) goes without the public
+suffix list, which the receiving server applies for DMARC. Use `dkim` for a partner whose domain
+publishes no DMARC policy: the server then says `dmarc=none`, which is no pass. The verdict is
+the receiving server's, in its `Authentication-Results` headers, which carry its authserv-id:
+`authServId` is therefore required. A mail must also have a single From header, the address the
+allow-list checks.
 `"requireAuthentication": "none"` turns the check off and takes the From header as written, for a
 mailbox that only a trusted relay writes to; the service warns about it when it starts. A mailbox
 without `authServId` while the check is on, as a configuration written before it was the default,
 is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
 `libredi_connector_endpoint_disabled` at 1; the other endpoints run.
 
-The check relies on the receiving mail server, which must do three things (RFC 8601, section 5):
-add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
-in; remove the ones that arrive from outside with that id; and quote the values it copies from
-the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add one,
-the topmost header can be one the sender wrote. Libredi reads only the topmost header, refuses a
-mail that has a second one with the same id below, which a server that removes them never lets
-through, and refuses a mail whose header holds a pass and another result of the method for the
-same domain. `authServId` is the id exactly as the server writes it: a server that appends a job
-id to it (OpenDMARC's `AuthservIDWithJobID`) never matches, so turn that off.
+A server writes one `Authentication-Results` header for all its checks, or one per check, as
+OpenDKIM and OpenDMARC do behind Postfix ([RFC 8601](https://www.rfc-editor.org/rfc/rfc8601),
+section 4): both are read. Servers add headers at the top of a mail, so the receiving server's are
+the ones with its id at the top, down to the first `Authentication-Results` header of another server
+or the next `Received` header. The topmost of them that reports the chosen check decides, alone. What
+lies below came with the mail and is not read, whatever id it carries: the headers of a mailing list
+or of a server that forwarded the mail, and any the sender wrote. A mail that was changed on its
+way, as many lists do, fails its checks at the receiving server, and is refused.
+
+The check relies on that server, which must do three things:
+
+- report the chosen check in **every** mail it takes in, also when there was nothing to check: with
+  OpenDKIM and `dkim`, set `AlwaysAddARHeader yes`, since it writes nothing by default for a mail
+  without a signature;
+- remove the headers that arrive from outside with its own id (RFC 8601, section 5): OpenDKIM
+  removes those with a DKIM result that name its host; with another `AuthservID`, or for the
+  other checks, set its `RemoveARFrom` to that id and `RemoveARAll yes`;
+- write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
+  `AuthservIDWithJobID`). A server that writes no id at all cannot be used with the check.
+
+Without the first two, a header the sender wrote could be the topmost one. To see what your server
+writes, open the source of a mail it received, and read its headers from the top.
+
+For `dmarc`, the header must hold one DMARC result, a pass whose `header.from` is the From domain. For
+`dkim`, one signature that passes is enough, whatever the other signatures of the mail give; its
+domain is `header.d`, or the domain of `header.i` from a server that reports only that one, and the
+mail must hold a `DKIM-Signature` of such a domain.
 
 A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
-`errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or
-`SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at the debug level.
+`errorMailbox`. Both are logged as warnings (`mail refused`) with the code `SENDER_NOT_ALLOWED` or
+`SENDER_NOT_AUTHENTICATED`, the address and the Message-ID only at the debug level, and counted in
+`libredi_connector_mails_refused_total` by `reason`, which the log gives too:
+
+| Reason | The mail | What to do when a partner's mails have it |
+| --- | --- | --- |
+| `sender_not_allowed` | Its From address is not in `allowedSenders` | Add the partner's address or domain, if it is theirs |
+| `no_verdict` | The server added no `Authentication-Results` header | Turn the checks on in the mail server |
+| `other_server` | The topmost header has another id | Set `authServId` to the id the server writes |
+| `not_checked` | The server's headers do not report the chosen check | Turn that check on in the mail server, or choose the other one |
+| `unreadable`, `ambiguous` | The server's header does not follow RFC 8601, or holds more than one DMARC result | Look at the header, in the source of the mail |
+| `result_none` | Nothing to check: no DMARC policy, or no signature | `dkim` for a partner who signs without a DMARC policy; otherwise the partner has to set one up |
+| `result_fail`, `result_policy`, `result_neutral`, `result_permerror`, `result_other` | The check did not pass | The partner has to fix its SPF, DKIM or DMARC records, or a server in between changes its mails |
+| `result_temperror` | The server could not finish the check, often for a DNS error | Ask the partner to send the mail again; if it lasts, look at the DNS of the mail server |
+| `other_domain` | A pass, for another domain than the From address's | The partner signs with the domain of its mail provider: it has to sign with its own |
+| `no_signature` | A DKIM pass, and no `DKIM-Signature` of that domain in the mail | Check the two settings above in the mail server |
+| `several_senders` | Not exactly one From header with one address | The partner has to fix its mail program |
 
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
@@ -590,6 +624,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint` |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
+| `libredi_connector_mails_refused_total` | counter | `endpoint`, `reason` ([files in](#files-in)) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |

@@ -164,10 +164,11 @@ On `main`:
   in the console. Every write route declares its entry, and a test fails otherwise (#460); the log
   is in the database, shared by the replicas and append-only for the api (#484). API tokens rotate
   without downtime, with a grace period (#460).
-- **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`
-  header, written by the receiving server and carrying its configured authserv-id, says
-  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it; a forged header
-  lower down is ignored. The authserv-id is required; turning the check off takes an explicit
+- **Mail from partners** (#308): a message is accepted only if the receiving server says
+  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
+  `Authentication-Results` headers it writes at the top with its configured authserv-id, one or one
+  per check; a forged header lower down is ignored. The server has to report the check for every
+  mail and to remove incoming headers that carry its id. The authserv-id is required; turning the check off takes an explicit
   `"requireAuthentication": "none"`, which the service warns about at start. Refused mail stays
   visible, in the error mailbox when its sender is not authenticated.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
