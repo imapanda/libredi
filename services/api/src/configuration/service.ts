@@ -1,5 +1,5 @@
 import { partiesProblem } from "@libredi/edifact";
-import { documentSha256 } from "@libredi/mapping/digest";
+import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint, KnownPartner } from "../messages/ports.ts";
 import {
@@ -138,10 +138,20 @@ function isSecretReference(value: unknown): boolean {
  * web address with a user, which is often a token.
  */
 function holdsCredentials(text: string): boolean {
-  if (!/^\s*[a-z][a-z0-9+.-]*:\/\//i.test(text) || !URL.canParse(text)) return false;
+  // As a URL is read: `https:user:password@host` is one too.
+  if (!/^\s*[a-z][a-z0-9+.-]*:/i.test(text) || !URL.canParse(text)) return false;
   const url = new URL(text);
   return url.password !== "" || (/^https?:$/.test(url.protocol) && url.username !== "");
 }
+
+/** What `auth: { ... }` may say in clear: who logs in, and how. */
+const LOGIN = new Set(["type", "scheme", "method", "mechanism", "user", "username", "realm"]);
+
+const holdsSecret = (path: string) =>
+  new ConfigurationError(
+    400,
+    `The setting "${path}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
+  );
 
 /**
  * Refuses settings that hold a secret's value: the settings are answered to every reader of the
@@ -168,16 +178,18 @@ export function checkSettings(settings: Readonly<Record<string, unknown>>): void
     if (typeof value !== "object" || value === null || isSecretReference(value)) return;
     for (const [name, inner] of Object.entries(value)) {
       const path = at === "" ? name : `${at}.${name}`;
-      // `auth` may also open the settings of a login, each checked by its own name.
-      const group = words(name).at(-1) === "auth" && typeof inner === "object";
-      const plain =
-        group || inner === null || typeof inner === "boolean" || isSecretReference(inner);
-      if (namesASecret(name) && !plain) {
-        throw new ConfigurationError(
-          400,
-          `The setting "${path}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
-        );
+      const plain = inner === null || typeof inner === "boolean" || isSecretReference(inner);
+      // `auth` may also open the settings of a login, which says who and how; the rest is secret.
+      if (words(name).at(-1) === "auth" && !plain && typeof inner === "object") {
+        const login = Object.entries(inner).filter(([part]) => LOGIN.has(part.toLowerCase()));
+        walk(Object.fromEntries(login), path, depth + 1);
+        for (const [part, value] of Object.entries(inner)) {
+          if (LOGIN.has(part.toLowerCase()) || value === null || typeof value === "boolean") continue;
+          if (!isSecretReference(value)) throw holdsSecret(`${path}.${part}`);
+        }
+        continue;
       }
+      if (namesASecret(name) && !plain) throw holdsSecret(path);
       walk(inner, path, depth + 1);
     }
   };
@@ -469,10 +481,15 @@ export class ConfigurationService {
     },
   ) {
     const key = this.environment(environment).key;
-    if (input.settings !== undefined) checkSettings(input.settings);
     return this.#repository.transaction(async () => {
       const endpoint = await this.#repository.getEndpoint(key, id);
       if (endpoint === undefined) throw notFound("endpoint");
+      // Settings sent back as they are were taken by an earlier rule: an endpoint can always be
+      // turned off by a form that sends the whole of it.
+      const { settings } = input;
+      if (settings !== undefined && canonicalJson(settings) !== canonicalJson(endpoint.settings)) {
+        checkSettings(settings);
+      }
       if (input.name !== undefined) await this.#checkEndpointName(key, input.name, id);
       const updated = merge(endpoint, { ...input, updatedAt: this.#now() });
       await this.#repository.saveEndpoint(updated);

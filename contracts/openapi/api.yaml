@@ -359,9 +359,9 @@ paths:
       tags: [configuration]
       summary: List the endpoints of an environment
       description: |
-        The settings of an endpoint hold no secret: they name them by reference. A web address in
-        them, whose path is often its credential, is returned whole to an admin only; the other
-        roles read where it goes (`https://host/…`).
+        The settings of an endpoint hold no secret: they name them by reference. An address in
+        them (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an
+        admin only; the other roles read where it goes (`https://host/…`).
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -387,15 +387,15 @@ paths:
         Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
         configured in each environment, production included: promotion finds them by name.
         A setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,
-        `secret`, `token`, `credential(s)`, `authorization`, `bearer`, `hmac`, `pw`, `auth` (but for
-        an object, whose own settings are checked) or `key` (`apiKey`, `privateKey`, not
+        `secret`, `token`, `credential(s)`, `authorization`, `bearer`, `hmac`, `pw`, `auth` (an
+        object may say in clear the type, scheme, method, mechanism, user and realm only) or `key` (`apiKey`, `privateKey`, not
         `publicKey` or `hostKey`), split on camelCase, `_` and `-`, and before a word that says how
         it is written (`Pem`, `Base64`, `Hex`, `Value`, `Text`), at any depth, must be a
         reference, `{"stored": "<field>"}`, `{"env": "NAME"}` or `{"file": "/path"}`, null or a
         boolean: anything else is refused with 400, which names the setting and never its value.
         So are settings nested deeper than 16 levels, and an address that holds a password
         (`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its
-        settings, but for the path and the query of their web addresses, which only an admin reads.
+        settings, but for the path and the query of their addresses, which only an admin reads.
       x-libredi-role: admin
       x-libredi-audit: endpoint.create
       parameters:
@@ -1370,8 +1370,8 @@ paths:
         file is safe (archive first). The body is the file as received, of any content type.
 
         - A retry with the same `Idempotency-Key` (same environment) returns the message recorded
-          the first time, with 200, and records nothing. The same key with other bytes, or for
-          another partner, is 409.
+          the first time, with 200, and records nothing. The same key with other bytes, or with
+          another `partnerId`, is 409.
         - A file already received as an original (same environment, partner and bytes) is
           recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
         - The file is the partner's `partnerId`, which must be one of the environment (422
@@ -3788,7 +3788,8 @@ components:
           pattern: "^[A-Z][A-Z0-9_]{0,63}$"
           description: |
             A stable code, for programs, of a refusal they have to tell from the others of its status.
-            The intake gives one: `ENDPOINT_DISABLED` and `PARTNER_INACTIVE` (409),
+            The intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and
+            `IDEMPOTENCY_KEY_REUSED` (409),
             `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
             (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
             `PARTNER_DAILY_BYTES_REACHED` (429).

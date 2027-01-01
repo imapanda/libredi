@@ -265,9 +265,9 @@ An administrator turns an endpoint off (`enabled: false`) or a partner (`active:
 console or the api. From then on the api's intake refuses its files with 409
 (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and records nothing of them: a file that came through the
 endpoint, a file through any endpoint of the partner, and a file sent with `POST /messages` as that
-partner. The connectors leave such a file where it is, on the partner's server, in the mailbox or in
+partner, or by the ERP for it when the request names the partner. The connectors leave such a file where it is, on the partner's server, in the mailbox or in
 the gateway's `in/` folder, and try again at a later poll, so that it comes in once the endpoint or
-the partner is turned on again. The refusal is noted once a minute in the audit log
+the partner is turned on again. The refusal is noted once an hour in the audit log
 (`message.refused`, with its code) and in the api's log.
 
 What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
@@ -381,9 +381,9 @@ tells no one; without a file it says so at start (`no alert settings` in
 
 `consoleUrl` is where the links of the alerts go: `https`, or `http` to the machine itself
 (`localhost`, `127.0.0.1`, `[::1]`), without credentials, as for webhooks. Their readers sign in
-there. Saving anything else is refused (400); in the file, or saved before this rule (#634), it is
-still used, since a link is worth less than the alert, and the worker says so at start
-(`consoleUrl must use https` in `docker compose logs worker`).
+there. Saving anything else is refused (400), also when only another setting changes. In the file,
+or saved before this rule (#634), it is still used, since a link is worth less than the alert; the
+worker says so at start for the file (`consoleUrl must use https` in `docker compose logs worker`).
 
 ```bash
 curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \

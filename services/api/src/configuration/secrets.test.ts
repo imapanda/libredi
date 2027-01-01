@@ -361,6 +361,10 @@ describe("the settings of an endpoint", () => {
     { bearer: VALUE },
     { auth: VALUE },
     { auth: { password: VALUE } },
+    { auth: { type: "basic", value: VALUE } },
+    { auth: { basic: `edi:${VALUE}` } },
+    { auth: [VALUE] },
+    { auth: { user: { name: VALUE, pin: 1234 }, pair: [VALUE] } },
     { hmac: VALUE },
     { pw: VALUE },
     { apikeys: [VALUE] },
@@ -400,6 +404,7 @@ describe("the settings of an endpoint", () => {
       { url: `https://edi:${VALUE}@example.com/in` },
       { servers: [{ at: ` sftp://edi:${VALUE}@example.com` }] },
       { url: `https://${VALUE}@example.com/in` },
+      { url: `https:edi:${VALUE}@example.com/in` },
     ]) {
       const created = configuration.createEndpoint("test", {
         name: "refused",
