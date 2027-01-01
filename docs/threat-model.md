@@ -195,9 +195,10 @@ On `main`:
 - **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
   `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
   `Authentication-Results` headers it writes at the top of the mail with its configured authserv-id,
-  one for all its checks or one per check; the topmost that reports the check decides, and a forged
-  header lower down neither lets a mail in nor keeps one out. This rests on that server, which has to
-  report the check for every mail and to remove the incoming headers that carry its id
+  one for all its checks or one per check, which must agree; a forged header lower down does not let a
+  mail in. This rests on that server, which has to report the check for every mail, to remove the
+  incoming headers that carry its id, and to quote what it copies from the mail; signatures that hold
+  more than plain values are refused, as not every server quotes them
   ([connectors](connectors.md#files-in)). The authserv-id is required: a mailbox without it stays
   off. Turning the check off takes an explicit `"requireAuthentication": "none"`, which the service
   warns about at start. Refused mail is counted by reason, and goes to the error mailbox when the

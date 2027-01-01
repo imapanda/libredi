@@ -306,12 +306,13 @@ A server writes one `Authentication-Results` header for all its checks, or one p
 OpenDKIM and OpenDMARC do behind Postfix ([RFC 8601](https://www.rfc-editor.org/rfc/rfc8601),
 section 4): both are read. Servers add headers at the top of a mail, so the receiving server's are
 the ones with its id at the top, down to the first `Authentication-Results` header of another server
-or the next `Received` header. The topmost of them that reports the chosen check decides, alone. What
-lies below came with the mail and is not read, whatever id it carries: the headers of a mailing list
-or of a server that forwarded the mail, and any the sender wrote. A mail that was changed on its
+or the next `Received` header. The topmost of them that reports the chosen check decides, and the
+others that report it must agree. What lies below came with the mail and is not read, whatever id it
+carries: the headers of a mailing list or of a server that forwarded the mail, and any the sender
+wrote. A mail that was changed on its
 way, as many lists do, fails its checks at the receiving server, and is refused.
 
-The check relies on that server, which must do three things:
+The check relies on that server, which must do four things:
 
 - report the chosen check in **every** mail it takes in, also when there was nothing to check: with
   OpenDKIM and `dkim`, set `AlwaysAddARHeader yes`, since it writes nothing by default for a mail
@@ -319,6 +320,9 @@ The check relies on that server, which must do three things:
 - remove the headers that arrive from outside with its own id (RFC 8601, section 5): OpenDKIM
   removes those with a DKIM result that name its host; with another `AuthservID`, or for the
   other checks, set its `RemoveARFrom` to that id and `RemoveARAll yes`;
+- quote the values it copies from the mail into its header (the sender's address, the tags of a
+  signature), as the RFC asks. OpenDKIM does not for `header.i`, so Libredi refuses a mail whose
+  signatures hold anything but plain addresses, domains and names;
 - write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
   `AuthservIDWithJobID`). A server that writes no id at all cannot be used with the check.
 
@@ -328,9 +332,12 @@ while the filter that writes the headers is stopped. To see what your server wri
 of a mail it received, and read its headers from the top.
 
 For `dmarc`, the header must hold one DMARC result, a pass whose `header.from` is the From domain. For
-`dkim`, one signature that passes is enough, whatever the other signatures of the mail give; its
-domain is `header.d`, or from a server that reports only `header.i`, the domain of that, and the
-mail must hold a `DKIM-Signature` of such a domain.
+`dkim`, it must hold a pass for a signature whose domain is the From domain or a parent of it
+(`header.d`, or from a server that reports only `header.i`, the domain of that), no other result for
+such a domain, and no more results than the mail has signatures; and the mail must hold a
+`DKIM-Signature` of such a domain. So a partner that signs twice, with one signature that the
+server cannot check, is refused in `dkim` mode: this is one more reason to prefer `dmarc`, where the
+server weighs the signatures itself.
 
 A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
 `errorMailbox`. Both are logged as warnings (`mail refused`) with the code `SENDER_NOT_ALLOWED` or
@@ -343,7 +350,9 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 | `no_verdict` | The server added no `Authentication-Results` header | Turn the checks on in the mail server |
 | `other_server` | The topmost header has another id | Set `authServId` to the id the server writes |
 | `not_checked` | The server's headers at the top do not report the chosen check | Turn that check on in the mail server, or choose the other one. If a first server checks and passes the mail on to a second, which adds its own headers, the check must be in those of the second |
-| `unreadable`, `ambiguous` | The server's header does not follow RFC 8601, is over 64 KiB, or holds more than one DMARC result | Look at the header, in the source of the mail |
+| `unreadable` | The server's header does not follow RFC 8601, or is over 64 KiB | Look at the header, in the source of the mail |
+| `ambiguous` | The server reports a pass and something else for the same check: another result for the partner's domain, or more results than there are signatures | Look at the header. For a partner that signs twice, use `dmarc` |
+| `odd_signature` | A `DKIM-Signature` of the mail holds characters that no address, domain or name has | Look at the source of the mail: genuine signatures do not |
 | `result_none` | Nothing to check: no DMARC policy, or no signature | `dkim` for a partner who signs without a DMARC policy; otherwise the partner has to set one up |
 | `result_fail`, `result_policy`, `result_neutral`, `result_permerror`, `result_other` | The check did not pass | The partner has to fix its SPF, DKIM or DMARC records, or a server in between changes its mails |
 | `result_temperror` | The server could not finish the check, often for a DNS error | Ask the partner to send the mail again; if it lasts, look at the DNS of the mail server |
