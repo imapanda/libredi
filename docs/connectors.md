@@ -297,12 +297,12 @@ drop-folder file moved to `done/`, or the mail flagged.
 
 An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
 pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
-empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need not
-cover the From header, and its alignment here (the signing domain or a parent of it) goes without
-the public suffix list, which the receiving server applies for DMARC. The verdict is read in the
-`Authentication-Results` headers at the top of the mail that carry `authServId`, the authserv-id of the receiving
-server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
-mail must have a single From header, the address the allow-list checks.
+empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need
+not cover the From header, and its alignment here (the signing domain or a parent of it) goes
+without the public suffix list, which the receiving server applies for DMARC. The verdict is read
+in the `Authentication-Results` headers at the top of the mail that carry `authServId`, the
+authserv-id of the receiving server, which is therefore required; for DKIM only the signing domain
+(`header.d`) counts, and a mail must have a single From header, the address the allow-list checks.
 `"requireAuthentication": "none"` turns the check off and takes the From header as written, for a
 mailbox that only a trusted relay writes to; the service warns about it when it starts. A mailbox
 without `authServId` while the check is on, as a configuration written before it was the default,
@@ -312,15 +312,16 @@ is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
 The check relies on the receiving mail server, which must do three things (RFC 8601, section 5):
 add its `Authentication-Results` headers, with its authserv-id, at the top of every mail it takes
 in, with a result of the method chosen here even when there is none to check (`dmarc=none`,
-`dkim=none`); remove the ones that arrive from outside with that id; and quote the values it copies from
-the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add one,
-the topmost header can be one the sender wrote. The server may write one header for all its checks,
-or one per check, as OpenDKIM and OpenDMARC behind Postfix do (#662): Libredi reads the headers
-with the id at the top, down to another server's `Authentication-Results` or the next `Received`.
-It refuses a mail that has one with the same id below them, which a server that removes them never
-lets through, a mail where two of them hold a result of the method, and a mail that holds a pass
-and another result of the method for the same domain. `authServId` is the id exactly as the server writes it: a server that appends a job
-id to it (OpenDMARC's `AuthservIDWithJobID`) never matches, so turn that off.
+`dkim=none`); remove the ones that arrive from outside with that id; and quote the values it copies
+from the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add
+one, the topmost header can be one the sender wrote. The server may write one header for all its
+checks, or one per check, as OpenDKIM and OpenDMARC behind Postfix do (#662): Libredi reads the
+headers with the id at the top, down to another server's `Authentication-Results` or the next
+`Received`. It refuses a mail that has one with the same id below them, which a server that removes
+them never lets through, a mail where two of them hold a result of the method, and a mail that
+holds a pass and another result of the method for the same domain. `authServId` is the id exactly
+as the server writes it: a server that appends a job id to it (OpenDMARC's `AuthservIDWithJobID`)
+never matches, so turn that off.
 
 A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
 `errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or

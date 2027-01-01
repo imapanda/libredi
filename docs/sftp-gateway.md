@@ -151,15 +151,16 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   (`POST /api/v2/iplists/2`, `ipornet` and `mode: 1`). `LIBREDI_SFTP_BAN_SCORE` and `LIBREDI_SFTP_BAN_MINUTES`
   change them. A client offers every key of its SSH agent: tell partners to name theirs
   (`IdentitiesOnly=yes` and `-i`), or a partner with many keys bans itself.
-- **The connectors count as an address too.** The [sweeper](#files-left-in-in) calls SFTPGo's REST API as
-  each user, and a call as a user SFTPGo does not have (a partner being onboarded, one removed from
-  SFTPGo first) is two events of 3 points: two such calls within 10 minutes ban the connectors, for
-  every user, and each call made while they are banned adds 15 minutes to the ban (#646, seen on
-  v2.8.0). So the sweeper tries one refused user at a time, 11 minutes apart, and stays away for an
-  hour, then two, and so on up to a day, once it is banned. Keep `LIBREDI_SFTP_BAN_SCORE` above 6. It
-  does not remember its calls across restarts: connectors restarted twice within 10 minutes while
-  such a user is configured can still be banned (`docker compose restart sftp-gateway connectors` lifts it).
-  With the connectors' address on the safe list, as above, none of this applies.
+- **The connectors count as an address too.** The [sweeper](#files-left-in-in) calls SFTPGo's REST
+  API as each user, and a call as a user SFTPGo does not have (a partner being onboarded, one
+  removed from SFTPGo first) is two events of 3 points: two such calls within 10 minutes ban the
+  connectors, for every user, and each call made while they are banned adds 15 minutes to the ban
+  (#646, seen on v2.8.0). So the sweeper tries one refused user at a time, 11 minutes apart, and
+  stays away for an hour, then two, and so on up to a day, once it is banned. Keep
+  `LIBREDI_SFTP_BAN_SCORE` above 6. It does not remember its calls across restarts: connectors
+  restarted twice within 10 minutes while such a user is configured can still be banned (`docker
+  compose restart sftp-gateway connectors` lifts it). With the connectors' address on the safe
+  list, as above, none of this applies.
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`); an address opens at most 10 SFTP connections a second
   (bursts of 20). A session idle for 5 minutes is closed by a check that runs every 3 minutes, so
@@ -291,20 +292,20 @@ person must look.
 
 ### Files left in in
 
-SFTPGo calls the hook once per upload. When the call fails (the api or the connectors
-restarting, PostgreSQL unavailable, an api slower than SFTPGo's timeout), the rule stops and
-the partner's file stays in `in/`, while the partner believes it delivered. The **sweeper** of
-the connectors (`sftpGateway.sweep`, under a lease so that one replica sweeps) lists the `in/`
-folder of each user every `interval` (5 minutes by default), and each file older than `after`
-(10 minutes by default; at least 10 seconds) goes through the steps of the hook: the archive,
-then the intake, unless the api has a message of the same user, path and content received since
-the file was written: the hook did record it, and the log gives the message. It is then moved to
-`in/.processed/`, as the rule would have moved it. An empty file, one over what its partner may
-send, or one over 50 MiB, goes to `in/.rejected/` for a person to look at. Each file found is logged at the `error` level
-(`an upload was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what
-the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
-The sweeper relies on atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that
-stalls or breaks stays in `in/` cut short, and would be recorded as it is.
+SFTPGo calls the hook once per upload. When the call fails (the api or the connectors restarting,
+PostgreSQL unavailable, an api slower than SFTPGo's timeout), the rule stops and the partner's file
+stays in `in/`, while the partner believes it delivered. The **sweeper** of the connectors
+(`sftpGateway.sweep`, under a lease so that one replica sweeps) lists the `in/` folder of each user
+every `interval` (5 minutes by default), and each file older than `after` (10 minutes by default;
+at least 10 seconds) goes through the steps of the hook: the archive, then the intake, unless the
+api has a message of the same user, path and content received since the file was written: the hook
+did record it, and the log gives the message. It is then moved to `in/.processed/`, as the rule
+would have moved it. An empty file, one over what its partner may send, or one over 50 MiB, goes to
+`in/.rejected/` for a person to look at. Each file found is logged at the `error` level (`an upload
+was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what the sweeper did by
+`outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep). The sweeper relies on
+atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that stalls or breaks stays in
+`in/` cut short, and would be recorded as it is.
 
 - A sweep takes at most 100 files per user; the next one takes the others.
 - A file whose download is not the size listed is still being written, and is left.
@@ -312,10 +313,11 @@ stalls or breaks stays in `in/` cut short, and would be recorded as it is.
   left alone until the connectors restart, with a last `error` line: a person must look. Any
   other failure (the intake, the archive or SFTPGo unavailable) leaves the file for the next
   sweep, however many times (#510): after an outage of the api, the files are recorded.
-- When the api refuses the connectors rather than the file (#648), the files stay in `in/` and the sweep of that user
-  stops: their token expired or was revoked, the api does not have the endpoint or the partner that
-  `sftpGateway` names, `endpoints` does not name the user. They are recorded once it is fixed.
-  `libredi_connector_intake_refused` is 1 meanwhile, and the alert `LibrediIntakeRefused` fires.
+- When the api refuses the connectors rather than the file (#648), the files stay in `in/` and the
+  sweep of that user stops: their token expired or was revoked, the api does not have the endpoint
+  or the partner that `sftpGateway` names, `endpoints` does not name the user. They are recorded
+  once it is fixed. `libredi_connector_intake_refused` is 1 meanwhile, and the alert
+  `LibrediIntakeRefused` fires.
 - **A user SFTPGo refuses** (it does not exist, or does not let an API key act as it) is logged once,
   at the `warn` level with `SFTPGO_USER_REFUSED`, and tried again when its turn comes, one such user
   every 11 minutes ([why](#against-password-guessing-and-floods)). The users SFTPGo accepted are
