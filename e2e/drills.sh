@@ -5,7 +5,7 @@
 #
 #   E2E_DRILLS=all scripts/e2e-compose.sh
 #   E2E_DRILLS="postgres network" scripts/e2e-compose.sh   # some of them, in that order
-#   E2E_DRILLS=all E2E_DRILL_ROUNDS=40 scripts/e2e-compose.sh # more traffic (20 rounds by default)
+#   E2E_DRILLS=all E2E_DRILL_ROUNDS=60 scripts/e2e-compose.sh # more traffic (30 rounds by default)
 #
 # Each drill sends traffic both ways, breaks something in the middle of it, mends it, and then
 # counts. A round is five files: an order from each of two partners' servers (SFTP, FTP) and one
@@ -23,7 +23,8 @@
 #   backup     the same, with the backup taken in the middle of the traffic: what it caught goes on
 #              from where it was, and everything is sent again
 #
-# After each, exactly: every file sent is one message, in its final state; every order is in the
+# After each, exactly (but for a file the connectors sent just before they were killed, which the
+# drill names): every file sent is one message, in its final state; every order is in the
 # ERP's folder once and every despatch at its partner's once; every order that asked for one has one
 # CONTRL; the control references follow each other, none missing and none used twice; no state was
 # entered twice; nothing is left in a queue, and no dead letter was added. Only the archive drill
@@ -31,7 +32,7 @@
 # and say how. At the end, every object of the archive that the database names is there, whole.
 # Fictitious data only.
 
-drill_rounds=${E2E_DRILL_ROUNDS:-20}
+drill_rounds=${E2E_DRILL_ROUNDS:-30}
 drill_failed=""
 drill_tag=0
 mkdir -p "$work/drills"
@@ -278,6 +279,28 @@ drill_acknowledged() {
   [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ 'despatch-d$drill_t-' AND m.state = 'acknowledged'")" = $((drill_rounds * 2)) ]
 }
 
+# After a kill of the connectors only: a file delivered just before, whose delivery was not recorded
+# yet, goes out again, and a receiver that took the first has it twice (#867). It must be the same
+# bytes under the same name; such copies are named, and counted once.
+drill_sent_again() {
+  drill_again=0
+  for drill_d in pilot-sftp-in pilot-ftp-in erp-pilot-orders erp-ftp-orders erp-in; do
+    for drill_f in $(find "$drill/$drill_d" -type f | sed 's|.*/[0-9]*-||' | sort | uniq -d); do
+      drill_kept=""
+      for f in "$drill/$drill_d"/*-"$drill_f"; do
+        if [ -z "$drill_kept" ]; then
+          drill_kept=$f
+        elif as_root cmp -s "/w/${drill_kept#"$work"/}" "/w/${f#"$work"/}"; then
+          drill_again=$((drill_again + 1))
+          rm -f "$f"
+        else
+          drill_bad "$drill_f was sent twice with other bytes"
+        fi
+      done
+    done
+  done
+  [ "$drill_again" = 0 ] || echo "  Sent a second time, the same bytes under the same name: $drill_again files (the connectors died before they recorded it)"
+}
 # drill_counts: after any drill but the two that count otherwise.
 drill_counts() {
   drill_same "orders of the SFTP partner at the ERP" "$drill/expect-PO-S" "$drill/got-PO-S"
@@ -383,6 +406,10 @@ drill_service() {
     *) drill_kill "$1" ;;
   esac
   drill_settle 240
+  if [ "$1" = connectors ]; then
+    drill_sent_again
+    drill_gather
+  fi
   drill_counts
   drill_checks
   drill_dead_same
@@ -454,8 +481,8 @@ drill_archive() {
   drill_end
 }
 
-# drill_backup_now: a backup of the running stack, encrypted and signed with keys of the run.
-drill_backup_now() {
+# The keys of the run's backups, made before, so that the backup itself starts at once.
+drill_backup_keys() {
   rm -rf "$work/drills/keys" "$work/drills/backup"
   mkdir -p "$work/drills/keys"
   drill_postgres_image=$(compose config --images postgres)
@@ -466,6 +493,9 @@ drill_backup_now() {
   drill_keygen -o /keys/identity.txt 2>/dev/null
   drill_keygen -y /keys/identity.txt >"$work/drills/keys/recipients.txt"
   ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$work/drills/keys/sign"
+}
+# drill_backup_now: a backup of the running stack, encrypted and signed.
+drill_backup_now() {
   COMPOSE_PROJECT_NAME="$project" scripts/backup.sh --recipients "$work/drills/keys/recipients.txt" \
     --sign-key "$work/drills/keys/sign" --out "$work/drills/backup" --archive "$work/archive" >/dev/null
 }
@@ -501,6 +531,7 @@ drill_second_day() {
 # ERP send again what they sent after the backup. What came before is not sent again; what came
 # after is, once more, under a new message and a new control reference.
 drill_restore() {
+  drill_backup_keys
   drill_backup_now
   echo "  Last night's backup is taken"
   drill_start restore
@@ -535,6 +566,10 @@ drill_restore() {
 # its final state; what the backup holds as delivered must not go out again; what was on its way
 # may arrive a second time, once, and under the number it had only with the same bytes.
 drill_backup() {
+  drill_backup_keys
+  # More traffic, for the backup to come in the middle of it: a dump takes some seconds.
+  drill_usual=$drill_rounds
+  drill_rounds=$((drill_rounds + 20))
   drill_start backup
   drill_send
   drill_middle
@@ -549,8 +584,11 @@ drill_backup() {
   echo "  The traffic arrived; the machine is lost"
   drill_lose_and_restore
   query "SELECT DISTINCT regexp_replace(m.file_name, '^.*/(order|despatch)-d([0-9]+)-([SFG][0-9]+)[.].*\$', '\\1 D\\2-\\3') FROM api.messages m
-    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.state IN ('delivered', 'acknowledged')" |
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND (m.state IN ('delivered', 'acknowledged') OR
+      EXISTS (SELECT 1 FROM pgmq.q_worker_events q WHERE q.message ->> 'messageId' = m.id::text))" |
     sed 's/^order /PO-/; s/^despatch /DES-/' | sort >"$work/drills/held-delivered"
+  # (Delivered too: what only the worker has yet to read of the connectors' results.)
+  echo "  In the backup: $(query "SELECT string_agg(state || ' ' || n, ', ' ORDER BY state) FROM (SELECT m.state, count(*) AS n FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-' GROUP BY m.state) s"); jobs waiting: $(query "SELECT 'messages ' || (SELECT count(*) FROM pgmq.q_messages) || ', deliveries ' || (SELECT count(*) FROM pgmq.q_connectors_deliver) || ', results ' || (SELECT count(*) FROM pgmq.q_worker_events)")"
   drill_held=$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")
   echo "  The backup held $drill_held of the $((drill_rounds * 5)) messages, $(wc -l <"$work/drills/held-delivered") of them delivered"
   [ "$drill_held" -gt 0 ] && [ "$drill_held" -lt $((drill_rounds * 5)) ] || drill_bad "the backup was not taken in the middle of the traffic"
@@ -606,6 +644,7 @@ drill_backup() {
   drill_dead_same
   echo "  After the restore: $(wc -l <"$drill/got-all") files arrived, each once; $drill_reused were on their way at the backup and came again with the same bytes"
   drill_end
+  drill_rounds=$drill_usual
 }
 
 # --- The run ------------------------------------------------------------------------------------
