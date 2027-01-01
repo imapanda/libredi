@@ -179,6 +179,14 @@ do not start. Then either:
 - fix the cause and start again. An error about a lock means that another session uses a table:
   `migrate` has already tried five times, so find that session (`pg_stat_activity`) and end it;
 - or start the version you came from again. Its database has not changed, so no restore is needed.
+  With `install.sh`, give the version you came from and the same backup options as before; do not
+  change `LIBREDI_VERSION` in `.env` by hand, or the next upgrade would count on the backup of this
+  one:
+
+  ```bash
+  sh install.sh --upgrade --allow-downgrade --version v<earlier version> --dir ~/libredi \
+    --backup-recipients /etc/libredi/backup-recipients.txt
+  ```
 
 Trust the error over this page: it says "Nothing was changed" only when that is so. After the
 migrations, `migrate` sets the environments and the login roles; if that fails, it says that the

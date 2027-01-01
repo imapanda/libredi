@@ -52,6 +52,14 @@ export const SIZE_SAMPLES: readonly Sample[] = [
   },
   {
     rule: "table-rewrite",
+    name: "a column of a domain that checks its values",
+    refused: `CREATE DOMAIN api.short AS text CHECK (length(VALUE) < 9);
+      ALTER TABLE api.messages ADD COLUMN mark api.short`,
+    accepted: `CREATE DOMAIN api.short AS text;
+      ALTER TABLE api.messages ADD COLUMN mark api.short`,
+  },
+  {
+    rule: "table-rewrite",
     name: "another type",
     table: "api.transitions",
     refused: "ALTER TABLE api.transitions ALTER COLUMN login_role TYPE varchar(100)",
@@ -282,6 +290,17 @@ export const OTHER_SAMPLES: readonly Sample[] = [
     rule: "contract-step",
     name: "a table emptied",
     refused: "TRUNCATE api.message_files",
+  },
+  {
+    rule: "contract-step",
+    name: "a small table emptied row by row",
+    refused: "DELETE FROM api.mappings",
+    accepted: "DELETE FROM api.mappings WHERE name = 'draft'",
+  },
+  {
+    rule: "contract-step",
+    name: "a column of a small table that takes another type",
+    refused: "ALTER TABLE api.endpoints ALTER COLUMN name TYPE varchar(200)",
   },
   {
     rule: "contract-step",

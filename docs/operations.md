@@ -898,8 +898,9 @@ docker compose ps
 
 A git checkout that builds its images upgrades by hand, with `scripts/check-upgrade.sh` before the
 backup ([a git checkout](upgrades.md#a-git-checkout)). The migrations run before the services take
-work, each in one transaction; if a step fails, stop the services, restore the backup and start the
-earlier version again ([rolling back](upgrades.md#rolling-back)).
+work, all in one transaction. If one fails, the database has not changed: start the earlier version
+again, without a restore ([what the start does](upgrades.md#what-the-start-does)). Once they have
+run, going back is a restore of the backup ([rolling back](upgrades.md#rolling-back)).
 
 ## A certificate or a host key
 

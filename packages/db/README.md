@@ -71,14 +71,14 @@ grammar of PostgreSQL 18 in WebAssembly) and refuses:
 | Rule | Refuses |
 | --- | --- |
 | `large-index` | An index built on a large table, whose writes wait meanwhile |
-| `table-rewrite` | A large table written again: a default that differs by row, a stored generated or numbered column, another type |
+| `table-rewrite` | A large table written again: a default that differs by row, a stored generated or numbered column, a column of a domain that checks its values, another type |
 | `one-step-constraint` | A constraint checked on every row of a large table under a strong lock, where `NOT VALID` then `VALIDATE` exists; a `NOT NULL` column without a value, on any table |
 | `large-data-change` | The rows of a large table read or changed in the migration's transaction |
 | `lock-timeout` | No limit to the wait for a lock, or one over 10 seconds |
 | `outside-transaction` | What cannot run in the migration's transaction (`CONCURRENTLY`, `VACUUM`) or ends it (`COMMIT`) |
 | `definer-search-path` | A `SECURITY DEFINER` function without a fixed `search_path` that ends with `pg_temp` |
 | `excess-grant` | More than a service's own work takes (`0032`): a table outside its schema, a function that only functions call, one of the worker's for another service, `ALL`, a role, a table to own, anything to `PUBLIC`, a new `SECURITY DEFINER` function left open to everyone |
-| `contract-step` | A table, column, function or schema dropped, renamed or emptied, or a right taken from a service, that the previous release may still use. It does not see what only narrows a table: a dropped index or constraint, a new check |
+| `contract-step` | A table, column, function or schema dropped, renamed, emptied or given another type, or a right taken from a service, that the previous release may still use. It does not see what only narrows a table: a dropped index or constraint, a new check |
 | `unchecked-sql` | What the linter cannot judge: SQL built at run time, a function or procedure called, another `search_path`, and any statement it has no rule for |
 
 A large table is any table that was there before the migration, except those that
