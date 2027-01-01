@@ -256,6 +256,41 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         "SELECT action, entity_id FROM api.audit_log WHERE action = 'message.replay'",
       );
       expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
+      // Two requests with the same key at once (#583): one replay, which the other gives back, so
+      // one job and one audit entry, never two. The key's lock is held meanwhile, so that both are
+      // past their first lookup, and in their transactions, before either goes on.
+      const holder = await owner.connect();
+      let pending: Promise<{ message: StoredMessage; replayed: boolean }[]>;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          "libredi.replay.test.replay-together",
+        ]);
+        pending = Promise.all([
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+        ]);
+        for (let tries = 0; tries < 250; tries++) {
+          const waiting = await owner.query(
+            "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+          );
+          if (waiting.rows[0].n === 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await holder.query("COMMIT");
+      } finally {
+        holder.release();
+      }
+      const together = await pending;
+      expect(together.map((result) => result.replayed).sort()).toEqual([false, true]);
+      expect(together[0]?.message.id).toBe(together[1]?.message.id);
+      expect(
+        (
+          await owner.query(
+            "SELECT count(*)::int AS n FROM api.audit_log WHERE action = 'message.replay'",
+          )
+        ).rows[0].n,
+      ).toBe(2);
       // A new copy of the same file is a duplicate of the original, never of its replay, which has
       // the same content and is no duplicate either: the replay is not a candidate at all.
       expect(
@@ -735,19 +770,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   });
 
   describe("PgEndpointDirectory", () => {
-    it("gives the partner of an endpoint by name or id, null for the ERP's, and nothing for an unknown or disabled one", async () => {
+    it("gives the partner and the kind of an endpoint by name or id, null for the ERP's partner, and nothing for an unknown or disabled one", async () => {
       const endpoints = new PgEndpointDirectory(api);
       const idOf = async (name: string) =>
         String(
           (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
         );
       const id = await idOf("partner-drop");
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ id, partnerId: partner });
+      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
+        id,
+        partnerId: partner,
+        kind: "local-folder",
+      });
       expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
         id: await idOf("erp-despatch"),
         partnerId: null,
+        kind: "local-folder",
       });
-      expect(await endpoints.endpoint("test", id)).toEqual({ id, partnerId: partner });
+      expect(await endpoints.endpoint("test", id)).toEqual({
+        id,
+        partnerId: partner,
+        kind: "local-folder",
+      });
       expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
       expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
       await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");

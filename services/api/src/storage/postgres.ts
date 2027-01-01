@@ -263,8 +263,11 @@ export class PgMessageRepository implements MessageRepository {
    * the mappings of the message's flow, in order, read from api.mapping_versions by mapping and
    * number; it writes `message.replay` to the audit log of the schema. In the intake's unit of
    * work (PgIntakeUnitOfWork), it runs in a savepoint of its transaction, with the job. A replay
-   * already made with the same idempotency key is given back as it is (`replayed`); two requests
-   * with the same key at the same moment get the same message from the function.
+   * already made with the same idempotency key is given back as it is (`replayed`). Two requests
+   * with the same key at the same moment (a double click, a client retrying a slow answer) are put
+   * in a row by a lock of the transaction on the key (#583): the second waits for the first to
+   * commit, then finds its replay and gives it back, so that one job is sent and one replay is
+   * recorded, never two.
    */
   async replay(record: ReplayRecord): Promise<{ message: StoredMessage; replayed: boolean }> {
     const original = await this.findById(record.originalId);
@@ -284,8 +287,26 @@ export class PgMessageRepository implements MessageRepository {
       }
     }
     let made: StoredMessage | undefined;
+    let earlier: StoredMessage | undefined;
     try {
       await atomically(this.#pool, async (client) => {
+        if (record.idempotencyKey !== null) {
+          // Held until the transaction ends: a request with the same key waits here, then sees
+          // the replay the first one committed (each statement reads what is committed).
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+            `libredi.replay.${record.environment}.${record.idempotencyKey}`,
+          ]);
+          const [row] = (
+            await client.query<MessageRow>(
+              `${SELECT} WHERE e.key = $1 AND m.idempotency_key = $2`,
+              [record.environment, record.idempotencyKey],
+            )
+          ).rows;
+          if (row !== undefined) {
+            earlier = toMessage(row);
+            return;
+          }
+        }
         const versions = (
           await client.query<{ id: string | null }>(
             `SELECT v.id::text AS id
@@ -326,6 +347,15 @@ export class PgMessageRepository implements MessageRepository {
         throw new ReplayRefused(status, `The replay is refused: ${message}.`);
       }
       throw error;
+    }
+    if (earlier !== undefined) {
+      if (earlier.replayOf !== original.id) {
+        throw new ReplayRefused(
+          409,
+          `This Idempotency-Key was used for message ${earlier.id}. Use a new key for a new replay.`,
+        );
+      }
+      return { message: earlier, replayed: true };
     }
     if (made === undefined) throw new Error("api.replay_message gave no message");
     return { message: made, replayed: false };
@@ -741,17 +771,19 @@ export class PgEndpointDirectory implements EndpointDirectory {
   async endpoint(
     environment: string,
     endpointId: string,
-  ): Promise<{ id: string; partnerId: string | null } | undefined> {
+  ): Promise<{ id: string; partnerId: string | null; kind: string } | undefined> {
     const [row] = (
-      await this.#pool.query<{ id: string; partner_id: string | null }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id
+      await this.#pool.query<{ id: string; partner_id: string | null; kind: string }>(
+        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.kind
           FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
           WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
           ORDER BY en.name = $2 DESC LIMIT 1`,
         [environment, endpointId],
       )
     ).rows;
-    return row === undefined ? undefined : { id: row.id, partnerId: row.partner_id };
+    return row === undefined
+      ? undefined
+      : { id: row.id, partnerId: row.partner_id, kind: row.kind };
   }
 }
 
@@ -897,6 +929,11 @@ export interface PostgresStorageOptions {
    * transaction open while the fixtures run. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
+  /**
+   * Connections of the pool, at most: each counts against PostgreSQL's max_connections, with
+   * those of the other replicas and services (docs/operations.md#connections). Default 10.
+   */
+  readonly maxConnections?: number;
 }
 
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
@@ -907,7 +944,7 @@ export async function postgresStorage(
 ): Promise<PostgresStorage> {
   const pool = new pg.Pool({
     connectionString: databaseUrl,
-    max: 10,
+    max: options.maxConnections ?? 10,
     ...(options.statementTimeoutMs === undefined
       ? {}
       : { statement_timeout: options.statementTimeoutMs }),

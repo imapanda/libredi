@@ -164,6 +164,17 @@ length, string length, padding, the size of its output (10,000,000 characters of
 [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
 error codes.
 
+## Checking the parties of a message
+
+A mapping reads the parties of a message (`NAD` with its party function, `BY`, `SU`...) but does
+not decide which ones are acceptable. A flow can: it checks the parties of a message against the
+flow's expected parties, listed under `parties` in the flow file, by environment, with the
+identifiers each party may have ([contracts/flow](../contracts/flow/README.md#the-expected-parties)).
+The check runs before the mapping inbound and after it outbound, and a message whose parties do not
+match fails with `MISSING_PARTY` or `UNEXPECTED_PARTY`: the mapping never sees it. Keep the
+mapping free of such checks (no `$error` on a GLN), so that the list of a partner's parties lives in
+one place, per environment.
+
 ## Testing and reviewing
 
 - `libredi test <mapping>` runs every fixture in the sandbox and shows each difference with its

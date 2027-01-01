@@ -18,6 +18,16 @@ import {
 
 const READ_CHUNK = 1024 * 1024;
 
+/**
+ * The size of the next read of a file that has `left` bytes to come: what is left and one byte
+ * more (to see the end), up to READ_CHUNK; READ_CHUNK past the size the file had when it was
+ * opened. A buffer of READ_CHUNK for each read cost more than the read itself: archived files are
+ * mostly a few KiB, and the worker and the translator read several for each message
+ * (docs/performance.md).
+ */
+const readLength = (left: number): number =>
+  left >= 0 ? Math.min(READ_CHUNK, left + 1) : READ_CHUNK;
+
 /** Flushes a folder's list of names to disk, so that a new name survives a crash. */
 async function syncDirectory(path: string): Promise<void> {
   const folder = await open(path, "r").catch(() => undefined);
@@ -145,10 +155,13 @@ export class FilesystemArchive implements RemovableArchive {
       // The last chunk waits until the address is checked, so that a damaged object never reads
       // to its end; earlier chunks go out as they are read.
       let pending: Uint8Array | undefined;
+      let left = (await file.stat()).size;
       for (;;) {
-        const buffer = new Uint8Array(READ_CHUNK);
-        const { bytesRead } = await file.read(buffer, 0, READ_CHUNK, null);
+        const length = readLength(left);
+        const buffer = new Uint8Array(length);
+        const { bytesRead } = await file.read(buffer, 0, length, null);
         if (bytesRead === 0) break;
+        left -= bytesRead;
         const chunk = buffer.subarray(0, bytesRead);
         hash.update(chunk);
         if (pending) yield pending;
@@ -210,9 +223,10 @@ export class FilesystemArchive implements RemovableArchive {
     try {
       const file = await open(path, "r");
       try {
-        const buffer = new Uint8Array(READ_CHUNK);
+        // One buffer for every read: nothing it holds is kept.
+        const buffer = new Uint8Array(readLength((await file.stat()).size));
         for (;;) {
-          const { bytesRead } = await file.read(buffer, 0, READ_CHUNK, null);
+          const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
           if (bytesRead === 0) break;
           hash.update(buffer.subarray(0, bytesRead));
         }
