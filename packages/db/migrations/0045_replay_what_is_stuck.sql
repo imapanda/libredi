@@ -77,9 +77,10 @@ BEGIN
   END IF;
   -- The flow that handles it: the one it had, or for a message that had none the one given.
   SELECT * INTO flow FROM api.flows f
-    WHERE f.id = coalesce(message.flow_id, p_flow_id) AND f.environment_id = message.environment_id
-      AND f.direction = message.direction
-      AND (message.flow_id IS NOT NULL OR message.partner_id IS NULL OR f.partner_id = message.partner_id);
+    WHERE f.id = coalesce(message.flow_id, p_flow_id)
+      AND (message.flow_id IS NOT NULL OR (f.environment_id = message.environment_id
+        AND f.direction = message.direction
+        AND (message.partner_id IS NULL OR f.partner_id = message.partner_id)));
   IF NOT FOUND THEN
     IF p_flow_id IS NOT NULL THEN
       RAISE EXCEPTION 'flow % is not one that could handle message %: a flow of its partner, environment and direction',
@@ -120,7 +121,10 @@ BEGIN
   END LOOP;
   INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, endpoint_id,
     file_sha256, file_name, replay_of, replay_mapping_version_ids, idempotency_key)
-  VALUES (message.environment_id, message.direction, coalesce(message.partner_id, flow.partner_id),
+  VALUES (message.environment_id, message.direction,
+    -- Of the flow it is given, as at the intake; one that had its flow is repeated as it was.
+    CASE WHEN message.flow_id IS NULL THEN coalesce(message.partner_id, flow.partner_id)
+      ELSE message.partner_id END,
     flow.id, message.endpoint_id, message.file_sha256, message.file_name, message.id,
     CASE WHEN flow.id IS NOT NULL THEN p_mapping_version_ids END, p_idempotency_key)
   ON CONFLICT (environment_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
