@@ -150,8 +150,8 @@ const RULES: [LintRule, mistake: LintedMapping, says: string, right: LintedMappi
   ],
   [
     "unknown-path",
-    csv("rows[0].satuts"),
-    "There is no satuts in rows of the input of the fixtures. Did you mean status?",
+    csv("rows[0].sattus"),
+    "There is no sattus in rows of the input of the fixtures. Did you mean status?",
     csv("rows[0].statut"),
   ],
   // A code without its quotes is a name.
@@ -276,7 +276,7 @@ const RULES: [LintRule, mistake: LintedMapping, says: string, right: LintedMappi
   [
     "two-digit-year",
     date('$fromMillis($toMillis(DTM.e1.c2, "[Y01][M01][D01]"), "[Y0001]-[M01]-[D01]")'),
-    'A year of two digits is read in the 1900s: "301015" gives 1930. Read it with its format, $fromEdiDate(date, "101"), or put the century before it.',
+    'A year of two digits is read in the 1900s: 30 gives 1930. Put the century before the date, or read it with its format: $fromEdiDate(date, "101") reads 301015.',
     date('$fromMillis($toMillis("20" & DTM.e1.c2, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")'),
   ],
   // An optional segment read without a guard: JSONata writes the separators all the same.
@@ -285,6 +285,12 @@ const RULES: [LintRule, mistake: LintedMapping, says: string, right: LintedMappi
     date('($d := DTM[e1.c1 = "2"].e1.c2; $substring($d, 0, 4) & "-" & $substring($d, 4, 2))'),
     'When what it reads is missing, this gives "-" rather than nothing: test the value first, as in $d ? $substring($d, 0, 4) & "-" & ...',
     date('($d := DTM[e1.c1 = "2"].e1.c2; $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2))'),
+  ],
+  [
+    "two-digit-year",
+    date('$fromMillis($toMillis(DTM.e1.c2, "[D01]-[M01]-[Y00]"), "[Y0001]-[M01]-[D01]")'),
+    'A year of two digits is read in the 1900s: 30 gives 1930. Put the century before the date, or read it with its format: $fromEdiDate(date, "101") reads 301015.',
+    date('$fromEdiDate(DTM.e1.c2, "101")'),
   ],
   [
     "unused-lookup",
@@ -373,6 +379,39 @@ describe("the lint of a mapping", () => {
       expect(await lint({ flow, fields }), syntax).toEqual([]);
     }
     expect(await lintMapping({ fields })).toEqual([]);
+  });
+
+  it("is silent on a text that says something without its value, and on a date that is not a DTM", async () => {
+    for (const expression of [
+      '"ORD-" & BGM.e2',
+      '$count(SG25) & " lines"',
+      "$string($toMillis(FTX.e4.c1))",
+      "«Order {BGM.e2}»",
+    ]) {
+      expect(await lint(number(expression)), expression).toEqual([]);
+    }
+  });
+
+  it("is silent on a lookup table read in another way, and on one that several fields share", async () => {
+    for (const expression of [
+      '$lookup($lookup($lookups, "units"), BGM.e2)',
+      '($t := $lookups; $lookup($t.units, "PCE"))',
+      '$lookups ~> $lookup("units") ~> $lookup("PCE")',
+      "$lookups.*.PCE",
+      "$keys($lookups.units)[0]",
+    ]) {
+      expect(
+        await lint(inbound({ documentNumber: { expression } }, { lookups })),
+        expression,
+      ).toEqual([]);
+    }
+    const codes = { EUR: "EUR", PCE: "PCE", "9": "original" };
+    const read = (key: string) => ({ expression: `$lookup($lookups.codes, ${key})` });
+    const shared = { currency: read("SG7.CUX.e1.c2"), documentFunction: read("BGM.e3") };
+    expect(await lint(inbound(shared, { lookups: { codes } }))).toEqual([]);
+    // Alone, the same table has values that the field never accepts.
+    const alone = await lint(inbound({ documentFunction: read("BGM.e3") }, { lookups: { codes } }));
+    expect(alone.map(({ rule }) => rule)).toEqual(["wrong-value", "wrong-value"]);
   });
 
   it("is silent on a name that only looks like one of the fixtures", async () => {

@@ -42,14 +42,25 @@ const MOST_DIGITS = 60;
 /** Most places after the point that a rounding may ask for. */
 const MOST_PLACES = 20;
 
+/**
+ * A number of JSON as its text, when it has at most 15 digits, which a floating point number keeps:
+ * it is then the one that was written. More digits are the mark of a computation (0.1 + 0.2).
+ */
+const faithful = (value: number): string | undefined => {
+  const text = String(value);
+  return text.replace(/\D/g, "").replace(/^0+/, "").length <= 15 ? text : undefined;
+};
+
 function decimalOf(value: unknown, index: number): Decimal {
-  const text = typeof value === "number" ? String(value) : value;
+  const text = typeof value === "number" ? faithful(value) : value;
   const parts = typeof text === "string" ? /^(-?)(\d+)(?:\.(\d+))?$/.exec(text) : null;
   if (parts === null || (text as string).length > MOST_DIGITS) {
     const hint =
       typeof value === "string" && /^-?[\d .']*,\d+$/.test(value)
         ? 'Turn the decimal comma into a point first, with $replace(..., ",", ".").'
-        : "A decimal is written as 12 or -12.50: no comma, no space, no exponent.";
+        : typeof value === "number"
+          ? "It was computed in floating point, or has more than 15 digits: compute with $decimalSum() and the others, from the texts of the message."
+          : "A decimal is written as 12 or -12.50: no comma, no space, no exponent.";
     throw refuse("NOT_A_NUMBER", "cannot read a decimal number", hint, value, index);
   }
   const [, sign, whole, fraction = ""] = parts;

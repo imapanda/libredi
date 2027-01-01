@@ -15,7 +15,9 @@ const PLACES = 120;
 const UNIT = 10n ** BigInt(PLACES);
 
 const shape = (value: Json): RegExpExecArray => {
-  const text = typeof value === "number" ? `${value}` : value;
+  // Fifteen digits are the most that a floating point number gives back as they were written.
+  const exact = typeof value === "number" && Number(value.toPrecision(15)) === value;
+  const text = exact ? `${value}` : value;
   const match =
     typeof text === "string" && text.length <= 60 ? /^-?\d+(?:\.(\d+))?$/.exec(text) : null;
   return match ?? fail("not a decimal");
@@ -58,7 +60,8 @@ const LAYOUTS: Record<string, [RegExp, time: boolean]> = {
   "203": [/^(?<y>\d{4})(?<M>\d\d)(?<d>\d\d)(?<H>\d\d)(?<m>\d\d)$/, true],
   "204": [/^(?<y>\d{4})(?<M>\d\d)(?<d>\d\d)(?<H>\d\d)(?<m>\d\d)(?<s>\d\d)$/, true],
 };
-const layoutOf = (format: Json) => LAYOUTS[String(format)] ?? fail("not a known format");
+const layoutOf = (format: Json) =>
+  (typeof format === "string" ? LAYOUTS[format] : undefined) ?? fail("not a known format");
 
 /** A day and a time that exist, as `YYYY-MM-DDTHH:MM:SS`: written back, they are the same. */
 function existing(text: string): string {
@@ -71,6 +74,7 @@ function fromEdiDate(date: Json, second: Json, third: Json): string | undefined 
   const element = typeof date === "object" ? (date as { c2?: Json; c3?: Json }) : undefined;
   const text = element === undefined ? date : element.c2;
   if (text === undefined) return undefined;
+  if (typeof text !== "string") return fail("not a text");
   const [layout, time] = layoutOf(element === undefined ? second : element.c3);
   const offset = element === undefined ? third : second;
   const {

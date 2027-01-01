@@ -55,6 +55,13 @@ describe("what a mapping does not read", () => {
     expect(await unreadBy(mapping({ n: { expression: "1" } }), "a text")).toHaveLength(1);
   });
 
+  it("keeps apart a name with a dot and a name inside another", async () => {
+    const input = { "u.v": "1", u: { v: "2" }, "Order No": "3" };
+    expect(
+      (await unreadBy(mapping({ a: { expression: "u.v" } }), input)).map(({ path }) => path),
+    ).toEqual(['["u.v"]', '["Order No"]']);
+  });
+
   it("changes nothing of what the mapping gives, on every example, and leaves the input alone", async () => {
     const root = fileURLToPath(new URL("../../../", import.meta.url));
     const files = globSync("examples/flows/**/*.mapping.yaml", { cwd: root });

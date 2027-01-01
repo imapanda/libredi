@@ -143,6 +143,26 @@ describe("the decimals of the library are exact", () => {
     }
   });
 
+  it("takes a number of JSON as it was written, and no number that was computed", async () => {
+    for (const [value, text] of [
+      [12, "12"],
+      [12.5, "12.5"],
+      [-0.01, "-0.01"],
+      [123456789012.345, "123456789012.345"],
+      [999999999999999, "999999999999999"],
+    ] as const) {
+      expect(await gives("$decimalSum([v])", { v: value }), text).toBe(text);
+    }
+    expect(await says("$decimalSum(0.1 + 0.2)")).toEqual([
+      "NOT_A_NUMBER",
+      "$decimalSum() cannot read a decimal number: 0.1 + 0.2 gives 0.30000000000000004. It was computed in floating point, or has more than 15 digits: compute with $decimalSum() and the others, from the texts of the message.",
+    ]);
+    for (const expression of ["0.1 * 3", "9007199254740993", "1e21", "1 / 3"]) {
+      const [reason] = await says(`$decimalRound(${expression}, 2)`);
+      expect(reason, expression).toBe("NOT_A_NUMBER");
+    }
+  });
+
   it("stays quick on the longest decimals and lists", async () => {
     const nines = "9".repeat(60);
     const started = Date.now();
@@ -238,14 +258,16 @@ describe("the dates of the library", () => {
 
 describe("the contract of the library", () => {
   it("is the same in the reference evaluator", async () => {
-    const amount = fc.constantFrom("1.10", "2.205", "-3", "12,5", "", "0.005", undefined);
-    const day = fc.constantFrom("20301015", "20300231", "301015", "203010150830", undefined);
+    const texts = ["1.10", "2.205", "-3", "12,5", "", "0.005", undefined];
+    const amount = fc.constantFrom<unknown>(...texts, 7, 2.5, 0.1 + 0.2, 2 ** 53, -0.125, 1e-7);
+    const days = ["20301015", "20300231", "301015", "203010150830", undefined];
+    const day = fc.constantFrom<unknown>(...days, 20301015);
     const input = fc.record({
       a: amount,
       b: amount,
       n: fc.constantFrom(0, 2, 21),
       d: day,
-      f: fc.constantFrom("101", "102", "203", "999"),
+      f: fc.constantFrom<unknown>("101", "102", "203", "999", 102),
       z: fc.constantFrom("+01:00", "Z", "x", undefined),
       iso: fc.constantFrom("2030-10-15", "2030-10-15T08:30:00Z", "x", undefined),
     });

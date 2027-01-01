@@ -1,3 +1,4 @@
+import { member } from "./diff.ts";
 import { compileMapping, type Mapping } from "./evaluate.ts";
 import { excerpt } from "./explain.ts";
 
@@ -35,7 +36,7 @@ export async function unreadBy(mapping: Mapping, input: unknown): Promise<Unread
         const child: unknown = Reflect.get(target, key, receiver);
         if (typeof key !== "string" || !Object.hasOwn(target, key) || key === "length")
           return child;
-        const at = Array.isArray(target) ? `${path}[${key}]` : path === "" ? key : `${path}.${key}`;
+        const at = Array.isArray(target) ? `${path}[${key}]` : member(path, key);
         if (isObject(child)) return noting(child, at);
         read.add(at);
         return child;
@@ -54,8 +55,7 @@ export async function unreadBy(mapping: Mapping, input: unknown): Promise<Unread
       for (const [i, item] of value.entries()) visit(item, `${path}[${i}]`, `${pattern}[]`);
     } else if (isObject(value)) {
       for (const [name, child] of Object.entries(value)) {
-        const dot = path === "" ? "" : ".";
-        visit(child, `${path}${dot}${name}`, `${pattern}${dot}${name}`);
+        visit(child, member(path, name), member(pattern, name));
       }
     } else if (!read.has(path)) {
       const known = unread.get(pattern);

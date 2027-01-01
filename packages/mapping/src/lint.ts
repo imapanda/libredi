@@ -114,7 +114,8 @@ class Reader {
   readonly #root: Shape | undefined;
   readonly #lookups: Mapping["lookups"];
   readonly #report: (rule: LintRule, message: string, node: Node) => void;
-  readonly #used: Set<string>;
+  /** Called with the name of a lookup table that is read, or null when it may be any. */
+  readonly #uses: (table: string | null) => void;
   /** Whether the values of the input are texts, whatever they look like: EDIFACT and CSV. */
   readonly #texts: boolean;
 
@@ -122,13 +123,13 @@ class Reader {
     root: Shape | undefined;
     lookups: Mapping["lookups"];
     report: (rule: LintRule, message: string, node: Node) => void;
-    used: Set<string>;
+    uses: (table: string | null) => void;
     texts: boolean;
   }) {
     this.#root = options.root;
     this.#lookups = options.lookups ?? {};
     this.#report = options.report;
-    this.#used = options.used;
+    this.#uses = options.uses;
     this.#texts = options.texts;
   }
 
@@ -248,6 +249,7 @@ class Reader {
     if (scope.has(name)) return scope.get(name);
     if (name === "root") return this.#root;
     if (name === "index") return plain("number");
+    if (name === "lookups") this.#uses(null);
     if (KNOWN.has(name)) return undefined;
     if (name === "$") {
       this.#report("unknown-variable", "$$ is not available in a mapping: write $root.", node);
@@ -265,8 +267,16 @@ class Reader {
     const scope = new Map(outer);
     const [first, second] = steps;
     if (first?.["type"] === "variable" && first["value"] === "lookups" && !outer.has("lookups")) {
-      if (second?.["type"] === "name") this.#table(second);
-      return undefined;
+      if (second?.["type"] === "name") {
+        this.#table(second);
+        for (const step of steps.slice(1)) {
+          // What selects a key of the table, such as `$lookups.units.*` or `[...]`, is not followed.
+          for (const filter of list(step["stages"])) {
+            if (isNode(filter)) this.read(filter["expr"], undefined, scope);
+          }
+        }
+        return undefined;
+      }
     }
     let shape = context;
     for (const step of steps) {
@@ -288,7 +298,7 @@ class Reader {
   #table(node: Node): Readonly<Record<string, string>> | undefined {
     const tables = this.#lookups ?? {};
     const name = String(node["value"]);
-    this.#used.add(name);
+    this.#uses(name);
     if (Object.hasOwn(tables, name)) return tables[name];
     const near = closest(name, Object.keys(tables));
     const meant = near === undefined ? "" : ` Did you mean ${near}?`;
@@ -405,15 +415,15 @@ class Reader {
 
   #dates(name: string, node: Node, given: readonly unknown[], first: Shape | undefined): void {
     const picture = given[1];
-    if (name === "toMillis" && given.length === 1 && first !== undefined && this.#isRaw(first)) {
+    if (name === "toMillis" && given.length === 1 && first?.read && /\bDTM\b/.test(first.label)) {
       const message =
         'A date of this message is not written as 2030-10-15, the only form $toMillis() reads without a picture: read it with its format, as in $fromEdiDate(DTM[e1.c1 = "137"].e1).';
       this.#report("date-without-picture", message, node);
     }
     const text = isNode(picture) && picture["type"] === "string" ? String(picture["value"]) : "";
-    if (name === "toMillis" && /\[Y01\]|\[Y\d*,\s*2(?:-2)?\]/.test(text)) {
+    if (name === "toMillis" && /\[Y(?:[0-9#]{2}|[0-9#]*,\s*(?:\d+-)?2)\]/.test(text)) {
       const message =
-        'A year of two digits is read in the 1900s: "301015" gives 1930. Read it with its format, $fromEdiDate(date, "101"), or put the century before it.';
+        'A year of two digits is read in the 1900s: 30 gives 1930. Put the century before the date, or read it with its format: $fromEdiDate(date, "101") reads 301015.';
       this.#report("two-digit-year", message, picture as Node);
     }
   }
@@ -455,8 +465,11 @@ function literalOf(node: Node): Literal | undefined {
   return undefined;
 }
 
-/** The values an expression can give, for those that are written in the mapping. */
-function literalsOf(node: unknown, lookups: Mapping["lookups"]): [Literal, Node][] {
+/**
+ * The values an expression can give, for those that are written in the mapping: constants, and the
+ * values of a lookup table, with its name.
+ */
+function literalsOf(node: unknown, lookups: Mapping["lookups"]): [Literal, Node, table?: string][] {
   if (!isNode(node) || node["predicate"] !== undefined || node["group"] !== undefined) return [];
   const literal = literalOf(node);
   if (literal !== undefined) return [[literal, node]];
@@ -470,7 +483,7 @@ function literalsOf(node: unknown, lookups: Mapping["lookups"]): [Literal, Node]
     if (node["procedure"]["value"] !== "lookup" || steps[0]?.["value"] !== "lookups") return [];
     const name = String(steps[1]?.["value"]);
     const values = lookups !== undefined && Object.hasOwn(lookups, name) ? lookups[name] : {};
-    return Object.values(values ?? {}).map((value) => [value, node]);
+    return Object.values(values ?? {}).map((value) => [value, node, name]);
   }
   return [];
 }
@@ -516,8 +529,14 @@ export async function lintMapping(
   const input = (inbound ? message : canonical) ?? samples;
   const output = inbound ? canonical : message;
 
-  const findings: Finding[] = [];
-  const used = new Set<string>();
+  /** With the table a finding is about, which another field may read for its other values. */
+  const findings: (Finding & { readonly table?: string })[] = [];
+  const readers = new Map<string, Set<string>>();
+  let anyTable = false;
+  const usedBy = (field: string) => (table: string | null) => {
+    if (table === null) anyTable = true;
+    else readers.set(table, (readers.get(table) ?? new Set()).add(field));
+  };
   const texts = inbound && syntax === "edifact";
 
   const readField = (
@@ -527,26 +546,24 @@ export async function lintMapping(
     target?: Shape,
   ): Shape | undefined => {
     const said = new Set<string>();
-    const report = (rule: LintRule, text: string, node: Node): void => {
+    const report = (rule: LintRule, text: string, node: Node, table?: string): void => {
       const position = typeof node["position"] === "number" ? node["position"] : null;
       // JSONata's tree holds the left side of `??` twice.
       const key = `${rule} ${position} ${text}`;
       if (said.has(key)) return;
       said.add(key);
-      findings.push({ rule, field, message: text, expression: source, position });
+      const finding = { rule, field, message: text, expression: source, position };
+      findings.push(table === undefined ? finding : { ...finding, table });
     };
     const ast: unknown = jsonata(source).ast();
-    const reader = new Reader({ root: input, lookups, report, used, texts });
+    const reader = new Reader({ root: input, lookups, report, uses: usedBy(field), texts });
     const shape = reader.read(ast, context, new Map());
     if (target !== undefined) {
-      for (const [value, node] of literalsOf(ast, lookups)) {
+      for (const [value, node, table] of literalsOf(ast, lookups)) {
         const why = target.refuses?.(value);
         if (why !== undefined) {
-          report(
-            "wrong-value",
-            `${target.label} cannot be ${JSON.stringify(value)}: ${why}.`,
-            node,
-          );
+          const says = `${target.label} cannot be ${JSON.stringify(value)}: ${why}.`;
+          report("wrong-value", says, node, table);
         }
       }
       const isText = shape?.kind === "text";
@@ -601,7 +618,7 @@ export async function lintMapping(
   await visit(mapping.fields, "", input, output);
 
   for (const name of Object.keys(lookups ?? {})) {
-    if (!used.has(name)) {
+    if (!readers.has(name) && !anyTable) {
       findings.push({
         rule: "unused-lookup",
         field: null,
@@ -610,19 +627,23 @@ export async function lintMapping(
       });
     }
   }
-  return findings;
+  // A table that several fields read has values for each: none has to accept them all.
+  return findings
+    .filter(({ table }) => table === undefined || (readers.get(table)?.size === 1 && !anyTable))
+    .map(({ table: _table, ...finding }) => finding);
 }
 
 /**
- * A text put together with `&` from values that are missing: the separators are left, `--` for a
- * date whose segment is not there. Found by running the expression on an empty input.
+ * A text put together with `&` from values that are missing: only the separators are left, `--` for
+ * a date whose segment is not there. Found by running the expression on an empty input. Words or
+ * digits beside the separators may be meant: a prefix, a count of nothing.
  */
 async function textWithoutValue(expression: string): Promise<Omit<Finding, "field"> | undefined> {
   const ast: unknown = jsonata(expression).ast();
   if (!joinsText(ast) || !readsInput(ast)) return undefined;
   try {
     const { value } = await compileMapping({ fields: { value: { expression } } }).run({});
-    if (typeof value !== "string" || value === "") return undefined;
+    if (typeof value !== "string" || !/^[^\p{L}\p{N}]+$/u.test(value)) return undefined;
     return {
       rule: "text-without-value",
       message: `When what it reads is missing, this gives ${JSON.stringify(value)} rather than nothing: test the value first, as in $d ? $substring($d, 0, 4) & "-" & ...`,

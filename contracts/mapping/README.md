@@ -149,8 +149,10 @@ use `$number` only where the target is a number, such as a line number.
 ### Functions of Libredi
 
 Every runner adds these functions to those of JSONata, for what an EDI mapping needs and JSONata
-has nothing exact for. Amounts are decimals written as text, in and out (`"12.50"`; a whole number is
-accepted too), and are computed on exactly: nothing goes through floating point.
+has nothing exact for. Amounts are decimals written as text, in and out (`"12.50"`), and are
+computed on exactly: nothing goes through floating point. A number is accepted too, as a JSON file
+gives one, if it has at most 15 digits: more are the mark of a computation in floating point
+(`0.1 + 0.2` is 0.30000000000000004), which fails.
 
 | Function | Gives |
 | --- | --- |
