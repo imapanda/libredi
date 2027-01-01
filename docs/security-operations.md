@@ -208,12 +208,12 @@ Someone sends as the partner, or the partner's own system is compromised.
 
 1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above), which also
    closes its open sessions. From its servers or mailbox, remove the `poll` of the endpoints that
-   reach them from `config/connectors/connectors.json` and restart the connectors (`docker compose
-   restart connectors`). In the api, turn the partner off (`PATCH
-   /api/environments/<env>/partners/<id>` with `{"active": false}`, or the console): it then refuses
-   every file of the partner, whichever way it comes, and the connectors leave those files where
-   they are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)). To
-   stop one way in only, disable its endpoint (`.../endpoints/<id>` with `{"enabled": false}`).
+   reach them from `config/connectors/connectors.json` and restart the connectors
+   (`docker compose restart connectors`). In the api, turn the partner off
+   (`PATCH /api/environments/<env>/partners/<id>` with `{"active": false}`, or the console): it then
+   refuses every file of the partner, whichever way it comes, and the connectors leave those files
+   where they are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
+   To stop one way in only, disable its endpoint (`.../endpoints/<id>` with `{"enabled": false}`).
 2. **Stop deliveries** to it if what receives them is compromised: remove its outbound endpoints
    from `connectors.json` and restart the connectors. A delivery for an endpoint they no longer have
    goes to the dead-letter queue at once (`UNKNOWN_ENDPOINT`), from which you send it again later
