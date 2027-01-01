@@ -350,6 +350,28 @@ export function describeConfigurationService(
       expect(promoted.settings).toEqual({ parties });
     });
 
+    it("refuses an e-invoice format the worker could not write with, and says where", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const format = { formatVersion: 1, format: "einvoice", syntax: "ubl" };
+      const updated = await service.updateFlow("test", flow.id, { settings: { format } });
+      expect(updated.settings).toEqual({ format });
+      await expect(
+        service.updateFlow("test", flow.id, {
+          settings: { format: { ...format, data: { parties: [{ gln: "952" }] } } },
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringMatching(
+          /^settings\.format is not a valid e-invoice format: \/data\/parties\/0\/gln /,
+        ),
+      });
+      // The formats of ERP files are the worker's to check, as before.
+      await expect(
+        service.updateFlow("test", flow.id, { settings: { format: { format: "csv" } } }),
+      ).resolves.toMatchObject({ settings: { format: { format: "csv" } } });
+    });
+
     it("refuses the promotion when production lacks an endpoint of the flow", async () => {
       const service = await makeService();
       const { flow, productionEndpoint } = await testFlow(service);

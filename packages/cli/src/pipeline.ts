@@ -10,6 +10,7 @@ import {
   serializeData,
   validate,
 } from "@libredi/edifact";
+import { EInvoiceError, problemText, renderEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
   readCsv,
@@ -153,8 +154,18 @@ export async function convertInbound(
         return [{ name: flow.outputName, bytes: renderJson(flow.format, outputs) }];
       case "xml":
         return [{ name: flow.outputName, bytes: renderXml(flow.format, outputs) }];
+      case "einvoice":
+        return renderEInvoices(flow.format, outputs);
     }
   } catch (error) {
+    if (error instanceof EInvoiceError) {
+      const { problems } = error;
+      const listed = problems.map((problem) => `${problem.code} at ${problemText(problem)}`);
+      throw new ConvertError(
+        "output",
+        `The electronic invoice is not written (${problems.length} ${problems.length === 1 ? "problem" : "problems"}):\n${listed.join("\n")}`,
+      );
+    }
     if (error instanceof FormatError) {
       throw new ConvertError("output", `The ERP file cannot be written: ${error.message}`);
     }

@@ -2,7 +2,7 @@
 
 ## Reference flows
 
-Seven flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
+Eight flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
 [Starting flows](../docs/starting-flows.md) says which to start from for what a first production
 needs, CONTRL included.
 The partners, companies, products and numbers are fictitious, like the
@@ -17,6 +17,7 @@ The partners, companies, products and numbers are fictitious, like the
 | [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
 | [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (each line with the SSCC of its pallet) |
 | [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate, the invoice a credit note refers to) |
+| [`invoic-to-einvoice`](flows/invoic-to-einvoice) | inbound | INVOIC D.96A the company sends its customers, the parties named by GLN only → partner mapping → canonical invoice or credit note → completed and checked ([e-invoice format](../contracts/erp-formats/README.md#e-invoice)) → UBL 2.1, one file per invoice |
 
 Each folder holds:
 

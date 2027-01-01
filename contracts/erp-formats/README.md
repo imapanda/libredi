@@ -3,7 +3,8 @@
 How Libredi writes the files an ERP imports, and reads the files it exports. A format is a
 configuration, written in YAML or JSON and checked by a JSON Schema (2020-12), not code: an AI
 assistant can draft one from the import guide of an ERP, and a person can review it. The code
-that runs them is [`packages/erp-formats`](../../packages/erp-formats/README.md).
+that runs them is [`packages/erp-formats`](../../packages/erp-formats/README.md), and
+[`packages/einvoice`](../../packages/einvoice/README.md) for the last one.
 
 | Format | Schema | Writes | Reads |
 | --- | --- | --- | --- |
@@ -11,6 +12,7 @@ that runs them is [`packages/erp-formats`](../../packages/erp-formats/README.md)
 | Fixed width | [`fixed-width.schema.json`](v1/fixed-width.schema.json) | yes | yes |
 | JSON | [`json.schema.json`](v1/json.schema.json) | yes | not yet |
 | XML | [`xml.schema.json`](v1/xml.schema.json) | yes | not yet |
+| [E-invoice](#e-invoice) | [`einvoice.schema.json`](v1/einvoice.schema.json) | yes | no |
 
 [`common.schema.json`](v1/common.schema.json) holds what the formats share: encodings, line
 endings, paths, columns and record types.
@@ -22,7 +24,7 @@ conditions belong in the mapping.
 
 ## Common rules
 
-- **`formatVersion: 1`** and **`format`** (`csv`, `fixed-width`, `json`, `xml`) start every
+- **`formatVersion: 1`** and **`format`** (`csv`, `fixed-width`, `json`, `xml`, `einvoice`) start every
   configuration. The schemas of version 1 live in `v1/`; a change that breaks a configuration
   needs a version 2, as for the [canonical documents](../canonical/README.md#versioning).
 - **Closed objects.** An unknown property is an error, so a misspelled option fails at once.
@@ -248,6 +250,48 @@ boolean becomes the text of an element, or an attribute.
 JavaScript writes with an exponent (`1e21`; give it as a decimal string) and characters that
 XML 1.0 forbids are errors.
 Example: [`orders.xml.yaml`](v1/examples/orders.xml.yaml).
+
+## E-invoice
+
+```yaml
+formatVersion: 1
+format: einvoice
+syntax: ubl                 # or cii
+requirements: france        # en16931 by default
+data:                       # what the messages lack
+  operationCategory: goods
+  deliveredToBuyer: true
+  parties:
+    - gln: "9520000000035"
+      name: SAMPLE SUPPLIER SARL
+      address: { street: 1 RUE FICTIVE, postalCode: "00000", city: EXEMPLEVILLE, country: FR }
+      identifiers:
+        - { scheme: siren, value: "000000001" }
+        - { scheme: vat, value: FR00000000001 }
+```
+
+Writes a **canonical invoice** itself as an electronic invoice that follows EN 16931, one XML file
+per invoice: the flow has one mapping, from the INVOIC to the canonical invoice, and no ERP
+mapping. Unlike the other formats it holds data: what the company knows and its messages do not
+say. That data fills what an invoice lacks and never replaces what it says; a format can be shared
+by several flows, or copied.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `syntax` | | `ubl` (UBL 2.1) or `cii` (UN/CEFACT Cross Industry Invoice D16B). |
+| `requirements` | `en16931` | What an invoice must hold to be written. `france` adds the data the French tax code lists for an invoice between companies. |
+| `data` | | The parties with their names, addresses and company numbers, what is invoiced, where it is delivered, the notes to add. |
+
+An invoice that lacks a mandatory datum is not written, and the error lists every one by code and
+place. [`packages/einvoice`](../../packages/einvoice/README.md) explains each key of `data`, each
+check with its source, and **what is not checked**: a file that is written passes these checks, which
+does not make the invoice compliant. Libredi hands the file to the endpoint of the flow; it is not a
+French *plateforme agréée* and sends nothing to the tax administration.
+
+The files are named `invoice.xml`, or `invoice-1.xml`, `invoice-2.xml`... when a message holds
+several, and the worker adds the message's id.
+Example: [`einvoice.yaml`](../../examples/flows/invoic-to-einvoice/einvoice.yaml) of the reference
+flow.
 
 ## Checked in CI
 

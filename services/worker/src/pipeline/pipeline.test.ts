@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { PGlite } from "@electric-sql/pglite";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { loadEInvoiceFormat } from "@libredi/einvoice";
 import { loadCsvFormat } from "@libredi/erp-formats";
 import { MAPPING_ENGINE, type Mapping } from "@libredi/mapping";
 import {
@@ -418,6 +419,81 @@ describe("the pipeline of the worker", () => {
     expect(await deliveries()).toEqual([]);
     const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
     expect(letters.rows).toEqual([]);
+  });
+
+  describe("electronic invoices", () => {
+    const folder = "examples/flows/invoic-to-einvoice/";
+    /** The reference flow, with other data in its format when a test gives some. */
+    async function invoiceFlow(data?: Record<string, unknown>): Promise<InboundFlow> {
+      const format = await yaml(`${folder}einvoice.yaml`);
+      return {
+        direction: "inbound",
+        id: "invoic-to-einvoice",
+        message: { type: "INVOIC", version: "D", release: "96A", agency: "UN" },
+        registries: corpusRegistries,
+        mappings: [
+          (await yaml(
+            `${folder}customer-invoic.mapping.yaml`,
+          )) as unknown as InboundFlow["mappings"][number],
+        ],
+        format: loadEInvoiceFormat(data === undefined ? format : { ...format, data }),
+        outputName: "invoice.xml",
+        endpoint: "platform-drop",
+      };
+    }
+    beforeEach(() => {
+      // The supplier of the invoices: the company's own system sends them.
+      store.identifiers.set(DISTRIBUTOR, [{ qualifier: "14", value: "9520000000035" }]);
+    });
+
+    it("writes an INVOIC as the UBL invoice of its flow, and gives it to the connectors", async () => {
+      flow = await invoiceFlow();
+      const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);
+      await work();
+      expect((await store.get(db, id))?.state).toBe("mapped");
+      const [delivery, ...others] = await deliveries();
+      expect(others).toEqual([]);
+      expect(delivery).toMatchObject({
+        type: "transport.deliver",
+        payload: {
+          endpoint: "platform-drop",
+          fileName: `invoice-${id}.xml`,
+          contentType: "application/xml",
+        },
+      });
+      const sent = await archive.get(delivery?.payload["archiveSha256"] as string);
+      expect(new TextDecoder().decode(sent)).toBe(
+        new TextDecoder().decode(await read(`${folder}fixtures/inv-2030-0201.xml`)),
+      );
+    });
+
+    it("sends nothing when a mandatory datum is missing, and lists them all by code and place", async () => {
+      flow = await invoiceFlow({ deliveredToBuyer: true });
+      const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);
+      const outcomes = await work();
+      expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+      const last = store.transitions.get(id)?.at(-1);
+      expect(`${last?.from}>${last?.to}`).toBe("mapped>failed");
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 9 });
+      const message = last?.error?.message ?? "";
+      expect(message).toMatch(
+        /^The electronic invoice is not written and nothing is sent\. 9 problems: /,
+      );
+      for (const problem of [
+        "MISSING_NAME at parties.supplier.name",
+        "MISSING_COUNTRY at parties.buyer.address.country",
+        "MISSING_SIREN at parties.supplier.identifiers",
+        "MISSING_ADDRESS at parties.buyer.address",
+        "MISSING_OPERATION_CATEGORY at operationCategory",
+        "MISSING_DELIVERY_ADDRESS at parties.shipTo.address",
+      ]) {
+        expect(message).toContain(problem);
+      }
+      expect(message.length).toBeLessThanOrEqual(2000);
+      expect(await deliveries()).toEqual([]);
+      const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+      expect(letters.rows).toEqual([]);
+    });
   });
 
   it("retries when the translator does not answer, and goes on once it does", async () => {

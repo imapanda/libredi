@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/einvoice.schema.json
+formatVersion: 1
+format: einvoice
+name: Customer invoices in UBL, with the data of the French requirements
+description: >-
+  The invoices of SAMPLE SUPPLIER SARL to SAMPLE RETAIL SA. Everything is fictitious: the SIREN and
+  VAT numbers fail their checksums, so that they can belong to no company.
+syntax: ubl
+requirements: france
+data:
+  operationCategory: goods
+  notes:
+    - "Late payment: a fictitious rate of 0 %, and a fictitious fixed charge of 0 EUR"
+  parties:
+    - gln: "9520000000035"
+      name: SAMPLE SUPPLIER SARL
+      address: { street: 1 RUE FICTIVE, postalCode: "00000", city: EXEMPLEVILLE, country: FR }
+      identifiers:
+        - { scheme: siren, value: "000000001" }
+        - { scheme: vat, value: FR00000000001 }
+    - gln: "9520000000011"
+      name: SAMPLE RETAIL SA
+      address: { street: 2 RUE FICTIVE, postalCode: "00000", city: EXEMPLEVILLE, country: FR }
+      identifiers:
+        - { scheme: siren, value: "000000002" }
+    - gln: "9520000000028"
+      name: SAMPLE DEPOT NORD
+      address: { street: 3 RUE FICTIVE, postalCode: "00000", city: EXEMPLEVILLE, country: FR }

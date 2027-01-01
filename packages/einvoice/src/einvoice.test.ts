@@ -167,7 +167,7 @@ describe("what EN 16931 refuses, said before writing", () => {
       (i: Invoice) => {
         delete i.parties.supplier.address;
       },
-      { code: "MISSING_COUNTRY", path: "parties.supplier.address.country", rule: "BR-9" },
+      { code: "MISSING_COUNTRY", path: "parties.supplier.address.country", rule: "BR-09" },
     ],
     [
       "a charge on the invoice without its tax",

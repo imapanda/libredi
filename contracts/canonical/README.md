@@ -11,7 +11,7 @@ meet directly and a new partner or a new ERP format costs one mapping, not one p
 | Order | [`order.schema.json`](v1/order.schema.json) | [`order.json`](v1/examples/order.json) | Parties, requested delivery date, references, lines with product, quantity and price |
 | Order response | [`order-response.schema.json`](v1/order-response.schema.json) | [`order-response.json`](v1/examples/order-response.json) | Accepted, changed or rejected as a whole and per line, with ordered and confirmed quantities and the confirmed price |
 | Despatch advice | [`despatch-advice.schema.json`](v1/despatch-advice.schema.json) | [`despatch-advice.json`](v1/examples/despatch-advice.json) | Despatched lines and, optionally, the nested logistic units with their SSCC, contents and batch numbers |
-| Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms |
+| Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms; optionally, what is invoiced (goods, services or both) and whether the supplier opted for the VAT on debits |
 
 [`common.schema.json`](v1/common.schema.json) holds what they share: party, address,
 reference, product, quantity, price, tax, adjustment and package. All schemas are JSON Schema

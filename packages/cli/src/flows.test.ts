@@ -1,10 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import type { EInvoiceData, EInvoiceFormat } from "@libredi/einvoice";
 import { compileMapping, diffJson } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -46,13 +48,14 @@ describe("the reference flows", () => {
   const pool = createMappingPool({ size: 2 });
   afterAll(() => pool.close());
 
-  it("are the seven of the examples", () => {
+  it("are the eight of the examples", () => {
     expect(names.sort()).toEqual([
       "csv-to-desadv",
       "csv-to-invoic",
       "csv-to-ordrsp",
       "desadv-to-csv",
       "invoic-to-csv",
+      "invoic-to-einvoice",
       "orders-to-csv",
       "ordrsp-to-csv",
     ]);
@@ -190,5 +193,95 @@ describe("the invoice flow of the ERP (csv-to-invoic)", () => {
     const changed = file.replace("SUP-003;6;PCE;12,00;72,00;20", "SUP-003;6;PCE;;72,00;20");
     expect(changed).not.toBe(file);
     await expect(convert(changed)).rejects.toThrow(/UNIT_PRICE/);
+  });
+});
+
+// The invoices a company already sends in EDIFACT, as electronic invoices (#173).
+describe("the electronic invoices of an INVOIC (invoic-to-einvoice)", () => {
+  const pool = createMappingPool({ size: 1 });
+  afterAll(() => pool.close());
+  const folder = `${flows}invoic-to-einvoice/`;
+  const source = readFileSync(`${folder}fixtures/inv-2030-0201.edi`, "latin1");
+  const convert = async (edifact: string, data?: EInvoiceData) => {
+    const flow = await loadFlow(`${folder}flow.yaml`);
+    const format = flow.format as EInvoiceFormat;
+    return convertInbound(
+      data === undefined ? flow : { ...flow, format: { ...format, data } },
+      Buffer.from(edifact, "latin1"),
+      corpusRegistries,
+      pool,
+    );
+  };
+
+  it("has company numbers that no company can have", async () => {
+    const { data } = (await loadFlow(`${folder}flow.yaml`)).format as EInvoiceFormat;
+    const sirens = (data.parties ?? []).flatMap(({ identifiers }) =>
+      (identifiers ?? []).filter(({ scheme }) => scheme === "siren").map(({ value }) => value),
+    );
+    expect(sirens).toHaveLength(2);
+    for (const siren of sirens) {
+      // The checksum of a SIREN (Luhn): every second digit doubled, a multiple of ten in all.
+      const sum = [...siren]
+        .reverse()
+        .map((digit, i) => Number(digit) * (i % 2 === 0 ? 1 : 2))
+        .reduce((total, n) => total + (n > 9 ? n - 9 : n), 0);
+      expect(sum % 10, siren).not.toBe(0);
+    }
+  });
+
+  it("lists what neither the message nor the format says, and writes no file", async () => {
+    await expect(convert(source, {})).rejects.toThrow(
+      /^The electronic invoice is not written \(9 problems\):\nMISSING_NAME at parties\.supplier\.name: /,
+    );
+    await expect(convert(source, {})).rejects.toThrow(
+      /\nMISSING_OPERATION_CATEGORY at operationCategory: .*\nMISSING_DELIVERY_ADDRESS at parties\.shipTo\.address: /,
+    );
+  });
+
+  it("refuses totals that do not add up rather than writing them", async () => {
+    const changed = source.replace("MOA+176:18.36'", "MOA+176:18.30'");
+    expect(changed).not.toBe(source);
+    await expect(convert(changed)).rejects.toThrow(
+      /TOTALS_MISMATCH at totals\.taxTotal: the sum of the tax subtotals is 18\.36, not the 18\.30 given \(BR-CO-14\)/,
+    );
+  });
+
+  it("refuses a flow whose mappings do not end in a canonical invoice", async () => {
+    const work = await mkdtemp(join(tmpdir(), "libredi-einvoice-"));
+    try {
+      await cp(folder, work, { recursive: true });
+      const text = await readFile(join(work, "flow.yaml"), "utf8");
+      await cp(
+        `${flows}invoic-to-csv/invoice-to-erp.mapping.yaml`,
+        join(work, "invoice-to-erp.mapping.yaml"),
+      );
+      await writeFile(
+        join(work, "flow.yaml"),
+        text.replace(
+          "  - customer-invoic.mapping.yaml\n",
+          "  - customer-invoic.mapping.yaml\n  - invoice-to-erp.mapping.yaml\n",
+        ),
+      );
+      await expect(loadFlow(join(work, "flow.yaml"))).rejects.toThrow(
+        "einvoice.yaml writes the canonical invoice itself: a flow with an e-invoice format has no ERP mapping",
+      );
+      await writeFile(join(work, "flow.yaml"), text);
+      const format = await readFile(join(work, "einvoice.yaml"), "utf8");
+      await writeFile(join(work, "einvoice.yaml"), format.replace("syntax: ubl", "syntax: pdf"));
+      await expect(loadFlow(join(work, "flow.yaml"))).rejects.toThrow(
+        "einvoice.yaml is not a valid e-invoice format: /syntax",
+      );
+      await cp(`${flows}orders-to-csv/orders.mapping.yaml`, join(work, "orders.mapping.yaml"));
+      await writeFile(join(work, "einvoice.yaml"), format);
+      await writeFile(
+        join(work, "flow.yaml"),
+        text.replace("  - customer-invoic.mapping.yaml\n", "  - orders.mapping.yaml\n"),
+      );
+      await expect(loadFlow(join(work, "flow.yaml"))).rejects.toThrow(
+        "einvoice.yaml writes invoices, and orders.mapping.yaml is about order",
+      );
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });

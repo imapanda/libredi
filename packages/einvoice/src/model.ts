@@ -1,30 +1,88 @@
-import type { Adjustment, Invoice, Party, Tax, TaxCategory } from "@libredi/contracts/canonical/v1";
+import type { Invoice, Party, Tax, TaxCategory } from "@libredi/contracts/canonical/v1";
 
 export type { Invoice };
 
 export type EInvoiceErrorCode =
+  | "NOT_AN_INVOICE"
   | "AMOUNT_PRECISION"
   | "TOTALS_MISMATCH"
+  | "MISSING_NAME"
   | "MISSING_COUNTRY"
   | "MISSING_TAX"
+  | "MISSING_TAX_RATE"
   | "MISSING_EXEMPTION_REASON"
-  | "MISSING_PAYMENT_TERMS";
+  | "MISSING_PAYMENT_TERMS"
+  | "MISSING_SELLER_ID"
+  | "MISSING_VAT_ID"
+  | "MISSING_DELIVERY_DATE"
+  | "INVALID_VAT_ID"
+  | "VAT_ID_NOT_ALLOWED"
+  | "TAX_CATEGORIES_MIXED"
+  // What completing the invoice found (complete.ts).
+  | "PARTY_DATA_CONFLICT"
+  | "CUSTOMER_AMBIGUOUS"
+  // The requirements `france` (france.ts).
+  | "MISSING_SIREN"
+  | "INVALID_SIREN"
+  | "MISSING_ADDRESS"
+  | "MISSING_ITEM_NAME"
+  | "MISSING_OPERATION_CATEGORY"
+  | "MISSING_DELIVERY_ADDRESS"
+  | "MISSING_VAT_ON_DEBITS"
+  | "MISSING_CORRECTED_INVOICE";
 
-/** An invoice that would not be a valid EN 16931 invoice, said before any XML is written. */
-export class EInvoiceError extends Error {
-  override readonly name = "EInvoiceError";
+/** One thing that keeps an invoice from being written: a stable code, and where. */
+export interface EInvoiceProblem {
   readonly code: EInvoiceErrorCode;
   /** Where, as a path in the canonical invoice, such as `lines[2].lineAmount`. */
   readonly path: string;
-  /** The EN 16931 business rule it breaks, such as `BR-CO-10`, when there is one. */
+  readonly message: string;
+  /** What asks for it: a business rule of EN 16931, such as `BR-CO-10`, or an article of law. */
+  readonly rule?: string;
+}
+
+/** A problem as a sentence: where, what, and the rule that asks for it. */
+export const problemText = ({ path, message, rule }: EInvoiceProblem): string =>
+  `${path}: ${message}${rule === undefined ? "" : ` (${rule})`}`;
+
+/**
+ * An invoice that cannot be written, said before any XML is: `problems` lists everything found, and
+ * `code`, `path` and `rule` are those of the first.
+ */
+export class EInvoiceError extends Error {
+  override readonly name = "EInvoiceError";
+  readonly problems: readonly EInvoiceProblem[];
+  readonly code: EInvoiceErrorCode;
+  readonly path: string;
   readonly rule: string | undefined;
 
-  constructor(code: EInvoiceErrorCode, path: string, message: string, rule?: string) {
-    super(`${path}: ${message}${rule === undefined ? "" : ` (${rule})`}`);
-    this.code = code;
-    this.path = path;
-    this.rule = rule;
+  constructor(problems: readonly [EInvoiceProblem, ...EInvoiceProblem[]]) {
+    const [first] = problems;
+    super(
+      `${problemText(first)}${problems.length > 1 ? ` (and ${problems.length - 1} more problems)` : ""}`,
+    );
+    this.problems = problems;
+    this.code = first.code;
+    this.path = first.path;
+    this.rule = first.rule;
   }
+}
+
+/**
+ * Every problem in one text, with its code and its place, for the error of a message: as many as
+ * `length` characters hold, and the count of the others.
+ */
+export function describeProblems(problems: readonly EInvoiceProblem[], length = 1800): string {
+  const shown: string[] = [];
+  let left = length;
+  for (const problem of problems) {
+    const text = `${problem.code} at ${problemText(problem)}`;
+    if (shown.length > 0 && text.length + 2 > left) break;
+    shown.push(text.slice(0, length));
+    left -= text.length + 2;
+  }
+  const more = problems.length - shown.length;
+  return `${shown.join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
 }
 
 /** `text` without the zeros at its end, without a regular expression that could backtrack. */
@@ -37,16 +95,21 @@ function trimZeros(text: string): string {
 /** An amount in cents, from a canonical decimal with at most two decimals (BR-DEC). */
 export function cents(value: string, path: string): bigint {
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
-  if (match === null)
-    throw new EInvoiceError("AMOUNT_PRECISION", path, `${value} is not a decimal`);
+  if (match === null) {
+    throw new EInvoiceError([
+      { code: "AMOUNT_PRECISION", path, message: `${value} is not a decimal` },
+    ]);
+  }
   const fraction = trimZeros(match[3] ?? "");
   if (fraction.length > 2) {
-    throw new EInvoiceError(
-      "AMOUNT_PRECISION",
-      path,
-      `${value} has more than two decimals; EN 16931 amounts have at most two`,
-      "BR-DEC",
-    );
+    throw new EInvoiceError([
+      {
+        code: "AMOUNT_PRECISION",
+        path,
+        message: `${value} has more than two decimals; EN 16931 amounts have at most two`,
+        rule: "BR-DEC",
+      },
+    ]);
   }
   const whole = BigInt(match[2] as string) * 100n + BigInt(fraction.padEnd(2, "0") || "0");
   return match[1] === "-" ? -whole : whole;
@@ -95,12 +158,15 @@ export function exemptionReason(
   if (category === "standard" || category === "zero") return undefined;
   const reason = given ?? DEFAULT_EXEMPTION[category];
   if (reason === undefined) {
-    throw new EInvoiceError(
-      "MISSING_EXEMPTION_REASON",
-      path,
-      "an exempt tax category needs its exemption reason (the article of law), in exemptionReason",
-      "BR-E-10",
-    );
+    throw new EInvoiceError([
+      {
+        code: "MISSING_EXEMPTION_REASON",
+        path,
+        message:
+          "an exempt tax category needs its exemption reason (the article of law), in exemptionReason",
+        rule: "BR-E-10",
+      },
+    ]);
   }
   return reason;
 }
@@ -131,16 +197,40 @@ export const unit = (code: string | undefined): string =>
 /** Identifier schemes (ISO 6523 ICD) of the party identifiers EN 16931 knows. */
 export const ICD: Record<string, string> = { gln: "0088", siren: "0002", siret: "0009" };
 
-export const vatOf = (party: Party): string | undefined =>
-  party.identifiers?.find((identifier) => identifier.scheme === "vat")?.value;
+/** A company number as it is registered: partners write it with spaces, dots or dashes. */
+export const plainId = (value: string): string => value.replace(/[\s.-]/g, "").toUpperCase();
+
+/** The identifier of a party in a scheme, as it is registered; undefined when it has none. */
+export function idOf(party: Party, scheme: string): string | undefined {
+  const found = party.identifiers?.find((identifier) => identifier.scheme === scheme);
+  const value = found === undefined ? "" : plainId(found.value);
+  return value === "" ? undefined : value;
+}
+
+export const vatOf = (party: Party): string | undefined => idOf(party, "vat");
 
 /** The legal registration of a party (SIREN or SIRET), with its scheme. */
 export function legalIdOf(party: Party): { id: string; scheme: string } | undefined {
   for (const scheme of ["siren", "siret"]) {
-    const found = party.identifiers?.find((identifier) => identifier.scheme === scheme);
-    if (found !== undefined) return { id: found.value, scheme: ICD[scheme] as string };
+    const id = idOf(party, scheme);
+    if (id !== undefined) return { id, scheme: ICD[scheme] as string };
   }
   return undefined;
+}
+
+/**
+ * The identifiers of a party besides its legal registration, each with its scheme: its GLN, and the
+ * SIRET of the establishment when it is not its legal registration already (`registered`: a
+ * delivery place is written without one).
+ */
+export function idsOf(party: Party, registered = true): { id: string; scheme: string }[] {
+  const siret = idOf(party, "siret");
+  return [
+    ...(party.gln === undefined ? [] : [{ id: party.gln, scheme: ICD["gln"] as string }]),
+    ...(siret === undefined || (registered && legalIdOf(party)?.id === siret)
+      ? []
+      : [{ id: siret, scheme: ICD["siret"] as string }]),
+  ];
 }
 
 /** The date part of a moment: EN 16931 dates have no time. */
@@ -155,123 +245,4 @@ export interface Totals {
   readonly gross: bigint;
   readonly prepaid: bigint;
   readonly payable: bigint;
-}
-
-const sum = (values: readonly bigint[]) => values.reduce((a, b) => a + b, 0n);
-
-function checkAdjustment(adjustment: Adjustment, path: string, needsTax: boolean): void {
-  cents(adjustment.amount, `${path}.amount`);
-  if (needsTax && adjustment.tax === undefined) {
-    throw new EInvoiceError(
-      "MISSING_TAX",
-      `${path}.tax`,
-      "a discount or charge on the whole invoice needs its tax category",
-      adjustment.kind === "allowance" ? "BR-32" : "BR-37",
-    );
-  }
-}
-
-/**
- * Checks what EN 16931 requires of the canonical invoice and computes its totals: amounts with two
- * decimals, the country of the seller and the buyer, the tax of the document adjustments, and that
- * the totals add up (BR-CO-10, 13, 14, 15, 16). Throws an {@link EInvoiceError} that names the
- * place and the rule.
- */
-export function checkInvoice(invoice: Invoice): Totals {
-  for (const role of ["supplier", "buyer"] as const) {
-    if (invoice.parties[role].address?.country === undefined) {
-      throw new EInvoiceError(
-        "MISSING_COUNTRY",
-        `parties.${role}.address.country`,
-        `the ${role === "supplier" ? "seller" : "buyer"}'s country is required`,
-        role === "supplier" ? "BR-9" : "BR-11",
-      );
-    }
-  }
-  const lines = invoice.lines.map((line, i) => {
-    for (const [j, adjustment] of (line.adjustments ?? []).entries()) {
-      checkAdjustment(adjustment, `lines[${i}].adjustments[${j}]`, false);
-    }
-    return cents(line.lineAmount, `lines[${i}].lineAmount`);
-  });
-  const adjustments = invoice.adjustments ?? [];
-  for (const [i, adjustment] of adjustments.entries())
-    checkAdjustment(adjustment, `adjustments[${i}]`, true);
-  const allowances = sum(
-    adjustments
-      .filter((a) => a.kind === "allowance")
-      .map((a, i) => cents(a.amount, `adjustments[${i}].amount`)),
-  );
-  const charges = sum(
-    adjustments
-      .filter((a) => a.kind === "charge")
-      .map((a, i) => cents(a.amount, `adjustments[${i}].amount`)),
-  );
-  const totals: Totals = {
-    lines: sum(lines),
-    allowances,
-    charges,
-    net: cents(invoice.totals.netTotal, "totals.netTotal"),
-    tax: cents(invoice.totals.taxTotal, "totals.taxTotal"),
-    gross: cents(invoice.totals.grossTotal, "totals.grossTotal"),
-    prepaid:
-      invoice.totals.prepaidAmount === undefined
-        ? 0n
-        : cents(invoice.totals.prepaidAmount, "totals.prepaidAmount"),
-    payable: cents(invoice.totals.payableAmount, "totals.payableAmount"),
-  };
-  const subtotals = invoice.taxSubtotals.map((subtotal, i) => {
-    cents(subtotal.taxableAmount, `taxSubtotals[${i}].taxableAmount`);
-    exemptionReason(
-      subtotal.category,
-      subtotal.exemptionReason,
-      `taxSubtotals[${i}].exemptionReason`,
-    );
-    return cents(subtotal.taxAmount, `taxSubtotals[${i}].taxAmount`);
-  });
-  const check = (path: string, what: string, expected: bigint, given: bigint, rule: string) => {
-    if (expected !== given) {
-      throw new EInvoiceError(
-        "TOTALS_MISMATCH",
-        path,
-        `${what} is ${amount(expected)}, not the ${amount(given)} given`,
-        rule,
-      );
-    }
-  };
-  check(
-    "totals.netTotal",
-    "the sum of the lines minus the discounts plus the charges",
-    totals.lines - allowances + charges,
-    totals.net,
-    "BR-CO-13",
-  );
-  check("totals.taxTotal", "the sum of the tax subtotals", sum(subtotals), totals.tax, "BR-CO-14");
-  check(
-    "totals.grossTotal",
-    "the net total plus the tax",
-    totals.net + totals.tax,
-    totals.gross,
-    "BR-CO-15",
-  );
-  check(
-    "totals.payableAmount",
-    "the gross total minus what was prepaid",
-    totals.gross - totals.prepaid,
-    totals.payable,
-    "BR-CO-16",
-  );
-  if (
-    totals.payable > 0n &&
-    invoice.payment?.dueDate === undefined &&
-    invoice.payment?.terms === undefined
-  ) {
-    throw new EInvoiceError(
-      "MISSING_PAYMENT_TERMS",
-      "payment",
-      "an amount is due: give the due date or the payment terms",
-      "BR-CO-25",
-    );
-  }
-  return totals;
 }

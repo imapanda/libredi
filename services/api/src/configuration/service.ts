@@ -1,4 +1,5 @@
 import { partiesProblem } from "@libredi/edifact";
+import { EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
 import {
@@ -593,6 +594,7 @@ export class ConfigurationService {
   /** What a flow refers to exists, in its environment, and no other flow handles its message. */
   async #checkFlow(flow: Flow) {
     this.#checkParties(flow.settings["parties"]);
+    this.#checkEInvoiceFormat(flow.settings["format"]);
     if ((await this.#repository.getPartner(flow.environment, flow.partnerId)) === undefined) {
       throw new ConfigurationError(
         400,
@@ -647,6 +649,24 @@ export class ConfigurationService {
       }
       const problem = partiesProblem(list, `settings.parties.${environment}`);
       if (problem !== undefined) throw new ConfigurationError(400, `${problem}.`);
+    }
+  }
+
+  /**
+   * An e-invoice format (`settings.format`) is one the worker can write with: its data is typed by
+   * hand, and a mistake said here is not found by the first invoice. The worker checks the formats
+   * of ERP files when it reads the flow.
+   */
+  #checkEInvoiceFormat(format: unknown) {
+    if ((format as { format?: unknown } | undefined)?.format !== "einvoice") return;
+    try {
+      loadEInvoiceFormat(format);
+    } catch (error) {
+      if (!(error instanceof EInvoiceFormatError)) throw error;
+      throw new ConfigurationError(
+        400,
+        `settings.format is not a valid e-invoice format: ${error.message}.`,
+      );
     }
   }
 

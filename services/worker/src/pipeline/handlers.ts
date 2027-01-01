@@ -17,6 +17,7 @@ import {
   type ValidationIssue,
   validate,
 } from "@libredi/edifact";
+import { describeProblems, EInvoiceError, renderEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
   readCsv,
@@ -1009,8 +1010,28 @@ export function createPipeline(dependencies: PipelineDependencies) {
             ? renderFixedWidth(format, documents)
             : format.format === "json"
               ? [{ name: flow.outputName, bytes: renderJson(format, documents) }]
-              : [{ name: flow.outputName, bytes: renderXml(format, documents) }];
+              : format.format === "einvoice"
+                ? renderEInvoices(format, documents)
+                : [{ name: flow.outputName, bytes: renderXml(format, documents) }];
     } catch (error) {
+      if (error instanceof EInvoiceError) {
+        // Every datum that is missing or wrong, by code and place in the canonical invoice: the
+        // operator completes the format's data or asks for a corrected message, once.
+        const { problems } = error;
+        await moved(client, message.id, "mapped", "failed", {
+          component,
+          error: {
+            code: "EINVOICE_NOT_WRITTEN",
+            message:
+              `The electronic invoice is not written and nothing is sent. ${problems.length} ${problems.length === 1 ? "problem" : "problems"}: ${describeProblems(problems)}.`.slice(
+                0,
+                2000,
+              ),
+            issueCount: problems.length,
+          },
+        });
+        return;
+      }
       if (!(error instanceof FormatError)) throw error;
       // The ERP format refuses what the mapping gave. The cause is usually the partner's document
       // (a value the format requires is missing), and sending the job again would fail the same
@@ -1035,7 +1056,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
         size: file.bytes.length,
       });
     if (!(await store.setOutputs(client, message.id, outputs, mappedWith(job)))) return;
-    for (const output of outputs) await deliver(client, job, flow.endpoint, output);
+    const contentType = flow.format.format === "einvoice" ? "application/xml" : undefined;
+    for (const output of outputs) await deliver(client, job, flow.endpoint, output, contentType);
   }
 
   /**
