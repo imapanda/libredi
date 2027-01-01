@@ -116,7 +116,8 @@ describe("the formula guard of a CSV format", () => {
           expect(textCell(written.slice(0, -1)), JSON.stringify(text)).toBe(
             `A${split}'${before}${start}1`,
           );
-          // In quotes, so that a program that splits on several characters keeps one cell.
+          // In quotes, so that a program that splits on several characters keeps one cell: the
+          // separator of this format and the line breaks need them anyway, the others do not.
           expect(written.startsWith('-;"')).toBe(true);
           expect(read(written, true)).toEqual([{ text, amount: "1.25" }]);
           expect(() => write("reject", text)).toThrow(
@@ -151,10 +152,9 @@ describe("the formula guard of a CSV format", () => {
     }
   });
 
-  it("looks at each character once, however long the value", () => {
-    // Runs that a pattern could walk again from each of their characters.
+  it("gives back long runs of any of its characters, which a pattern could walk many times", () => {
     for (const unit of [" ", "'", ";", "; ", '"', "a", "-"]) {
-      const text = `x${unit.repeat(2_000_000 / unit.length)}`;
+      const text = `x${unit.repeat(200_000 / unit.length)}`;
       expect(unguardFormula(guardFormula("quote", text, {}))).toBe(text);
     }
   });

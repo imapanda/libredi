@@ -28,58 +28,74 @@ import type { DecimalMark, JsonObject } from "./values.ts";
 export type FormulaGuard = "quote" | "reject" | "none";
 
 /** The characters a spreadsheet may split a line on, whatever the separator of the format is. */
-const SPLITS = ",;|\t\r\n";
+const SPLIT_CHARS = ",;|\t\r\n";
 /** The characters that start a formula, at the start of a cell. */
-const STARTS = "=+-@";
-/** What may come before one without a spreadsheet taking the cell for a text: spaces and quotes. */
+const FORMULA_CHARS = "=+-@";
+/** At the start of the text itself, a tab or a carriage return is guarded too, as OWASP advises. */
+const START_CHARS = `${FORMULA_CHARS}\t\r`;
+/** What may come before them without a spreadsheet taking the cell for a text: blanks and quotes. */
 const PASSED = /['"\v\f \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
-const MAY_START = /[=+\-@\t\r]/;
+
+/** A place of a text where a formula would start: the start of the cell, and its first character. */
+interface FormulaPlace {
+  readonly cell: number;
+  readonly char: number;
+}
 
 /**
  * The places of a text where a spreadsheet may see a cell that starts a formula (OWASP, "CSV
  * injection"): the start of the text, and after every character that a spreadsheet may split on,
- * since the one that opens the file has the separator of its own settings. Spaces, quotes and
+ * since the one that opens the file has the separator of its own settings. Blanks, quotes and
  * apostrophes before the formula are passed over. Each character is looked at once.
  */
-function formulaPlaces(text: string): number[] {
-  const places: number[] = [];
-  if (!MAY_START.test(text)) return places;
+function formulaPlaces(text: string): FormulaPlace[] {
+  const places: FormulaPlace[] = [];
   /** Where the cell being looked at starts; -1 once it has started with something else. */
   let cell = 0;
   for (let index = 0; index < text.length; index++) {
     const char = text[index] as string;
     if (cell >= 0) {
-      // A tab or a carriage return is refused at the start of a text whatever follows it.
-      const starts = STARTS.includes(char) || (cell === 0 && (char === "\t" || char === "\r"));
-      if (starts) places.push(cell);
+      const starts = (cell === 0 ? START_CHARS : FORMULA_CHARS).includes(char);
+      if (starts) places.push({ cell, char: index });
       if (starts || !PASSED.test(char)) cell = -1;
     }
-    if (SPLITS.includes(char)) cell = index + 1;
+    if (SPLIT_CHARS.includes(char)) cell = index + 1;
   }
   return places;
 }
 
 /** Applies the guard of a format to a text value about to be written. */
 export function guardFormula(guard: FormulaGuard, text: string, where: Position): string {
-  if (guard === "none") return text;
-  const places = formulaPlaces(text);
+  return guardCell(guard, text, where).text;
+}
+
+/** The guarded text of a cell, and whether it must be in quotes even if nothing else asks for it. */
+function guardCell(
+  guard: FormulaGuard,
+  text: string,
+  where: Position,
+): { text: string; quoted: boolean } {
+  const places = guard === "none" ? [] : formulaPlaces(text);
   const [first] = places;
-  if (first === undefined) return text;
-  if (guard === "quote") return withApostrophes(text, places);
-  const start = first + text.slice(first).search(first === 0 ? /[=+\-@\t\r]/ : /[=+\-@]/);
-  throw new FormatError(
-    `${first === 0 ? "starts with" : "holds, after a character that a spreadsheet may split on,"} ${describeCharacter(text, start)}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
-    where,
-  );
+  if (first === undefined) return { text, quoted: false };
+  if (guard === "reject") {
+    throw new FormatError(
+      `${first.cell === 0 ? "starts with" : "holds, after a character that a spreadsheet may split on,"} ${describeCharacter(text, first.char)}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
+      where,
+    );
+  }
+  // After its start, a place is guarded twice: quotes keep the value in one cell for a program that
+  // splits on several characters, and the apostrophe is for one that does not read them as quotes.
+  return { text: withApostrophes(text, places), quoted: places.some(({ cell }) => cell > 0) };
 }
 
 /** Puts an apostrophe at each place, which makes a text of what follows. */
-function withApostrophes(text: string, places: readonly number[]): string {
+function withApostrophes(text: string, places: readonly FormulaPlace[]): string {
   let guarded = "";
   let from = 0;
-  for (const place of places) {
-    guarded += `${text.slice(from, place)}'`;
-    from = place;
+  for (const { cell } of places) {
+    guarded += `${text.slice(from, cell)}'`;
+    from = cell;
   }
   return guarded + text.slice(from);
 }
@@ -93,10 +109,10 @@ function withApostrophes(text: string, places: readonly number[]): string {
 export function unguardFormula(text: string): string {
   let plain = "";
   let from = 0;
-  for (const place of formulaPlaces(text)) {
-    if (text[place] !== "'") continue;
-    plain += text.slice(from, place);
-    from = place + 1;
+  for (const { cell } of formulaPlaces(text)) {
+    if (text[cell] !== "'") continue;
+    plain += text.slice(from, cell);
+    from = cell + 1;
   }
   return plain + text.slice(from);
 }
@@ -249,10 +265,9 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
       const cells = rendered.cells.map((cell, index) => {
         const column = columns[index];
         if (!column || !isGuarded(column)) return cell;
-        const guarded = guardFormula(format.formulaGuard, cell, where(index));
-        // Quotes keep the value in one cell for a program that splits on several characters.
-        if (guarded !== cell && guarded !== `'${cell}`) quoted.add(index);
-        return guarded;
+        const guarded = guardCell(format.formulaGuard, cell, where(index));
+        if (guarded.quoted) quoted.add(index);
+        return guarded.text;
       });
       add(cells, where, quoted);
     }
