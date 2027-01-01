@@ -9,6 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "bench": "node --expose-gc bench/run.ts",
     "fuzz": "vitest run src/fuzz.test.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

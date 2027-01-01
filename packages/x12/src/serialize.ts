@@ -193,8 +193,6 @@ function dataOf(
 
 // --- Data to file -----------------------------------------------------------------------------
 
-type Where = X12WriteError["position"];
-
 /** Not `instanceof Uint8Array`, which a typed array from another realm is not. */
 const isValue = (element: ElementData): element is ValueData =>
   typeof element === "string" || ArrayBuffer.isView(element);
@@ -214,7 +212,10 @@ class Writer {
   readonly #max: number;
   /** 1 for a byte that is a delimiter, and that no value can hold. */
   readonly #special = new Uint8Array(256);
-  where: Where = { segment: 0, tag: null, element: null, component: null };
+  #segment = 0;
+  #tag: string | null = null;
+  #element: number | null = null;
+  #component: number | null = null;
 
   constructor(delimiters: Delimiters, encoding: Encoding, check: boolean, max: number) {
     this.#encoding = encoding;
@@ -227,16 +228,30 @@ class Writer {
     }
   }
 
+  /** Where the data being written is, for an error. */
+  at(element: number | null, component: number | null): void {
+    this.#element = element;
+    this.#component = component;
+  }
+
+  segment(number: number, tag: string): void {
+    this.#segment = number;
+    this.#tag = tag;
+    this.at(null, null);
+  }
+
   error(code: X12WriteErrorCode, detail: string): X12WriteError {
-    return new X12WriteError(code, detail, this.where);
+    return new X12WriteError(code, detail, {
+      segment: this.#segment,
+      tag: this.#tag,
+      element: this.#element,
+      component: this.#component,
+    });
   }
 
-  byte(value: number): void {
-    this.raw(Uint8Array.of(value));
-  }
-
-  raw(bytes: Uint8Array): void {
-    const length = this.#length + bytes.length;
+  /** Makes room for `extra` more bytes. Stops, before it allocates, when they are over the limit. */
+  #room(extra: number): void {
+    const length = this.#length + extra;
     if (length > this.#max) {
       throw this.error(
         X12WriteErrorCode.OutputTooLarge,
@@ -248,11 +263,48 @@ class Writer {
       grown.set(this.#bytes.subarray(0, this.#length));
       this.#bytes = grown;
     }
-    this.#bytes.set(bytes, this.#length);
-    this.#length = length;
   }
 
-  /** A value as the bytes to write, once it is known that a reader gives it back. */
+  byte(value: number): void {
+    this.#room(1);
+    this.#bytes[this.#length++] = value;
+  }
+
+  raw(bytes: Uint8Array): void {
+    this.#room(bytes.length);
+    this.#bytes.set(bytes, this.#length);
+    this.#length += bytes.length;
+  }
+
+  /** A tag, or anything else known to be ASCII. */
+  ascii(text: string): void {
+    this.#room(text.length);
+    for (let i = 0; i < text.length; i++) {
+      this.#bytes[this.#length++] = text.charCodeAt(i);
+    }
+  }
+
+  /** A value, once it is known that a reader gives it back. */
+  value(value: ValueData): void {
+    // Most values are plain ASCII, and need no copy of their own.
+    if (typeof value === "string" && this.#isPlain(value)) {
+      this.ascii(value);
+    } else {
+      this.raw(this.encoded(value));
+    }
+  }
+
+  #isPlain(text: string): boolean {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code < 0x20 || code >= 0x7f || this.#special[code] === 1) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** The bytes of a value, checked. `check` is for the characters; a delimiter is always refused. */
   encoded(value: ValueData, check = this.#check): Uint8Array {
     let bytes: Uint8Array;
     if (typeof value === "string") {
@@ -339,8 +391,7 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
     writer.raw(BOM);
   }
   data.segments.forEach((segment, index) => {
-    const at = { segment: index + 1, tag: segment.tag, element: null, component: null };
-    writer.where = at;
+    writer.segment(index + 1, segment.tag);
     if (!TAG.test(segment.tag) || (segment.tag === "ISA" && index > 0)) {
       throw writer.error(
         X12WriteErrorCode.InvalidTag,
@@ -349,28 +400,29 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
           : "A tag is a capital letter and one or two capital letters or digits",
       );
     }
-    writer.raw(Buffer.from(segment.tag, "latin1"));
+    writer.ascii(segment.tag);
     if (index === 0) {
-      writeIsa(segment, delimiters, writer, at);
+      writeIsa(segment, delimiters, writer);
     } else {
-      writeElements(segment, delimiters, writer, at);
+      writeElements(segment, delimiters, writer);
     }
     writer.raw(after);
   });
   return writer.done();
 }
 
-function writeElements(
-  segment: SegmentData,
-  delimiters: Delimiters,
-  writer: Writer,
-  at: Where,
-): void {
+function writeElements(segment: SegmentData, delimiters: Delimiters, writer: Writer): void {
   segment.elements?.forEach((element, e) => {
+    writer.at(e + 1, null);
     writer.byte(delimiters.element);
+    if (isValue(element)) {
+      writer.at(e + 1, 1);
+      writer.value(element);
+      return;
+    }
     repetitionsOf(element).forEach((components, r) => {
-      writer.where = { ...at, element: e + 1 };
       if (r > 0) {
+        writer.at(e + 1, null);
         if (delimiters.repetition === null) {
           throw writer.error(
             X12WriteErrorCode.RepetitionNotAllowed,
@@ -380,11 +432,11 @@ function writeElements(
         writer.byte(delimiters.repetition);
       }
       components.forEach((value, c) => {
-        writer.where = { ...at, element: e + 1, component: c + 1 };
+        writer.at(e + 1, c + 1);
         if (c > 0) {
           writer.byte(delimiters.component);
         }
-        writer.raw(writer.encoded(value));
+        writer.value(value);
       });
     });
   });
@@ -393,7 +445,7 @@ function writeElements(
 /** Position of the control number in ISA: a number, filled with zeros in front. */
 const ISA_CONTROL_NUMBER = 13;
 
-function writeIsa(segment: SegmentData, delimiters: Delimiters, writer: Writer, at: Where): void {
+function writeIsa(segment: SegmentData, delimiters: Delimiters, writer: Writer): void {
   const elements = segment.elements ?? [];
   if (elements.length !== ISA_FIELDS.length) {
     throw writer.error(
@@ -403,7 +455,7 @@ function writeIsa(segment: SegmentData, delimiters: Delimiters, writer: Writer, 
   }
   ISA_FIELDS.forEach(({ width, name }, i) => {
     const element = i + 1;
-    writer.where = { ...at, element };
+    writer.at(element, null);
     writer.byte(delimiters.element);
     if (holdsDelimiter(element, delimiters)) {
       writer.byte(

@@ -551,12 +551,12 @@ class Reader {
         number,
       );
     }
-    const limit = start + this.#maxSegmentBytes;
-    const found = bytes.subarray(start, limit).indexOf(terminator);
-    if (found >= 0) {
-      return new SegmentView(interchange, start, start + found + 1, number);
+    // One that is not found stops the reader, so the file is searched to its end once at most.
+    const found = bytes.indexOf(terminator, start);
+    if (found >= 0 && found - start < this.#maxSegmentBytes) {
+      return new SegmentView(interchange, start, found + 1, number);
     }
-    if (bytes.length > limit) {
+    if (bytes.length - start > this.#maxSegmentBytes) {
       throw this.#stop(
         X12ReadErrorCode.SegmentTooLarge,
         `The ${tag} segment is longer than maxSegmentBytes (${this.#maxSegmentBytes} bytes): raise it if the segment really is that long, or check that the segments end with ${describeByte(terminator)}, the terminator that ISA declares`,

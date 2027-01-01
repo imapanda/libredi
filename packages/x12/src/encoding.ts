@@ -21,8 +21,22 @@ export function encodingOf(encoding: Encoding | undefined): Encoding {
 const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
 const UTF8_ENCODER = new TextEncoder();
 
+/** Up to this many bytes, reading them one by one costs less than calling a decoder. */
+const SHORT = 32;
+
 /** Bytes as text. A broken UTF-8 sequence gives U+FFFD; the validator reports it. */
 export function decode(bytes: Uint8Array, start: number, end: number, encoding: Encoding): string {
+  if (end - start <= SHORT) {
+    let text = "";
+    let at = start;
+    while (at < end && (bytes[at] as number) < 0x80) {
+      text += String.fromCharCode(bytes[at] as number);
+      at++;
+    }
+    if (at === end) {
+      return text;
+    }
+  }
   const slice = bytes.subarray(start, end);
   if (encoding === "utf-8") {
     return UTF8.decode(slice);

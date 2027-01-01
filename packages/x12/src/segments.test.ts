@@ -213,11 +213,11 @@ describe("segments", () => {
   });
 
   it("decodes values with the encoding it is given", () => {
-    const bytes = bytesOf(`${isa()}~QPT*CAFÉ~`, "latin1");
+    const bytes = bytesOf(`${isa()}~QPT*ZOÉ~`, "latin1");
     const text = (encoding: "utf-8" | "iso-8859-1"): string | undefined =>
       [...readSegments(bytes, { encoding })][1]?.text(1);
-    expect(text("iso-8859-1")).toBe("CAFÉ");
-    expect(text("utf-8")).toBe("CAF�");
+    expect(text("iso-8859-1")).toBe("ZOÉ");
+    expect(text("utf-8")).toBe("ZO�");
   });
 
   it("locates a byte on its line, across blocks of the index", () => {
