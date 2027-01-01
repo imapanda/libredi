@@ -874,7 +874,8 @@ describe("scripts/install.sh", () => {
       );
       writeFileSync(
         join(dir, ".env"),
-        "POSTGRES_PASSWORD=x\nLIBREDI_VERSION=sha-1111111\nLIBREDI_DIGEST_API=@sha256:old\n",
+        // No new line at the end, a comment that names a setting, and a value with what sed would read.
+        "# LIBREDI_VERSION=x\nPOSTGRES_PASSWORD=a=b\\1&/\nLIBREDI_VERSION=sha-1111111\nLIBREDI_DIGEST_API=@sha256:old",
       );
       const args = ["--source", source, "--images", "sha-2222222", "--dir", dir, "--upgrade"];
       const refused = install([...args, "--backup-plaintext"], { STUB_UNSIGNED: "worker" });
@@ -897,7 +898,12 @@ describe("scripts/install.sh", () => {
         LIBREDI_VERSION: "sha-2222222",
         LIBREDI_DIGEST_API: digest("api"),
         LIBREDI_DIGEST_WORKER: digest("worker"),
+        "# LIBREDI_VERSION": "x",
+        POSTGRES_PASSWORD: "a=b\\1&/",
       });
+      expect(
+        readFileSync(join(dir, ".env"), "utf8").match(/^LIBREDI_(VERSION|DIGEST_\w+)=/gm),
+      ).toHaveLength(9);
     });
 
     it("runs them by tag with --skip-signatures, without the digests of before", () => {

@@ -71,10 +71,12 @@ expect "cosign image in scripts/install.sh" "$(sed -n 's/^FROM \(.*\) AS cosign$
   "$(sed -n 's/^cosign_image=//p' scripts/install.sh)"
 # A builder without its image is the tag of the day of BuildKit; so are the frontend of a
 # `# syntax=` line and the scanner of `--sbom=true`.
+workflow_lines() { cat .github/workflows/*.yml | grep -v '^ *#' | grep -cF -e "$1"; }
+builders=$(workflow_lines 'uses: docker/setup-buildx-action@')
+expect "steps 'buildkit' that read its image, for docker/setup-buildx-action" "$builders" "$(workflow_lines '- id: buildkit')"
 # shellcheck disable=SC2016 # the text of the workflows
-expect "docker/setup-buildx-action steps with the pinned BuildKit" \
-  "$(cat .github/workflows/*.yml | grep -c 'uses: docker/setup-buildx-action@')" \
-  "$(cat .github/workflows/*.yml | grep -cF 'driver-opts: image=${{ steps.buildkit.outputs.image }}')"
+expect "docker/setup-buildx-action steps given that image" "$builders" \
+  "$(workflow_lines 'driver-opts: image=${{ steps.buildkit.outputs.image }}')"
 expect "Dockerfiles with a '# syntax=' line" "" \
   "$(git grep -liE '^#[[:space:]]*syntax[[:space:]]*=' -- '*Dockerfile*' | tr '\n' ' ')"
 expect "base images without a digest" "" \

@@ -413,11 +413,13 @@ signature_help="The output above says why: a network that does not reach ghcr.io
 # The files to check: the only folder the container sees, readable by its user, in one that only you
 # can open.
 mkdir -m 755 "$work/signed"
-# Runs cosign. What it writes on the standard error is shown only when it fails.
+# Runs cosign, which needs no right: the images are public. What it writes on the standard error is
+# shown only when it fails, without control characters, as it may quote what a server answered.
 cosign() {
-  docker run --rm --read-only --tmpfs /tmp --env HOME=/tmp --cap-drop ALL \
-    --security-opt no-new-privileges --volume "$work/signed:/signed:ro" \
-    "$cosign_image" "$@" 2>"$work/cosign.log" || { cat "$work/cosign.log" >&2; return 1; }
+  docker run --rm --read-only --tmpfs /tmp --env HOME=/tmp --user 65532:65532 --cap-drop ALL \
+    --security-opt no-new-privileges --pids-limit 256 --volume "$work/signed:/signed:ro" \
+    "$cosign_image" "$@" 2>"$work/cosign.log" ||
+    { tr -cd '\n\t -~' <"$work/cosign.log" >&2; return 1; }
 }
 # Checks that the images to run were signed by the workflow that builds them, for this version (or on
 # main, for the images of a tag of main), and writes their digests to $work/digests, one setting of
@@ -429,7 +431,10 @@ check_images() {
     echo "    would check the signature of each image $image_tag, and run it by its digest"
     return
   fi
+  # A tag of a release is signed once, for that version. Every build of main is signed by main: with
+  # --images, an old build cannot be told from the last one.
   if [ -n "$images" ]; then signed_ref=refs/heads/main; else signed_ref=refs/tags/$version; fi
+  [ -n "$skip_signatures" ] || echo "    with cosign, in a container: the first time, its image is pulled"
   for image in $release_images; do
     digest=""
     if [ -z "$skip_signatures" ]; then
@@ -520,32 +525,41 @@ fi
 
 # A setting of .env: the last line that sets it.
 env_get() { sed -n "s/^$1=//p" "$dir/.env" 2>/dev/null | tail -n 1; }
-# Sets a setting of .env (mode 600); the value is never shown.
+# Writes the settings of a file (NAME=value lines) to .env (mode 600), all at once: in place of the
+# lines that set them, or at the end. The values are never shown.
+env_write() {
+  (
+    umask 077
+    awk '{ name = $0; sub(/=.*/, "", name) }
+      NR == FNR { names[++n] = name; line[name] = $0; next }
+      !(name in line) { print; next }
+      !(name in done) { print line[name]; done[name] = 1 }
+      END { for (i = 1; i <= n; i++) if (!(names[i] in done)) print line[names[i]] }' \
+      "$1" "$dir/.env" >"$work/env"
+    # Replaced at once, never truncated: a failed write cannot lose the passwords.
+    cp "$work/env" "$dir/.env.new"
+    mv -f "$dir/.env.new" "$dir/.env"
+  )
+}
+# Sets a setting of .env, unless it has that value already.
 env_set() {
   [ "$(env_get "$1")" != "$2" ] || return 0
   if [ -n "$dry" ]; then
     echo "    would set $1 in .env"
     return
   fi
-  (
-    umask 077
-    if grep -q "^$1=" "$dir/.env"; then
-      KEY=$1 VALUE=$2 awk 'index($0, ENVIRON["KEY"] "=") == 1 { print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next }
-        { print }' "$dir/.env" >"$work/env"
-    else
-      cp "$dir/.env" "$work/env"
-      [ -z "$(tail -c 1 "$work/env")" ] || echo >>"$work/env"
-      printf '%s=%s\n' "$1" "$2" >>"$work/env"
-    fi
-    # Replaced at once, never truncated: a failed write cannot lose the passwords.
-    cp "$work/env" "$dir/.env.new"
-    mv -f "$dir/.env.new" "$dir/.env"
-  )
+  (umask 077 && printf '%s=%s\n' "$1" "$2" >"$work/setting")
+  env_write "$work/setting"
 }
-# The images to run, in .env: their version, and the digests that check_images wrote.
+# The images to run, in .env: their version and the digests that check_images wrote, in one write, so
+# that a run that stops here never leaves one version with the digests of another.
 set_images() {
-  env_set LIBREDI_VERSION "$image_tag"
-  while IFS='=' read -r name value; do env_set "$name" "$value"; done <"$work/digests"
+  if [ -n "$dry" ]; then
+    env_set LIBREDI_VERSION "$image_tag"
+    return
+  fi
+  { printf 'LIBREDI_VERSION=%s\n' "$image_tag" && cat "$work/digests"; } >"$work/images"
+  env_write "$work/images"
 }
 random_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 

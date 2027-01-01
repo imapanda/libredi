@@ -16,8 +16,7 @@
 # It installs, checks that the stack is healthy and that the first admin token works, runs the
 # install again and checks that nothing changed (.env, the token), checks that a dry run changes
 # nothing, and that no password or token of .env appeared in what the script printed. Then it
-# removes the container and everything in it. GHCR_TOKEN (and GHCR_USER) log the machine in to
-# GitHub Container Registry first, for images whose package is still private.
+# removes the container and everything in it. The published images are public: no login is needed.
 set -eu
 
 # docker:29-dind, by digest: Dependabot does not see it here, update it by hand.
@@ -93,11 +92,6 @@ done
 [ "$ready" = yes ] || fail "the Docker engine of the test machine did not start"
 # curl is the one tool the script needs that the image of Docker lacks.
 on_vm 'command -v curl >/dev/null || apk add --no-cache curl >/dev/null'
-if [ -n "${GHCR_TOKEN:-}" ]; then
-  printf '%s' "$GHCR_TOKEN" |
-    docker exec -i "$vm" docker login ghcr.io --username "${GHCR_USER:-libredi}" --password-stdin >/dev/null
-fi
-
 if [ -n "$version" ]; then
   options="--version $version --dir /root/libredi --port 8080"
 elif [ -n "$images" ]; then
