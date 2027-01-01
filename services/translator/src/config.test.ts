@@ -14,7 +14,7 @@ describe("readConfig", () => {
       maxInputBytes: 8 * 1024 * 1024,
     });
     expect(config.poolSize).toBeGreaterThanOrEqual(1);
-    expect(config.maxInFlight).toBe(config.poolSize * 32);
+    expect(config.maxInFlight).toBe(Math.min(config.poolSize * 32, 1024));
   });
 
   it("has a worker for each core, and no more than the memory holds with each at its limit", () => {

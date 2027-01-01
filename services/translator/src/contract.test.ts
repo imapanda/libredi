@@ -76,6 +76,23 @@ describe("the translator honours contracts/openapi/translator.yaml", () => {
     expect(body).toMatchObject({ service: "translator" });
   });
 
+  it("GET /readyz returns a Readiness document, ready or not", async () => {
+    const without = await startReplica(undefined);
+    try {
+      for (const [target, status] of [
+        [replica, 200],
+        [without, 503],
+      ] as const) {
+        const response = await fetch(`${target.base}/readyz`);
+        expect(response.status).toBe(status);
+        const validate = validator("Readiness");
+        expect(validate(await response.json()), JSON.stringify(validate.errors)).toBe(true);
+      }
+    } finally {
+      await without.stop();
+    }
+  });
+
   it("answers every status that the contract declares for POST /v1/mappings/run, as declared", async () => {
     const { sha256 } = await archive.put(encode({ n: 1 }));
     const text = await archive.put(new TextEncoder().encode("not json"));

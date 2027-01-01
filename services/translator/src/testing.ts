@@ -1,5 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { type Archive, MemoryArchive } from "@libredi/archive";
+import { Registry } from "@libredi/service-kit";
 import type { Config } from "./config.ts";
 import { type App, createApp, createServer } from "./server.ts";
 
@@ -68,7 +69,7 @@ export async function startReplica(
   archive: Archive | undefined,
   changes: Partial<Config> = {},
 ): Promise<Replica> {
-  const app = createApp(testConfig(changes), archive);
+  const app = createApp(testConfig(changes), archive, new Registry());
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {

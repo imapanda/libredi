@@ -11,10 +11,9 @@ const ask = (key: string, more: Partial<Ask> = {}): Ask => ({
 
 /** Places, and the order in which the documents that asked for them had one. */
 function setup(options: Partial<PlacesOptions> = {}) {
-  let now = 0;
-  const places = new FairPlaces({ places: 1, large: 1, maxWaitMs: 5000, ...options }, () => now);
+  const places = new FairPlaces({ places: 1, large: 1, maxWaitMs: 5000, ...options });
   const started: string[] = [];
-  const leaves = new Map<string, () => void>();
+  const leaves = new Map<string, (workerMs: number) => void>();
   const enter = (name: string, given: Ask, left = never) => {
     const entered = places.enter(given, left).then((leave) => {
       started.push(name);
@@ -25,10 +24,9 @@ function setup(options: Partial<PlacesOptions> = {}) {
   };
   /** Ends a document that took `ms` of a worker, and lets the next one start. */
   const end = async (name: string, ms = 1) => {
-    now += ms;
     const leave = leaves.get(name);
     if (leave === undefined) throw new Error(`${name} has not started: ${started.join(" ")}`);
-    leave();
+    leave(ms);
     await Promise.resolve();
     await Promise.resolve();
   };

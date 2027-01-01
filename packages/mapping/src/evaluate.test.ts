@@ -379,7 +379,7 @@ describe("compileMapping", () => {
   });
 
   it("counts the time the processor spent, once the time on the clock is over", async () => {
-    const limits = { ...DEFAULT_LIMITS, timeoutMs: 20 };
+    const limits = { ...DEFAULT_LIMITS, timeoutMs: 5 };
     const long = { fields: { n: { expression: "$count([1..200000].$string($))" } } };
     let spent = 0;
     await expect(compileMapping(long, limits).run({})).rejects.toMatchObject({ code: "TIMEOUT" });

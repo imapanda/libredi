@@ -59,7 +59,7 @@ translator that stays unavailable makes the promotion answer 503 with the reason
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORT` | `8080` | Port to listen on |
-| `ARCHIVE_DIR` | none | Directory of the archive, opened at the first mapping. Without it, or while it cannot be opened, `/healthz` answers and mappings are 503 |
+| `ARCHIVE_DIR` | none | Directory of the archive, opened at the first mapping. Without it, or while it cannot be opened, `/healthz` answers, `/readyz` and mappings are 503 |
 | `TRANSLATOR_POOL_SIZE` | cores of the container, as far as its memory goes | Workers: documents mapped at the same time, 1 to 64 |
 | `TRANSLATOR_ISOLATION` | `process` | `process`: each worker is a process of its own; `thread`: a worker thread, lighter, for mappings you trust |
 | `TRANSLATOR_IDLE_MS` | `30000` | A worker that has had nothing to do for this long is stopped (0 keeps it); the next document starts another |
@@ -71,7 +71,8 @@ translator that stays unavailable makes the promotion answer 503 with the reason
 | `TRANSLATOR_MAX_INPUT_BYTES` | 8 MiB | Largest input read from the archive, at most 64 MiB |
 
 A wrong value, or one out of its bounds, stops the service at start. The times stay under the 30 s
-after which the worker gives a call up and sends it again. The request body is limited to 1 MiB.
+after which the worker gives a call up and sends it again; the calls to the archive of one document
+also share 25 s. The request body is limited to 1 MiB.
 
 ## What a document cannot do
 
@@ -161,10 +162,10 @@ three times on its way to a worker.
 It is refused with a 503 and `Retry-After` when the replica already holds `TRANSLATOR_MAX_IN_FLIGHT`
 calls, or once it has waited `TRANSLATOR_MAX_WAIT_MS`, so that its caller tries another replica, or
 later, rather than wait for an answer that would come too late. A call whose caller has left is
-dropped, and its file is never read.
+dropped, and its file is not read.
 
-**Whose turn it is.** The flows share the time of the workers, a flow being told by its mapping: the
-next place goes to the one that has used the least. A flow that sends ten thousand documents, or
+**Whose turn it is.** The flows share the time of the workers, a flow being told by its mapping (two
+versions of one count as two): the next place goes to the one that has used the least. A flow that sends ten thousand documents, or
 documents that each run to the time limit, makes its own wait; a document of another flow goes before
 them, after the documents that already have a place. And large files (more than 512 KiB) never have
 every worker: with two workers or more, one is always there for the small ones, of the same flow too.
@@ -179,6 +180,55 @@ mapping is another mapping, and an old one can never answer for it.
 
 `services/translator/src/places.test.ts` checks the turns, and `services/translator/src/mappings.test.ts`
 the same through the service, with a flood, large files, callers that leave and a wait that is too long.
+
+## Starting, stopping and failing
+
+**Ready** is not the same as running. `GET /healthz` answers as long as the process runs; `GET /readyz`
+is a 200 when the replica can map a document, and a 503 otherwise, with what is missing:
+
+```json
+{ "status": "not_ready", "service": "translator", "checks": { "archive": "failed", "workers": "ok" } }
+```
+
+- `archive`: it is set, and answers within 2 s.
+- `workers`: a worker has started and answered. It is checked with a small document at start, and again
+  when three workers in a row end by themselves. Otherwise no worker is woken up for it.
+
+The health check of the container reads `/readyz`, so `docker compose up --wait` and `docker compose ps`
+tell a translator that cannot work from one that can. Compose restarts nothing for it; on Kubernetes,
+`/readyz` is the readiness probe and `/healthz` the liveness probe.
+
+**Stopping** (`SIGTERM`): `/readyz` turns to 503; the calls that wait for their turn, and the new ones, get a
+503 at once, for another replica; the documents that have a place are mapped and answered, each
+answer closing its connection; then the workers are stopped and the service exits with 0. It takes as
+long as those documents, a few milliseconds most often. What is not over after 8 s is cut, well before
+the 20 s of `stop_grace_period`.
+
+**Dying** in the middle of a document leaves nothing to repair. The output is written under the name of
+its content, whole or not at all; the worker service sees its connection end and sends the document again,
+to another replica or to the same one once restarted, and gets the same file. The worker processes
+end with the service. `services/worker/src/runtime/translator.process.test.ts` stops and kills a translator
+that has documents, with the client of the worker service at the other end.
+
+**Several replicas.** The worker service calls `http://translator:8080`, and the DNS of Compose gives the
+address of every running replica, in a changing order, each time a connection is opened. A replica that dies
+is no longer among them, and the calls it had are sent again. A replica that is full or stopping says so
+with a 503, and the call goes back to the queue of the worker service. Nothing is shared between
+replicas but the archive.
+
+**What it says of itself**, with `METRICS_PORT` set ([observability](observability.md#metrics)):
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `libredi_translator_workers` | gauge | `state` | Workers: `busy`, `idle`, `stopping` |
+| `libredi_translator_workers_max` | gauge | | Workers it may run at once |
+| `libredi_translator_documents_waiting` | gauge | | Documents that wait for their turn. Above 0 for long: add replicas |
+| `libredi_translator_wait_seconds` | histogram | | How long documents waited |
+| `libredi_translator_run_seconds` | histogram | | How long documents were in a worker |
+| `libredi_translator_limits_reached_total` | counter | `limit` | Documents stopped by a limit, by its name. Any: look at the mapping of the message that failed |
+| `libredi_translator_workers_ended_total` | counter | `reason` | `idle`, `time` and `memory` (stopped for a document), `failed` (ended by itself: look at the log and at the memory of the container), `closed` |
+
+The calls refused are the `503` of `libredi_http_requests_total{route="/v1/mappings/run"}`.
 
 ## Scaling
 
@@ -199,5 +249,5 @@ throughput against the number of replicas is the work of the scaling and failure
   the translator its volume yet.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
 - A volume that hangs is answered with a 503 after `TRANSLATOR_ARCHIVE_TIMEOUT_MS`, but Node.js
-  cannot give up a call to a disk: it counts in `TRANSLATOR_MAX_IN_FLIGHT` until it ends, and calls
-  beyond that are refused meanwhile.
+  cannot give up a call to a disk: it counts in `TRANSLATOR_MAX_IN_FLIGHT` until it ends, calls
+  beyond that are refused meanwhile, and `/readyz` is a 503.

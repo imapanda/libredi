@@ -1,8 +1,20 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { type Archive, ArchiveError } from "@libredi/archive";
 import { MappingError } from "@libredi/mapping";
-import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
-import { createHealthServer, errorDetails, errorFields, readLogLevel } from "@libredi/service-kit";
+import {
+  createMappingPool,
+  type MappingPool,
+  type MappingSource,
+  mappingSource,
+} from "@libredi/mapping/pool";
+import {
+  createHealthServer,
+  defaultRegistry,
+  errorDetails,
+  errorFields,
+  type Registry,
+  readLogLevel,
+} from "@libredi/service-kit";
 import {
   ArchiveUnavailableError,
   directoryArchive,
@@ -13,11 +25,17 @@ import {
   withinTime,
 } from "./archive.ts";
 import { type Config, LONGEST_MS, MAX_REQUEST_BYTES, readConfig } from "./config.ts";
+import { type TranslatorMetrics, translatorMetrics } from "./metrics.ts";
 import { CallerLeftError, FairPlaces, NoPlaceError } from "./places.ts";
 import { type Problem, sendJson, sendProblem } from "./problem.ts";
+import { Readiness } from "./readiness.ts";
 import { BodyTooLargeError, parseRunMappingRequest, readBody } from "./request.ts";
 
 export const SERVICE = "translator";
+const RUN_PATH = "/v1/mappings/run";
+export const READY_PATH = "/readyz";
+/** What the metrics and the spans name: any other path is `other`. */
+export const ROUTES: readonly string[] = [RUN_PATH, READY_PATH];
 
 /** What the routes work with. A replica has its own and shares nothing with another one. */
 export interface App {
@@ -25,10 +43,23 @@ export interface App {
   readonly pool: MappingPool;
   readonly places: FairPlaces;
   readonly config: Config;
+  readonly readiness: Readiness;
+  readonly metrics: TranslatorMetrics;
+  /**
+   * The replica is stopping: it takes nothing new, and gives back what waits, which another replica
+   * can do. The documents that have a place go on.
+   */
+  drain(): void;
   close(): Promise<void>;
 }
 
-export function createApp(config: Config, archive?: Archive): App {
+export function createApp(
+  config: Config,
+  given?: Archive,
+  registry: Registry = defaultRegistry,
+): App {
+  const archive =
+    given ?? (config.archiveDir === undefined ? undefined : directoryArchive(config.archiveDir));
   // Bundled by esbuild, `import.meta.url` is dist/main.js, and the worker thread and the worker
   // process are dist/worker.js and dist/worker-process.js beside it.
   const bundled = import.meta.url.endsWith(".js");
@@ -41,6 +72,11 @@ export function createApp(config: Config, archive?: Archive): App {
     idleMs: config.idleMs,
     // Well under the 30 s after which the worker service gives the call up.
     startMs: 10_000,
+    onAnswer: () => readiness.workerAnswered(),
+    onWorkerEnd: (reason) => {
+      metrics.workerEnded(reason);
+      if (reason === "failed") readiness.workerFailed();
+    },
     ...(bundled
       ? {
           workerUrl: new URL("./worker.js", import.meta.url),
@@ -48,18 +84,30 @@ export function createApp(config: Config, archive?: Archive): App {
         }
       : {}),
   });
+  // Twice the workers: while one maps, the next document of each is read, and the last one written.
+  const places = new FairPlaces({
+    places: config.poolSize * 2,
+    large: Math.max(1, config.poolSize - 1),
+    maxWaitMs: config.maxWaitMs,
+  });
+  const metrics = translatorMetrics(registry, { pool, places, workers: config.poolSize });
+  const nothing = mappingSource({ fields: { ready: { expression: "true" } } });
+  const readiness = new Readiness({
+    service: SERVICE,
+    archive,
+    mapOne: () => pool.runJson(nothing, new TextEncoder().encode("{}")),
+  });
   return {
-    archive:
-      archive ??
-      (config.archiveDir === undefined ? undefined : directoryArchive(config.archiveDir)),
+    archive,
     pool,
-    // Twice the workers: while one maps, the next document of each is read, and the last one written.
-    places: new FairPlaces({
-      places: config.poolSize * 2,
-      large: Math.max(1, config.poolSize - 1),
-      maxWaitMs: config.maxWaitMs,
-    }),
+    places,
     config,
+    metrics,
+    readiness,
+    drain() {
+      readiness.close();
+      places.close();
+    },
     close: () => pool.close(),
   };
 }
@@ -244,6 +292,30 @@ class Refusal extends Error {
   }
 }
 
+/** Maps a document, and says what it took of a worker, and which limit stopped it, if one did. */
+async function runMeasured(
+  { pool, metrics }: App,
+  mapping: MappingSource,
+  bytes: Uint8Array,
+  spent: (workerMs: number) => void,
+): Promise<Uint8Array> {
+  let started: number | undefined;
+  try {
+    return await pool.runJson(mapping, bytes, () => {
+      started ??= performance.now();
+    });
+  } catch (error) {
+    if (error instanceof MappingError && error.limit !== undefined) metrics.limited(error.limit);
+    throw error;
+  } finally {
+    if (started !== undefined) {
+      const ms = performance.now() - started;
+      spent(ms);
+      metrics.ran(ms / 1000);
+    }
+  }
+}
+
 /**
  * One call. The document stays a file here: a worker, which has limits, reads it and writes its
  * output, and this process, which has every other call, only carries the bytes, once it is the turn
@@ -287,23 +359,32 @@ async function runMapping(
   }
   const { mapping, input } = parsed.value;
   const { maxInputBytes, archiveTimeoutMs } = app.config;
+  // All its steps together: past that, the caller gives the call up and sends it again.
+  const until = performance.now() + LONGEST_MS;
+  const archiveMs = () => Math.max(1, Math.min(archiveTimeoutMs, until - performance.now()));
   // Its size first: what it may cost decides its turn, and nothing is read before that.
-  const size = await withinTime(archiveTimeoutMs, held, () =>
+  const size = await withinTime(archiveMs(), held, () =>
     sizeOf(archive, input.sha256, maxInputBytes),
   );
+  let workerMs = 0;
+  const asked = performance.now();
   const leave = await app.places.enter(
     { key: mapping.key, cost: costOf(size), large: size > LARGE_BYTES },
     left,
   );
+  app.metrics.waited((performance.now() - asked) / 1000);
   try {
-    const bytes = await withinTime(archiveTimeoutMs, held, (signal) =>
+    if (left.aborted) throw new CallerLeftError();
+    const bytes = await withinTime(archiveMs(), held, (signal) =>
       readInput(archive, input.sha256, maxInputBytes, signal),
     );
     if (left.aborted) throw new CallerLeftError();
-    const output = await app.pool.runJson(mapping, bytes);
-    return await withinTime(archiveTimeoutMs, held, () => storeOutput(archive, output));
+    const output = await runMeasured(app, mapping, bytes, (ms) => {
+      workerMs = ms;
+    });
+    return await withinTime(archiveMs(), held, () => storeOutput(archive, output));
   } finally {
-    void Promise.allSettled(held).then(leave);
+    void Promise.allSettled(held).then(() => leave(workerMs));
   }
 }
 
@@ -311,7 +392,16 @@ function routes(app: App) {
   let inFlight = 0;
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const path = (request.url ?? "").split("?", 1)[0];
-    if (path !== "/v1/mappings/run") {
+    if (app.readiness.closing) {
+      // The caller opens its next connection to a replica that stays.
+      response.setHeader("connection", "close");
+    }
+    if (path === READY_PATH && (request.method === "GET" || request.method === "HEAD")) {
+      const report = await app.readiness.report();
+      sendJson(response, report.status === "ready" ? 200 : 503, report);
+      return true;
+    }
+    if (path !== RUN_PATH) {
       return false;
     }
     if (request.method !== "POST") {
@@ -321,6 +411,10 @@ function routes(app: App) {
         title: "Method Not Allowed",
         status: 405,
       });
+      return true;
+    }
+    if (app.readiness.closing) {
+      sendProblem(response, overloaded("This replica is stopping: try another one."));
       return true;
     }
     if (inFlight >= app.config.maxInFlight) {
@@ -335,9 +429,12 @@ function routes(app: App) {
     const caller = new AbortController();
     response.once("close", () => caller.abort());
     try {
-      sendJson(response, 200, { output: await runMapping(app, request, held, caller.signal) });
+      const output = await runMapping(app, request, held, caller.signal);
+      if (app.readiness.closing) response.setHeader("connection", "close");
+      sendJson(response, 200, { output });
     } catch (error) {
       if (error instanceof CallerLeftError) return true;
+      if (app.readiness.closing && !response.headersSent) response.setHeader("connection", "close");
       const { problem, unexpected } =
         error instanceof Refusal ? { problem: error.problem, unexpected: false } : problemOf(error);
       if (problem.status >= 500) {
@@ -356,7 +453,7 @@ function routes(app: App) {
 }
 
 /**
- * The translator's server: `/healthz` and `POST /v1/mappings/run`. Closing the server closes the
+ * The translator's server: `/healthz`, `/readyz` and `POST /v1/mappings/run`. Closing the server closes the
  * pool of workers.
  */
 export function createServer(app: App = createApp(readConfig())): Server {

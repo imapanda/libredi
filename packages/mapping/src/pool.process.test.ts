@@ -193,6 +193,41 @@ describe("the whole memory of a worker process", () => {
   });
 });
 
+describe("what a pool says of its workers", () => {
+  it("counts them by what they do, and tells why each one ended", async () => {
+    const ended: string[] = [];
+    let answers = 0;
+    const told = poolOf(
+      "if (job.source.includes('stuck')) for (;;); else if (job.source.includes('crash')) process.abort(); else if (job.source.includes('hog')) allocate(); else answer(job);",
+      {
+        size: 1,
+        memoryMb: 32,
+        residentMb: 200,
+        limits: { timeoutMs: 1000 },
+        idleMs: 100,
+        onWorkerEnd: (reason) => ended.push(reason),
+        onAnswer: () => {
+          answers += 1;
+        },
+      },
+    );
+    expect(told.workers()).toEqual({ busy: 0, idle: 0, stopping: 0 });
+    const first = told.run(one("1"), {});
+    expect(told.workers()).toEqual({ busy: 1, idle: 0, stopping: 0 });
+    await first;
+    expect(told.workers()).toEqual({ busy: 0, idle: 1, stopping: 0 });
+    await vi.waitFor(() => expect(ended).toEqual(["idle"]));
+    await expect(told.run(one("'stuck'"), {})).rejects.toMatchObject({ code: "TIMEOUT" });
+    expect(told.workers()).toEqual({ busy: 0, idle: 0, stopping: 1 });
+    await expect(told.run(one("'crash'"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
+    if (linux)
+      await expect(told.run(one("'hog'"), {})).rejects.toMatchObject({ limit: "residentMb" });
+    // Twice for the crash: the document ran again in a new worker.
+    expect(ended).toEqual(["idle", "time", "failed", "failed", ...(linux ? ["memory"] : [])]);
+    expect(answers).toBe(1);
+  });
+});
+
 describe("the time of a document", () => {
   it.runIf(linux)(
     "is what the processor gives it: a machine that stops for a while costs it nothing",
@@ -204,8 +239,8 @@ describe("the time of a document", () => {
       await slow.run(one("1"), {});
       const [pid] = started as [number];
       // The worker is not run for three times its limit, as on a machine with too much to do.
-      const document = slow.run(one("$count([1..1000].$string($))"), {});
       process.kill(pid, "SIGSTOP");
+      const document = slow.run(one("$count([1..1000].$string($))"), {});
       await new Promise((resolve) => setTimeout(resolve, 900));
       process.kill(pid, "SIGCONT");
       expect(await document).toEqual({ a: 1000 });
@@ -216,8 +251,8 @@ describe("the time of a document", () => {
   it.runIf(linux)("does not last for ever by the clock: the document is given back", async () => {
     const stopped = pool({ size: 1, limits: { timeoutMs: 50 }, longestMs: 300 });
     await stopped.run(one("1"), {});
-    const document = stopped.run(one("2"), {});
     process.kill(started[0] as number, "SIGSTOP");
+    const document = stopped.run(one("2"), {});
     await expect(document).rejects.toMatchObject({
       code: "WORKER_FAILED",
       message: "The machine did not give the document its time within 300 ms.",
@@ -227,6 +262,16 @@ describe("the time of a document", () => {
 });
 
 describe("the places of a pool", () => {
+  it("tell the caller of a document when a worker starts on it, not when it is given", async () => {
+    const slow = poolOf("setTimeout(() => answer(job), 100);", { size: 1 });
+    const starts: string[] = [];
+    const first = slow.runJson(source, bytes("{}"), () => starts.push("first"));
+    const second = slow.runJson(source, bytes("{}"), () => starts.push("second"));
+    expect(starts).toEqual(["first"]);
+    await Promise.all([first, second]);
+    expect(starts).toEqual(["first", "second"]);
+  });
+
   it("are all free again after documents that had to be stopped, and no process is left", {
     timeout: 30_000,
   }, async () => {

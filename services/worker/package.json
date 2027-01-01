@@ -26,6 +26,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "catalog:",
+    "@libredi/translator": "workspace:*",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "esbuild": "catalog:",

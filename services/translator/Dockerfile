@@ -38,6 +38,7 @@ WORKDIR /app
 COPY --from=build /repo/services/translator/dist ./dist
 USER node
 EXPOSE 8080
+# Healthy means that it can map a document (/readyz), not only that its process runs.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD ["node", "dist/main.js", "healthcheck"]
 CMD ["node", "--enable-source-maps", "dist/main.js"]

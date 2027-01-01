@@ -59,14 +59,14 @@ interface Line {
  * The places of a replica, and who has the next one. The documents of a key wait behind each other,
  * and the keys share the time of the workers: the next place goes to the key that has used the
  * least. So a flow that sends ten thousand documents, or documents that each take as long as they
- * are allowed to, makes its own wait, and the others wait for a document or two.
+ * are allowed to, makes its own wait, and the others wait for a document or two. A flow is told by its
+ * mapping: two versions of one are two keys.
  *
  * The cost of a document is guessed when it starts and corrected when it ends: a mapping that runs
  * to the time limit on a few bytes pays for what it took.
  */
 export class FairPlaces {
   readonly #options: PlacesOptions;
-  readonly #now: () => number;
   /** The keys that wait or have a place. The others are forgotten: a mapping version is for ever. */
   readonly #lines = new Map<string, Line>();
   #taken = 0;
@@ -75,9 +75,8 @@ export class FairPlaces {
   #order = 0;
   #closed = false;
 
-  constructor(options: PlacesOptions, now: () => number = () => performance.now()) {
+  constructor(options: PlacesOptions) {
     this.#options = options;
-    this.#now = now;
   }
 
   /** Documents that have a place. */
@@ -96,10 +95,11 @@ export class FairPlaces {
   }
 
   /**
-   * Waits for a place and gives the function that leaves it, to call once the work is over. Fails
+   * Waits for a place and gives the function that leaves it, to call once the work is over with the
+   * time a worker spent on the document, in milliseconds, none when no worker had it. Fails
    * with {@link NoPlaceError}, or with {@link CallerLeftError} when `left` is aborted meanwhile.
    */
-  async enter(ask: Ask, left: AbortSignal): Promise<() => void> {
+  async enter(ask: Ask, left: AbortSignal): Promise<(workerMs: number) => void> {
     if (left.aborted) throw new CallerLeftError();
     if (this.#closed) throw new NoPlaceError("closing");
     const line = this.#lineOf(ask.key);
@@ -108,13 +108,13 @@ export class FairPlaces {
     } else {
       this.#take(ask, line);
     }
-    const started = this.#now();
     let here = true;
-    return () => {
+    return (workerMs) => {
       if (!here) return;
       here = false;
-      // Never less than the guess: a document that fails at once was still read and answered.
-      line.used += Math.max(0, this.#now() - started - ask.cost);
+      // Not the time it had its place: some of that was spent behind another flow's document, or on a
+      // slow archive. And never less than the guess: a document that fails at once was still read.
+      line.used += Math.max(0, workerMs - ask.cost);
       line.placed -= 1;
       this.#taken -= 1;
       if (ask.large) this.#large -= 1;

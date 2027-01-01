@@ -27,7 +27,7 @@ servers:
     description: The service inside the Compose network.
 tags:
   - name: health
-    description: Liveness of the service.
+    description: Liveness and readiness of the service.
   - name: mappings
     description: Run a mapping on a document.
 paths:
@@ -44,6 +44,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+        default:
+          $ref: "#/components/responses/Unexpected"
+  /readyz:
+    get:
+      operationId: getReadiness
+      tags: [health]
+      summary: Readiness to map documents
+      description: |
+        Answers 200 when the replica can do its work: its archive answers, and its workers start. 503
+        otherwise, and as soon as the replica is stopping. Whoever sends documents to replicas leaves
+        out one that is not ready. `checks` says what is missing, without its details.
+      responses:
+        "200":
+          description: The replica can map a document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: The replica cannot map a document now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
         default:
           $ref: "#/components/responses/Unexpected"
   /v1/mappings/run:
@@ -180,6 +204,27 @@ components:
           type: string
           description: Name of the service that answered.
           examples: [translator]
+    Readiness:
+      type: object
+      required: [status, service, checks]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        service:
+          type: string
+          description: Name of the service that answered.
+          examples: [translator]
+        checks:
+          type: object
+          description: Result of each check, by name; none when the replica is stopping.
+          additionalProperties:
+            type: string
+            enum: [ok, failed]
+          examples:
+            - archive: ok
+              workers: ok
     ArchiveReference:
       description: A file of the content-addressed archive, named by the SHA-256 of its bytes.
       type: object
