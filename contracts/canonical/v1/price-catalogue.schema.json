@@ -57,15 +57,15 @@
           "description": "How the product is ordered: the least quantity of an order, and how many consumer units one ordered unit holds.",
           "type": "object",
           "properties": {
-            "minimumQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
-            "unitsPerPackage": { "$ref": "common.schema.json#/$defs/quantity" }
+            "minimumQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+            "unitsPerPackage": { "$ref": "common.schema.json#/$defs/unsignedQuantity" }
           },
           "minProperties": 1,
           "additionalProperties": false
         },
         "countryOfOrigin": { "$ref": "common.schema.json#/$defs/country" },
-        "netWeight": { "$ref": "common.schema.json#/$defs/quantity" },
-        "grossWeight": { "$ref": "common.schema.json#/$defs/quantity" },
+        "netWeight": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "grossWeight": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
         "notes": { "$ref": "common.schema.json#/$defs/notes" }
       },
       "required": ["lineNumber", "product"],
@@ -80,7 +80,7 @@
         "amount": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
         "basisQuantity": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
         "unit": { "$ref": "common.schema.json#/$defs/unit" },
-        "minimumQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
+        "minimumQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
         "validFrom": { "$ref": "common.schema.json#/$defs/date" },
         "validTo": { "$ref": "common.schema.json#/$defs/date" }
       },

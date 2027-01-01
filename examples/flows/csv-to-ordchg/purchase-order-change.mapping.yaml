@@ -4,8 +4,8 @@ name: ERP order changes (CSV) to canonical order change
 description: >-
   Reads one change of the ERP's order change file (its H row and its L rows) and builds the
   canonical order change. The unit of a line is that of its quantity and of its previous quantity.
-  A cancellation that still has lines is refused: the ERP must say which it means. So is a change
-  that changes nothing.
+  Refused: a cancellation that still has lines, a change or a line that changes nothing, a line of
+  a change without its action, an added line without a quantity and a line number given twice.
 version: 1
 flow:
   direction: inbound
@@ -19,6 +19,7 @@ flow:
 lookups:
   kinds:
     CHG: change
+    REP: replacement
     CAN: cancellation
   actions:
     ADD: added
@@ -38,7 +39,10 @@ fields:
           ? $error("the change " & header.changeNumber & " changes nothing")
           : $lookup($lookups.kinds, header.kind) ?? $error("unknown kind of change " & header.kind)
   documentNumber:
-    expression: header.changeNumber
+    expression: >-
+      $count($distinct(lines.line)) < $count(lines)
+        ? $error("the change " & header.changeNumber & " has two L rows with the same line number")
+        : header.changeNumber
   issueDate:
     expression: header.changeDate
   requestedDeliveryDate:
@@ -69,7 +73,12 @@ fields:
     fields:
       lineNumber: { expression: line }
       action:
-        expression: '$lookup($lookups.actions, action) ?? $error("line " & line & ": unknown action " & action)'
+        expression: >-
+          (action = "CHG" and $not($exists(quantity) or $exists(unitPrice) or $exists(deliveryDate) or $exists(note)))
+            ? $error("line " & line & " is changed, and nothing of it changes")
+            : $root.header.kind = "REP"
+              ? ($exists(action) ? $error("line " & line & " of a replacement has an action"))
+              : $lookup($lookups.actions, action) ?? $error("line " & line & " has no action, or an unknown one: " & action)
       product:
         fields:
           gtin: { expression: gtin }
@@ -77,7 +86,10 @@ fields:
           description: { expression: description }
       quantity:
         fields:
-          value: { expression: quantity }
+          value:
+            expression: >-
+              quantity ?? ($not($exists(action)) or action = "ADD"
+                ? $error("line " & line & " is ordered without a quantity"))
           unit: { expression: 'quantity ? unit' }
       previousQuantity:
         fields:

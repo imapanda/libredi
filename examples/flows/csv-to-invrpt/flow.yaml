@@ -1,0 +1,28 @@
+# A reference flow: the stock the ERP exports for a partner, as CSV, to the INVRPT messages a
+# fictitious supplier reads. Run it with
+#   libredi convert examples/flows/csv-to-invrpt/fixtures/inv-0101.csv \
+#     --flow examples/flows/csv-to-invrpt/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000963
+formatVersion: 1
+name: ERP stock to the supplier
+description: >-
+  Reads the stock file of the ERP, turns each report into a canonical inventory report (an ERP
+  mapping), then into an INVRPT D.96A message (the supplier's mapping), in one interchange.
+mappings:
+  - stock.mapping.yaml
+  - invrpt.mapping.yaml
+format: stock.csv.yaml
+message:
+  associationCode: LBR001
+envelope:
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000011", qualifier: "14" }
+  recipient: { id: "9520000000035", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: two products at two locations, one of them in two batches
+    input:
+      stock.csv: fixtures/inv-0101.csv
+    reference: IC000963
+    preparedAt: "2030-10-31T20:00"
+    expected: fixtures/inv-0101.edi

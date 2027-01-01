@@ -1,0 +1,28 @@
+# A reference flow: the sales the ERP exports for a partner, as CSV, to the SLSRPT messages a
+# fictitious supplier reads. Run it with
+#   libredi convert examples/flows/csv-to-slsrpt/fixtures/sls-0101.csv \
+#     --flow examples/flows/csv-to-slsrpt/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000964
+formatVersion: 1
+name: ERP sales to the supplier
+description: >-
+  Reads the sales file of the ERP, turns each report into a canonical sales report (an ERP
+  mapping), then into an SLSRPT D.96A message (the supplier's mapping), in one interchange.
+mappings:
+  - sales.mapping.yaml
+  - slsrpt.mapping.yaml
+format: sales.csv.yaml
+message:
+  associationCode: LBR001
+envelope:
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000011", qualifier: "14" }
+  recipient: { id: "9520000000035", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: a week of sales at two stores, one of them by day
+    input:
+      sales.csv: fixtures/sls-0101.csv
+    reference: IC000964
+    preparedAt: "2030-11-04T06:00"
+    expected: fixtures/sls-0101.edi

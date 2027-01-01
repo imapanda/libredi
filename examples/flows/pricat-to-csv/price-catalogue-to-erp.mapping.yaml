@@ -4,8 +4,8 @@ name: Canonical price catalogue to the supplier prices file of the ERP
 description: >-
   Turns a canonical price catalogue into what the ERP of the buyer imports: a header, one line per
   product, and one line per price with the number of its product. The weights of this ERP are in
-  kilograms and its quantities in one unit per product: another unit is refused. So are notes and
-  references, which this file has no column for.
+  kilograms and its quantities in one unit per product: another unit is refused. So are a product
+  that is not taxed at a rate, and what this file has no column for: notes, references, brands.
 version: 1
 flow:
   direction: outbound
@@ -36,8 +36,8 @@ fields:
       kind: { expression: "$lookup($lookups.kinds, catalogueKind)" }
       catalogueNumber:
         expression: >-
-          $exists(notes) or $exists(lines.notes) or $exists(references)
-            ? $error("catalogue " & documentNumber & " has notes or references, which this file has no column for")
+          $exists([notes, lines.notes, references, lines.brand][0])
+            ? $error("catalogue " & documentNumber & " has notes, references or brands, which this file has no column for")
             : documentNumber
       issueDate: { expression: "$substring(issueDate, 0, 10)" }
       validFrom: { expression: validFrom }
@@ -75,7 +75,11 @@ fields:
           grossWeight.unit != "KGM" and $exists(grossWeight)
             ? $error("line " & lineNumber & ": a weight in " & grossWeight.unit & ", and this file is in kilograms")
             : grossWeight.value
-      vatRate: { expression: tax.rate }
+      vatRate:
+        expression: >-
+          $exists(tax) and $not($exists(tax.rate))
+            ? $error("line " & lineNumber & " has no VAT rate (" & tax.category & "), and this file has the rate only")
+            : tax.rate
   prices:
     forEach: 'lines.($line := lineNumber; prices.{"line": $line, "item": $})'
     fields:

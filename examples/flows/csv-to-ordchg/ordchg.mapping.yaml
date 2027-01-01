@@ -4,7 +4,7 @@ name: Canonical order change to the supplier's ORDCHG (EDIFACT D.96A)
 description: >-
   Writes the order change that a fictitious supplier reads: the number and the date of the change,
   the order it is about, the new delivery date, the parties, and per line the action and the values
-  after the change, with the quantity before it. A note longer than the 70 characters of one line
+  after the change, with the quantity before it. A replacement gives the whole order again. A note longer than the 70 characters of one line
   of FTX is refused rather than cut. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
 version: 1
 flow:
@@ -19,6 +19,7 @@ flow:
 lookups:
   messageFunctions:
     change: "4"
+    replacement: "5"
     cancellation: "1"
   lineActions:
     added: "1"
@@ -71,7 +72,8 @@ fields:
       [
         {"qualifier": "BY", "party": parties.buyer},
         {"qualifier": "SU", "party": parties.supplier},
-        {"qualifier": "DP", "party": parties.shipTo}
+        {"qualifier": "DP", "party": parties.shipTo},
+        {"qualifier": "IV", "party": parties.invoicee}
       ][party]
     fields:
       NAD:
@@ -92,7 +94,7 @@ fields:
       LIN:
         fields:
           e1: { expression: $string(lineNumber) }
-          e2: { expression: "$lookup($lookups.lineActions, action)" }
+          e2: { expression: 'action ? $lookup($lookups.lineActions, action)' }
           e3:
             fields:
               c1: { expression: product.gtin }
@@ -122,7 +124,9 @@ fields:
               c1:
                 expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
       SG30:
-        expression: 'unitPrice ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount}}}]'
+        expression: >-
+          unitPrice
+            ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount, "c5": unitPrice.basisQuantity}}}]
         note: In D.96A the price of a line is a group of its own, SG30, which PRI opens.
   UNS:
     fields:

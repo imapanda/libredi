@@ -54,7 +54,7 @@
     },
     "stock": {
       "title": "StockQuantity",
-      "description": "A quantity of the product in one state. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.",
+      "description": "A quantity of the product in one state; a state comes several times when it is given by batch. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.",
       "type": "object",
       "properties": {
         "kind": {

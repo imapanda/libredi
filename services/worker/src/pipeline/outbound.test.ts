@@ -131,6 +131,9 @@ describe("the outbound pipeline of the worker", () => {
     ["csv-to-invoic", "INVOIC"],
     ["csv-to-recadv", "RECADV"],
     ["csv-to-ordchg", "ORDCHG"],
+    ["csv-to-pricat", "PRICAT"],
+    ["csv-to-invrpt", "INVRPT"],
+    ["csv-to-slsrpt", "SLSRPT"],
   ])(
     "writes the EDIFACT of the reference flow %s, byte for byte, numbered and handed to the connectors",
     async (name, type) => {

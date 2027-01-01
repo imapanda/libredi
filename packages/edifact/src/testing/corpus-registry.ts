@@ -204,7 +204,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
     name: "Test free text",
     elements: [M("4451"), C("0000"), C("0000"), C("C108"), C("3453")],
   },
-  GIN: { name: "Test identity", elements: [M("7405"), M("C208")] },
+  GIN: { name: "Test identity", elements: [M("7405"), M("C208"), C("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("0000"), C("C273")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212")] },
   LOC: { name: "Test place", elements: [M("3227"), C("C517")] },
@@ -250,6 +250,8 @@ const codeLists: RegistryView["codeLists"] = {
       GY: { name: "Test inventory reporting party" },
       MR: { name: "Test message recipient" },
       MS: { name: "Test message sender" },
+      IV: { name: "Test invoicee" },
+      SF: { name: "Test ship from" },
       SU: { name: "Test supplier" },
     },
   },
@@ -344,6 +346,9 @@ const messages = (release: Release): RegistryView["messages"] => {
         group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
         ...parties("SG4", "SG5"),
         group("SG16", "CPS", GROUPS, [
+          group("SG17", "PAC", GROUPS, [
+            group("SG18", "PCI", GROUPS, [group("SG20", "GIN", GROUPS)]),
+          ]),
           group("SG22", "LIN", GROUPS, [
             seg("PIA", "C", SEGMENTS),
             seg("IMD", "C", SEGMENTS),

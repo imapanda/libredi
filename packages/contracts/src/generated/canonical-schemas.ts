@@ -252,6 +252,23 @@ export const canonicalSchemas: {
         ],
         "additionalProperties": false
       },
+      "unsignedQuantity": {
+        "title": "UnsignedQuantity",
+        "description": "A quantity that cannot be negative: what was counted or asked for.",
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/$defs/unsignedDecimal"
+          },
+          "unit": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false
+      },
       "unitPrice": {
         "title": "UnitPrice",
         "description": "Net price of `basisQuantity` units (one unit when absent), in the currency of the document.",
@@ -1018,7 +1035,7 @@ export const canonicalSchemas: {
       "$defs": {
         "line": {
           "title": "ReceivingLine",
-          "description": "`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it.",
+          "description": "`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.",
           "type": "object",
           "properties": {
             "lineNumber": {
@@ -1028,13 +1045,13 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/product"
             },
             "despatchedQuantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "receivedQuantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "acceptedQuantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "discrepancies": {
               "description": "Why the line differs from what was announced, one entry per reason.",
@@ -1066,7 +1083,7 @@ export const canonicalSchemas: {
         },
         "discrepancy": {
           "title": "ReceivingDiscrepancy",
-          "description": "A quantity that is missing, was not announced, or is not accepted. The quantity is positive: `reason` says which way it goes. `note` says what an `other` reason is.",
+          "description": "A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.",
           "type": "object",
           "properties": {
             "reason": {
@@ -1082,7 +1099,7 @@ export const canonicalSchemas: {
               ]
             },
             "quantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "note": {
               "$ref": "common.schema.json#/$defs/text"
@@ -1099,7 +1116,7 @@ export const canonicalSchemas: {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/order-change.schema.json",
       "title": "OrderChange",
-      "description": "A buyer's request to change an order it has already sent, line by line, or to cancel it (canonical document, version 1). It says what changes and nothing else: what it does not mention stays as it was ordered. `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.",
+      "description": "A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.",
       "type": "object",
       "properties": {
         "documentType": {
@@ -1109,9 +1126,10 @@ export const canonicalSchemas: {
           "const": 1
         },
         "changeKind": {
-          "description": "`change` alters the order as the lines and the other properties say; `cancellation` cancels all of it.",
+          "description": "`change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.",
           "enum": [
             "change",
+            "replacement",
             "cancellation"
           ]
         },
@@ -1171,7 +1189,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
-          "description": "The lines that change. Absent when the whole order is cancelled, or when only its header changes.",
+          "description": "The lines that change, or all of them in a replacement. Absent from a cancellation, and from a change of the header alone.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1188,11 +1206,68 @@ export const canonicalSchemas: {
         "parties",
         "references"
       ],
+      "if": {
+        "properties": {
+          "changeKind": {
+            "const": "cancellation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lines": false
+        }
+      },
+      "else": {
+        "if": {
+          "properties": {
+            "changeKind": {
+              "const": "replacement"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "action": false,
+                  "quantity": {}
+                },
+                "required": [
+                  "quantity"
+                ]
+              }
+            }
+          },
+          "required": [
+            "lines"
+          ]
+        },
+        "else": {
+          "properties": {
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "action": {}
+                },
+                "required": [
+                  "action"
+                ]
+              }
+            }
+          }
+        }
+      },
       "additionalProperties": false,
       "$defs": {
         "line": {
           "title": "OrderChangeLine",
-          "description": "`lineNumber` is that of the order, or a new one for an added line. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line always has a quantity.",
+          "description": "`lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.",
           "type": "object",
           "properties": {
             "lineNumber": {
@@ -1210,10 +1285,10 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/product"
             },
             "quantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "previousQuantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "unitPrice": {
               "$ref": "common.schema.json#/$defs/unitPrice"
@@ -1227,17 +1302,23 @@ export const canonicalSchemas: {
           },
           "required": [
             "lineNumber",
-            "action",
             "product"
           ],
           "if": {
             "properties": {
               "action": {
-                "const": "added"
+                "enum": [
+                  "changed",
+                  "cancelled",
+                  "unchanged"
+                ]
               }
-            }
+            },
+            "required": [
+              "action"
+            ]
           },
-          "then": {
+          "else": {
             "properties": {
               "quantity": {}
             },
@@ -1371,10 +1452,10 @@ export const canonicalSchemas: {
               "type": "object",
               "properties": {
                 "minimumQuantity": {
-                  "$ref": "common.schema.json#/$defs/quantity"
+                  "$ref": "common.schema.json#/$defs/unsignedQuantity"
                 },
                 "unitsPerPackage": {
-                  "$ref": "common.schema.json#/$defs/quantity"
+                  "$ref": "common.schema.json#/$defs/unsignedQuantity"
                 }
               },
               "minProperties": 1,
@@ -1384,10 +1465,10 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/country"
             },
             "netWeight": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "grossWeight": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "notes": {
               "$ref": "common.schema.json#/$defs/notes"
@@ -1422,7 +1503,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/unit"
             },
             "minimumQuantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "validFrom": {
               "$ref": "common.schema.json#/$defs/date"
@@ -1549,7 +1630,7 @@ export const canonicalSchemas: {
         },
         "stock": {
           "title": "StockQuantity",
-          "description": "A quantity of the product in one state. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.",
+          "description": "A quantity of the product in one state; a state comes several times when it is given by batch. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1668,7 +1749,7 @@ export const canonicalSchemas: {
       "$defs": {
         "line": {
           "title": "SalesLine",
-          "description": "The sales of one product at one point of sale. `periodStart` and `periodEnd` narrow the period of the report, for a report by day. `returnedQuantity` is not deducted from `soldQuantity`, and both are positive. `retailPrice` is the price of one unit to the consumer and `salesAmount` the sum of what was sold, both tax included and in the `currency` of the document.",
+          "description": "The sales of one product at one point of sale. `periodStart` and `periodEnd` narrow the period of the report, for a report by day. `returnedQuantity` is not deducted from `soldQuantity`; a correction of sales reported before may make `soldQuantity` and `salesAmount` negative. `retailPrice` is the price of one unit to the consumer and `salesAmount` the sum of what was sold, both tax included and in the `currency` of the document.",
           "type": "object",
           "properties": {
             "lineNumber": {
@@ -1690,7 +1771,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/quantity"
             },
             "returnedQuantity": {
-              "$ref": "common.schema.json#/$defs/quantity"
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
             },
             "retailPrice": {
               "$ref": "common.schema.json#/$defs/unsignedDecimal"

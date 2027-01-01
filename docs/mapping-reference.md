@@ -42,7 +42,7 @@ fixtures:
 | `version` | yes | Revision, a whole number from 1; a promoted revision is never edited |
 | `flow.direction` | yes | `inbound` (message to canonical) or `outbound` (canonical to message) |
 | `flow.message` | yes | `syntax` (`edifact`, `x12`, `csv`, `fixed-width`, `json`, `xml`), `type`, optional `version` |
-| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`), `schemaVersion: 1` |
+| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`, `priceCatalogue`, `inventoryReport`, `salesReport`), `schemaVersion: 1` |
 | `lookups` | no | Tables of string keys to string values, by name |
 | `fields` | yes | The properties of the output, by name (below) |
 | `fixtures` | yes | At least one: `name` (unique), `input`, `expected` |
@@ -119,6 +119,11 @@ the segments and the codes that two fictitious partners use, no more: your partn
 for yours. The group numbers of another directory differ (`SG26` is the line of an ORDCHG in
 D.96A, `SG27` in D.01B), so a mapping is written for one directory.
 
+**What a mapping does not name, it does not read, and nothing says so.** Before you use one, list
+the segments and the qualifiers of your partner's samples with `libredi inspect`, and compare them
+with the tables below: a second price, another date or a level of packages that your partner sends
+needs a field, or an `$error` that refuses it.
+
 | Message | Canonical document | Reference flows |
 | --- | --- | --- |
 | ORDERS | `order` | [`orders-to-csv`](../examples/flows/orders-to-csv) |
@@ -127,6 +132,11 @@ D.96A, `SG27` in D.01B), so a mapping is written for one directory.
 | INVOIC | `invoice` | [`invoic-to-csv`](../examples/flows/invoic-to-csv), [`csv-to-invoic`](../examples/flows/csv-to-invoic) |
 | [RECADV](#recadv-receiving-advice) | `receivingAdvice` | [`recadv-to-csv`](../examples/flows/recadv-to-csv), [`csv-to-recadv`](../examples/flows/csv-to-recadv) |
 | [ORDCHG](#ordchg-order-change) | `orderChange` | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv), [`csv-to-ordchg`](../examples/flows/csv-to-ordchg) |
+| [PRICAT](#pricat-price-catalogue) | `priceCatalogue` | [`pricat-to-csv`](../examples/flows/pricat-to-csv), [`csv-to-pricat`](../examples/flows/csv-to-pricat) |
+| [INVRPT](#invrpt-inventory-report) | `inventoryReport` | [`invrpt-to-csv`](../examples/flows/invrpt-to-csv), [`csv-to-invrpt`](../examples/flows/csv-to-invrpt) |
+| [SLSRPT](#slsrpt-sales-report) | `salesReport` | [`slsrpt-to-csv`](../examples/flows/slsrpt-to-csv), [`csv-to-slsrpt`](../examples/flows/csv-to-slsrpt) |
+
+Dates are in format 102 in every one of them: another format is refused, in words.
 
 ### RECADV, receiving advice
 
@@ -134,16 +144,20 @@ What the receiver counted, against what was announced.
 
 | In the message (D.96A) | In the canonical document |
 | --- | --- |
-| `BGM.e2`; `DTM` 137, 50 | `documentNumber`; `issueDate`, `receivedDate` |
+| `BGM.e3` 9, 5, 1; `BGM.e2` | `documentFunction`; `documentNumber` |
+| `DTM` 137, 50 | `issueDate`, `receivedDate` |
 | `SG1.RFF` `AAK`, `ON` | `references`: the despatch advice, the order |
-| `SG4.NAD` `BY`, `SU`, `DP` | `parties`: `buyer`, `supplier`, `shipTo` |
-| `SG16.SG22.LIN` | One of `lines`; the levels (`CPS`) are not kept |
+| `SG4.NAD` `BY`, `SU`, `SF`, `DP` | `parties`: `buyer`, `supplier`, `shipFrom`, `shipTo` |
+| `SG16.SG22.LIN`, and its `PIA` `SA` | One of `lines`; the levels (`CPS`) are not kept, and a line on several levels is refused |
 | `QTY` 12, 48, 194 | `despatchedQuantity`, `receivedQuantity` (required), `acceptedQuantity` |
 | `QVR` | One of `discrepancies`: its quantity, and its reason from the discrepancy code (`AC` `excess`, `AE` `notAnnounced`, `AF` `damaged`, `AG` `late`) or else from the quantity qualifier (119 `missing`, 121 `excess`, 124 `damaged`) |
-| `SG26.GIN` `BJ`, `BX` | `sscc`, `batchNumber` |
+| `SG26.GIN` `BX`, `BJ` | `batchNumber`, `sscc`. A line without an SSCC takes those of the packages of its level (`SG17.SG18.SG20.GIN`), else of the level that holds it |
 
 - **No accepted quantity means that all of it is accepted**: the ERP mapping writes the quantity
-  received in its place.
+  received in its place, and refuses a line that is damaged, expired or of another product without
+  saying how much of it is accepted.
+- **An ERP file has less room than the message.** The ERP mapping refuses what its file cannot say:
+  an advice that replaces or cancels an earlier one, a line in several units, a note.
 - **QVR gives no unit**: its quantity is in the unit of the quantity received. A document that has
   a discrepancy in another unit is refused on the way out.
 - **Refused on the way out**: a reason without an agreed code (`expired`, `wrongProduct`, `other`),
@@ -151,27 +165,87 @@ What the receiver counted, against what was announced.
 
 ### ORDCHG, order change
 
-What changes in an order that was already sent, and nothing else.
+What changes in an order that was already sent, or the whole order again.
 
 | In the message (D.96A) | In the canonical document |
 | --- | --- |
-| `BGM.e3` 4, 1 | `changeKind`: `change`, `cancellation` of the whole order |
+| `BGM.e3` 4, 5, 1 | `changeKind`: `change`, `replacement`, `cancellation` of the whole order |
 | `BGM.e2`; `DTM` 137, 2 | `documentNumber` (of the change); `issueDate`, `requestedDeliveryDate` |
 | `SG1.RFF` `ON`, and its `DTM` 171 | `references`: the order, with its date. Required: a change that names no order is refused |
-| `SG3.NAD` `BY`, `SU`, `DP` | `parties`: `buyer`, `supplier`, `shipTo` |
+| `SG3.NAD` `BY`, `SU`, `DP`, `IV` | `parties`: `buyer`, `supplier`, `shipTo`, `invoicee` |
 | `SG8.CUX` 2 | `currency` |
-| `SG26.LIN.e2` 1, 2, 3, 4 | `action` of the line: `added`, `cancelled`, `changed`, `unchanged` |
+| `SG26.LIN.e2` 1, 2, 3, 4 | `action` of the line of a change: `added`, `cancelled`, `changed`, `unchanged` |
 | `QTY` 21, 18 | `quantity` after the change, `previousQuantity` before it |
-| `SG30.PRI` `AAA`; `DTM` 2 | `unitPrice`, `requestedDeliveryDate` of the line |
+| `SG30.PRI` `AAA`; `DTM` 2 | `unitPrice` and the quantity it is for, `requestedDeliveryDate` of the line |
 | `FTX`, of the message or a line | `notes` |
 
 - **The line number is that of the order**, so that the ERP finds what changes; an added line has a
   new one, and always a quantity.
-- **What is not there does not change.** A mapping for a partner that sends the whole order again
-  (its lines without a change marked with action 4) gives `unchanged` lines, which the ERP can
-  skip.
+- **What a change does not name does not change**; what a replacement does not name is no longer
+  ordered. Ask your partner which of the two it sends.
+- **A cancellation cancels the whole order.** One that has lines is refused: partners write it to
+  cancel those lines only, which is a change with action 2.
 - **Refused on the way out**: a note longer than one line of `FTX` (70 characters), rather than
-  cut.
+  cut. Refused by the ERP mapping, whose file has no column for it: an invoicee, a reference to
+  something else than the order, a price for several units and a line in several units.
+
+### PRICAT, price catalogue
+
+The products of a supplier and their prices, whole or with what changes only.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 9 or 5, 4 | `catalogueKind`: `full`, `changes` |
+| `BGM.e2`; `DTM` 137, 157, 36 | `documentNumber`; `issueDate`, `validFrom`, `validTo` |
+| `SG2.NAD` `SU`, `BY`; `SG6.CUX` 2 | `parties`; `currency` (required) |
+| `SG16.SG33.LIN`, and its `e2` 1, 2, 3, 4 | One of `lines`, and its `action`: `added`, `withdrawn`, `changed`, `unchanged`. The groups (`PGI`) are not kept |
+| `PIA` `SA`, `IN`; `IMD` `F` | `product`: the numbers of the supplier and of the buyer, the description |
+| `SG37.PRI` `AAA`, `AAB`, `AAA` with `PRP`, `AAE` with `SRP` | One of `prices`: `net`, `gross`, `promotional`, `suggestedRetail`, with the quantity it is for |
+| `SG37.RNG` 4; `SG37.DTM` 157, 36 | The quantity from which the price applies; the dates between which it does |
+| `QTY` 53, 59; `MEA` `N`, `G`; `ALI.e1` | `ordering`; `netWeight`, `grossWeight`; `countryOfOrigin` |
+| `SG35.TAX` `VAT`; `DTM` 157, 36 | `tax`; `validFrom`, `validTo` of the line |
+
+- **A price with a type the table does not name is refused**, a price per traded unit among them:
+  taken for the price of a consumer unit, it would be wrong by the size of the box.
+- **A product leaves a full catalogue by not being in it**, and a catalogue of changes with action
+  2. Each line of a catalogue of changes says what changes, or is refused.
+- **Refused on the way out**: the brand of a product, for which D.96A has no code in `IMD`.
+
+### INVRPT, inventory report
+
+The stock someone holds: a retailer's for its supplier, or the other way round.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 9, 5, 1; `BGM.e2` | `documentFunction`; `documentNumber` |
+| `DTM` 137, 366 | `issueDate`, `stockDate` |
+| `SG2.NAD` `GY`, `MR`, `SU`, `BY` | `parties`: `reporter`, `recipient`, `supplier`, `buyer` |
+| `SG9.LIN`, and its `LOC` 14 | One of `lines`, and its `location`. A product at two locations is two lines |
+| `SG11.QTY` 145 or 17, 60, 66, 27 or 89, 124, 198 or 57, 73, 97, 98 | One of `quantities`: `onHand`, `available`, `reserved`, `blocked`, `damaged`, `inTransit`, `onOrder`, `minimum`, `maximum` |
+| `SG11.GIN` `BX`; `SG11.DTM` 36 | `batchNumber`, `expiryDate` of the quantity |
+
+- **States overlap**: what is available or reserved is also on hand. Add up one state, never all of
+  them.
+- **Another state is refused**, and so is a location given with a quantity instead of its product:
+  ask your partner which qualifiers it uses, and add them to the lookup table.
+
+### SLSRPT, sales report
+
+What was sold over a period, by point of sale.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 9, 5, 1; `BGM.e2` | `documentFunction`; `documentNumber` |
+| `DTM` 137, 90, 91 | `issueDate`, `periodStart`, `periodEnd` |
+| `SG1.NAD` `MS`, `MR`, `SU`, `BY` | `parties`: `reporter`, `recipient`, `supplier`, `buyer` |
+| `SG4.CUX` 2 | `currency`, required as soon as there is a price or an amount |
+| `SG5.LOC` 162; `SG5.DTM` 90, 91 | `location` of the lines of the group; their `periodStart`, `periodEnd`, for a report by day |
+| `SG7.LIN` | One of `lines`, numbered in their order: the numbers of the message start again at each point of sale |
+| `SG8.QTY` 153, 61 | `soldQuantity` (required), `returnedQuantity`, which is not deducted from it |
+| `PRI` `AAE` with `RTP`; `MOA` 203 | `retailPrice`, `salesAmount`, both tax included |
+
+- **D.96A has no document code for a sales report**: the outbound mapping sends its name in words
+  (`BGM.e1.c4`), and the inbound one does not look at it.
 
 ## JSONata cheat sheet
 

@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP sales of partners, one row per product and point of sale
+description: >-
+  The sales that partners report, as a fictitious ERP imports them: one row per product and point
+  of sale, the values of the report repeated on each row.
+encoding: utf-8
+lineEnding: lf
+separator: ","
+decimalMark: "."
+files:
+  - name: partner-sales.csv
+    header: true
+    records:
+      - name: row
+        source: rows
+        columns:
+          - { name: report_number, field: report_number, groupBy: true, required: true }
+          - { name: issue_date, field: issue_date, required: true }
+          - { name: period_start, field: period_start, required: true }
+          - { name: period_end, field: period_end, required: true }
+          - { name: currency, field: currency }
+          - { name: reporter_gln, field: reporter_gln, required: true }
+          - { name: recipient_gln, field: recipient_gln, required: true }
+          - { name: location_gln, field: location_gln }
+          - { name: sold_from, field: sold_from }
+          - { name: sold_to, field: sold_to }
+          - { name: gtin, field: gtin }
+          - { name: supplier_item, field: supplier_item }
+          - { name: description, field: description }
+          - { name: sold, field: sold, type: decimal, required: true }
+          - { name: returned, field: returned, type: decimal }
+          - { name: unit, field: unit }
+          - { name: retail_price, field: retail_price, type: decimal }
+          - { name: sales_amount, field: sales_amount, type: decimal }

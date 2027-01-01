@@ -3,9 +3,9 @@ formatVersion: 1
 name: ERP sales prices (CSV) to canonical price catalogue
 description: >-
   Reads one price list of the ERP (its H row, its L rows and its P rows) and builds the canonical
-  price catalogue. Prices are copied as the ERP computed them. A P row whose product is not in the
-  list is refused, and so is a product without a price, unless it is withdrawn or unchanged. A
-  VAT rate above zero is the standard category in France; the others are refused.
+  price catalogue. Prices are copied as the ERP computed them. Refused: a P row whose product is not
+  in the list, a line number given twice, and a product without a price, unless it is withdrawn or
+  unchanged. A VAT rate above zero is the standard category in France; the others are refused.
 version: 1
 flow:
   direction: inbound
@@ -42,7 +42,9 @@ fields:
       ($lost := prices[$not(line in $root.lines.line)];
       $exists($lost)
         ? $error("price list " & header.catalogueNumber & " has a P row for line " & $lost[0].line & ", which has no L row")
-        : header.catalogueNumber)
+        : $count($distinct(lines.line)) < $count(lines)
+          ? $error("price list " & header.catalogueNumber & " has two L rows with the same line number")
+          : header.catalogueNumber)
   issueDate:
     expression: header.issueDate
   validFrom:

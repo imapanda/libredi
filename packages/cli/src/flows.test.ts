@@ -44,15 +44,21 @@ describe("the reference flows", () => {
     expect(names.sort()).toEqual([
       "csv-to-desadv",
       "csv-to-invoic",
+      "csv-to-invrpt",
       "csv-to-ordchg",
       "csv-to-ordrsp",
+      "csv-to-pricat",
       "csv-to-recadv",
+      "csv-to-slsrpt",
       "desadv-to-csv",
       "invoic-to-csv",
+      "invrpt-to-csv",
       "ordchg-to-csv",
       "orders-to-csv",
       "ordrsp-to-csv",
+      "pricat-to-csv",
       "recadv-to-csv",
+      "slsrpt-to-csv",
     ]);
   });
 

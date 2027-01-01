@@ -43,7 +43,7 @@
   "$defs": {
     "line": {
       "title": "SalesLine",
-      "description": "The sales of one product at one point of sale. `periodStart` and `periodEnd` narrow the period of the report, for a report by day. `returnedQuantity` is not deducted from `soldQuantity`, and both are positive. `retailPrice` is the price of one unit to the consumer and `salesAmount` the sum of what was sold, both tax included and in the `currency` of the document.",
+      "description": "The sales of one product at one point of sale. `periodStart` and `periodEnd` narrow the period of the report, for a report by day. `returnedQuantity` is not deducted from `soldQuantity`; a correction of sales reported before may make `soldQuantity` and `salesAmount` negative. `retailPrice` is the price of one unit to the consumer and `salesAmount` the sum of what was sold, both tax included and in the `currency` of the document.",
       "type": "object",
       "properties": {
         "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
@@ -52,7 +52,7 @@
         "periodStart": { "$ref": "common.schema.json#/$defs/date" },
         "periodEnd": { "$ref": "common.schema.json#/$defs/date" },
         "soldQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
-        "returnedQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
+        "returnedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
         "retailPrice": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
         "salesAmount": { "$ref": "common.schema.json#/$defs/decimal" },
         "notes": { "$ref": "common.schema.json#/$defs/notes" }

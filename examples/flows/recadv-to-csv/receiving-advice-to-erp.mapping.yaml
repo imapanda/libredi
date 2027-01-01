@@ -4,8 +4,9 @@ name: Canonical receiving advice to the customer receipts file of the ERP
 description: >-
   Turns a canonical receiving advice into what the ERP of the supplier imports: a header, the
   documents it answers, one line per product with what was despatched, received and accepted, and
-  one row per discrepancy with the number of its line. This file has no column for the notes of a
-  document, so an advice that carries one is refused rather than written without it.
+  one row per discrepancy with the number of its line. What this file has no place for is refused
+  rather than left out: notes, a second unit in a line, and an advice that replaces or cancels an
+  earlier one, since the ERP would book it as another receipt.
 version: 1
 flow:
   direction: outbound
@@ -33,9 +34,11 @@ fields:
     fields:
       receiptNumber:
         expression: >-
-          $exists(notes) or $exists(lines.notes)
-            ? $error("receipt " & documentNumber & " has notes, which this file has no column for")
-            : documentNumber
+          documentFunction in ["replacement", "cancellation"]
+            ? $error("receipt " & documentNumber & " is a " & documentFunction & ", and the ERP only books new ones")
+            : $exists(notes) or $exists(lines.notes)
+              ? $error("receipt " & documentNumber & " has notes, which this file has no column for")
+              : documentNumber
       issueDate: { expression: "$substring(issueDate, 0, 10)" }
       receivedDate: { expression: "$substring(receivedDate, 0, 10)" }
       buyerGln: { expression: parties.buyer.gln }
@@ -52,12 +55,27 @@ fields:
     fields:
       line: { expression: lineNumber }
       gtin: { expression: product.gtin }
+      supplierItem: { expression: product.supplierItemId }
       despatched: { expression: despatchedQuantity.value }
       received: { expression: receivedQuantity.value }
       accepted:
-        expression: acceptedQuantity.value ?? receivedQuantity.value
-        note: No accepted quantity means that the whole quantity received is accepted.
-      unit: { expression: receivedQuantity.unit }
+        expression: >-
+          acceptedQuantity.value ?? (
+            $doubt := discrepancies[reason in ["damaged", "expired", "wrongProduct"]];
+            $exists($doubt)
+              ? $error("line " & lineNumber & " is " & $doubt[0].reason & " and does not say how much of it is accepted")
+              : receivedQuantity.value)
+        note: >-
+          No accepted quantity means that the whole quantity received is accepted, unless a
+          discrepancy says that it may not be.
+      unit:
+        expression: >-
+          ($units := $distinct([
+            receivedQuantity.unit, despatchedQuantity.unit, acceptedQuantity.unit, discrepancies.quantity.unit
+          ]);
+          $count($units) > 1
+            ? $error("line " & lineNumber & " is in several units (" & $join($units, ", ") & "), and this file has one per line")
+            : $units[0])
       batch: { expression: batchNumber }
       sscc: { expression: '$join(sscc, " ")' }
   discrepancies:

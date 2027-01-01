@@ -1,0 +1,163 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Retailer sales reports (EDIFACT SLSRPT D.96A) to canonical sales report
+description: >-
+  Reads the SLSRPT a fictitious retailer sends about its sales and builds the canonical sales
+  report: who reports to whom, the period, and per point of sale and product what was sold and
+  returned, the price to the consumer and the amount. The line numbers of the message start again
+  at each point of sale, so the lines are numbered here, in their order. Refused: a price or an
+  amount without the currency of the report.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: SLSRPT
+    version: D.96A
+  canonical:
+    documentType: salesReport
+    schemaVersion: 1
+lookups:
+  documentFunctions:
+    "1": cancellation
+    "5": replacement
+    "9": original
+fields:
+  documentType:
+    expression: '"salesReport"'
+  schemaVersion:
+    expression: "1"
+  documentFunction:
+    expression: >-
+      $lookup($lookups.documentFunctions, BGM.e3) ?? $error("unknown message function " & BGM.e3)
+  documentNumber:
+    expression: BGM.e2
+  issueDate:
+    expression: >-
+      DTM.e1[c1 = "137"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+  periodStart:
+    expression: >-
+      DTM.e1[c1 = "90"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the start of the period is in format " & c3 & ", and this partner sends 102"))
+  periodEnd:
+    expression: >-
+      DTM.e1[c1 = "91"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the end of the period is in format " & c3 & ", and this partner sends 102"))
+  currency:
+    expression: >-
+      ($currency := SG4.CUX.e1[c1 = "2"].c2;
+      $exists(SG5.SG7.MOA) or $exists(SG5.SG7.PRI)
+        ? $currency ?? $error("the report gives prices or amounts, and no currency")
+        : $currency)
+  parties:
+    fields:
+      reporter:
+        fields:
+          gln: { expression: 'SG1.NAD[e1 = "MS"].e2.c1' }
+      recipient:
+        fields:
+          gln: { expression: 'SG1.NAD[e1 = "MR"].e2.c1' }
+      supplier:
+        fields:
+          gln: { expression: 'SG1.NAD[e1 = "SU"].e2.c1' }
+      buyer:
+        fields:
+          gln: { expression: 'SG1.NAD[e1 = "BY"].e2.c1' }
+  lines:
+    forEach: >-
+      SG5.(
+        $place := LOC[e1 = "162"].e2.c1;
+        $from := DTM.e1[c1 = "90"];
+        $to := DTM.e1[c1 = "91"];
+        SG7.{"sale": $, "place": $place, "from": $from, "to": $to}
+      )
+    fields:
+      lineNumber: { expression: $index + 1 }
+      location:
+        fields:
+          gln: { expression: place }
+      product:
+        fields:
+          gtin: { expression: 'sale.LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'sale.PIA.e2[c2 = "SA"].c1' }
+          description: { expression: 'sale.IMD[e1 = "F"].e3.c4' }
+      periodStart:
+        expression: >-
+          from.(c3 = "102"
+            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+            : $error("the start of a period is in format " & c3 & ", and this partner sends 102"))
+      periodEnd:
+        expression: >-
+          to.(c3 = "102"
+            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+            : $error("the end of a period is in format " & c3 & ", and this partner sends 102"))
+      soldQuantity:
+        fields:
+          value:
+            expression: >-
+              sale.SG8.QTY.e1[c1 = "153"].c2
+              ?? $error("the product " & sale.LIN.e3.c1 & " at " & place & " has no quantity sold (QTY 153)")
+          unit: { expression: 'sale.SG8.QTY.e1[c1 = "153"].c3' }
+      returnedQuantity:
+        fields:
+          value: { expression: 'sale.SG8.QTY.e1[c1 = "61"].c2' }
+          unit: { expression: 'sale.SG8.QTY.e1[c1 = "61"].c3' }
+      retailPrice: { expression: 'sale.PRI.e1[c1 = "AAE" and c4 = "RTP"].c2' }
+      salesAmount: { expression: 'sale.MOA.e1[c1 = "203"].c2' }
+fixtures:
+  - name: a product sold at two stores
+    input:
+      BGM: { e1: { c4: SALES REPORT }, e2: SLS-0001, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301104", c3: "102" } }
+        - { e1: { c1: "90", c2: "20301028", c3: "102" } }
+        - { e1: { c1: "91", c2: "20301103", c3: "102" } }
+      SG1:
+        - NAD: { e1: MS, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } }
+      SG4:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "10" } }
+      SG5:
+        - LOC: { e1: "162", e2: { c1: "9520000000042", c3: "9" } }
+          SG7:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              MOA: [{ e1: { c1: "203", c2: "88.83" } }]
+              PRI: [{ e1: { c1: AAE, c2: "1.89", c4: RTP } }]
+              SG8:
+                - QTY: { e1: { c1: "153", c2: "47", c3: PCE } }
+                - QTY: { e1: { c1: "61", c2: "1", c3: PCE } }
+        - LOC: { e1: "162", e2: { c1: "9520000000059", c3: "9" } }
+          DTM:
+            - { e1: { c1: "90", c2: "20301028", c3: "102" } }
+            - { e1: { c1: "91", c2: "20301028", c3: "102" } }
+          SG7:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              SG8: [{ QTY: { e1: { c1: "153", c2: "12", c3: PCE } } }]
+    expected:
+      documentType: salesReport
+      schemaVersion: 1
+      documentFunction: original
+      documentNumber: SLS-0001
+      issueDate: "2030-11-04"
+      periodStart: "2030-10-28"
+      periodEnd: "2030-11-03"
+      currency: EUR
+      parties: { reporter: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          location: { gln: "9520000000042" }
+          product: { gtin: "9520000010010" }
+          soldQuantity: { value: "47", unit: PCE }
+          returnedQuantity: { value: "1", unit: PCE }
+          retailPrice: "1.89"
+          salesAmount: "88.83"
+        - lineNumber: 2
+          location: { gln: "9520000000059" }
+          product: { gtin: "9520000010010" }
+          periodStart: "2030-10-28"
+          periodEnd: "2030-10-28"
+          soldQuantity: { value: "12", unit: PCE }

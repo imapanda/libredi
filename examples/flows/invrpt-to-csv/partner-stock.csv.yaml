@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP stock held by partners, one row per quantity
+description: >-
+  The stock that partners hold, as a fictitious ERP imports it: one row per product, location and
+  state of the stock, the values of the report repeated on each row.
+encoding: utf-8
+lineEnding: lf
+separator: ","
+decimalMark: "."
+files:
+  - name: partner-stock.csv
+    header: true
+    records:
+      - name: row
+        source: rows
+        columns:
+          - { name: report_number, field: report_number, groupBy: true, required: true }
+          - { name: issue_date, field: issue_date, required: true }
+          - { name: stock_date, field: stock_date, required: true }
+          - { name: reporter_gln, field: reporter_gln, required: true }
+          - { name: recipient_gln, field: recipient_gln, required: true }
+          - { name: location_gln, field: location_gln }
+          - { name: line, field: line, type: integer, required: true }
+          - { name: gtin, field: gtin }
+          - { name: supplier_item, field: supplier_item }
+          - { name: description, field: description }
+          - { name: state, field: state, required: true }
+          - { name: quantity, field: quantity, type: decimal, required: true }
+          - { name: unit, field: unit }
+          - { name: batch, field: batch }
+          - { name: expiry_date, field: expiry_date }

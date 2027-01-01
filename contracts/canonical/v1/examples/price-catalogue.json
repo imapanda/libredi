@@ -1,0 +1,109 @@
+{
+  "documentType": "priceCatalogue",
+  "schemaVersion": 1,
+  "catalogueKind": "full",
+  "documentNumber": "CAT-2030-11",
+  "issueDate": "2030-10-15",
+  "validFrom": "2030-11-01",
+  "validTo": "2031-01-31",
+  "currency": "EUR",
+  "parties": {
+    "supplier": {
+      "gln": "9520000000035",
+      "name": "SAMPLE SUPPLIER SARL"
+    },
+    "buyer": {
+      "gln": "9520000000011",
+      "name": "SAMPLE RETAIL SA"
+    }
+  },
+  "references": [
+    {
+      "type": "contract",
+      "value": "CONTRACT-X1"
+    }
+  ],
+  "lines": [
+    {
+      "lineNumber": 1,
+      "product": {
+        "gtin": "9520000010010",
+        "supplierItemId": "SUP-001",
+        "buyerItemId": "BUY-001",
+        "description": "SAMPLE BISCUITS 200G"
+      },
+      "brand": "SAMPLE BRAND",
+      "prices": [
+        {
+          "kind": "gross",
+          "amount": "1.20"
+        },
+        {
+          "kind": "net",
+          "amount": "1.00",
+          "basisQuantity": "1",
+          "unit": "PCE"
+        },
+        {
+          "kind": "net",
+          "amount": "0.95",
+          "minimumQuantity": {
+            "value": "120",
+            "unit": "PCE"
+          }
+        },
+        {
+          "kind": "promotional",
+          "amount": "0.80",
+          "validFrom": "2030-12-01",
+          "validTo": "2030-12-31"
+        },
+        {
+          "kind": "suggestedRetail",
+          "amount": "1.89"
+        }
+      ],
+      "tax": {
+        "category": "standard",
+        "rate": "5.5"
+      },
+      "ordering": {
+        "minimumQuantity": {
+          "value": "12",
+          "unit": "PCE"
+        },
+        "unitsPerPackage": {
+          "value": "12",
+          "unit": "PCE"
+        }
+      },
+      "countryOfOrigin": "FR",
+      "netWeight": {
+        "value": "0.2",
+        "unit": "KGM"
+      },
+      "grossWeight": {
+        "value": "0.23",
+        "unit": "KGM"
+      }
+    },
+    {
+      "lineNumber": 2,
+      "product": {
+        "gtin": "9520000010034",
+        "description": "SAMPLE COFFEE 250G"
+      },
+      "validTo": "2030-12-31",
+      "prices": [
+        {
+          "kind": "net",
+          "amount": "12.00"
+        }
+      ],
+      "tax": {
+        "category": "standard",
+        "rate": "5.5"
+      }
+    }
+  ]
+}

@@ -41,12 +41,27 @@ const SHAPES: Record<CanonicalDocumentType, { required: string[]; party: string;
   invoice: trade("lines"),
   receivingAdvice: trade("lines"),
   orderChange: trade("references"), // a change of the delivery date alone has no line
+  priceCatalogue: {
+    required: ["catalogueKind", "currency", "parties.supplier", "lines"],
+    party: "parties.supplier",
+    line: "lines.0",
+  },
+  inventoryReport: report("stockDate", "lines.0.quantities"),
+  salesReport: report("periodStart", "periodEnd", "lines.0.soldQuantity"),
 };
 
 function trade(...required: string[]) {
   return {
     required: ["parties.buyer", "parties.supplier", ...required],
     party: "parties.buyer",
+    line: "lines.0",
+  };
+}
+
+function report(...required: string[]) {
+  return {
+    required: ["parties.reporter", "parties.recipient", "lines", ...required],
+    party: "parties.reporter",
     line: "lines.0",
   };
 }
@@ -192,6 +207,15 @@ describe("canonical documents, version 1", () => {
     const line = (path: string, value?: unknown) =>
       validate("receivingAdvice", edit("receivingAdvice", `lines.0.${path}`, value));
 
+    it.each(["receivedQuantity", "acceptedQuantity", "despatchedQuantity"])(
+      "rejects a negative %s: what was counted is never below zero",
+      (path) => {
+        expect(line(`${path}.value`, "-1")).toBe(false);
+      },
+    );
+    it("rejects a negative discrepancy: its reason says which way it goes", () => {
+      expect(line("discrepancies.0.quantity.value", "-6")).toBe(false);
+    });
     it("accepts a line of which nothing arrived", () => {
       expect(line("receivedQuantity.value", "0")).toBe(true);
     });
@@ -214,6 +238,17 @@ describe("canonical documents, version 1", () => {
       const cancelled = editDocument(edit("orderChange", "lines"), "changeKind", "cancellation");
       expect(validate("orderChange", cancelled)).toBe(true);
     });
+    it("accepts a replacement: every line with its quantity, and no action", () => {
+      const line = { product: { gtin: "9520000010010" }, quantity: { value: "18", unit: "PCE" } };
+      const whole = { ...(edit("orderChange", "changeKind", "replacement") as object) };
+      expect(validate("orderChange", { ...whole, lines: [{ lineNumber: 1, ...line }] })).toBe(true);
+      const { quantity: _, ...unquantified } = line;
+      expect(
+        validate("orderChange", { ...whole, lines: [{ lineNumber: 1, ...unquantified }] }),
+      ).toBe(false);
+      expect(validate("orderChange", { ...whole, lines: [] })).toBe(false);
+      expect(validate("orderChange", editDocument(whole, "lines"))).toBe(false);
+    });
     it("accepts a cancelled line without a quantity", () => {
       expect(
         change("lines.1", {
@@ -225,7 +260,9 @@ describe("canonical documents, version 1", () => {
     });
     it.each([
       ["a change without its kind", "changeKind", undefined],
-      ["an unknown kind", "changeKind", "replacement"],
+      ["an unknown kind", "changeKind", "amendment"],
+      ["a cancellation that has lines", "changeKind", "cancellation"],
+      ["a replacement whose lines have an action", "changeKind", "replacement"],
       ["a change that does not name the order", "references", [{ type: "contract", value: "C-1" }]],
       ["a change without any reference", "references", []],
       ["a line without its action", "lines.0.action", undefined],
@@ -233,6 +270,52 @@ describe("canonical documents, version 1", () => {
       ["an added line without a quantity", "lines.2.quantity", undefined],
     ])("rejects %s", (_label, path, value) => {
       expect(change(path, value)).toBe(false);
+    });
+  });
+
+  describe("price catalogue", () => {
+    it("accepts a catalogue for every buyer", () => {
+      expect(validate("priceCatalogue", edit("priceCatalogue", "parties.buyer"))).toBe(true);
+    });
+    it.each([
+      ["an unknown kind of catalogue", "catalogueKind", "partial"],
+      ["an unknown action", "lines.0.action", "cancelled"],
+      ["an unknown kind of price", "lines.0.prices.0.kind", "average"],
+      ["a price without its amount", "lines.0.prices.0.amount", undefined],
+      ["a negative price", "lines.0.prices.0.amount", "-1.00"],
+      ["a negative minimum quantity", "lines.0.ordering.minimumQuantity.value", "-12"],
+      ["ordering conditions that say nothing", "lines.0.ordering", {}],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("priceCatalogue", edit("priceCatalogue", path, value))).toBe(false);
+    });
+  });
+
+  describe("inventory report", () => {
+    it("accepts a stock below zero, as some systems count it", () => {
+      const path = "lines.0.quantities.0.quantity.value";
+      expect(validate("inventoryReport", edit("inventoryReport", path, "-3"))).toBe(true);
+    });
+    it.each([
+      ["a product without a quantity", "lines.0.quantities", []],
+      ["an unknown state of the stock", "lines.0.quantities.0.kind", "lost"],
+      ["a quantity without its state", "lines.0.quantities.0.kind", undefined],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("inventoryReport", edit("inventoryReport", path, value))).toBe(false);
+    });
+  });
+
+  describe("sales report", () => {
+    it("accepts a correction of sales reported before", () => {
+      const document = edit("salesReport", "lines.0.soldQuantity.value", "-2");
+      expect(validate("salesReport", document)).toBe(true);
+    });
+    it.each([
+      ["a negative return", "lines.0.returnedQuantity.value", "-1"],
+      ["a negative price", "lines.0.retailPrice", "-1.89"],
+      ["an amount given as a number", "lines.0.salesAmount", 88.83],
+      ["a period that is not a date", "periodEnd", "2030-W44"],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("salesReport", edit("salesReport", path, value))).toBe(false);
     });
   });
 
