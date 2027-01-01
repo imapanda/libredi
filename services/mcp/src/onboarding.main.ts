@@ -50,10 +50,10 @@ try {
     checker: await connect(["test", "production"]),
     person,
     processed: true,
-    log: (step) => console.log(`- ${step}`),
+    log: (step) => process.stdout.write(`- ${step}\n`),
   });
-  console.log(
-    `OK: the partner is in place through the tools alone, and a person promoted flow ${flowId}.`,
+  process.stdout.write(
+    `OK: the partner is in place through the tools alone, and a person promoted flow ${flowId}.\n`,
   );
 } finally {
   for (const client of clients) await client.close();

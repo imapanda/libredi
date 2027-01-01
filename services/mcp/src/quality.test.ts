@@ -162,6 +162,12 @@ describe("the tools, as an assistant meets them", () => {
   });
 });
 
+describe("the list of tools", () => {
+  it("does not change while the service runs, and says so", () => {
+    expect(assistant.client.getServerCapabilities()?.tools).toEqual({ listChanged: false });
+  });
+});
+
 describe("a tool there is not", () => {
   it("is refused as any call is, and what is left to a person is said so", async () => {
     for (const name of ["promote_flow", "create_token", "set_endpoint_secret"]) {

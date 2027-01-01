@@ -345,6 +345,8 @@ export class Toolbox {
    */
   serve(server: McpServer, apiFor: ApiFor, onFault?: OnFault): void {
     this.#answerUnknown(server);
+    // The tools are those of the service for as long as it runs: no client waits for news of them.
+    server.server.registerCapabilities({ tools: { listChanged: false } });
     for (const { name, config, run } of this.#tools) {
       operationsOf(name);
       server.registerTool(name, config, (input: unknown) =>
