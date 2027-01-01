@@ -185,9 +185,16 @@ button {
   border-color: var(--color-accent);
 }
 
-button:disabled,
-button[aria-disabled="true"] {
+button:disabled {
   opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* It may have the focus, whose outline an opacity would make too faint (3:1, WCAG 1.4.11). */
+button[aria-disabled="true"] {
+  background: var(--color-muted);
+  border-color: var(--color-muted);
+  color: var(--color-bg);
   cursor: not-allowed;
 }
 

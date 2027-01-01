@@ -1,5 +1,5 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { rowOf } from "./features/errors/check.ts";
 import { decodeFile, decodeStart, splitSegments } from "./segments.ts";
 
@@ -50,6 +50,40 @@ describe("splitSegments", () => {
       { text: "UNZ+1", offset: 11 },
     ]);
     expect(splitSegments(utf8("UNB+A'\r\n"))).toEqual([{ text: "UNB+A'", offset: 0 }]);
+  });
+
+  it("finds the service characters of UNA after a byte order mark or line breaks, as the parser does", () => {
+    const expected = ["UNA:+.? ~", "UNB+A'B~", "UNZ+1~"];
+    const body = "UNA:+.? ~\r\nUNB+A'B~UNZ+1~";
+    const files: [Uint8Array, number][] = [
+      [utf8(`\r\n${body}`), 2],
+      [new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(body)]), 3],
+      // A mark before a file that is not UTF-8 is still one.
+      [new Uint8Array([0xef, 0xbb, 0xbf, ...latin1(`${body}FTX+\u00e9~`)]), 3],
+    ];
+    for (const [bytes, first] of files) {
+      const segments = splitSegments(bytes);
+      expect(segments.slice(0, 3).map((segment) => segment.text)).toEqual(expected);
+      expect(segments.slice(0, 2).map((segment) => segment.offset)).toEqual([first, first + 11]);
+    }
+  });
+
+  it("reads only the beginning of a large file, and cuts a segment that is no segment", () => {
+    const segment = "FTX+AAI+++SOCI\u00c9T\u00c9'";
+    const large = latin1(segment.repeat(1_000_000));
+    const decoded = vi.spyOn(TextDecoder.prototype, "decode");
+    const shown = splitSegments(large, 2_001);
+    const read = decoded.mock.calls.map(([bytes]) => (bytes as Uint8Array).byteLength);
+    decoded.mockRestore();
+    expect(shown).toHaveLength(2_001);
+    expect(shown.at(-1)).toEqual({ text: segment, offset: 2_000 * segment.length });
+    expect(Math.max(...read)).toBeLessThanOrEqual(1024 * 1024);
+
+    // Rows past the first read are found all the same, a character split by a cut included.
+    const wide = utf8(`${"\u00e9".repeat(600_000)}'`.repeat(3));
+    const rows = splitSegments(wide, 10);
+    expect(rows.map(({ offset }) => offset)).toEqual([0, 1_200_001, 2_400_002]);
+    expect(rows[0]?.text).toHaveLength(10_001);
   });
 
   it("gives offsets where the bytes of the file are the segment, in either character set", () => {

@@ -1,7 +1,7 @@
 import { ApiError } from "@libredi/api-client";
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { I18nProvider, type Language, useI18n } from "./i18n/i18n.tsx";
 import { LoginPage } from "./LoginPage.tsx";
 import { createAppRouter } from "./router.tsx";
@@ -41,7 +41,13 @@ function Gate({ history }: { history: RouterHistory | undefined }) {
     if (status === "anonymous") queryClient.clear();
   }, [status, queryClient]);
 
-  if (status === "anonymous") return <LoginPage />;
+  // Signed out, or the session ended: not the first page of a visit.
+  const signedIn = useRef(false);
+  useEffect(() => {
+    if (status === "signed-in") signedIn.current = true;
+  }, [status]);
+
+  if (status === "anonymous") return <LoginPage returned={signedIn.current} />;
   if (status === "restoring") return <p role="status">{t("dashboard.loading")}</p>;
   if (status === "unreachable") {
     return (

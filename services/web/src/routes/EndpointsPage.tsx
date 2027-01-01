@@ -111,14 +111,14 @@ export function EndpointsPage() {
           }}
         />
       )}
-      {/* Always there, so that what it says is announced even when the focus goes to the panel. */}
-      <div role="status">
-        {notice !== undefined && (
-          <p id={`${id}-notice`} tabIndex={-1}>
-            {notice}
-          </p>
-        )}
-      </div>
+      {/* The focus goes to what was saved, which is read then; to the panel of the secrets when it
+          opens: this region, always there, says what to do. */}
+      {notice !== undefined && sealing === undefined && (
+        <p id={`${id}-notice`} tabIndex={-1}>
+          {notice}
+        </p>
+      )}
+      <div role="status">{sealing === undefined ? null : notice && <p>{notice}</p>}</div>
       {endpoints.isPending ? (
         <p role="status">{t("endpoints.loading")}</p>
       ) : endpoints.isError ? (

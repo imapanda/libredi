@@ -96,8 +96,8 @@ export function MappingEditorPage({
       setFileError(mt("mappings.file.notYaml", { message: parsed.message }));
       return;
     }
-    if (!mayDiscard()) return;
     setFileError(undefined);
+    if (!mayDiscard()) return;
     setSelected(undefined);
     setOpen({ name, document: parsed.document, changed: false });
   };

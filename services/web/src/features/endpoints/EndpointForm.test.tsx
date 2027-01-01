@@ -211,7 +211,7 @@ describe("the form of an endpoint (#587)", () => {
     expect(screen.queryByText(/store it below/)).toBeNull();
   });
 
-  it("does nothing to the page once cancelled, even if the save ends later", async () => {
+  it("cannot be cancelled while it is saved, and does nothing to another environment", async () => {
     const api = fakeApi();
     api.config.endpoints.push(endpoint({}));
     let answer: () => void = () => {};
@@ -232,14 +232,16 @@ describe("the form of an endpoint (#587)", () => {
       await screen.findByRole("button", { name: "Change the endpoint “retailer-sftp”" }),
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
+    // It would be saved all the same, and nobody told.
     await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("form", { name: "Change the endpoint “retailer-sftp”" })).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
     await user.click(screen.getByRole("button", { name: "New endpoint" }));
     await user.type(screen.getByLabelText("Name"), "another");
-    const before = api.calls.length;
     answer();
-    // The list is read again, and the form opened meanwhile stays.
-    await waitFor(() => expect(api.calls.length).toBeGreaterThan(before + 1));
-    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("another");
+    await waitFor(() => expect(api.calls.some((call) => call.startsWith("PATCH"))).toBe(true));
+    await user.type(screen.getByLabelText("Name"), " one");
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("another one");
     expect(screen.queryByText("The endpoint “retailer-sftp” is saved.")).toBeNull();
   });
 

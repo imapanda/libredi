@@ -286,7 +286,7 @@ export function AlertSettingsForm({
       </div>
       <div className="row">
         <BusyButton type="submit" busy={save.isPending}>
-          {t("form.save")}
+          {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
         <BusyButton
           busy={test.isPending}

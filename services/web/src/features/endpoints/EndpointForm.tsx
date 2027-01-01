@@ -538,11 +538,12 @@ export function EndpointForm({
       {save.isError && <ProblemMessage error={save.error} message="endpoints.saveError" />}
       <div className="row">
         <BusyButton type="submit" busy={save.isPending}>
-          {t("form.save")}
+          {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
-        <button type="button" onClick={onCancel}>
+        {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
+        <BusyButton busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
-        </button>
+        </BusyButton>
       </div>
     </form>
   );

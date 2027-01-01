@@ -100,6 +100,7 @@ export const fr: Messages = {
   "nav.flows": "Flux",
   "column.id": "Identifiant",
   "form.save": "Enregistrer",
+  "form.saving": "Enregistrement…",
   "form.cancel": "Annuler",
   "form.saved": "«\u00A0{name}\u00A0» est enregistré.",
   "partners.title": "Partenaires",
@@ -316,6 +317,7 @@ export const fr: Messages = {
   "tokens.status.revoked": "Révoqué",
   "tokens.status.expired": "Expiré",
   "tokens.revoke": "Révoquer",
+  "tokens.revoked": "Le jeton «\u00A0{name}\u00A0» est révoqué\u00A0: il ne fonctionne plus.",
   "tokens.revokeLabel": "Révoquer le jeton «\u00A0{name}\u00A0»",
   "tokens.revokeConfirm":
     "Révoquer le jeton «\u00A0{name}\u00A0»\u00A0? Il cesse de fonctionner immédiatement.",

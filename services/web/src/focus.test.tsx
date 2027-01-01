@@ -140,7 +140,26 @@ describe("the focus, when a form opens, closes or is saved (#593)", () => {
     await waitFor(() =>
       expect(within(row.closest("tr") as HTMLElement).queryByRole("button")).toBeNull(),
     );
-    await focused(screen.getByRole("rowheader", { name: "erp import" }));
+    await focused(screen.getByText("The token “erp import” is revoked: it no longer works."));
+  });
+
+  it("the sign-in page has it after a sign-out, not on the first visit", async () => {
+    const { user } = await open("/partners");
+    await user.click(await button("Sign out"));
+    await focused(await screen.findByRole("heading", { level: 2, name: "Sign in" }));
+  });
+
+  it("the outcome of a bulk replay has it, and so does a selection cleared", async () => {
+    const { user } = await open("/messages", (api) => {
+      api.addMessage({ fileName: "failed.edi", state: "failed" });
+    });
+    await user.click(await screen.findByRole("checkbox", { name: "Select failed.edi" }));
+    const clear = screen.getByRole("button", { name: "Clear the selection" });
+    await user.click(clear);
+    expect(screen.getByText("Selected: 0 of 100 at most per replay.")).toBeTruthy();
+    expect(document.activeElement).toBe(clear);
+    expect((clear as HTMLButtonElement).disabled).toBe(false);
+    expect(clear.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("a replay gives it to its outcome, with the link", async () => {

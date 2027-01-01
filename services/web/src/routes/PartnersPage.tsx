@@ -88,7 +88,7 @@ export function PartnersPage() {
         />
       )}
       {saved !== undefined && (
-        <p role="status" id={`${id}-saved`} tabIndex={-1}>
+        <p id={`${id}-saved`} tabIndex={-1}>
           {saved}
         </p>
       )}
@@ -281,11 +281,12 @@ function PartnerForm({
       {save.isError && <ProblemMessage error={save.error} message="partners.saveError" />}
       <div className="row">
         <BusyButton type="submit" busy={save.isPending}>
-          {t("form.save")}
+          {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
-        <button type="button" onClick={onCancel}>
+        {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
+        <BusyButton busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
-        </button>
+        </BusyButton>
       </div>
     </form>
   );

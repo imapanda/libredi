@@ -7,6 +7,15 @@ let question: string | undefined;
 /** Whether the page may be replaced: always without unsaved changes, else when the person agrees. */
 export const mayDiscard = (): boolean => question === undefined || globalThis.confirm(question);
 
+/** The same function at each render: the router registers the blocker again when it changes. */
+const leavesChanges = ({
+  current,
+  next,
+}: {
+  readonly current: { readonly pathname: string };
+  readonly next: { readonly pathname: string };
+}): boolean => current.pathname !== next.pathname && !mayDiscard();
+
 /**
  * Asks `text` before the changes of this page are lost (#591): on a link or the history of the
  * browser, on closing or reloading the tab (in the browser's own words), and wherever the console
@@ -22,6 +31,6 @@ export function useUnsavedGuard(text: string | undefined): void {
   useBlocker({
     disabled: text === undefined,
     enableBeforeUnload: text !== undefined,
-    shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && !mayDiscard(),
+    shouldBlockFn: leavesChanges,
   });
 }

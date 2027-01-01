@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { isPartlyReceived } from "../features/errors/plain.ts";
-import { useFocusNext } from "../focus.tsx";
+import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { randomId } from "../random-id.ts";
@@ -135,16 +135,16 @@ export function ReplayPanel({ message }: { message: Message }) {
               </label>
             </p>
           )}
-          <button
+          <BusyButton
             type="submit"
+            busy={replay.isPending}
             disabled={
-              replay.isPending ||
               (mode === "chosen" && (mappingId === "" || version === "")) ||
               (redelivers && !confirmed)
             }
           >
             {t("replay.submit", { environment: message.environment })}
-          </button>
+          </BusyButton>
           {replay.isError && <ProblemMessage error={replay.error} message="replay.error" />}
         </form>
       )}
