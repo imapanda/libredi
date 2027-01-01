@@ -31,7 +31,14 @@ registerSampleTools(TOOLS);
  * under the caller's token (#138). `onFault` is told of a failure of this server itself.
  */
 export function createTools(apiFor: ApiFor, onFault?: OnFault, version = "0.0.0"): McpServer {
-  const server = new McpServer({ name: "libredi", version }, { instructions: INSTRUCTIONS });
+  const server = new McpServer(
+    { name: "libredi", version },
+    {
+      instructions: INSTRUCTIONS,
+      // The tools are those of the service for as long as it runs: none comes or goes.
+      capabilities: { tools: { listChanged: false } },
+    },
+  );
   TOOLS.serve(server, apiFor, onFault);
   return server;
 }

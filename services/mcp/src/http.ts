@@ -140,6 +140,20 @@ export const REFUSED_TOKEN_MS = 30_000;
 export const VALID_TOKEN_MS = 60 * 60_000;
 /** Checks of known tokens of one address waiting for the api at once. */
 export const KNOWN_CHECKS_AT_ONCE = 100;
+/** Whom a request is served for, from its check to its tools. */
+class Caller {
+  readonly address: string;
+  /** Aborted when the client leaves. */
+  readonly left: AbortSignal;
+  constructor(address: string, left: AbortSignal) {
+    this.address = address;
+    this.left = left;
+  }
+}
+
+const silent = () => {};
+const QUIET = { debug: silent, info: silent, warn: silent, error: silent };
+
 /** What an API token looks like (services/api/src/auth/tokens.ts): anything else is none. */
 const TOKEN_FORM = /^libredi_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$/;
 export const REFUSALS_PER_MINUTE = 20;
@@ -252,6 +266,38 @@ class Refusals {
   }
 }
 
+/**
+ * Requests of one token, and of them all, that one replica serves at once. Each may hold a body of
+ * 1.5 MiB and the answers of the api while it runs (a list of every flow, a file of 4 MiB), in the
+ * 512 MiB of its container: past these, a request is told to come back in a second, before its body
+ * is read, and the others go on.
+ */
+export const AT_ONCE_PER_TOKEN = 8;
+export const AT_ONCE = 48;
+
+class InFlight {
+  readonly #tokens = new Map<string, number>();
+  #all = 0;
+
+  /** Takes a place for a token: undefined when it has too many, or the replica has. */
+  enter(token: string): (() => void) | "token" | "replica" {
+    const mine = this.#tokens.get(token) ?? 0;
+    if (mine >= AT_ONCE_PER_TOKEN) return "token";
+    if (this.#all >= AT_ONCE) return "replica";
+    this.#tokens.set(token, mine + 1);
+    this.#all += 1;
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      this.#all -= 1;
+      const now = (this.#tokens.get(token) ?? 1) - 1;
+      if (now === 0) this.#tokens.delete(token);
+      else this.#tokens.set(token, now);
+    };
+  }
+}
+
 /** The methods of Streamable HTTP; any other is 405, before anything reads the request. */
 const METHODS = new Set(["GET", "POST", "DELETE"]);
 
@@ -324,6 +370,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const now = options.now ?? Date.now;
   const refusals = new Refusals();
+  const inFlight = new InFlight();
   // Every call says whose it is: the api counts requests by client address, and believes this
   // header from the private network. Without it, every client of the MCP server would share one
   // address, and one of them at the api's limit would stop them all.
@@ -337,18 +384,38 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     };
   // The client of one tool says the call comes from the MCP server, and from which tool: the api
   // records each such call in its audit log, under the caller's token.
-  const toolClient = (token: string, address: string) => (tool: string) =>
-    createApiClient({
-      baseUrl: options.apiUrl,
-      token,
-      timeoutMs: API_TIMEOUT_MS,
-      fetch: fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool }),
-    });
-  const handler = createMcpHandler(({ authInfo }) =>
-    createTools(
-      toolClient(authInfo?.token ?? "", String(authInfo?.extra?.["clientAddress"] ?? "")),
-      options.onError,
-    ),
+  const toolClient = (token: string, { address, left }: Caller) => {
+    return (tool: string) => {
+      const send = fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool });
+      return createApiClient({
+        baseUrl: options.apiUrl,
+        token,
+        timeoutMs: API_TIMEOUT_MS,
+        // A client that leaves is waited for by nobody: what is asked for it stops.
+        fetch: (input, init) =>
+          send(input, {
+            ...init,
+            signal: init?.signal ? AbortSignal.any([init.signal, left]) : left,
+          }),
+      });
+    };
+  };
+  const handler = createMcpHandler(
+    ({ authInfo }) => {
+      const caller = authInfo?.extra?.["caller"];
+      if (authInfo === undefined || !(caller instanceof Caller)) {
+        throw new Error("a request without its caller");
+      }
+      return createTools(toolClient(authInfo.token, caller), options.onError);
+    },
+    {
+      ...(options.onError === undefined ? {} : { onerror: options.onError }),
+      // What the SDK writes goes to the log of the service, as its errors do, and not to the
+      // console, where it would be no line of that log and may quote a request (ADR 14).
+      logger: QUIET,
+      // The tools do not change while the service runs: no client waits for news of them.
+      maxSubscriptions: 0,
+    },
   );
   const health = { status: "ok", service: options.service };
   const allowedOrigins = [...(options.allowedOrigins ?? [])];
@@ -534,6 +601,25 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       refusals.end(address, known);
     }
 
+    // Gone while its token was checked: nothing to answer, and its connection closes only once.
+    if (left.signal.aborted) return;
+    const place = inFlight.enter(token);
+    if (typeof place !== "function") {
+      if (place === "token") {
+        limited(1, `More than ${AT_ONCE_PER_TOKEN} requests of this token are running.`);
+      } else {
+        sendJson(
+          response,
+          503,
+          problem(503, "Service Unavailable", "The server is busy. Retry in 1 second."),
+          { "content-type": "application/problem+json", "retry-after": "1" },
+        );
+      }
+      return;
+    }
+    // Once, however the request ends: answered, failed, or its client gone.
+    response.once("close", place);
+
     const body = request.method === "POST" ? await readBody(request) : undefined;
     if (request.method === "POST" && body === undefined) {
       sendJson(
@@ -571,7 +657,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           token,
           clientId: "libredi-api-token",
           scopes: [],
-          extra: { clientAddress: address },
+          extra: { caller: new Caller(address, left.signal) },
         },
       },
     );

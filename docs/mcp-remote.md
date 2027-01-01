@@ -36,7 +36,8 @@ of each tool, and every operation of the api that has none, with the reason.
 - The service passes the token on to the api for every call: **the api's roles decide** what the
   assistant may read. It keeps no credential of its own.
 - It is stateless: each request gets a fresh MCP server, so any number of `mcp` replicas can serve
-  one assistant (`docker compose up --scale mcp=3`).
+  one assistant (`docker compose up --scale mcp=3`). There is no session to open, keep or close, and
+  no stream of news: the tools do not change while the service runs, which it tells its clients.
 - It takes the methods of Streamable HTTP, `GET`, `POST` and `DELETE`; any other gets 405,
   `OPTIONS` included: it answers no CORS preflight, so a page of another origin cannot call it. A
   request it cannot finish (a client that leaves in the middle of its request) is closed and
@@ -172,6 +173,10 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
   token (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the
   api's explanation, and a request the api limits before the tools gets 429 with the api's
   `Retry-After`.
+- A replica serves 8 requests of one token at once, and 48 in all: each may hold a body of 1.5 MiB
+  and the answers of the api. Beyond, 429 for the token or 503 for the replica, with
+  `Retry-After: 1`, before the body is read; more replicas serve more. A client that leaves stops
+  what was asked of the api for it.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;
@@ -184,6 +189,28 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
   `LIBREDI_TRUSTED_FORWARDERS` (in `compose.yaml`, the proxies), and the api only from the proxies
   and the MCP server: no other service of the private networks chooses the address a client is
   counted by.
+
+## From a specification to a flow
+
+What a partner needs is put in place through the tools alone; a person gives the secrets, and
+promotes. [`services/mcp/src/onboarding.ts`](../services/mcp/src/onboarding.ts) is the whole sequence
+with an invented partner, run on every change against the api, and by `e2e/assistant.sh` against a
+stack:
+
+1. **Read.** `ingest_specification` keeps the guide and the samples; `read_specification` gives them
+   back; `validate_sample` checks the samples; `read_reference` says how a mapping is written, and
+   the canonical document it gives.
+2. **Describe.** `create_partner` with the identifier its interchanges have as sender, and
+   `create_endpoint`, whose secret a person stores in the console.
+3. **Draft.** `create_mapping`, then `create_mapping_version`: every field with its confidence and the
+   page it comes from, `low` where the guide is unclear. `run_mapping` on the input of each fixture.
+4. **Try.** `create_flow`, then `send_test_file`. `get_message` says how it went,
+   `get_message_history` why it failed and where, and `read_message_file` gives the message as the
+   mapping reads it, to run the mapping on it.
+5. **Correct.** `update_partner`, a new `create_mapping_version`, `update_flow`, then
+   `replay_messages`: the same file, with the correction.
+6. **Hand over.** `check_promotion` says what is missing. A person reviews the fields of low
+   confidence, creates production's endpoints, and promotes the flow in the console.
 
 ## A partner's specification and samples
 
@@ -235,6 +262,6 @@ assistant, calls every tool, and finds no word of it outside the markers.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `LIBREDI_API_URL` | `http://api:8080` | Where the service reaches the api, inside the deployment. |
-| `MCP_ALLOWED_ORIGINS` | empty | Hostnames (or origins) a browser page may call the server from, separated by commas. A request whose `Origin` is not listed gets 403, against DNS rebinding as the MCP specification asks; a request without `Origin`, as assistants and other non-browser clients send, passes. |
+| `MCP_ALLOWED_ORIGINS` | empty (`.env` sets it in Compose) | Hostnames (or origins) a browser page may call the server from, separated by commas. A request whose `Origin` is not listed gets 403, against DNS rebinding as the MCP specification asks; a request without `Origin`, as assistants and other non-browser clients send, passes. |
 | `LIBREDI_TRUSTED_FORWARDERS` | empty: the private networks and this host | Who may say the address of a client in `X-Forwarded-For`: host names (resolved every 15 seconds, all their addresses; an address a name no longer gives is believed one more minute), addresses or networks, separated by commas. `compose.yaml` sets `proxy,proxy-tls`. The names must be this deployment's alone: do not attach a network of another project with containers of the same names. |
 | `PORT` | `8080` | The port of the service, as for every service. |

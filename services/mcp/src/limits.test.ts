@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
 import {
+  AT_ONCE,
+  AT_ONCE_PER_TOKEN,
   addressKey,
   bound,
   clientAddress,
@@ -327,6 +329,115 @@ describe("a client that leaves during its answer", () => {
       await new Promise((resolve) => setTimeout(resolve, 400));
       expect((await post(GOOD, "198.51.100.4")).status).toBe(200);
       expect((await fetch(`${base}/healthz`)).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("requests at once", () => {
+  /** A call of a tool, as a client sends it; the answer comes once the api has answered. */
+  const calling = (base: string, token: string, signal?: AbortSignal) =>
+    fetch(`${base}/`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        // Each token from an address of its own.
+        "x-forwarded-for": `203.0.113.${Number.parseInt(token.slice(8, 24), 10)}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_mappings", arguments: {} },
+      }),
+      ...(signal === undefined ? {} : { signal }),
+    });
+  const tokenOf = (n: number) => `libredi_${String(n).padStart(16, "0")}_${"v".repeat(43)}`;
+
+  /** An api that keeps the calls of the tools waiting until they are let go. */
+  function waiting() {
+    const held: { release: () => void; signal: AbortSignal | null | undefined }[] = [];
+    const api = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("/auth/me")) {
+        return Response.json({ id: "1", name: "assistant", role: "viewer" });
+      }
+      await new Promise<void>((release, reject) => {
+        held.push({ release, signal: init?.signal });
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+      return Response.json({ items: [] });
+    }) as typeof globalThis.fetch;
+    const until = async (count: number) => {
+      while (held.length < count) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    return { api, held, until };
+  }
+
+  it("are bounded for a token, and the others go on", async () => {
+    const { api, held, until } = waiting();
+    const { base, close } = await serve(api);
+    try {
+      const running = Array.from({ length: AT_ONCE_PER_TOKEN }, () => calling(base, tokenOf(1)));
+      await until(AT_ONCE_PER_TOKEN);
+      const more = await calling(base, tokenOf(1));
+      expect(more.status).toBe(429);
+      expect(more.headers.get("retry-after")).toBe("1");
+      const other = calling(base, tokenOf(2));
+      await until(AT_ONCE_PER_TOKEN + 1);
+      for (const { release } of held) release();
+      for (const answer of await Promise.all([...running, other])) expect(answer.status).toBe(200);
+      // Their places are free again.
+      const next = calling(base, tokenOf(1));
+      await until(AT_ONCE_PER_TOKEN + 2);
+      held.at(-1)?.release();
+      expect((await next).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+
+  it("are bounded for the replica, which says when to come back", async () => {
+    const { api, held, until } = waiting();
+    const { base, close } = await serve(api);
+    try {
+      const running = Array.from({ length: AT_ONCE }, (_, n) =>
+        calling(base, tokenOf(1 + Math.floor(n / AT_ONCE_PER_TOKEN))),
+      );
+      await until(AT_ONCE);
+      const more = await calling(base, tokenOf(99));
+      expect(more.status).toBe(503);
+      expect(more.headers.get("retry-after")).toBe("1");
+      expect((await fetch(`${base}/healthz`)).status).toBe(200);
+      for (const { release } of held) release();
+      await Promise.all(running);
+    } finally {
+      await close();
+    }
+  });
+
+  it("stop what they asked of the api when their client leaves, and free their place", async () => {
+    const { api, held, until } = waiting();
+    const { base, close } = await serve(api);
+    try {
+      for (let round = 0; round < 3; round++) {
+        const leaving = new AbortController();
+        const calls = Array.from({ length: AT_ONCE_PER_TOKEN }, () =>
+          calling(base, tokenOf(1), leaving.signal).catch(() => "left"),
+        );
+        await until((round + 1) * AT_ONCE_PER_TOKEN);
+        leaving.abort();
+        expect(await Promise.all(calls)).toEqual(calls.map(() => "left"));
+        while (held.some(({ signal }) => signal?.aborted !== true)) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+      const next = calling(base, tokenOf(1));
+      await until(3 * AT_ONCE_PER_TOKEN + 1);
+      held.at(-1)?.release();
+      expect((await next).status).toBe(200);
     } finally {
       await close();
     }

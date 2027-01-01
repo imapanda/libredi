@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { type Assistant, startInstance, type TestInstance } from "./testing.ts";
 import { ERRORS } from "./tool.ts";
 
@@ -44,6 +45,29 @@ const errors = () =>
     "| --- | --- |",
     ...Object.entries(ERRORS).map(([code, meaning]) => `| \`${code}\` | ${meaning} |`),
   ].join("\n");
+
+describe("the settings of the service", () => {
+  it("are those of docs/mcp-remote.md, and compose.yaml passes the ones an operator sets (#675)", () => {
+    const page = readFileSync(DOC, "utf8");
+    const table = page.slice(page.indexOf("## Configuration"));
+    const documented = [...table.matchAll(/^\| `([A-Z_]+)` \|/gm)].map((m) => m[1] as string);
+    expect(documented.length).toBeGreaterThan(3);
+    const compose = parse(readFileSync(new URL("../../../compose.yaml", import.meta.url), "utf8"), {
+      merge: true,
+    }) as { services: { mcp: { environment: Record<string, string> } } };
+    const passed = compose.services.mcp.environment;
+    const source = readFileSync(new URL("./server.ts", import.meta.url), "utf8");
+    for (const name of documented.filter((one) => one !== "PORT")) {
+      expect(passed, name).toHaveProperty(name);
+    }
+    for (const [, name] of source.matchAll(/env\["([A-Z_]+)"\]/g)) {
+      expect(documented, name).toContain(name);
+    }
+    expect(readFileSync(new URL("../../../.env.example", import.meta.url), "utf8")).toMatch(
+      /^MCP_ALLOWED_ORIGINS=$/m,
+    );
+  });
+});
 
 describe("docs/mcp-remote.md", () => {
   it.each([
