@@ -132,18 +132,18 @@ of real companies. They stay on the pilot machine ([rules](pilot.md#rules-for-re
 
 - `libredi pilot` refuses to run on folders that are in a Git checkout.
 - `scripts/check-real-data.mjs` refuses the names of a pilot's files, archives and office documents,
-  and any file with an EDIFACT segment whose party is not fictitious (a number that is not of the GS1
-  prefix 952). CI runs it on every pull request, when the file is on GitHub already: make it the
+  and any file with an EDIFACT segment whose party is not fictitious (a number that is not of the
+  GS1 prefix 952). CI runs it on every pull request, when the file is on GitHub already: make it the
   pre-commit hook of each checkout you work in.
 
   ```bash
   ln -s ../../scripts/check-real-data.mjs .git/hooks/pre-commit
   ```
 
-  It sees the obvious only. An ERP file, a name without a number or a price looks like any other, and
-  a hook is easily skipped: the rule is to work on real files nowhere near a checkout.
-- A bug found on a real file is reported with a fictitious one that shows it: the same segments, GLNs,
-  names and amounts of your own making. Never a screenshot of the console, a log or a report.
+  It sees the obvious only. An ERP file, a name without a number or a price looks like any other,
+  and a hook is easily skipped: the rule is to work on real files nowhere near a checkout.
+- A bug found on a real file is reported with a fictitious one that shows it: the same segments,
+  GLNs, names and amounts of your own making. Never a screenshot of the console, a log or a report.
 - An issue gets counts: `libredi pilot report pilot.yaml --outside` prints what may leave the
   machine, counts and types of messages, without a name, a date, a document or a value. Read it
   before you paste it, and paste nothing else of `reports/`.
