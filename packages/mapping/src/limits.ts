@@ -25,7 +25,7 @@ export interface Limits {
   readonly maxOutputSize: number;
   /** Most fields of a mapping, at every depth. */
   readonly maxFields: number;
-  /** Longest expression, in characters. */
+  /** Longest expression, in characters: what contracts/mapping/mapping.schema.json allows. */
   readonly maxExpressionLength: number;
   /** Most characters of all the expressions of a mapping together. */
   readonly maxMappingLength: number;
@@ -41,6 +41,6 @@ export const DEFAULT_LIMITS: Limits = {
   maxNesting: 100,
   maxOutputSize: 10_000_000,
   maxFields: 2_000,
-  maxExpressionLength: 20_000,
+  maxExpressionLength: 1_000,
   maxMappingLength: 500_000,
 };

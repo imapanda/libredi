@@ -1,3 +1,4 @@
+import { mappingSchema } from "@libredi/contracts/mapping-schema";
 import { evaluateMapping } from "@libredi/contracts/reference-evaluator";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -841,7 +842,9 @@ describe("compileMapping", () => {
         ).toMatchObject({ code: "TOO_LONG", field: "h.f998", limit: "maxFields" });
       });
 
-      it("the length of an expression, and of all of them", () => {
+      it("the length of an expression, which is that of the contract, and of all of them", () => {
+        const { text } = mappingSchema["$defs"] as { text: { maxLength: number } };
+        expect(DEFAULT_LIMITS.maxExpressionLength).toBe(text.maxLength);
         const long = { maxExpressionLength: 10, maxMappingLength: 15 };
         expect(refused({ fields: many(1, "1234567890") }, long)).toBeUndefined();
         expect(refused({ fields: many(1, "12345678901") }, long)).toMatchObject({
@@ -865,7 +868,8 @@ describe("compileMapping", () => {
 
       it("an expression that nests too deep to parse", () => {
         const expression = `${"(".repeat(9_000)}1${")".repeat(9_000)}`;
-        expect(refused({ fields: { a: { expression } } })).toMatchObject({
+        const long = { maxExpressionLength: 20_000 };
+        expect(refused({ fields: { a: { expression } } }, long)).toMatchObject({
           code: "TOO_DEEP",
           field: "a",
         });
