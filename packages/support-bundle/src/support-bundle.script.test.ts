@@ -60,6 +60,8 @@ const PLANTED = {
   // Compose writes its $ twice and quotes it: what the services log is the value itself.
   quotedSecret: `it's-$5-"zone"`,
   relayPassword: "relay-pass-of-alertmanager",
+  relayFile: "password-alone-in-its-file",
+  blockSecret: "second-line-of-a-block",
   jwt: `eyJ${"hbGciOi1".repeat(3)}.${"eyJzdWIi".repeat(3)}.${"SflKxwRJ".repeat(3)}`,
   sealed: `lsec2.k2.${"aB3".repeat(14)}.${"xY9".repeat(14)}`,
 } as const;
@@ -107,7 +109,7 @@ case "$*" in
     case "$sql" in
       *api.partner_identifiers*) cat "$WORLD/names" ;;
       *"FROM users"*) echo "sftp-user|${PEOPLE.sftpUser}" ;;
-      *"Messages by environment"*) cat "$WORLD/figures" ;;
+      *"Messages by environment"*) cat "$WORLD/figures"; [ -z "\${STUB_FIGURES_CUT:-}" ] ;;
       *) echo "unexpected query" >&2; exit 9 ;;
     esac; exit ;;
   *) echo "unexpected: docker $*" >&2; exit 9 ;;
@@ -128,6 +130,7 @@ while [ "$1" != --entrypoint ]; do
   esac
 done
 shift 4
+[ -z "\${STUB_HANG_AT:-}" ] || [ "$1" != "$STUB_HANG_AT" ] || exec sleep 30
 [ -z "\${STUB_BROKEN:-}" ] || [ "$1" != "$STUB_BROKEN" ] || { echo "TypeError: broken" >&2; exit 1; }
 [ -z "\${STUB_LEAK:-}" ] || [ "$1" != text ] || { cat; exit; }
 case "$1" in scan) set -- scan "$jail$2" ;; esac
@@ -237,6 +240,7 @@ beforeEach(() => {
     join(install, "config/alertmanager/alertmanager.yml"),
     `global:\n  smtp_auth_password: '${PLANTED.relayPassword}'\nreceivers:\n  - webhook_configs:\n      - url: https://chat.zanzibar.test/hooks/9f3c7a21\n`,
   );
+  writeFileSync(join(install, "config/alertmanager/smtp-password"), `${PLANTED.relayFile}\n`);
   writeFileSync(
     join(install, "compose.override.yaml"),
     `services:\n  worker:\n    mem_limit: 1g\n    environment:\n      PARTNER_SECRET: ${PLANTED.overrideSecret}\n`,
@@ -263,7 +267,10 @@ beforeEach(() => {
       "  worker:",
       "    environment:",
       `      PARTNER_SECRET: ${PLANTED.overrideSecret}`,
-      `      QUOTED_SECRET: '${PLANTED.quotedSecret.replace("$", "$$$$").replace("'", "''")}'`,
+      "      BLOCK_SECRET: |-",
+      "        first line of the block",
+      `        ${PLANTED.blockSecret}`,
+      `      QUOTED_SECRET: '${PLANTED.quotedSecret.replaceAll("$", "$$$$").replaceAll("'", "''")}'`,
       "networks:",
       "  db:",
       "    name: libredi_db",
@@ -487,6 +494,54 @@ describe("scripts/support-bundle.sh", () => {
     expect(files["logs/worker.log"]).not.toMatch(/sftp\.zanzibar|zanzibar-sftp|9520000000011/);
   });
 
+  it("tells a last look that broke from one that found something", () => {
+    const run = bundle([], { STUB_BROKEN: "scan" });
+    expect(run.status).toBe(1);
+    expect(run.err).toContain("TypeError: broken");
+    expect(run.err).toContain("the last check did not end (1), so there is no bundle");
+    expect(run.err).not.toContain("still hold something");
+    expect(readdirSync(out)).toEqual([]);
+  });
+
+  it("leaves no half-made bundle when it is stopped", () => {
+    const script = join(install, "scripts/support-bundle.sh");
+    const run = spawnSync("timeout", ["--signal", "TERM", "6", "sh", script, "--out", out], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+        HOME: folder,
+        TMPDIR: world,
+        WORLD: world,
+        STUB_HANG_AT: "names",
+      },
+    });
+    expect(run.status).toBe(124);
+    expect(readdirSync(out)).toEqual([]);
+  });
+
+  it("says that the counts were cut short, and keeps those it has", () => {
+    expect(bundle([], { STUB_FIGURES_CUT: "1" }).status).toBe(0);
+    const files = contents();
+    expect(files["figures.txt"]).toContain("production | failed | 12");
+    expect(files["README.txt"]).toContain("figures.txt is cut short");
+  });
+
+  it("is made on a host and for a partner whose names are words of the bundle", () => {
+    writeFileSync(
+      join(world, "names"),
+      "partner|support\npartner|Bundle\nendpoint|folder\nidentifier|200\ntoken|LIBREDI\n",
+    );
+    const run = bundle();
+    expect(run.status, run.err).toBe(0);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("does not start when a secret cannot be read", () => {
+    chmodSync(join(install, "config/secrets/hook"), 0o000);
+    const run = bundle();
+    expect(run.status).toBe(1);
+    expect(run.err).toMatch(/you cannot read .*config\/secrets\/hook : run this as their owner/);
+  });
+
   it("says when the logs of a service were cut short", () => {
     expect(bundle([], { STUB_CUT: "worker" }).status).toBe(0);
     expect(contents()["README.txt"]).toContain(
@@ -515,6 +570,7 @@ describe("scripts/support-bundle.sh", () => {
       ["--since", "1h; rm"],
       ["--tail", "all"],
       ["--tail", "0"],
+      ["--tail", "100001"],
       ["--out", "/nowhere"],
       ["--backups", "/nowhere"],
     ]) {

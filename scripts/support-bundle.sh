@@ -9,7 +9,7 @@
 #
 # --out             where to write it; default the current folder
 # --since           how far back the logs go, as `docker logs --since` takes it: 24h by default
-# --tail            the most lines kept of each service, the last ones: 5000 by default
+# --tail            the most lines kept of each service, the last ones: 5000 by default, 100000 at most
 # --skip-endpoints  the diagnosis connects to no partner (diagnose.sh --skip-endpoints)
 # --backups         the folder of the backups, for the diagnosis
 #
@@ -24,7 +24,7 @@
 # only the fields of a list; whatever has the shape of a secret, an address or a document goes. Then
 # the files are read once more, and the command fails, leaving no bundle, if one still holds any of it.
 # Nothing is sent anywhere. Exits 0 when the bundle is written, 1 when it could not be made, 2 on a
-# wrong option.
+# wrong option or a missing tool.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -67,10 +67,11 @@ done
 [ -z "$backups" ] || [ -d "$backups" ] || wrong "--backups: no folder $backups"
 case "$since" in '' | -* | *[!A-Za-z0-9:.+-]*) wrong "--since takes a duration (24h) or a date (2030-10-14T02:00:00), not $since" ;; esac
 case "$tail" in '' | *[!0-9]* | 0*) wrong "--tail takes a number of lines, not $tail" ;; esac
-[ "${#tail}" -le 7 ] || wrong "--tail takes at most 7 digits"
-for tool in docker tar awk od; do
+[ "${#tail}" -le 6 ] && [ "$tail" -le 100000 ] || wrong "--tail takes at most 100000 lines"
+for tool in docker tar awk od timeout find; do
   command -v "$tool" >/dev/null 2>&1 || { echo "support-bundle: $tool is needed" >&2; exit 2; }
 done
+tar --version 2>/dev/null | grep -q GNU || { echo "support-bundle: GNU tar is needed" >&2; exit 2; }
 out=$(cd "$out" && pwd)
 [ -z "$backups" ] || backups=$(cd "$backups" && pwd)
 # They are mounted: --mount splits on ','.
@@ -84,7 +85,10 @@ cleanup() {
   status=$?
   rm -rf "$work"
   # Half a bundle, or one that did not pass its last check, is never left behind.
-  if [ "$status" -ne 0 ] && [ -n "$made" ]; then rm -f "$made.tar.gz" "$made.names"; fi
+  if [ -n "$made" ]; then
+    rm -f "$made.tar.gz.part" "$made.names.part"
+    [ "$status" -eq 0 ] || rm -f "$made.tar.gz" "$made.names"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -119,6 +123,9 @@ config=${LIBREDI_CONFIG_PATH:-$(sed -n 's/^LIBREDI_CONFIG_PATH=//p' .env 2>/dev/
   sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/")}
 config=${config:-./config}
 case "$config" in *,*) fail "the folders may not hold a comma: $config" ;; esac
+# A secret that cannot be read cannot be looked for.
+closed=$(find "$config/secrets" "$config/alertmanager" "$config/connectors" "$config/alerts" .env ! -readable 2>/dev/null | head -n 3 | tr '\n' ' ')
+[ -z "$closed" ] || fail "you cannot read $closed: run this as their owner, or with sudo"
 mkdir -p "$work/known/config" "$work/known/files" "$work/bundle/config" "$work/bundle/logs"
 
 # The values of the secret settings: those the containers get (.env, the override files and the
@@ -127,11 +134,14 @@ secret_name='(PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|KEY|CREDENTIAL|DATABASE_UR
 {
   printf '%s\n' "$stack" | awk -v secret="$secret_name" '
     /^    [^ ]/ { environment = ($1 == "environment:"); next }
-    environment && /^      [^ ]/ && $1 ~ secret { sub(/^ *[^ ]+ ?/, ""); print }' |
+    # A value of several lines, as a block: each is a secret.
+    block && /^        / { sub(/^ */, ""); print; next }
+    { block = 0 }
+    environment && /^      [^ ]/ && $1 ~ secret { sub(/^ *[^ ]+ ?/, ""); if ($0 ~ /^[|>]/) block = 1; else print }' |
     # As the containers get them: `config` writes a $ as $$, and quotes as YAML does.
     sed -e '/^"/{s/^"\(.*\)"$/\1/;s/\\\(["\\]\)/\1/g;}' -e "/^'/{s/^'\\(.*\\)'\$/\\1/;s/''/'/g;}" -e 's/\$\$/$/g'
   sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)\$/\2 \3/p" .env 2>/dev/null |
-    awk -v secret="$secret_name" '$1 ~ secret { sub(/^[^ ]+ /, ""); print }'
+    awk -v secret="$secret_name" '$1 ~ secret { sub(/^[^ ]+ /, ""); print; if (sub(/ +#.*$/, "")) print }'
 } | tr -d '\r' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/" >"$work/known/settings"
 
 # Who and what the installation names: `<kind>|<value>`. Read-only queries, of the running database.
@@ -158,6 +168,8 @@ SELECT n.kind || '|' || translate(n.value, E'\n\r', '  ') FROM (
 SQL
   database=1
 else
+  # What a query cut short had written is no list.
+  : >"$work/names"
   note "The database did not answer: the partners that only it knows are not in the names replaced. The logs hold no other field than those of the list either way."
 fi
 # The gateway's users, when the stack has a gateway: in its database.
@@ -168,7 +180,12 @@ fi
     "$(hostname 2>/dev/null || true)"; do
     case "$name" in '' | localhost | 127.0.0.1) ;; *) echo "host|$name" ;; esac
   done
-  echo "folder|$repo"
+  # The folders, and their last part, which Compose takes for the name of the project.
+  for path in "$repo" "$config" ${backups:+"$backups"}; do
+    case "$path" in /*) echo "folder|$path" ;; esac
+    echo "folder|${path##*/}"
+  done
+  printf '%s\n' "$stack" | sed -n 's/^name: */folder|/p'
   # The user of a cloud image names nobody, and is a word of many sentences.
   case "$(id -un)" in root | admin | ubuntu | debian | rocky | fedora | ec2-user | azureuser | libredi) ;; *) echo "user|$(id -un)" ;; esac
 } >"$work/known/names"
@@ -182,8 +199,9 @@ set -- --mount "type=bind,source=$repo/packages/support-bundle,target=/redact,re
 if [ -d "$config" ]; then
   set -- "$@" --mount "type=bind,source=$(cd "$config" && pwd),target=/known/config,readonly"
 fi
-for file in first-admin-token .auth .sftpgo-auth; do
+for file in first-admin-token .auth .sftpgo-auth .rotation/*; do
   [ -f "$file" ] || continue
+  mkdir -p "$work/known/files/$(dirname "$file")"
   : >"$work/known/files/$file"
   set -- "$@" --mount "type=bind,source=$repo/$file,target=/known/files/$file,readonly"
 done
@@ -200,7 +218,8 @@ done
   done
   printf ' "$@"\n'
 } >"$work/redact.sh"
-redact() { sh "$work/redact.sh" "$@"; }
+# Ten minutes are far more than it takes: without an end, a Docker that hangs would hold this for ever.
+redact() { timeout 600 sh "$work/redact.sh" "$@"; }
 
 # --- What goes in the bundle --------------------------------------------------------------------------
 
@@ -250,7 +269,7 @@ for file in connectors/connectors.json alerts/alerts.json retention/retention.js
 done
 
 if [ -n "$database" ]; then
-  query libredi <<'SQL' | put figures.txt text
+  query libredi >"$work/figures" <<'SQL' || note "The counts of the database could not all be read: figures.txt is cut short."
 \pset footer off
 \pset tuples_only off
 \pset format aligned
@@ -277,6 +296,7 @@ SELECT schemaname || '.' || relname AS table, pg_size_pretty(pg_total_relation_s
 \echo Connections
 SELECT usename AS role, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 1, 2;
 SQL
+  put figures.txt text <"$work/figures"
 fi
 
 for service in $(printf '%s\n' "$stack" | awk '/^[a-z]/ { top = $1; next } top == "services:" && /^  [^ ]/ { sub(/:$/, "", $1); print $1 }'); do
@@ -305,29 +325,39 @@ who made the bundle keeps the list of those with a number: ask them about a pseu
 
 $notes
 TEXT
-} >"$work/bundle/README.txt"
+} | put README.txt text
 
+# The last words of the redaction that broke: its own, and never what it was reading.
+errors() { tail -n 3 "$work/errors" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' >&2 || true; }
 if [ -s "$work/failed" ]; then
-  tail -n 3 "$work/errors" | LC_ALL=C tr -d '\000-\010\013-\037\177' >&2
+  errors
   fail "these could not be redacted, so there is no bundle: $(tr '\n' ' ' <"$work/failed")"
 fi
 
 # --- The last look, and the archive ---------------------------------------------------------------------
 
 progress "checking that nothing is left"
-if ! redact scan /bundle >"$work/left" 2>>"$work/errors"; then
+status=0
+redact scan /bundle >"$work/left" 2>>"$work/errors" || status=$?
+if [ "$status" -eq 3 ]; then
   echo "support-bundle: these places still hold something that looks like a secret, a name or a document:" >&2
   head -n 20 "$work/left" >&2
   fail "no bundle was written. Please report it, without the text itself (https://github.com/imapanda/libredi/issues)"
+elif [ "$status" -ne 0 ]; then
+  errors
+  fail "the last check did not end ($status), so there is no bundle"
 fi
 
 made="$out/libredi-support-$(date -u +%Y%m%dT%H%M%SZ)"
 [ ! -e "$made.tar.gz" ] && [ ! -e "$made.names" ] || { taken=$made; made=""; fail "$taken.tar.gz exists already"; }
 mv "$work/bundle" "$work/${made##*/}"
 # Without the name of the user who made it.
-tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$made.tar.gz" "${made##*/}" || fail "cannot write $made.tar.gz"
+tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$made.tar.gz.part" "${made##*/}" || fail "cannot write $made.tar.gz"
 mkdir "$work/bundle"
-redact names >"$made.names" || fail "cannot write $made.names"
+redact names >"$made.names.part" || fail "cannot write $made.names"
+# Under their names only once they are whole.
+mv "$made.names.part" "$made.names"
+mv "$made.tar.gz.part" "$made.tar.gz"
 
 echo "Wrote $made.tar.gz ($(($(wc -c <"$made.tar.gz") / 1024)) KiB): read it before you send it:"
 echo "  tar -xzf $made.tar.gz -C /tmp"

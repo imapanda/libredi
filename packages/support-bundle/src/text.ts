@@ -34,7 +34,8 @@ export const SECRET_SHAPES: readonly { readonly name: string; readonly pattern: 
   },
   {
     name: "a header that authenticates",
-    pattern: /\b(?:(?:proxy-)?authorization|(?:set-)?cookie)["']?\s{0,3}[:=]\s{0,3}(?!["']?\[)[^\r\n]{1,8000}/gi,
+    pattern:
+      /\b(?:(?:proxy-)?authorization|(?:set-)?cookie)["']?\s{0,3}[:=]\s{0,3}(?![\s"']{0,4}\[)[^\s][^\r\n]{0,8000}/gi,
   },
   {
     name: "a credential of a request",
@@ -46,7 +47,8 @@ export const SECRET_SHAPES: readonly { readonly name: string; readonly pattern: 
   },
   {
     name: "a user and a password",
-    pattern: /(?<![\w/:@.-])[^\s:@/"'()[\]]{1,64}:[^\s:@/"'()[\]]{3,128}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}/g,
+    pattern:
+      /(?<![\w/:@.-])[^\s:@/"'()[\]]{1,64}:[^\s:@/"'()[\]]{3,128}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}/g,
   },
   {
     name: "a password beside its name",
@@ -57,9 +59,16 @@ export const SECRET_SHAPES: readonly { readonly name: string; readonly pattern: 
   },
 ];
 
-/** The start of a document, or markup: everything from there to the end of the line is its content. */
-export const DOCUMENT_SHAPES =
-  /(?:\bUNA[^\w\s]{5,6}|\bUN[BGHTZ]\+|\b[A-Z]{3}\+[^\s'+]{0,100}[+:'][^']{0,400}'|\bISA\*\d\d\*|\b(?:GS|ST|SE|GE|IEA)\*[A-Z0-9]{1,9}\*|<\?xml|<\/[A-Za-z][\w:.-]{0,80}>|<[A-Za-z][\w.-]{0,40}:[A-Za-z])[\s\S]*/;
+/** The start of a document: everything from there to the end of the line is its content. */
+const DOCUMENT_START =
+  /(?:\bUNA[^\w\s]{5,6}|\bUN[BGHTZ]\+|\b[A-Z]{3}\+[^\s'+]{0,100}[+:'][^']{0,400}'|\bISA\*\d\d\*|\b(?:GS|ST|SE|GE|IEA)\*[A-Z0-9]{1,9}\*|<\?xml)[\s\S]*/;
+/** Markup: a closing tag, or a name with a prefix. `<service>`, which our own advice writes, is neither. */
+const MARKUP = /<\/[A-Za-z][\w:.-]{0,80}>|<[A-Za-z][\w.-]{0,40}:[A-Za-z]/;
+
+/** Whether a line holds a part of a document. */
+export function holdsDocument(line: string): boolean {
+  return DOCUMENT_START.test(line) || MARKUP.test(line);
+}
 
 /** A long run of letters and digits that no word, name of a file or identifier makes. */
 const OPAQUE = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
@@ -94,7 +103,10 @@ const ADDRESS = /\b([a-z][a-z0-9+.-]{0,20}):\/\/([^\s"'<>\\)\]]{1,4000})/gi;
 const DOMAIN =
   "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){1,8}(?:com|net|org|eu|fr|de|uk|es|it|be|nl|ch|at|pl|pt|lu|ie|dk|se|fi|no|cz|ro|gr|us|ca|cn|jp|in|br|au|io|co|biz|info|cloud|online|tech|store|shop|group|test|invalid|example|local|lan|internal|corp|intra)";
 /** A host without its scheme, with or without a path. */
-const HOST = new RegExp(`(?<![\\w@./[-])(${DOMAIN})(?![\\w-])(:\\d{1,5})?(/[^\\s"'<>)\\]]{1,4000})?`, "gi");
+const HOST = new RegExp(
+  `(?<![\\w@./[-])(${DOMAIN})(?![\\w-])(:\\d{1,5})?(/[^\\s"'<>)\\]]{1,4000})?`,
+  "gi",
+);
 export const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,250})\.[A-Za-z]{2,24}/g;
 const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.]*\d)/g;
 /** All eight groups, or some of them with `::`: a time of day (20:40:03) is neither. */
@@ -149,11 +161,15 @@ function scrubLine(known: Known, line: string): string {
         : `${kept}[secret]`;
     });
   }
-  out = out.replace(DOCUMENT_SHAPES, "[document]");
+  // The value of a tag is on both sides of it: such a line is content as a whole.
+  if (MARKUP.test(out)) return "[document]";
+  out = out.replace(DOCUMENT_START, "[document]");
   out = out.replace(ADDRESS, (_, scheme: string, rest: string) => address(known, scheme, rest));
   out = out.replace(EMAIL, (match) => known.alias("email", match));
   out = out.replace(HOST, (match, host: string, port = "", path = "") =>
-    PUBLIC_HOSTS.test(host) ? match : `${known.alias("host", host)}${port}${path === "" ? "" : "/[path]"}`,
+    PUBLIC_HOSTS.test(host)
+      ? match
+      : `${known.alias("host", host)}${port}${path === "" ? "" : "/[path]"}`,
   );
   out = out.replace(IPV4, (found) =>
     LOCAL_IPV4.test(found) ? found : known.alias("address", found),

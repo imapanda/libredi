@@ -89,6 +89,51 @@ describe("the known values", () => {
     );
   });
 
+  it("finds a secret stuck to other characters, and a name however a file or a host writes it", () => {
+    const some = new Known(
+      ["hunter22x", "abc1"].flatMap(secretsOf),
+      [
+        { kind: "partner", value: "Acme Corp" },
+        { kind: "partner", value: "Soci\u00e9t\u00e9 Exemple" },
+      ],
+      SALT,
+    );
+    expect(some.replace("login xhunter22xy failed")).toBe("login x[secret]y failed");
+    // Too short to be told from a part of a word.
+    expect(some.replace("abc1 abc12")).toBe("[secret] abc12");
+    for (const form of ["Acme Corp", "ACME-CORP", "acme_corp", "acmecorp", "Acme%20Corp"]) {
+      expect(some.replace(`${form}.edi`)).toMatch(/^\[partner-[12]\]\.edi$/);
+    }
+    for (const form of ["NFC", "NFD"]) {
+      expect(some.has("Soci\u00e9t\u00e9 Exemple".normalize(form))).toBe(true);
+    }
+    expect(some.has("SOCIETE EXEMPLE")).toBe(true);
+  });
+
+  it("does not take a word of every bundle, or a count, for a name", () => {
+    const common = new Known(
+      [],
+      ["folder", "libredi", "Production", "200", "in"].map((value) => ({ kind: "partner", value })),
+      SALT,
+    );
+    const text = "libredi production folder in 200 ms";
+    expect(common.replace(text)).toBe(text);
+    expect(common.pseudonyms).toEqual([]);
+  });
+
+  it("numbers the names in an order that says nothing of the alphabet", () => {
+    const values = Array.from({ length: 30 }, (_, i) => `partner ${String(i).padStart(2, "0")}x`);
+    const order = (salt: string) =>
+      new Known(
+        [],
+        values.map((value) => ({ kind: "partner" as const, value })),
+        salt,
+      ).pseudonyms.map(({ value }) => value);
+    expect(order(SALT)).not.toEqual(values);
+    expect(order(SALT)).not.toEqual(order("another salt, of another bundle"));
+    expect(order(SALT)).toEqual(order(SALT));
+  });
+
   it("takes time that grows with the text, not with the number of names", () => {
     const many: Name[] = Array.from({ length: 20_000 }, (_, i) => ({
       kind: "partner",
@@ -129,6 +174,16 @@ describe("free text", () => {
     ["a sealed value", `lsec2.k2.${"aB3_".repeat(12)}.${"xY9-".repeat(12)}`],
     ["a JWT", `eyJ${"hbGciOi1".repeat(3)}.${"eyJzdWIi".repeat(3)}.${"SflKxwRJ".repeat(3)}`],
     ["a random key", Buffer.from(hex(32, "9f8e7d6c5b4a3f2e")).toString("base64")],
+    ["a key in lower case", "k3j4h5g6f7d8s9a0q1w2e3r4t5y6u7"],
+    ["another word for a password", "pwd=hunter22 and pass: hunter22"],
+    ["a sentence", "the password is hunter22"],
+    ["a name with an end", "aws_secret_access_key=abcd1234"],
+    ["a header of another scheme", "Authorization: Token abcd1234"],
+    ["a cookie", "Cookie: session=abcd1234; other=hunter22"],
+    ["a user and its password", "login retail:hunter22@files failed"],
+    ["a cloud key", `AKIA${"IOSFODNN7ABCDEFG"}`],
+    ["a token of a forge", `ghp_${"a1B2".repeat(9)}`],
+    ["a token of a chat", `xoxb-${"1234-abcd1234"}`],
   ])("removes %s", (_, text) => {
     const shown = scrubText(unknown, text);
     expect(shown).toMatch(/\[secret\]|\[opaque\]/);
@@ -155,6 +210,13 @@ describe("free text", () => {
     expect(shown).toMatch(
       /^\[email-\w{6}\] called https:\/\/\[host-\w{6}\]:8443\/\[path\] from \[address-\w{6}\] and \[address-\w{6}\] at 20:40:03, GLN \[number\], tel \[number\]$/,
     );
+    // Without a scheme, and the path of a webhook with it.
+    expect(scrubText(unknown, "posted to hooks.retail.test/services/T0/B0/XXXX")).toMatch(
+      /^posted to \[host-\w{6}\]\/\[path\]$/,
+    );
+    expect(scrubText(unknown, "requireAuthentication: none, tls: starttls")).toBe(
+      "requireAuthentication: none, tls: starttls",
+    );
     const kept =
       "http://api:8080 postgres 127.0.0.1 10.2.3.4 ::1 https://github.com/imapanda/libredi/issues/5 ghcr.io/imapanda/libredi-api:1.0.0 sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a0b PostgreSQL 18.3 2027-01-01T20:40:03.123Z scripts/check-stack.sh docs/operations.md#a-queue-that-does-not-drain";
     expect(scrubText(unknown, kept)).toBe(kept);
@@ -168,11 +230,40 @@ describe("free text", () => {
     ["a segment", "cannot read NAD+BY+9520000000011::9' here"],
     ["X12", "got ISA*00*          *00*"],
     ["XML", "body <?xml version='1.0'?><Invoice><ID>INV-9</ID>"],
+    ["a line of an XML file", "INV-9</cbc:ID>"],
+    ["an X12 segment", "at ST*850*0001~INV-9"],
   ])("removes a document from where it starts: %s", (_, text) => {
     const shown = scrubText(unknown, text);
     expect(shown).toMatch(/\[document\]$/);
     expect(shown).not.toMatch(/INV-9|ORDERS|NAD\+/);
   });
+});
+
+// Anyone who sends a request can have a long line logged: each rule ends in a moment, whatever it is.
+it.each([
+  ["a-", 8_190],
+  ["1", 16_380],
+  ["a.", 8_190],
+  ["a_", 8_190],
+  ["AAA+", 4_090],
+  ["a:", 8_190],
+  ["'", 16_380],
+  [" ", 16_380],
+  ["token=", 2_700],
+  ["1:", 8_190],
+  ["a@", 8_190],
+  ["<a", 8_190],
+])("reads the longest line of %j in a moment", (piece, times) => {
+  const text = piece.repeat(times);
+  const started = performance.now();
+  scan(unknown, scrubText(unknown, `${text}@`));
+  scan(unknown, text);
+  redactLogLine(unknown, "sftp-gateway", JSON.stringify({ message: text.slice(0, 16_000) }));
+  redactLogLine(unknown, "postgres", `2027-01-01 20:40:03 UTC [7] ERROR:  relation ${text}`);
+  redactYaml(unknown, `a: ${text}\n${text}`);
+  redactEnv(unknown, `A=${text}\n${text}=1`);
+  // Milliseconds: a hundred times more is the time of a busy machine, and seconds are a mistake.
+  expect(performance.now() - started).toBeLessThan(2_000);
 });
 
 const log = (fields: Record<string, unknown>, service = "worker") =>
@@ -224,6 +315,32 @@ describe("a line of a log", () => {
     });
   });
 
+  it("keeps an id only when it is one, and the last check agrees", () => {
+    const line = {
+      // A proxy in front gives 32 random digits; a caller can give anything.
+      reqId: hex(32),
+      jobId: "12",
+      tokenId: "0123456789abcdef",
+      id: "9520000000011",
+      requestId: "someone-at-retail",
+      status: 200,
+      count: 9520000000011,
+      time: 1798838061788,
+    };
+    const shown = log(line, "api");
+    expect(shown).toEqual({
+      reqId: expect.stringMatching(/^\[id-\w{6}\]$/),
+      jobId: "12",
+      tokenId: "0123456789abcdef",
+      id: "[identifier-1]",
+      requestId: expect.stringMatching(/^\[id-\w{6}\]$/),
+      status: 200,
+      count: "[number]",
+      time: 1798838061788,
+    });
+    expect(scan(known, JSON.stringify(shown))).toEqual([]);
+  });
+
   it("keeps the route of a request, without its query and the values in it", () => {
     expect(
       log({ req: { method: "GET", url: "/messages?fileName=po-0100.edi&partnerId=5" } }),
@@ -233,7 +350,7 @@ describe("a line of a log", () => {
     expect(requestPath(known, "/api/environments/test/partners/12/Retail%20SA")).toMatch(
       /^\/api\/environments\/test\/partners\/12\/\[part-\w{6}\]$/,
     );
-    expect(requestPath(known, "/x/retail")).toBe("/x/[sftp-user-1]");
+    expect(requestPath(known, "/messages/retail")).toBe("/messages/[sftp-user-1]");
   });
 
   it("takes nothing on trust from the other programs of the stack", () => {
@@ -277,6 +394,10 @@ describe("a line of a log", () => {
         /^2027.* (DETAIL|STATEMENT): \[removed\]$/,
       );
     }
+    // Only the sentences of the list: a statement that is logged is not one of them.
+    expect(pg("2027-01-01 20:40:03.123 UTC [77] LOG:  statement: SELECT $$hunter22$$")).toBe(
+      "2027-01-01 20:40:03.123 UTC [77] LOG: [removed]",
+    );
     expect(pg("\tVALUES ('Acme')")).toBe("[a line of 16 characters, removed]");
   });
 
@@ -407,7 +528,7 @@ describe("the configuration", () => {
           poll: { interval: "1m", dir: "[removed]" },
           sftp: { host: "[host-1]", port: 22, password: { stored: "[removed]" } },
         },
-        { kind: "webhook", webhook: { url: "[removed]", secret: { env: "HOOK" } } },
+        { kind: "webhook", webhook: { url: "[removed]", secret: { env: "[removed]" } } },
       ],
     });
     expect(shown).not.toMatch(/retail|Acme|surprise|T0|SHA256/i);
@@ -503,6 +624,42 @@ describe("the configuration", () => {
   });
 });
 
+describe("the configuration, in the details that say where and who", () => {
+  it("says whether a port is open to others, and not on which address", () => {
+    expect(
+      redactEnv(
+        known,
+        "LIBREDI_SFTP_BIND=203.0.113.5\nLIBREDI_TLS_BIND=0.0.0.0\nCOMPOSE_FILE=/home/alice/compose.yaml:compose.images.yaml\nLIBREDI_SFTP_TOKEN=tok",
+      ),
+    ).toBe(
+      "LIBREDI_SFTP_BIND=[an address]\nLIBREDI_TLS_BIND=[every address]\nCOMPOSE_FILE=[file]:compose.images.yaml\nLIBREDI_SFTP_TOKEN=[set]\n",
+    );
+  });
+
+  it("takes no address, identifier or password for a plain number", () => {
+    expect(
+      redactYaml(
+        known,
+        "A: 203.0.113.5\nGLN: 3012345678901\nX_PASSWORD: 4820\ncpus: 0.5\nmem: '512m'\n",
+      ),
+    ).toBe("A: [removed]\nGLN: [removed]\nX_PASSWORD: [removed]\ncpus: 0.5\nmem: '512m'\n");
+    expect(
+      JSON.parse(
+        redactJson(
+          known,
+          '{"kind": "acme", "timeout": "a-word", "after": "5m", "port": 22, "x": 95200000000110}',
+        ),
+      ),
+    ).toEqual({
+      kind: "[removed]",
+      timeout: "[removed]",
+      after: "5m",
+      port: 22,
+      [known.alias("key", "x")]: "[number]",
+    });
+  });
+});
+
 describe("the last check", () => {
   it("finds what should not be there, says where, and never what", () => {
     const text = [
@@ -515,6 +672,14 @@ describe("the last check", () => {
     ].join("\n");
     const left = scan(known, text);
     expect(new Set(left.map(({ line }) => line))).toEqual(new Set([2, 3, 4, 5, 6]));
+    expect(scan(unknown, "from 203.0.113.9")).toEqual([{ line: 1, what: "a public IP address" }]);
+    expect(scan(unknown, "GLN 9520000000011")).toEqual([
+      { line: 1, what: "a number as long as an identifier" },
+    ]);
+    // An endpoint may be called as a key of the configuration is.
+    const folder = new Known([], [{ kind: "endpoint", value: "poll" }], SALT);
+    expect(scan(folder, '  "poll": {')).toEqual([]);
+    expect(scan(folder, '  "name": "poll"')).toHaveLength(1);
     expect(JSON.stringify(left)).not.toContain(PASSWORD);
     expect(scan(unknown, `key ${PASSWORD}`)).toEqual([
       { line: 1, what: "a run of characters like a key" },

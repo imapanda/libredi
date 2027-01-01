@@ -14,6 +14,7 @@ It has **no dependency**, and uses the syntax of TypeScript that Node.js runs as
 | `src/logs.ts` | A log line: the fields of a list, and nothing else. PostgreSQL's lines lose what they quote |
 | `src/config.ts` | `.env`, the JSON files of the configuration folder, `compose.override.yaml`: their structure |
 | `src/scan.ts` | The last look at the files of the bundle |
+| `src/lines.ts` | The lines of a stream, each cut at a length: the memory it takes does not depend on what was logged |
 | `src/main.ts` | The program: `log <service>`, `env`, `json`, `yaml`, `text`, `names`, `scan <folder>` |
 
 ## The rules
@@ -25,8 +26,11 @@ It has **no dependency**, and uses the syntax of TypeScript that Node.js runs as
 2. **A secret is found by its value first**, then by its shape. A new kind of secret needs both: where
    the script finds its value (a setting whose name says so, a file of `config/secrets/`), and its shape
    in `SECRET_SHAPES`.
-3. **The last look is not the rules run twice by chance**: it stops the bundle, says the file and the
-   line, and never the text. When it finds something, a rule is missing: fix the rule.
+3. **The last look stops the bundle**: it says the file and the line, and never the text. When it
+   finds something, a rule is missing: fix the rule, not the check.
+4. **Every pattern has bounds.** Anyone who sends a request can have a long line logged. A line over
+   16 KiB is removed unread, and no repetition of a pattern is open. The test that reads the longest
+   line of many shapes fails for one that takes seconds.
 
 `src/redact.test.ts` covers each rule, and properties on random texts; `src/support-bundle.script.test.ts`
 runs the script itself with a secret of every kind the product handles planted in every place it reads.

@@ -1,5 +1,5 @@
 import type { Known } from "./known.ts";
-import { scrubText } from "./text.ts";
+import { LONGEST_LINE, opaqueRuns, scrubText } from "./text.ts";
 
 /*
  * The lines a container logged. Libredi's own logs quote nothing of a document from `info` up (ADR
@@ -9,12 +9,22 @@ import { scrubText } from "./text.ts";
  */
 
 /** Ids made by Libredi: they say nothing outside its database, and follow a message. */
-const IDS = new Set([
+export const IDS: ReadonlySet<string> = new Set([
   ...["traceId", "spanId", "messageId", "correlationId", "deliveryId", "jobId", "alertId", "reqId"],
   ...["id", "tokenId", "revokedTokenId", "flowId", "productionFlowId", "partnerId", "endpointId"],
   ...["replayOf", "incident", "requestId", "traceparent", "mappingId", "environmentId"],
 ]);
-const ID = /^(?:[0-9a-f-]{1,55}|\d{1,12}|[a-z]+-[0-9]{1,12}|[a-z]+:[0-9a-f-]{36})$/i;
+const ID = /^(?:[0-9a-f-]{1,55}|\d{1,12}|[a-z]{1,20}-[0-9]{1,12}|[a-z]{1,20}:[0-9a-f-]{36})$/i;
+/** These are 16 or 32 random digits by their standard (W3C Trace Context), and no secret. */
+export const TRACE_FIELDS = ["traceId", "spanId", "traceparent"] as const;
+
+/** An id as it is, unless it is known, or looks like a key: a caller chooses some of them. */
+function id(known: Known, key: string, text: string): string {
+  if (!ID.test(text)) return known.alias("id", text);
+  if (TRACE_FIELDS.some((field) => field === key)) return text;
+  const replaced = known.replace(text);
+  return replaced !== text || opaqueRuns(text).length === 0 ? replaced : known.alias("id", text);
+}
 
 /** Fields whose values are words of the code: a state, a queue, the name of an error. */
 const WORDS = new Set([
@@ -69,7 +79,7 @@ function foreign(known: Known, sentence: string): string {
   const quoted = sentence
     .replace(/\\?"((?:[^"\\]|\\[^"])*)\\?"/g, (_, held: string) => quotedValue(known, held, '"'))
     .replace(/(?<![\w])'([^']*)'/g, (_, held: string) => quotedValue(known, held, "'"));
-  return scrubText(known, quoted.replace(/(?<![\w\]])\/(?:[^\s"',;:)\]]+)/g, "[path]"));
+  return scrubText(known, quoted.replace(/(?<![\w\]])\/[^\s"',;:)\]]{1,4000}/g, "[path]"));
 }
 
 /** A name of the schema (a table, an index, a role) says what failed; anything else is a value. */
@@ -79,25 +89,49 @@ function quotedValue(known: Known, held: string, quote: string): string {
   return `${quote}${kept ? replaced : "[removed]"}${quote}`;
 }
 
-/** The path of a request without its query, and with only its words and ids. */
+/** The words of the routes of the api, the MCP server, the console and the health checks. */
+const ROUTE_WORDS = new Set([
+  ...["api", "mcp", "v1", "auth", "me", "tokens", "rotation", "environments", "test", "production"],
+  ...["partners", "endpoints", "secrets", "samples", "library", "validate", "specifications"],
+  ...[
+    "mappings",
+    "versions",
+    "run",
+    "flows",
+    "promotion",
+    "check",
+    "messages",
+    "replay",
+    "replays",
+  ],
+  ...["archived", "content", "counts", "history", "files", "audit", "alert-settings", "alerts"],
+  ...["acknowledge", "usage", "healthz", "readyz", "metrics", "openapi.json", "assets", "hooks"],
+  ...["sftpgo", "upload"],
+]);
+const ROUTE_ID = /^(?:\d{1,12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+
+/** The path of a request without its query, and with only the words of the routes and the ids. */
 export function requestPath(known: Known, path: string): string {
-  const [route = ""] = path.split(/[?#]/);
+  const [route = ""] = path.split(/[?#]/, 1);
   const shown = route
     .split("/")
-    .map((part) =>
-      part === "" ||
-      /^(?:[a-z][a-z-]{0,30}|v\d+|\d{1,12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(part)
-        ? known.replace(part)
-        : known.alias("part", part),
-    )
+    .map((part) => {
+      if (part === "" || ROUTE_WORDS.has(part)) return part;
+      return ROUTE_ID.test(part) ? known.replace(part) : pseudonym(known, "part", part);
+    })
     .join("/");
   return route.length === path.length ? shown : `${shown}?[query]`;
 }
 
+/** The numbers that are a time, in seconds or milliseconds. */
+export const TIMES = ["time", "ts"] as const;
+
 function field(known: Known, own: boolean, key: string, value: unknown, depth: number): unknown {
   if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "number")
-    return Math.abs(value) >= 1e8 && key !== "time" && key !== "ts" ? "[number]" : value;
+  if (typeof value === "number") {
+    const plain = TIMES.some((time) => time === key) || Math.abs(value) < 1e7;
+    return plain && !known.has(String(value)) ? value : "[number]";
+  }
   if (Array.isArray(value)) {
     return depth > 3
       ? "[removed]"
@@ -106,7 +140,7 @@ function field(known: Known, own: boolean, key: string, value: unknown, depth: n
   if (typeof value === "object")
     return depth > 3 ? "[removed]" : object(known, own, value, depth + 1);
   const text = String(value);
-  if (IDS.has(key)) return ID.test(text) ? text : "[removed]";
+  if (IDS.has(key)) return id(known, key, text);
   if (WORDS.has(key)) return WORD_VALUE.test(text) ? scrubText(known, text) : "[removed]";
   if (SENTENCES.has(key)) return own ? scrubText(known, text) : foreign(known, text);
   if (PATHS.has(key)) return requestPath(known, text);
@@ -135,13 +169,22 @@ function object(known: Known, own: boolean, value: object, depth = 0): Record<st
   );
 }
 
-/** What PostgreSQL adds to an error: the values, the statement. */
-const POSTGRES_QUOTES = /\b(DETAIL|STATEMENT|CONTEXT|QUERY|HINT|LOCATION):\s/;
 const POSTGRES_LINE =
-  /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? \S+) (\[\d+\]) (?:\S+ )??([A-Z]+[0-9]?):\s+(.*)$/;
+  /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})? [A-Z]{1,5}) (\[\d{1,10}\]) ([A-Z]{1,10}[0-9]?): {1,2}(\S.{0,4000})$/;
+/**
+ * The sentences of PostgreSQL that say what is wrong with the installation. Any other one, and what it
+ * adds to an error (DETAIL, STATEMENT...), can hold the values of a statement.
+ */
+const POSTGRES_SENTENCES =
+  /^(?:starting PostgreSQL|listening on|database system |received |shutting down|background worker|checkpoint|restartpoint|aborting any|terminating |server process|all server processes|process \d+ |connection |could not |no space left|out of |too many |sorry, too many|remaining connection|deadlock detected|canceling |unexpected EOF|password authentication failed|role |no pg_hba|relation |column |function |permission denied|duplicate key|null value in column|insert or update on table|update or delete on table|new row for relation|value too long|invalid input syntax for type|syntax error at or near|automatic |logical |recovered |redo |invalid page|incorrect |corrupt|PANIC)/;
+
+/** A stack frame of Node.js: a function, and a place in the files of the image. */
+const FRAME =
+  /^\s{1,20}at (?:async )?([\w.$<>]{1,100})(?: \[as [\w.$]{1,60}\])? \(((?:file:\/\/\/app|node:|\/app)[\w./:-]{1,300})\)$/;
 
 /** One line of a service, as `docker compose logs --no-log-prefix` gives it. */
 export function redactLogLine(known: Known, service: string, line: string): string {
+  if (line.length > LONGEST_LINE) return `[a line of ${line.length} characters, removed]`;
   const own = OWN.has(service);
   const text = line.trimEnd();
   if (text === "") return "";
@@ -158,8 +201,10 @@ export function redactLogLine(known: Known, service: string, line: string): stri
   if (service === "postgres") {
     const [, at, pid, severity = "", sentence = ""] = POSTGRES_LINE.exec(text) ?? [];
     if (at === undefined) return `[a line of ${text.length} characters, removed]`;
-    if (POSTGRES_QUOTES.test(`${severity}: `)) return `${at} ${pid} ${severity}: [removed]`;
-    return `${at} ${pid} ${severity}: ${foreign(known, sentence)}`;
+    const shown =
+      POSTGRES_SENTENCES.test(sentence) &&
+      !/^(?:DETAIL|STATEMENT|CONTEXT|QUERY|HINT|LOCATION)$/.test(severity);
+    return `${at} ${pid} ${severity}: ${shown ? foreign(known, sentence) : "[removed]"}`;
   }
   // The one-shot that migrates the database writes sentences: what it applied, or why it stopped.
   if (
@@ -171,12 +216,9 @@ export function redactLogLine(known: Known, service: string, line: string): stri
     return foreign(known, text);
   }
   // The stack of a crash: where, and never why, which can quote a document.
-  const frame =
-    /^\s+at (?:async )?([\w.$<>[\] ]{1,100}?)(?: \[as \w+\])? ?\(?((?:file:\/\/\/app|node:|\/app)[\w./:-]+)\)?$/.exec(
-      text,
-    );
-  if (frame !== null) return `    at ${frame[1]} (${frame[2]})`;
+  const frame = FRAME.exec(text);
+  if (frame !== null) return `    at ${known.replace(frame[1] as string)} (${frame[2]})`;
   const error = /^(?:Uncaught )?([A-Z]\w{0,60}(?:Error|Exception))\b/.exec(text);
-  if (error !== null) return `${error[1]}: [removed]`;
+  if (error !== null) return `${known.replace(error[1] as string)}: [removed]`;
   return `[a line of ${text.length} characters that is not JSON, removed]`;
 }

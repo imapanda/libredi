@@ -38,14 +38,30 @@ const LONG_SECRET = 8;
 const VOCABULARY = new Set([
   ...["api", "worker", "translator", "connectors", "mcp", "web", "proxy", "proxy-tls", "migrate"],
   ...["postgres", "postgresql", "sftp-gateway", "sftpgo", "caddy", "prometheus", "alertmanager"],
-  ...["libredi", "support", "bundle", "logs", "config", "docker", "compose", "test", "production"],
+  ...[
+    "libredi",
+    "support",
+    "bundle",
+    "logs",
+    "config",
+    "backups",
+    "backup",
+    "data",
+    "docker",
+    "compose",
+    "test",
+    "production",
+  ],
   ...["edi", "erp", "server", "localhost", "host", "user", "admin", "root", "main", "default"],
+  ...["sftp", "ftp", "folder", "imap", "smtp", "webhook", "mail", "email", "in", "out", "none"],
   ...["endpoint", "partner", "message", "messages", "level", "error", "info", "time", "status"],
 ]);
 
 /** A name that says nothing of anyone: a word of the bundle, or a small number, as a count is. */
 function tooCommon(value: string): boolean {
-  return value.length < SHORTEST.name || VOCABULARY.has(value.toLowerCase()) || /^\d{1,5}$/.test(value);
+  return (
+    value.length < SHORTEST.name || VOCABULARY.has(value.toLowerCase()) || /^\d{1,5}$/.test(value)
+  );
 }
 
 /** The ways a name is written: with or without its accents, and as one word in a file or a host. */
@@ -55,7 +71,8 @@ function writings(name: string): string[] {
   for (const form of [name, name.normalize("NFC"), name.normalize("NFD"), plain]) {
     all.add(form);
     const words = form.split(/[\s_.-]+/).filter((word) => word !== "");
-    if (words.length > 1) for (const between of [" ", "-", "_", ".", "", "+", "%20"]) all.add(words.join(between));
+    if (words.length > 1)
+      for (const between of [" ", "-", "_", ".", "", "+", "%20"]) all.add(words.join(between));
   }
   return [...all].filter((form) => !tooCommon(form));
 }
@@ -66,7 +83,7 @@ function spellings(secret: string): string[] {
   // A short value written in hexadecimal or base64 would be too short a run to tell from a word.
   if (secret.length >= LONG_SECRET) {
     const bytes = Buffer.from(secret, "utf8");
-    all.add(bytes.toString("base64").replace(/=+$/, ""));
+    all.add(bytes.toString("base64").replace(/={1,2}$/, ""));
     all.add(bytes.toString("base64url"));
     all.add(bytes.toString("hex"));
   }
@@ -205,7 +222,9 @@ export class Known {
   }
 
   #digest(kind: string, value: string): string {
-    return createHmac("sha256", this.#salt).update(`${kind}\0${lowerCase(value)}`).digest("hex");
+    return createHmac("sha256", this.#salt)
+      .update(`${kind}\0${lowerCase(value)}`)
+      .digest("hex");
   }
 
   /** A pseudonym for a value met on the way: the same value gets the same one in the whole bundle. */
@@ -254,7 +273,5 @@ export class Known {
 function wholeWord(text: string, at: number, length: number): boolean {
   const before = text[at - 1];
   const after = text[at + length];
-  return (
-    (before === undefined || !WORD.test(before)) && (after === undefined || !WORD.test(after))
-  );
+  return (before === undefined || !WORD.test(before)) && (after === undefined || !WORD.test(after));
 }
