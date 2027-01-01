@@ -97,9 +97,11 @@ no file over the largest `maxFileBytes` of the configuration.
 A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
 a message over it is reported once and goes to the error mailbox. The connectors close the
 connection rather than read the rest, and move the message through a new one, in the same
-poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
-an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
-reported once.
+poll. A message within the limit is not held either: its header is read first, which tells whether
+its sender is allowed and checked, then its files go to the archive as they come. An attachment over
+the endpoint's `maxFileBytes` sends the message to the error mailbox, reported once. The headers of a
+message and of all its parts may take 256 KiB and 5,000 lines together: over it, the message goes to
+the error mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
 
 What a server answers is limited too, apart from the content of files, because it is held in
 memory:
@@ -110,7 +112,7 @@ memory:
   source: move the files already processed elsewhere (`poll.moveTo`).
 
 The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
-deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
+deep goes to the error mailbox (`MAIL_NESTED_TOO_DEEP` in the logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -376,15 +378,34 @@ a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators ofte
 the parts of an EDI type (`application/edifact`, `application/edi-x12`,
 `application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
 charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
-of an HTML body (inline, with a `Content-ID`) are not files. A mail without any file is never
+of an HTML body (inline, with a `Content-ID`) are not files, nor is the signature of a signed mail
+(`smime.p7s`, a PGP signature). What holds other files is taken as it is, and not opened: a zip, or a
+mail attached to the mail (`message/rfc822`). Such a message fails in the worker as a file of an
+unknown format, where a person sees it. A mail without any file is never
 consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
 reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
-does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
-with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
+does a mail that does not parse or was cut short, with a file that cannot be decoded, or with more
+than 100 files; such a mail delivers none of its files. A file the intake refuses for
 good (over what its partner may send, an object of another size) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
 mails; a refusal of the endpoint itself (a token the api refuses) leaves the mail unseen, and
 each poll reports it, until the configuration is fixed.
+
+A mailbox with many messages, or a server with trouble, does not stop the others:
+
+- a poll starts on messages for 9 minutes, oldest first, and the next one goes on from there: a
+  backlog is no failure;
+- a message that stays in the mailbox because it could not be handed over is tried again after all
+  the others, so that one that fails every time holds none back;
+- when three messages in a row cannot be handed over, or the archive cannot keep a file, the fault is
+  not theirs: the poll stops there, and says so;
+- when the connection drops, the poll goes on through a new one, at most 8 times, with the next
+  message; the one it dropped on waits for the next poll;
+- while the intake takes its time, the connectors keep the connection to the mail server alive;
+- one replica at a time reads a mailbox (a lease), and a mailbox made anew on the server (another
+  `UIDVALIDITY`) starts afresh.
+
+A poll reports the first 20 messages that failed one by one, and counts the others.
 
 A login the server refuses for its credentials stops the mailbox's poller until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a

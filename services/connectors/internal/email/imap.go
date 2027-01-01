@@ -343,6 +343,7 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		if err != nil {
 			err = fmt.Errorf("imap %s: message %d: %w", c.Host, uid, retry.NotPermanent(err))
 		}
+		ended := gone(client) || errors.As(err, new(connectionError)) || errors.Is(err, errConnectionCut)
 		if !left {
 			delete(p.failures, uid)
 			run.left = 0
@@ -351,14 +352,16 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 				p.failures = map[imap.UID]int{}
 			}
 			p.failures[uid]++
-			run.left++
+			if !ended {
+				run.left++
+			}
 		}
 		switch {
 		case later:
 			// The intake asked to wait (a partner's quota), or the archive cannot keep files: no other
 			// message before the next poll.
 			return false, err
-		case gone(client), errors.Is(err, errConnectionCut):
+		case ended:
 			return true, err
 		case run.left >= maxLeftInARow:
 			return false, errors.Join(err, fmt.Errorf("imap %s: %d messages in a row could not be handed over: the others wait for the next poll", c.Host, run.left))
@@ -409,7 +412,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	// The message goes to the error mailbox, or stays when the server does not move it.
 	refuse := func(why error) (bool, error) {
 		conn.Allow(replies.Reply)
-		err := p.failed(client, uids)
+		err := ofConnection(p.failed(client, uids))
 		return err != nil, errors.Join(why, err)
 	}
 	if i := slices.Index(p.cut, uid); i >= 0 {
@@ -435,7 +438,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	case errors.Is(err, errHeaders), err != nil && conn.Exceeded():
 		return cut(errors.Join(errHeaders, err))
 	case err != nil:
-		return true, fmt.Errorf("fetch the header: %w", err)
+		return true, fmt.Errorf("fetch the header: %w", ofConnection(err))
 	}
 	env := head.envelope
 	from := ""
@@ -446,7 +449,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	case from == "" || !Allowed(from, p.Config.AllowedSenders):
 		p.rejected(Refusal{Code: RefusedSender, From: from, MessageID: env.MessageID})
 		conn.Allow(replies.Reply)
-		err := p.done(client, uids)
+		err := ofConnection(p.done(client, uids))
 		return err != nil, err
 	case head.size > limit:
 		p.tooLarge("message", head.size)
@@ -526,7 +529,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 		return left, errors.Join(append(refused, fmt.Errorf("%d of the files refused for good; %s", len(refused), where), err)...)
 	}
 	conn.Allow(replies.Reply)
-	err = p.done(client, uids)
+	err = ofConnection(p.done(client, uids))
 	return err != nil, err
 }
 
@@ -613,6 +616,16 @@ type connectionError struct{ err error }
 
 func (c connectionError) Error() string { return c.err.Error() }
 func (c connectionError) Unwrap() error { return c.err }
+
+// ofConnection marks the error of a command as the connection's, unless it is the server's answer: the
+// connection then still works.
+func ofConnection(err error) error {
+	var answer *imap.Error
+	if err == nil || errors.As(err, &answer) {
+		return err
+	}
+	return connectionError{err}
+}
 
 // fetchFiles puts the files of a message in the archive as it comes (readMail), and reads it to its end.
 // A message over the limit is read no further, and the connection closed: a connectionError with
