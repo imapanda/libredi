@@ -1,5 +1,6 @@
-// Fictitious orders of any number and size, for the end-to-end scenarios (e2e/edi.mjs). They follow the test registries (packages/edifact/src/testing): 99 lines an
-// order at most, 9 descriptions a line, of 1 to 35 characters.
+// Fictitious orders of any number and size, for the end-to-end scenarios (e2e/edi.mjs). They follow
+// the test registries (packages/edifact/src/testing): 99 lines an order at most, 9 descriptions a
+// line, of 1 to 35 characters.
 
 const [shortest, longest] = [5, 35];
 
