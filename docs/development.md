@@ -130,7 +130,10 @@ partner: the body is the file as is, whatever its content type, up to 50 MiB, 60
 per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
 the bytes, records the message, then answers 201; a retry with the same `Idempotency-Key` answers
 200 with the same message, and
-a file received again is recorded as a `duplicate` of the original. A connector that has written
+a file received again is recorded as a `duplicate` of the original. A file is read back
+(`GET /api/messages/{id}/content` and `/files/{sha256}`) as the client takes it, never held whole:
+16 at once per replica, 8 of them for one token (503 with `Retry-After` beyond), 3 minutes at most
+for each, after which the connection is cut. A connector that has written
 the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
 `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
