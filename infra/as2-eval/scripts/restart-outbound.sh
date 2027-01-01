@@ -5,7 +5,7 @@
 # OpenAS2 says about it.
 #   restart-outbound.sh NAME SIGNAL DELAY WAIT
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 name=$1 sig=$2 delay=$3 wait=${4:-120}
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 cp run/files/50mb.bin "run/oas2-data/outbox/GOSLOW/$name"

@@ -25,6 +25,11 @@ on:
 
 permissions: {}
 
+# Two releases are never signed at once, and a run that signs is never cut short.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   bundle:
     name: Bundle (${{ inputs.version }})

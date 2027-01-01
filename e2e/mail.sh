@@ -1,3 +1,4 @@
+# shellcheck shell=sh disable=SC2154 # $work, $project and the functions come from scripts/e2e-compose.sh
 # Sourced by scripts/e2e-compose.sh, which calls its three functions in turn: mail in, a webhook out
 # and mail out, end to end, with fictitious data only.
 #

@@ -1,3 +1,4 @@
+# shellcheck shell=sh disable=SC2154 # $work, $project and the functions come from scripts/e2e-compose.sh
 # Chaos on the whole chain (#101), on the stack scripts/e2e-compose.sh started: sourced by it when
 # E2E_CHAOS is set, after the checks of #114 and #115, with its compose, query and $work.
 #

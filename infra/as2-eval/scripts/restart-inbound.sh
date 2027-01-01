@@ -4,7 +4,7 @@
 # OpenAS2 kept (inbox, temp, error folders).
 #   restart-inbound.sh SIGNAL DELAY
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 sig=$1 delay=$2
 before=$(find run/oas2-data/GOSLOW-LIBREDI run/oas2-data/inbox run/oas2-data/temp -type f 2>/dev/null | wc -l)
 docker compose exec -T tools curl -sS -X POST "http://goslow:8082/send?partner=LIBREDI&file=/files/50mb.bin" > run/inbound.out &

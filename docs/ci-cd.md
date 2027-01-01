@@ -54,7 +54,8 @@ flowchart LR
   wait for **Changes**, it runs on every pull request, because such a file can be committed
   anywhere in the tree.
 - **actionlint**: [actionlint](https://github.com/rhysd/actionlint) checks workflow syntax,
-  expressions and shell scripts.
+  expressions and the shell scripts inside; then [ShellCheck](https://www.shellcheck.net/) checks
+  every `*.sh` of the repository, errors and warnings.
 - **zizmor**: [zizmor](https://github.com/zizmorcore/zizmor) audits workflow security.
 - **Dependency review**: [dependency-review-action](https://github.com/actions/dependency-review-action)
   blocks a pull request that adds a dependency with a known vulnerability of moderate
@@ -465,5 +466,9 @@ required checks. Until the App is configured, the job is skipped. To set it up:
    *Read and write*, installable only on this account.
 2. Install it on this repository only.
 3. Generate a private key.
-4. In the repository settings, add the variable `RELEASE_APP_CLIENT_ID` (the App's client ID)
-   and the secret `RELEASE_APP_PRIVATE_KEY` (the content of the `.pem` file).
+4. In the repository settings, create the **environment** `release-please`, with *Deployment branches
+   and tags* limited to `main`, and put the secret `RELEASE_APP_PRIVATE_KEY` (the content of the
+   `.pem` file) in it, not among the secrets of the repository: a workflow pushed to another branch
+   then cannot read a key that writes to this repository.
+5. Add the **variable** `RELEASE_APP_CLIENT_ID` (the App's client ID) to the repository. It turns the
+   job on.
