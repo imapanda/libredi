@@ -402,10 +402,13 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	}
 	var got []Received
 	var refused []error
+	// What stops a mail part-way says the files refused before it too, so that no refusal
+	// goes unsaid.
+	stopped := func(errs ...error) error { return errors.Join(append(slices.Clone(refused), errs...)...) }
 	for i := 0; ; i++ {
 		part, err := nextPart(reader)
 		if err != nil {
-			return got, fmt.Errorf("parse part %d: %w", i, err)
+			return got, stopped(fmt.Errorf("parse part %d: %w", i, err))
 		}
 		if part == nil {
 			break
@@ -418,10 +421,10 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		if errors.Is(err, archive.ErrTooLarge) {
 			// Over the endpoint's maximum: never to be taken, tried again at every poll otherwise.
 			p.tooLarge(safeName(name), size)
-			return got, errors.Join(fmt.Errorf("archive %q: %w; %s", name, err, where), p.failed(client, uids))
+			return got, stopped(fmt.Errorf("archive %q: %w; %s", name, err, where), p.failed(client, uids))
 		}
 		if err != nil {
-			return got, fmt.Errorf("archive %q: %w", name, err)
+			return got, stopped(fmt.Errorf("archive %q: %w", name, err))
 		}
 		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
@@ -431,23 +434,23 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 				refused = append(refused, refusedFile{fmt.Errorf("deliver %q: %w", name, err)})
 				continue
 			}
-			return got, fmt.Errorf("deliver %q: %w", name, err)
+			return got, stopped(fmt.Errorf("deliver %q: %w", name, err))
 		}
 		got = append(got, r)
 	}
 	if err := h.Confirm(ctx); err != nil {
-		return got, errors.Join(append(refused, err)...)
+		return got, stopped(err)
 	}
 	if len(refused) > 0 {
-		return got, errors.Join(append(refused, fmt.Errorf("%d of the files refused for good; %s", len(refused), where),
-			p.failed(client, uids))...)
+		return got, stopped(fmt.Errorf("%d of the files refused for good; %s", len(refused), where),
+			p.failed(client, uids))
 	}
 	return got, p.done(client, uids)
 }
 
-// refusedFile is a file Deliver refused for good. It does not unwrap, so that its permanence
-// stays the file's: only a permanent error of the source itself (a refused login) stops the
-// poller. Its code reaches the logs instead.
+// refusedFile is a file Deliver refused for good. It does not unwrap: its permanence stays the
+// file's (poll strips the mark of a mail's error anyway, so that only a refused login stops the
+// poller), and its code, FILE_REFUSED, is what the logs say of it.
 type refusedFile struct{ err error }
 
 func (r refusedFile) Error() string { return r.err.Error() }

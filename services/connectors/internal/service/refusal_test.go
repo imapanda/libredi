@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/imapanda/libredi/services/connectors/internal/email"
@@ -10,8 +11,8 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
-// Only a refusal of the file itself lets the mailbox poller go on (#477); the others keep
-// stopping it, and the permanence of each is kept.
+// Only a refusal of the file itself sends its mail to the error mailbox (#477); the others leave
+// the mail for the next poll, and the permanence of each is kept. The logs say which (review).
 func TestMarkRefusedFile(t *testing.T) {
 	for _, c := range []struct {
 		err     error
@@ -37,6 +38,9 @@ func TestMarkRefusedFile(t *testing.T) {
 		}
 		if retry.IsPermanent(got) != retry.IsPermanent(c.err) || !errors.Is(got, c.err) {
 			t.Errorf("%v: became %v", c.err, got)
+		}
+		if said := intakeFailure(c.err); strings.Contains(said, "stays for the next poll") == c.refused {
+			t.Errorf("%v: the logs say %q", c.err, said)
 		}
 	}
 }

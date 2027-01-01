@@ -496,6 +496,45 @@ func TestIMAPPollSendsAMailWithARefusedFileToTheErrorMailbox(t *testing.T) {
 	}
 }
 
+// A refusal, then a temporary error in the same mail: the mail stays for the next poll, and the
+// error says both, the refusal with its code (review).
+func TestIMAPSaysARefusalThatAnotherErrorFollows(t *testing.T) {
+	cfg, user := startIMAP(t,
+		message(t, "orders@partner.test", "1@partner.test", map[string]string{"a.edi": "UNH+1", "b.edi": "UNH+2"}))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	// The first file offered is refused, the second fails for now, in whichever order the mail
+	// holds them.
+	offered := 0
+	p.Deliver = func(context.Context, Received) error {
+		if offered++; offered == 1 {
+			return fmt.Errorf("%w: %w", ErrRefused, retry.Permanent(errors.New("intake answered 413")))
+		}
+		return errors.New("intake answered 503")
+	}
+	_, err = p.PollOnce(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "intake answered 413") || !strings.Contains(err.Error(), "intake answered 503") {
+		t.Fatalf("got %v, want the refusal and the later error", err)
+	}
+	var c refusedFile
+	if !errors.As(err, &c) || c.Code() != "FILE_REFUSED" {
+		t.Fatalf("no FILE_REFUSED code in %v", err)
+	}
+	if n := unseen(t, user, "INBOX"); n != 1 {
+		t.Fatalf("%d messages unseen, want the mail left for the next poll", n)
+	}
+	if n := mailboxCount(t, user, "Errors"); n != 0 {
+		t.Fatalf("%d messages in Errors, want none yet", n)
+	}
+}
+
 // A permanent refusal that is not the file's (a token the api refuses) leaves the mail where it
 // is, for when the endpoint is fixed: the poller reports it at each poll and goes on, as an error
 // of one mail never stops its source.
