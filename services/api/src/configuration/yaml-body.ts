@@ -55,8 +55,8 @@ function refusal({ code, linePos }: Pick<YAMLError, "code" | "linePos">): YamlBo
 
 /**
  * Where a map of the document repeats a key, in one pass. The library's own check (`uniqueKeys`)
- * compares each key with all those before it: six seconds for a lookup table of 40,000 keys. Keys
- * are compared as they end up in the value, as text: `1` and `"1"` are one key, and the second would
+ * compares each key with all those before it, which a long lookup table makes slow. Keys are
+ * compared as they end up in the value, as text: `1` and `"1"` are one key, and the second would
  * replace the first without a word.
  */
 function repeatedKey(document: Parameters<typeof visit>[0]): number | undefined {

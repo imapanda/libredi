@@ -45,11 +45,9 @@ interface Pending {
 const START_MS = 30_000;
 
 /**
- * Reads and checks mapping documents one at a time in a process of their own. A document of a few
- * megabytes can take its libraries minutes, or gigabytes: reading some YAML is quadratic, and a
- * dense list of 5 MB fills 2.4 GB. In the api's own process, every other request would wait, or
- * the replica would end. Past its time or its memory, the process ends, and the next document
- * starts another.
+ * Reads and checks mapping documents one at a time in a process of their own: what that costs is
+ * not in proportion to the size of the document, and no other request waits for it. Past its time
+ * or its memory, the process ends, and the next document starts another.
  */
 export class MappingChecker {
   readonly #options: MappingCheckerOptions;

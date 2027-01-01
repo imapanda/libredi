@@ -30,7 +30,7 @@ const document = {
   fixtures: [{ name: "one", input: {}, expected: {} }],
 };
 
-/** Reading this takes a time quadratic in its size: some seconds for 256 KB, minutes for 1 MiB. */
+/** Reading this takes far longer than the time the tests give. */
 const QUADRATIC = `a: ${"!!str ".repeat(170_000)}`;
 
 const checkerWith = (options: MappingCheckerOptions = {}): MappingChecker => {

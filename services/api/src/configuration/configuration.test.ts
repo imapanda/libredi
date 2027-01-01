@@ -766,7 +766,6 @@ describe("configuration over HTTP", () => {
     for (let i = 0; i < 150; i++) nested = { a: nested };
     const started = Date.now();
     for (const [document, reason] of [
-      // Each of these held the thread of the api for 2 to 12 seconds.
       [{ ...mappingDocument(), fields: many(30_000, { expression: "1" }) }, /2000 fields/],
       [
         { ...mappingDocument(), fields: many(30_000, { wrong: 1 }) },
@@ -799,7 +798,7 @@ describe("configuration over HTTP", () => {
     );
     expect(large.statusCode).toBe(201);
     expect(Date.now() - started).toBeLessThan(40_000);
-    // A file in YAML takes hundreds of times its size in memory: a megabyte at most.
+    // A file in YAML is a megabyte at most.
     const file = `${stringify(mappingDocument())}# ${"x".repeat(1024 * 1024)}\n`;
     const tooLarge = await send("application/yaml", file);
     expect(tooLarge.statusCode).toBe(413);
