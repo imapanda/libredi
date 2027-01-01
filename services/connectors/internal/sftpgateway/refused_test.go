@@ -1,6 +1,7 @@
 package sftpgateway
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -281,5 +282,24 @@ func TestSweepStopsWhenTheKeyIsRefused(t *testing.T) {
 	pass(12 * time.Minute)
 	if report, err := s.Sweep(t.Context()); err != nil || report.Unswept != 0 {
 		t.Fatalf("with the right key: %+v, %v", report, err)
+	}
+}
+
+// A refusal joined to the failures of other files is still seen, the gravest of them first.
+func TestRefusalOfReadsJoinedErrors(t *testing.T) {
+	failed := &StatusError{Op: "move", Status: 500}
+	user := fmt.Errorf("download: %w", &StatusError{Status: 401, Refused: userRefused})
+	banned := &StatusError{Status: 403, Refused: addressBanned}
+	for _, c := range []struct {
+		err  error
+		want refusal
+	}{
+		{nil, notRefused}, {errors.New("timeout"), notRefused}, {failed, notRefused},
+		{errors.Join(failed, user), userRefused},
+		{fmt.Errorf("user %q: %w", "acme", errors.Join(failed, fmt.Errorf("recorded, then %w: %w", errNotMoved, banned), user)), addressBanned},
+	} {
+		if got := refusalOf(c.err); got != c.want {
+			t.Errorf("%v: got %v, want %v", c.err, got, c.want)
+		}
 	}
 }

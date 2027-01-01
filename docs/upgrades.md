@@ -53,7 +53,8 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, three changes ask something of an upgrade (and files set aside while the api
+refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the

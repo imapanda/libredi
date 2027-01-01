@@ -75,6 +75,9 @@ type Sweeper struct {
 	tries map[string]map[string]tries // user -> file -> its failed sweeps
 	waits map[string]time.Time        // user -> when the intake may take its files again
 	stale map[string]map[string]bool  // user -> what a person must look at, reported already
+	// ahead is when the files whose modification time is still to come were first seen: a client
+	// that keeps the times of its files, with its clock ahead, must not hide them from the sweep.
+	ahead map[string]map[string]time.Time
 	calls callState
 }
 
@@ -408,7 +411,7 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	maxFiles, maxTries := cmp(s.MaxFiles, 100), cmp(s.MaxTries, 3)
 
 	s.mu.Lock()
-	previous, wait := s.tries[user], s.waits[user]
+	previous, wait, seen := s.tries[user], s.waits[user], s.ahead[user]
 	s.mu.Unlock()
 	if now().Before(wait) {
 		return nil // the intake asked to wait: nothing is downloaded again before
@@ -419,8 +422,22 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	// of the others; then the oldest, as the partner sent them.
 	var files []left
 	failures := map[string]tries{} // the files of this listing that failed: the others are forgotten
+	// The age of a file is the time since it was written, or since it was first seen when that
+	// time is still to come.
+	ahead := map[string]time.Time{}
+	age := func(f left) time.Duration {
+		if !f.LastModified.After(now()) {
+			return now().Sub(f.LastModified)
+		}
+		first, ok := seen[f.id]
+		if !ok {
+			first = now()
+		}
+		ahead[f.id] = first
+		return now().Sub(first)
+	}
 	for _, f := range listed {
-		if Temporary(f.upload) || f.dir == InDir && now().Sub(f.LastModified) < after {
+		if Temporary(f.upload) || f.dir == InDir && age(f) < after {
 			continue
 		}
 		if t, ok := previous[f.id]; ok {
@@ -432,6 +449,12 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	slices.SortFunc(files, func(a, b left) int {
 		return gocmp.Or(gocmp.Compare(a.failed, b.failed), a.at.Compare(b.at), strings.Compare(a.upload, b.upload))
 	})
+	s.mu.Lock()
+	if s.ahead == nil {
+		s.ahead = map[string]map[string]time.Time{}
+	}
+	s.ahead[user] = ahead
+	s.mu.Unlock()
 	var errs []error
 	handled := 0
 	for _, f := range files {
@@ -475,6 +498,8 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 		case errors.Is(err, errGone), errors.Is(err, errChanged):
 			s.Log.Warn("an upload left in the in folder was not taken", "user", user, "file", f.path(),
 				"reason", err.Error())
+			t.failed++ // the files that can be taken go first at the next sweep
+			failures[f.id] = t
 		case err != nil:
 			report.Failed++
 			t.failed++

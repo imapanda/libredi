@@ -76,23 +76,23 @@ func (e *StatusError) Code() string {
 		gatewayFull: "SFTPGO_FULL"}[e.Refused]
 }
 
-// refusal is what SFTPGo refuses of a call, before it looks at the folders: the defender of the
-// gateway counts the first three against the address of the caller, and answers the fourth once it
-// banned the address (docs/sftp-gateway.md).
+// refusal is what SFTPGo refuses of a call, before it looks at the folders, the gravest last. The
+// defender of the gateway counts a user, an account or a key refused against the address of the
+// caller, and answers the last one once it banned the address (docs/sftp-gateway.md).
 type refusal int
 
 const (
 	notRefused     refusal = iota
+	gatewayFull            // one connection more than SFTPGo takes now, whoever asks
 	userRefused            // SFTPGo has no such user, or the user does not let an API key act as it
 	keyRefused             // the API key
 	accountRefused         // the sweeper's own account (API.Account), for the reasons of userRefused
 	addressBanned          // the address of the connectors
-	gatewayFull            // one connection more than SFTPGo takes now, whoever asks
 )
 
 func (r refusal) String() string {
-	return [...]string{"not refused", "the user is refused", "the API key is refused", "the sweeper's account is refused",
-		"the address is banned", "the gateway takes no more connections"}[r]
+	return [...]string{"not refused", "the gateway takes no more connections", "the user is refused", "the API key is refused",
+		"the sweeper's account is refused", "the address is banned"}[r]
 }
 
 // refusalIn reads the refusal in an answer of SFTPGo (v2.8.0: internal/httpd, checkAPIKeyAuth and
@@ -118,13 +118,21 @@ func refusalIn(status int, body []byte) refusal {
 	return notRefused
 }
 
-// refusalOf is the refusal an error holds, if any.
+// refusalOf is the refusal an error holds, if any: of errors joined, the gravest.
 func refusalOf(err error) refusal {
-	var status *StatusError
-	if errors.As(err, &status) {
-		return status.Refused
+	switch e := err.(type) {
+	case nil:
+		return notRefused
+	case *StatusError:
+		return e.Refused
+	case interface{ Unwrap() []error }:
+		worst := notRefused
+		for _, inner := range e.Unwrap() {
+			worst = max(worst, refusalOf(inner))
+		}
+		return worst
 	}
-	return notRefused
+	return refusalOf(errors.Unwrap(err))
 }
 
 func (a *API) client() *http.Client {

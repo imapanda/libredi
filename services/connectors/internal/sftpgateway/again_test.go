@@ -178,3 +178,40 @@ func TestSweepKeepsTheFilesOfAUserWithoutAnEndpoint(t *testing.T) {
 		t.Fatalf("set aside: %v", rejected)
 	}
 }
+
+// A file whose time is still to come, as a client with its clock ahead leaves it, is swept once it
+// was seen for as long as the others wait.
+func TestSweepTakesAFileWrittenInTheFuture(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	clock := now
+	s.Now = func() time.Time { return clock }
+	fake.files["retail"] = map[string]fakeFile{"/in": {dir: true},
+		"/in/po-0300.edi": {body: "UNB+AHEAD'", modified: now.Add(365 * 24 * time.Hour)}}
+	for range 2 {
+		if _, err := s.Sweep(t.Context()); err != nil || len(in.received) != 0 {
+			t.Fatalf("taken after %v: %v", clock.Sub(now), err)
+		}
+		clock = clock.Add(5 * time.Minute)
+	}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) {
+		t.Fatalf("after ten minutes: %+v, %v", report, err)
+	}
+}
+
+// Files that are never there to download do not take the places of a sweep for ever.
+func TestSweepTakesTheOthersBeforeTheFilesThatAreNotThere(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	old := now.Add(-time.Hour)
+	fake.files["retail"] = map[string]fakeFile{"/in": {dir: true},
+		"/in/a.edi": {body: "gone", modified: old, listed: 400}, "/in/b.edi": {body: "gone", modified: old, listed: 400},
+		"/in/c.edi": {body: "UNB+C'", modified: old}}
+	s.MaxFiles = 2
+	for range 2 {
+		if _, err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(in.received) != 1 || in.received[0].FileName != "c.edi" {
+		t.Fatalf("received %+v, want c.edi at the second sweep", in.received)
+	}
+}
