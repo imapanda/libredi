@@ -133,7 +133,7 @@ func TestStopEndsWhileTheDatabaseDoesNotAnswer(t *testing.T) {
 		<-ctx.Done()
 		cancelled.Add(1)
 		return ctx.Err()
-	}, func(o *Options) { o.Heartbeat, o.Lease = -1, time.Minute })
+	}, func(o *Options) { o.Concurrency, o.Heartbeat, o.Lease = 5, -1, time.Minute }) // and a slot to claim for
 	c.Start()
 	eventually(t, "four jobs running", func() bool { return running.Load() == 4 })
 	q.mu.Lock()
