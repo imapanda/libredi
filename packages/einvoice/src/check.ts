@@ -3,12 +3,10 @@ import {
   amount,
   CATEGORY,
   cents,
-  EInvoiceError,
-  type EInvoiceErrorCode,
-  type EInvoiceProblem,
-  exemptionReason,
   legalIdOf,
   number,
+  Problems,
+  readCents,
   sameParty,
   type Totals,
   vatOf,
@@ -60,41 +58,30 @@ function taxOf(base: bigint, rate: string): bigint {
 }
 
 /**
- * The problems of an invoice against the rules of EN 16931 checked here, and its totals when there
- * is none. The order is
- * that of the document, so that the same invoice always gives the same first problem.
+ * The totals of an invoice, and its problems against the rules of EN 16931 checked here, added to
+ * `problems` in the order of the document: the same invoice always gives the same first one. The
+ * totals are undefined when one of its amounts cannot be read.
  */
-export function checkEn16931(
-  invoice: Invoice,
-): { problems: [EInvoiceProblem, ...EInvoiceProblem[]] } | { problems: []; totals: Totals } {
-  const problems: EInvoiceProblem[] = [];
-  const add = (code: EInvoiceErrorCode, path: string, message: string, rule?: string) => {
-    problems.push({ code, path, message, ...(rule === undefined ? {} : { rule }) });
+export function checkEn16931(invoice: Invoice, problems: Problems): Totals | undefined {
+  const add = problems.add.bind(problems);
+  let unreadable = false;
+  const read = (value: string, path: string): bigint | undefined => {
+    const found = readCents(value);
+    if (typeof found === "bigint") return found;
+    unreadable = true;
+    add("AMOUNT_PRECISION", path, found, "BR-DEC");
+    return undefined;
   };
-  /** Runs a step that stops at its first problem, and keeps that problem. */
-  const collect = <T>(step: () => T): T | undefined => {
-    try {
-      return step();
-    } catch (error) {
-      if (!(error instanceof EInvoiceError)) throw error;
-      problems.push(...error.problems);
-      return undefined;
-    }
-  };
-  const read = (value: string, path: string) => collect(() => cents(value, path));
 
   const { supplier, buyer, shipTo } = invoice.parties;
-  const lines = invoice.lines.map((line, i) => ({ tax: line.tax, path: `lines[${i}]` }));
   const adjustments = (invoice.adjustments ?? []).map((a, i) => ({
     ...a,
     path: `adjustments[${i}]`,
   }));
-  const taxes: readonly Tax[] = [
-    ...lines.map((line) => line.tax),
-    ...adjustments.flatMap((a) => (a.tax === undefined ? [] : [a.tax])),
-    ...invoice.taxSubtotals,
-  ];
-  const categories = new Set(taxes.map((tax) => tax.category));
+  const categories = new Set<TaxCategory>();
+  for (const { tax } of invoice.lines) categories.add(tax.category);
+  for (const { tax } of adjustments) if (tax !== undefined) categories.add(tax.category);
+  for (const { category } of invoice.taxSubtotals) categories.add(category);
   const first = (...wanted: TaxCategory[]) => wanted.find((category) => categories.has(category));
 
   // The parties: who they are, where they are, and how the tax administration knows them.
@@ -253,15 +240,20 @@ export function checkEn16931(
   }
 
   // The tax subtotals: one per category and rate, over the amounts they are for.
-  const before = problems.length;
+  const before = problems.count;
   const seen = new Set<string>();
   const subtotals = invoice.taxSubtotals.map((subtotal, i) => {
     const path = `taxSubtotals[${i}]`;
     read(subtotal.taxableAmount, `${path}.taxableAmount`);
     const tax = read(subtotal.taxAmount, `${path}.taxAmount`);
-    collect(() =>
-      exemptionReason(subtotal.category, subtotal.exemptionReason, `${path}.exemptionReason`),
-    );
+    if (subtotal.category === "exempt" && subtotal.exemptionReason === undefined) {
+      add(
+        "MISSING_EXEMPTION_REASON",
+        `${path}.exemptionReason`,
+        "an exempt tax category needs its exemption reason (the article of law), in exemptionReason",
+        "BR-E-10",
+      );
+    }
     needsRate(subtotal, `${path}.rate`, "BR-48");
     if (
       subtotal.exemptionReason !== undefined &&
@@ -287,7 +279,7 @@ export function checkEn16931(
     return tax;
   });
   // Said only when every amount above was read: a sum of what is missing would say nothing.
-  if (problems.length === before && !problems.some(({ code }) => code === "AMOUNT_PRECISION")) {
+  if (problems.count === before && !unreadable) {
     for (const [i, subtotal] of invoice.taxSubtotals.entries()) {
       const path = `taxSubtotals[${i}]`;
       const taxable = cents(subtotal.taxableAmount, path);
@@ -411,29 +403,26 @@ export function checkEn16931(
     );
   }
 
-  const [one, ...others] = problems;
-  if (one !== undefined) return { problems: [one, ...others] };
+  if (unreadable) return undefined;
   return {
-    problems: [],
-    totals: {
-      lines: sum(net as bigint[]),
-      allowances,
-      charges,
-      net: given.net as bigint,
-      tax: given.tax as bigint,
-      gross: given.gross as bigint,
-      prepaid: given.prepaid as bigint,
-      payable: given.payable as bigint,
-    },
+    lines: sum(net as bigint[]),
+    allowances,
+    charges,
+    net: given.net as bigint,
+    tax: given.tax as bigint,
+    gross: given.gross as bigint,
+    prepaid: given.prepaid as bigint,
+    payable: given.payable as bigint,
   };
 }
 
 /**
- * The totals of an invoice that passes {@link checkEn16931}. Throws an {@link EInvoiceError} that lists every
- * problem, each with its code, its place and its rule.
+ * The totals of an invoice that passes {@link checkEn16931}. Throws an {@link EInvoiceError} that
+ * lists the problems, each with its code, its place and its rule.
  */
 export function checkInvoice(invoice: Invoice): Totals {
-  const checked = checkEn16931(invoice);
-  if ("totals" in checked) return checked.totals;
-  throw new EInvoiceError(checked.problems);
+  const problems = new Problems();
+  const totals = checkEn16931(invoice, problems);
+  problems.refuse();
+  return totals as Totals;
 }

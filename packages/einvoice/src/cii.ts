@@ -11,6 +11,7 @@ import {
   legalIdOf,
   number,
   rate,
+  type Totals,
   unit,
   vatOf,
 } from "./model.ts";
@@ -70,7 +71,7 @@ function tradeParty(tag: string, p: Party | undefined, ids: number, registered =
 
 function tradeTax(
   tax: Tax,
-  extra: { calculated?: string; basis?: string; reason?: string } = {},
+  extra: { calculated?: string; basis?: string; reason?: string | undefined } = {},
 ): string {
   return el(
     "ram:ApplicableTradeTax",
@@ -104,11 +105,15 @@ function allowanceCharge(a: Adjustment, withTax: boolean): string {
 }
 
 /**
- * The invoice as UN/CEFACT Cross Industry Invoice (D16B), following EN 16931: the syntax of
- * Factur-X and ZUGFeRD (without the PDF). Checks the invoice first ({@link checkInvoice}).
+ * The invoice as UN/CEFACT Cross Industry Invoice (D16B), in the syntax of EN 16931 that Factur-X
+ * and ZUGFeRD use (without the PDF). Checks the invoice first ({@link checkInvoice}).
  */
 export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
-  const totals = checkInvoice(invoice);
+  return writeCii(invoice, checkInvoice(invoice), options);
+}
+
+/** The same, for an invoice that was checked, with its totals. */
+export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions): string {
   const credit = invoice.invoiceKind === "creditNote";
   const currency = invoice.currency;
   const refs = invoice.references ?? [];
@@ -260,14 +265,7 @@ export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
             {
               calculated: amount(cents(subtotal.taxAmount, `taxSubtotals[${i}].taxAmount`)),
               basis: amount(cents(subtotal.taxableAmount, `taxSubtotals[${i}].taxableAmount`)),
-              ...(() => {
-                const reason = exemptionReason(
-                  subtotal.category,
-                  subtotal.exemptionReason,
-                  `taxSubtotals[${i}].exemptionReason`,
-                );
-                return reason === undefined ? {} : { reason };
-              })(),
+              reason: exemptionReason(subtotal.category, subtotal.exemptionReason),
             },
           ),
         ),

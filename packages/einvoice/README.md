@@ -14,10 +14,11 @@ missing ([#173](https://github.com/imapanda/libredi/issues/173)). The reference 
 [`invoic-to-einvoice`](../../examples/flows/invoic-to-einvoice).
 
 ```ts
-import { loadEInvoiceFormat, renderEInvoices, toCii, toUbl } from "@libredi/einvoice";
+import { loadEInvoiceFormat, toCii, toUbl, writeEInvoices } from "@libredi/einvoice";
 
 const format = loadEInvoiceFormat(parse(yaml)); // throws an EInvoiceFormatError that says where
-const files = renderEInvoices(format, [invoice]); // completed, checked, written: [{ name, bytes }]
+// Completed, checked and written, one invoice at a time: take each file before the next is made.
+for await (const { name, bytes } of writeEInvoices(format, invoices, invoices.length)) { ... }
 
 const ubl = toUbl(invoice); // the writer alone: UBL 2.1 Invoice, or CreditNote for a credit note
 const cii = toCii(invoice); // UN/CEFACT Cross Industry Invoice D16B, the XML of Factur-X
@@ -54,7 +55,7 @@ lacks with it:
 | `parties` | Of the supplier, the buyer and the delivery party: the GLN, the name, the address, the identifiers (`siren`, `siret`, `vat`) |
 | `operationCategory` | What is invoiced: `goods`, `services` or `mixed` |
 | `vatOnDebits` | Whether the seller opted to pay the VAT on its services when it invoices them. Not for an invoice for goods |
-| `deliveredToBuyer` | `true`: the goods of an invoice that names no delivery party are delivered to the address of the buyer the message names |
+| `deliveredToBuyer` | `true`: the goods of an invoice that names no delivery party are delivered to the address of the buyer the message names. Not for an invoice for services |
 | `customer` | `buyer` or `invoicee`: whom the invoice is for, when the message names two parties that are not the same. EN 16931 has one customer, and the other is then left out |
 | `exemptionReasons` | Why no VAT is charged, by category |
 | `businessProcess` | The business process type (BT-23) to write, by what is invoiced: a code the recipient's platform gives, which Libredi does not know and never makes up. An invoice for which the format gives none, when it gives one for others, is refused (`MISSING_BUSINESS_PROCESS`) |
@@ -79,10 +80,11 @@ The rules, so that nothing is guessed:
 
 ## What is checked before writing
 
-Every check below is made, and the `EInvoiceError` lists every problem they find, each with a code
-that does not change, its path in the canonical invoice and what asks for it. Two stop earlier: a
-document that is not a canonical invoice gives its first problem only, and the tax subtotals are
-compared with the lines once all amounts can be read. The worker fails the message with
+Every check below is made on every invoice of the message, and the `EInvoiceError` gives the
+problems they find, each with a code that does not change, its path in the canonical invoice and
+what asks for it: the first 50, and the count of all. Two checks stop earlier: a document that is
+not a canonical invoice gives its first problem only, and the tax subtotals are compared with the
+lines once all amounts can be read. The worker fails the message with
 `EINVOICE_NOT_WRITTEN` and that list, and sends nothing.
 
 **Of EN 16931**, always (`requirements: en16931`, the default, checks no more). The official

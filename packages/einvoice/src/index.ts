@@ -14,13 +14,14 @@ export {
   EInvoiceError,
   type EInvoiceErrorCode,
   type EInvoiceProblem,
+  Problems,
   problemText,
   type Totals,
 } from "./model.ts";
 export { EN16931, toUbl, type WriteOptions } from "./ubl.ts";
 export {
   type EInvoiceFile,
-  renderEInvoices,
   type WrittenEInvoice,
   writeEInvoice,
+  writeEInvoices,
 } from "./write.ts";

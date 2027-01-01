@@ -49,23 +49,63 @@ export interface EInvoiceProblem {
 export const problemText = ({ path, message, rule }: EInvoiceProblem): string =>
   `${path}: ${message}${rule === undefined ? "" : ` (${rule})`}`;
 
+/** Problems kept of a message: the error shows fewer, and its file may hold a million. */
+const MOST_PROBLEMS = 50;
+
 /**
- * An invoice that cannot be written, said before any XML is: `problems` lists everything found, and
- * `code`, `path` and `rule` are those of the first.
+ * The problems of the invoices of a message, as the checks find them: the first ones are kept, and
+ * all are counted, so that a file wrong on every line costs no more than one wrong once.
+ */
+export class Problems {
+  readonly kept: EInvoiceProblem[] = [];
+  count = 0;
+  /** Before each path: which document of the message, when it has several. */
+  prefix = "";
+  readonly #most: number;
+
+  constructor(most = MOST_PROBLEMS) {
+    this.#most = most;
+  }
+
+  add(code: EInvoiceErrorCode, path: string, message: string, rule?: string): void {
+    this.count++;
+    if (this.kept.length >= this.#most) return;
+    this.kept.push({
+      code,
+      path: `${this.prefix}${path}`,
+      message,
+      ...(rule === undefined ? {} : { rule }),
+    });
+  }
+
+  /** Throws an {@link EInvoiceError} when there is a problem. */
+  refuse(): void {
+    const [first, ...others] = this.kept;
+    if (first !== undefined) throw new EInvoiceError([first, ...others], this.count);
+  }
+}
+
+/**
+ * An invoice that cannot be written, said before any XML is: `problems` lists what the checks found,
+ * the first ones when there are many, and `count` says how many there are. `code`, `path` and
+ * `rule` are those of the first.
  */
 export class EInvoiceError extends Error {
   override readonly name = "EInvoiceError";
   readonly problems: readonly EInvoiceProblem[];
+  readonly count: number;
   readonly code: EInvoiceErrorCode;
   readonly path: string;
   readonly rule: string | undefined;
 
-  constructor(problems: readonly [EInvoiceProblem, ...EInvoiceProblem[]]) {
+  constructor(
+    problems: readonly [EInvoiceProblem, ...EInvoiceProblem[]],
+    count: number = problems.length,
+  ) {
     const [first] = problems;
-    super(
-      `${problemText(first)}${problems.length > 1 ? ` (and ${problems.length - 1} more problems)` : ""}`,
-    );
+    super(`${problemText(first)}${count > 1 ? ` (and ${count - 1} more problems)` : ""}`);
     this.problems = problems;
+    this.count = count;
     this.code = first.code;
     this.path = first.path;
     this.rule = first.rule;
@@ -73,10 +113,10 @@ export class EInvoiceError extends Error {
 }
 
 /**
- * Every problem in one text, with its code and its place, for the error of a message: as many as
- * `length` characters hold, and the count of the others.
+ * The problems of an error in one text, each with its code and its place, for the error of a
+ * message: as many as `length` characters hold, and the count of the others.
  */
-export function describeProblems(problems: readonly EInvoiceProblem[], length = 1800): string {
+export function describeProblems({ problems, count }: EInvoiceError, length = 1800): string {
   const shown: string[] = [];
   let left = length;
   for (const problem of problems) {
@@ -85,7 +125,7 @@ export function describeProblems(problems: readonly EInvoiceProblem[], length = 
     shown.push(text.slice(0, length));
     left -= text.length + 2;
   }
-  const more = problems.length - shown.length;
+  const more = count - shown.length;
   return `${shown.join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
 }
 
@@ -96,27 +136,26 @@ function trimZeros(text: string): string {
   return text.slice(0, end);
 }
 
-/** An amount in cents, from a canonical decimal with at most two decimals (BR-DEC). */
-export function cents(value: string, path: string): bigint {
+/**
+ * An amount in cents, from a canonical decimal with at most two decimals (BR-DEC), or why it is not
+ * one.
+ */
+export function readCents(value: string): bigint | string {
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
-  if (match === null) {
-    throw new EInvoiceError([
-      { code: "AMOUNT_PRECISION", path, message: `${value} is not a decimal` },
-    ]);
-  }
+  if (match === null) return `${value.slice(0, 32)} is not a decimal`;
   const fraction = trimZeros(match[3] ?? "");
   if (fraction.length > 2) {
-    throw new EInvoiceError([
-      {
-        code: "AMOUNT_PRECISION",
-        path,
-        message: `${value} has more than two decimals; EN 16931 amounts have at most two`,
-        rule: "BR-DEC",
-      },
-    ]);
+    return `${value.slice(0, 32)} has more than two decimals; EN 16931 amounts have at most two`;
   }
   const whole = BigInt(match[2] as string) * 100n + BigInt(fraction.padEnd(2, "0") || "0");
   return match[1] === "-" ? -whole : whole;
+}
+
+/** An amount in cents, of an invoice that was checked. */
+export function cents(value: string, path: string): bigint {
+  const read = readCents(value);
+  if (typeof read === "bigint") return read;
+  throw new EInvoiceError([{ code: "AMOUNT_PRECISION", path, message: read, rule: "BR-DEC" }]);
 }
 
 /** Cents as an amount with two decimals, as the invoice writes every amount. */
@@ -153,26 +192,13 @@ const DEFAULT_EXEMPTION: Partial<Record<TaxCategory, string>> = {
   notSubject: "Not subject to VAT",
 };
 
-/** The exemption reason of a category: the given one, a standard one, or an error for `exempt`. */
+/** The exemption reason of a category: the given one, or a standard one; `exempt` has none. */
 export function exemptionReason(
   category: TaxCategory,
   given: string | undefined,
-  path: string,
 ): string | undefined {
   if (category === "standard" || category === "zero") return undefined;
-  const reason = given ?? DEFAULT_EXEMPTION[category];
-  if (reason === undefined) {
-    throw new EInvoiceError([
-      {
-        code: "MISSING_EXEMPTION_REASON",
-        path,
-        message:
-          "an exempt tax category needs its exemption reason (the article of law), in exemptionReason",
-        rule: "BR-E-10",
-      },
-    ]);
-  }
-  return reason;
+  return given ?? DEFAULT_EXEMPTION[category];
 }
 
 /** The rate of a category: none for `notSubject`, 0 for the zero-rated ones, the given one otherwise. */

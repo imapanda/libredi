@@ -9,6 +9,8 @@ import {
   checkInvoice,
   describeProblems,
   EInvoiceError,
+  type EInvoiceProblem,
+  Problems,
   toCii,
   toUbl,
 } from "./index.ts";
@@ -30,6 +32,11 @@ ajv.addSchema(read(new URL("common.schema.json", canonical)));
 const validInvoice = ajv.compile(read(new URL("invoice.schema.json", canonical)));
 
 const clone = (): Invoice => structuredClone(example);
+const problemsOf = (invoice: Invoice) => {
+  const problems = new Problems();
+  checkEn16931(invoice, problems);
+  return problems.kept;
+};
 const failure = (invoice: Invoice): { code: string; path: string; rule: string | undefined } => {
   try {
     checkInvoice(invoice);
@@ -309,7 +316,7 @@ describe("what EN 16931 refuses, said before writing", () => {
     delete invoice.deliveryDate;
     delete invoice.parties.shipTo;
     delete invoice.parties.buyer.identifiers;
-    const { problems } = checkEn16931(invoice);
+    const problems = problemsOf(invoice);
     expect(problems.map(({ code, path, rule }) => [code, path, rule])).toEqual([
       ["MISSING_VAT_ID", "parties.buyer.identifiers", "BR-IC-02"],
       ["MISSING_DELIVERY_DATE", "deliveryDate", "BR-IC-11"],
@@ -333,7 +340,7 @@ describe("what EN 16931 refuses, said before writing", () => {
     expect(failure(invoice)).toMatchObject({ code: "VAT_ID_NOT_ALLOWED", rule: "BR-O-02" });
     const mixed = read(new URL("not-subject.json", fixtures)) as Invoice;
     (mixed.lines[0] as Invoice["lines"][0]).tax = { category: "zero" };
-    expect(checkEn16931(mixed).problems.map(({ code }) => code)).toContain("TAX_CATEGORIES_MIXED");
+    expect(problemsOf(mixed).map(({ code }) => code)).toContain("TAX_CATEGORIES_MIXED");
   });
 
   it("takes a tax added up line by line, less than a unit away from the base at its rate", () => {
@@ -349,17 +356,18 @@ describe("what EN 16931 refuses, said before writing", () => {
     delete invoice.parties.supplier.name;
     invoice.totals.taxTotal = "1.00";
     invoice.totals.grossTotal = "2.00";
-    const { problems } = checkEn16931(invoice);
+    const problems = problemsOf(invoice);
     expect(problems.map(({ path }) => path)).toEqual([
       "parties.supplier.name",
       "totals.taxTotal",
       "totals.grossTotal",
       "totals.payableAmount",
     ]);
-    expect(describeProblems(problems)).toMatch(
+    const error = new EInvoiceError(problems as [EInvoiceProblem, ...EInvoiceProblem[]], 9);
+    expect(describeProblems(error)).toMatch(
       /^MISSING_NAME at parties\.supplier\.name: .* \(BR-06\); TOTALS_MISMATCH at totals\.taxTotal: /,
     );
-    expect(describeProblems(problems, 120)).toMatch(/\(BR-06\); and 3 more$/);
+    expect(describeProblems(error, 120)).toMatch(/\(BR-06\); and 8 more$/);
   });
 
   it("accepts the same amounts written with trailing zeros or none", () => {
