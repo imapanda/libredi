@@ -15,6 +15,17 @@ function outcomeOf(status: number): AuditOutcome {
 }
 
 /**
+ * The environment an entry is recorded under: the one the call named, when the token has it;
+ * otherwise the token's own, or none when it has several. A call is refused for an environment the
+ * token does not have, and its entry stays with the token: the admins of that environment do not
+ * read it. The parameters keep what the call named.
+ */
+function environmentOf(environments: readonly string[], named: unknown): string | null {
+  if (typeof named === "string" && environments.includes(named)) return named;
+  return environments.length === 1 ? (environments[0] ?? null) : null;
+}
+
+/**
  * The api records every call the MCP server makes for an assistant (`Libredi-Client: mcp`), under
  * the assistant's token: the route, its short parameters, the tool (`Libredi-Mcp-Tool`) and the
  * status. Nobody writes to the audit log directly. The header is informative: a token that sends
@@ -46,12 +57,12 @@ export function registerMcpAudit(scope: FastifyInstance, log: AuditLog): void {
     if (reply.statusCode === 429) return;
     const params = shortArguments(request.params);
     const query = shortArguments(request.query);
-    const environment = params["environment"] ?? query["environment"];
+    const named = params["environment"] ?? query["environment"];
     const tool = request.headers["libredi-mcp-tool"];
     await audit(log, request, {
       action: "mcp.call",
       via: "mcp",
-      environment: typeof environment === "string" ? environment : null,
+      environment: environmentOf(request.token.environments, named),
       targetType: "route",
       targetId: `${request.method} ${route}`,
       outcome: outcomeOf(reply.statusCode),
