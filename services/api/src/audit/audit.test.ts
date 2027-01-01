@@ -229,6 +229,26 @@ describe("the audit log", () => {
     // An admin of production reads nothing the test token did.
     const seen = (await call("GET", "/audit?via=mcp", undefined, productionAdmin)).json();
     expect(seen.items).toEqual([]);
+    // A token of several environments that names another one, or none, is recorded under none;
+    // one it has, under that one.
+    const both = (
+      await tokens.create({ name: "both", role: "viewer", environments: ["test", "production"] })
+    ).secret;
+    expect(
+      (await call("GET", "/environments/staging/partners", undefined, both, mcp)).statusCode,
+    ).toBe(403);
+    expect((await call("GET", "/audit", undefined, both, mcp)).statusCode).toBe(403);
+    expect(
+      (await call("GET", "/environments/production/partners", undefined, both, mcp)).statusCode,
+    ).toBe(200);
+    const ofBoth = (await audit.list({ limit: 10 })).items.filter(
+      (entry) => entry.tokenName === "both",
+    );
+    expect(ofBoth.map((entry) => [entry.environment, entry.targetId])).toEqual([
+      ["production", "GET /environments/:environment/partners"],
+      [null, "GET /audit"],
+      [null, "GET /environments/:environment/partners"],
+    ]);
   });
 
   it("allows a token a limited number of calls through MCP, apart from its other calls", async () => {

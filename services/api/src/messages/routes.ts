@@ -644,7 +644,7 @@ export function registerMessageRoutes(
       schema: { params: z.strictObject({ id: z.string() }), response: { 200: Message } },
     },
     async (request, reply) => {
-      const message = await intake.get(request.params.id);
+      const message = await found(intake, request.params.id);
       if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }

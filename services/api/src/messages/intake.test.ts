@@ -570,6 +570,20 @@ describe("POST /messages/archived", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("looks up only what is the id of a message, on every route that takes one", async () => {
+    const { app, intake, viewer } = await setup();
+    const lookup = vi.spyOn(intake, "get");
+    for (const route of ["", "/content", "/history"]) {
+      const response = await app.inject({
+        url: `/messages/not-an-id${route}`,
+        headers: { authorization: `Bearer ${viewer}` },
+      });
+      expect(response.statusCode, route).toBe(404);
+    }
+    // PostgreSQL keeps ids as uuid: anything else would fail there rather than be not found.
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it("refuses a reference the archive does not hold, or with another size, with 422", async () => {
     const { archive, record } = await setup();
     const missing = await record(reference());
