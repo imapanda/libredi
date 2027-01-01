@@ -307,7 +307,9 @@ describe("format configurations", () => {
         ...csv([lineFile(columns.map((c) => ({ ...c, width: 20 })))]),
         format: "fixed-width",
       };
-      expect(problems(loadFixedWidthFormat, fixed)).toEqual([`${at}${expected}`]);
+      // A decimal mark that does nothing was taken in fixed width by 1.0.0-rc.1, and still is.
+      const idle = expected.startsWith("decimalMark");
+      expect(problems(loadFixedWidthFormat, fixed)).toEqual(idle ? [] : [`${at}${expected}`]);
     }
   });
 
@@ -382,11 +384,6 @@ describe("format configurations", () => {
     const cases: [object, object, string][] = [
       [
         amount,
-        { decimalMark: "," },
-        "decimalMark writes the separator, and the format never quotes",
-      ],
-      [
-        amount,
         { thousandsSeparator: "," },
         "thousandsSeparator writes the separator, and the format never quotes",
       ],
@@ -394,11 +391,6 @@ describe("format configurations", () => {
         date({ datePattern: "dd,MM,yyyy" }),
         {},
         "datePattern writes the separator, and the format never quotes",
-      ],
-      [
-        { name: "A", value: "x,y" },
-        {},
-        "value holds the separator or a line break, and the format never quotes",
       ],
       [
         { name: "A", field: "a", emptyAs: "x,y" },
@@ -423,6 +415,36 @@ describe("format configurations", () => {
     expect(problems(loadFixedWidthFormat, fixed({ align: "right", pad: "0" }))).toEqual([
       `${at}/pad a date is padded with spaces: a digit it starts with would be taken for padding`,
     ]);
+  });
+
+  it("takes every format that 1.0.0-rc.1 took and could write", () => {
+    const fixed = (columns: unknown[], extra: object = {}) => ({
+      ...csv([lineFile(columns)], extra),
+      format: "fixed-width",
+    });
+    // A mark that does nothing, a constant that the encoding lacks in a record that may never be
+    // written, and a decimal comma next to a comma, which only whole numbers pass.
+    expect(
+      problems(
+        loadFixedWidthFormat,
+        fixed([{ name: "A", field: "a", type: "integer", width: 5, decimalMark: "," }]),
+      ),
+    ).toEqual([]);
+    expect(
+      problems(
+        loadFixedWidthFormat,
+        fixed([{ name: "A", value: "Ω", width: 1 }], { encoding: "windows-1252" }),
+      ),
+    ).toEqual([]);
+    const amount = { name: "A", field: "a", type: "decimal" };
+    for (const column of [amount, { name: "A", value: "x,y" }]) {
+      expect(
+        problems(
+          loadCsvFormat,
+          csv([lineFile([column])], { quoting: "none", separator: ",", decimalMark: "," }),
+        ),
+      ).toEqual([]);
+    }
   });
 
   it("refuses records out of their place", () => {
