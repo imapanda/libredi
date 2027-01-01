@@ -69,7 +69,7 @@ export class PgAlertMessageSource implements AlertMessageSource {
           AND ((m.state = 'failed' AND $3::boolean)
             OR (m.state IN ('received', 'parsed', 'validated', 'mapped')
                 AND $4::timestamptz IS NOT NULL AND entered.since <= $4)
-            OR (m.state = 'delivered'
+            OR (m.state = 'delivered' AND m.direction = 'outbound'
                 AND $5::timestamptz IS NOT NULL AND entered.since <= $5))
         ORDER BY entered.since, m.id
         LIMIT ${MAX_CANDIDATES + 1}`,
