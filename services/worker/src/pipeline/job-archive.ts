@@ -1,4 +1,4 @@
-import { ArchiveError } from "@libredi/archive";
+import { ArchiveError, storageFault } from "@libredi/archive";
 import { PermanentError, UnavailableError } from "@libredi/queue";
 import type { Archive } from "./ports.ts";
 
@@ -7,8 +7,10 @@ import type { Archive } from "./ports.ts";
  *
  * - the archive itself does not take or give files (a full disk, a folder that went): the job waits
  *   for it, without spending its attempts (ArchiveUnavailable);
- * - one file is missing or damaged: no retry brings it back. The job is tried twice more in case a
- *   shared folder shows it late, then its message fails, and says to restore the file.
+ * - one file is missing or damaged: no retry brings it back. The job is tried until its third
+ *   attempt, in case a shared folder shows it late, then its message fails, and says to restore the
+ *   file;
+ * - anything else is a failure as any other, whose attempts count.
  */
 
 /** The archive cannot be read or written now. Its code is the system's: ENOSPC, EROFS, EIO... */
@@ -16,18 +18,13 @@ export class ArchiveUnavailable extends UnavailableError {
   override readonly name = "ArchiveUnavailable";
   readonly code: string;
 
-  constructor(cause: unknown) {
-    super(`the archive cannot be used: ${cause instanceof Error ? cause.message : String(cause)}`, {
-      cause,
-    });
-    this.code = systemCode(cause) ?? "ARCHIVE_UNAVAILABLE";
+  constructor(code: string, cause?: unknown) {
+    super(
+      `the archive cannot be used (${code})${cause instanceof Error ? `: ${cause.message}` : ""}`,
+      { cause },
+    );
+    this.code = code;
   }
-}
-
-function systemCode(error: unknown): string | undefined {
-  const { code, cause } = error as { code?: unknown; cause?: unknown };
-  if (typeof code === "string" && !(error instanceof ArchiveError)) return code;
-  return typeof cause === "object" && cause !== null ? systemCode(cause) : undefined;
 }
 
 /** A file of the message that the archive has lost, or holds damaged. */
@@ -58,18 +55,19 @@ class FileGivenUp extends PermanentError {
   }
 }
 
-/** How many times a job looks for a file the archive does not have: about 15 seconds in all. */
-export const LOST_FILE_TRIES = 3;
+/** The attempt of a job at which a file the archive does not have is given up. */
+export const LOST_FILE_ATTEMPT = 3;
 
 /** What a job throws for `error` at this attempt: a file still lost at the third is given up. */
 export const afterTries = (error: unknown, attempt: number): unknown =>
-  error instanceof ArchiveFileLost && attempt >= LOST_FILE_TRIES ? new FileGivenUp(error) : error;
+  error instanceof ArchiveFileLost && attempt >= LOST_FILE_ATTEMPT ? new FileGivenUp(error) : error;
 
 function meaningOf(error: unknown): unknown {
-  if (!(error instanceof ArchiveError)) return new ArchiveUnavailable(error);
-  const code: string = error.code;
-  if (code === "NOT_FOUND" || code === "CORRUPTED") return new ArchiveFileLost(error);
-  return code === "UNAVAILABLE" ? new ArchiveUnavailable(error) : error;
+  const fault = storageFault(error);
+  if (fault !== undefined) return new ArchiveUnavailable(fault, error);
+  return error instanceof ArchiveError && (error.code === "NOT_FOUND" || error.code === "CORRUPTED")
+    ? new ArchiveFileLost(error)
+    : error;
 }
 
 /**

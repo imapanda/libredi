@@ -364,7 +364,8 @@ async function fencedDelay(
  * Hands the job back for `seconds` as if it had not been read: the attempt is not counted, as the Go
  * connectors do (`Queue.Defer`). The next reader gets the same attempt number, so this worker must
  * be done with the job, its heartbeat stopped. An older holder, whose lease ended before this one
- * read the job, holds a lower number: it still changes nothing while another holds the job.
+ * read the job, has that number too until the job is read again: it may then finish the job, which
+ * nobody holds, and its effect is still committed once. It changes nothing while another holds it.
  */
 async function fencedDefer(
   client: SqlClient,
@@ -461,9 +462,10 @@ function limited(
   controller: AbortController,
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new JobTooLongError(`the job took longer than ${timeoutMs} ms`);
+  let late: JobTooLongError | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      late = new JobTooLongError(`the job took longer than ${timeoutMs} ms`);
       controller.abort(late);
       timer = setTimeout(
         () =>
@@ -478,7 +480,7 @@ function limited(
   });
   // Told to stop, a handler throws whatever it was doing: the reason is the time it took.
   const stopped = work.catch((error: unknown) => {
-    throw controller.signal.reason === late ? late : error;
+    throw late !== undefined && controller.signal.reason === late ? late : error;
   });
   return Promise.race([stopped, timeout]).finally(() => clearTimeout(timer));
 }

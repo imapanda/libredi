@@ -556,8 +556,8 @@ worker gives a job up:
   the error (never its text, ADR 14). A retry or a lost lease is a `warn` line.
 - **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 404, 408
   and 429), and a step that finds its message moved on by another attempt.
-- **A file that the archive has lost** is looked for three times in about 15 seconds: the message
-  then fails with `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. Restore the archive from a
+- **A file that the archive has lost** is given up at the third attempt, about 15 seconds later: the
+  message fails with `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. Restore the archive from a
   [backup](backup.md), then replay the message.
 - **The letter keeps the whole error**, to read as above with `pgmq.q_messages_dlq`.
 

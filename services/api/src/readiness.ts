@@ -30,3 +30,31 @@ export async function runChecks(
   );
   return Object.fromEntries(entries);
 }
+
+/** How long the result of the checks serves every caller. */
+const SHARED_MS = 1_000;
+
+/**
+ * The checks, run once at a time and once a second at most, however many callers ask: /readyz needs
+ * no token, and each run takes a connection of the api's pool.
+ */
+export function sharedChecks(
+  checks: Readonly<Record<string, ReadinessCheck>>,
+  onFailure: (name: string, error: unknown) => void,
+  now: () => number = () => performance.now(),
+): () => Promise<CheckResults> {
+  let running: Promise<CheckResults> | undefined;
+  let last: { readonly at: number; readonly results: CheckResults } | undefined;
+  return () => {
+    if (last !== undefined && now() - last.at < SHARED_MS) return Promise.resolve(last.results);
+    running ??= runChecks(checks, onFailure)
+      .then((results) => {
+        last = { at: now(), results };
+        return results;
+      })
+      .finally(() => {
+        running = undefined;
+      });
+    return running;
+  };
+}

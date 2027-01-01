@@ -22,6 +22,12 @@ export class CircuitOpenError extends Error {
 
 export type CircuitState = "closed" | "open" | "half-open";
 
+/**
+ * What an error says of the dependency: that it is in trouble (`failure`), that it works and refused
+ * this call (`answer`), or nothing (`unknown`: the caller gave up for a reason of its own).
+ */
+export type Verdict = "failure" | "answer" | "unknown";
+
 export interface CircuitOptions {
   /** The dependency, such as `translator`: a name of the code, the label of the metrics. */
   readonly dependency: string;
@@ -32,10 +38,10 @@ export interface CircuitOptions {
   /** Longest it stays open. Default 1 minute. */
   readonly maxOpenMs?: number;
   /**
-   * Whether an error says that the dependency is in trouble (the default), and not that it refused
-   * this call: an answer that refuses proves that it works, and closes the circuit.
+   * What an error of a call says of the dependency; `failure` by default. An error that one document,
+   * or one caller, can cause must not be a `failure`: it would stop the calls of all the others.
    */
-  readonly isFailure?: (error: unknown) => boolean;
+  readonly judge?: (error: unknown) => Verdict;
   /** Told of each change of state, to log it. */
   readonly onChange?: (state: CircuitState, openMs: number) => void;
   readonly registry?: Registry;
@@ -43,12 +49,26 @@ export interface CircuitOptions {
   readonly now?: () => number;
 }
 
+/**
+ * How long after the last call a circuit that is not closed is still told as open: one that nothing
+ * asks any more cannot find that its dependency is back, and its alert must not last for ever.
+ */
+export const FORGOTTEN_AFTER_MS = 10 * 60_000;
+
+/** The circuits of each registry, which set the gauge when it is read. */
+const circuits = new WeakMap<Registry, Set<Circuit>>();
+
 function circuitMetrics(registry: Registry): { open: Gauge; failures: Counter } {
   return {
     open: registry.gauge(
       "libredi_circuit_open",
       "1 while the calls to a dependency that keeps failing are refused, 0 otherwise, by dependency.",
       ["dependency"],
+      (gauge) => {
+        for (const circuit of circuits.get(registry) ?? []) {
+          gauge.set({ dependency: circuit.dependency }, circuit.refusing ? 1 : 0);
+        }
+      },
     ),
     failures: registry.counter(
       "libredi_dependency_failures_total",
@@ -63,10 +83,11 @@ export class Circuit {
   readonly #failures: number;
   readonly #openMs: number;
   readonly #maxOpenMs: number;
-  readonly #isFailure: (error: unknown) => boolean;
+  readonly #judge: (error: unknown) => Verdict;
   readonly #now: () => number;
   readonly #metrics: { open: Gauge; failures: Counter };
   #state: CircuitState = "closed";
+  #lastAsked = Number.NEGATIVE_INFINITY;
   /** Failures in a row, while closed. */
   #inARow = 0;
   /** Times in a row that it opened without closing. */
@@ -80,10 +101,21 @@ export class Circuit {
     this.#failures = options.failures ?? 5;
     this.#openMs = options.openMs ?? 5_000;
     this.#maxOpenMs = options.maxOpenMs ?? 60_000;
-    this.#isFailure = options.isFailure ?? (() => true);
+    this.#judge = options.judge ?? (() => "failure");
     this.#now = options.now ?? (() => performance.now());
-    this.#metrics = circuitMetrics(options.registry ?? defaultRegistry);
-    this.#metrics.open.set({ dependency: options.dependency }, 0);
+    const registry = options.registry ?? defaultRegistry;
+    this.#metrics = circuitMetrics(registry);
+    const known = circuits.get(registry) ?? new Set();
+    circuits.set(registry, known.add(this));
+  }
+
+  get dependency(): string {
+    return this.#options.dependency;
+  }
+
+  /** Whether it refuses calls, and was asked for one lately. */
+  get refusing(): boolean {
+    return this.#state !== "closed" && this.#now() - this.#lastAsked <= FORGOTTEN_AFTER_MS;
   }
 
   get state(): CircuitState {
@@ -96,6 +128,7 @@ export class Circuit {
    * the one that tries the dependency has ended.
    */
   async run<T>(call: () => Promise<T>): Promise<T> {
+    this.#lastAsked = this.#now();
     if (this.#state !== "closed") {
       const left = this.#openUntil - this.#now();
       if (this.#state === "half-open" || left > 0) {
@@ -113,8 +146,10 @@ export class Circuit {
       this.#worked(generation);
       return result;
     } catch (error) {
-      if (this.#isFailure(error)) this.#failed(generation);
-      else this.#worked(generation);
+      const verdict = this.#judge(error);
+      if (verdict === "failure") this.#failed(generation);
+      else if (verdict === "answer") this.#worked(generation);
+      else this.#learnedNothing(generation);
       throw error;
     }
   }
@@ -126,6 +161,13 @@ export class Circuit {
       this.#openings = 0;
       this.#become("closed", 0);
     }
+  }
+
+  /** The call that tried the dependency ended without telling: another one tries, as soon. */
+  #learnedNothing(generation: number): void {
+    if (generation !== this.#generation || this.#state !== "half-open") return;
+    this.#openUntil = this.#now();
+    this.#become("open", 0);
   }
 
   #failed(generation: number): void {
@@ -144,8 +186,6 @@ export class Circuit {
     this.#state = state;
     this.#generation += 1;
     this.#inARow = 0;
-    // Half open is not closed yet: the gauge says 1 until a call has worked.
-    this.#metrics.open.set({ dependency: this.#options.dependency }, state === "closed" ? 0 : 1);
     this.#options.onChange?.(state, openMs);
   }
 }

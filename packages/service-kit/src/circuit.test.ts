@@ -1,12 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Circuit, CircuitOpenError, type CircuitState } from "./circuit.ts";
+import {
+  Circuit,
+  CircuitOpenError,
+  type CircuitState,
+  FORGOTTEN_AFTER_MS,
+  type Verdict,
+} from "./circuit.ts";
 import { Registry } from "./metrics.ts";
 
 let now = 0;
 let registry: Registry;
 let states: [CircuitState, number][];
 
-const circuit = (isFailure?: (error: unknown) => boolean) =>
+const circuit = (judge?: (error: unknown) => Verdict) =>
   new Circuit({
     dependency: "translator",
     failures: 3,
@@ -15,7 +21,7 @@ const circuit = (isFailure?: (error: unknown) => boolean) =>
     now: () => now,
     registry,
     onChange: (state, openMs) => states.push([state, openMs]),
-    ...(isFailure === undefined ? {} : { isFailure }),
+    ...(judge === undefined ? {} : { judge }),
   });
 
 const down = () => Promise.reject(new Error("down"));
@@ -104,7 +110,7 @@ describe("a circuit", () => {
   });
 
   it("does not count a refusal of the call, which proves that the dependency works", async () => {
-    const c = circuit((error) => (error as Error).message === "down");
+    const c = circuit((error) => ((error as Error).message === "down" ? "failure" : "answer"));
     const refused = () => Promise.reject(new Error("the mapping fails on this document"));
     for (const call of [down, down, refused, down, down]) await outcome(c.run(call));
     expect(c.state).toBe("closed");
@@ -113,6 +119,33 @@ describe("a circuit", () => {
     now = 1_000;
     await outcome(c.run(refused));
     expect(c.state).toBe("closed");
+  });
+
+  it("learns nothing from a caller that gives up: the next call tries the dependency at once", async () => {
+    const c = circuit((error) => ((error as Error).message === "down" ? "failure" : "unknown"));
+    const gaveUp = () => Promise.reject(new Error("the lease was lost"));
+    for (let i = 0; i < 10; i++) await outcome(c.run(gaveUp));
+    expect(c.state).toBe("closed");
+    for (const call of [down, down, gaveUp, down]) await outcome(c.run(call));
+    expect(c.state).toBe("open");
+    now = 1_000;
+    await outcome(c.run(gaveUp));
+    expect(c.state).toBe("open");
+    await expect(c.run(up)).resolves.toBe("up");
+    expect(c.state).toBe("closed");
+  });
+
+  it("is no longer told as open once nothing has asked it for a while", async () => {
+    const c = circuit();
+    for (let i = 0; i < 3; i++) await outcome(c.run(down));
+    const open = 'libredi_circuit_open{dependency="translator"} 1\n';
+    now = FORGOTTEN_AFTER_MS;
+    expect(registry.render()).toContain(open);
+    now += 1;
+    expect(registry.render()).not.toContain(open);
+    // Asked again, and the dependency still fails.
+    await outcome(c.run(down));
+    expect(registry.render()).toContain(open);
   });
 
   it("is not changed by a call that started before it opened and ends after", async () => {

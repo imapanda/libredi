@@ -66,8 +66,10 @@ describe("the api on a database that fails", () => {
   it("is ready when the database runs a statement, and not when it only accepts connections", async () => {
     await start();
     expect((await get("/readyz")).status).toBe(200);
-    // Every slot is taken, or the password is wrong: the port answers, and nothing works.
+    // Every slot is taken, or the password is wrong: the port answers, and nothing works. Asked a
+    // second later: one check serves every caller for that long.
     database.behaviour = () => ({ sqlstate: "53300", fatal: true });
+    await new Promise((resolve) => setTimeout(resolve, 1_050));
     const answer = await get("/readyz");
     expect(answer.status).toBe(503);
     expect(await answer.json()).toMatchObject({ checks: { database: "failed" } });
@@ -200,21 +202,10 @@ describe("the intake on an archive that fails", () => {
 });
 
 describe("unavailable", () => {
-  it("reads the archive's own word for a storage that does not answer", () => {
-    const error = new ArchiveError("UNAVAILABLE" as "NOT_FOUND", "the archive could not write");
-    expect(unavailable(error)).toMatchObject({ dependency: "archive", fault: "UNAVAILABLE" });
-    expect(unavailable(Object.assign(error, { cause: systemError("ENOSPC") }))).toMatchObject({
-      fault: "ENOSPC",
-    });
-  });
-
   it("is not about a file that is missing, a bug or a refusal", () => {
     for (const error of [
       new ArchiveError("NOT_FOUND", "no object"),
       new TypeError("undefined is not a function"),
-      Object.assign(new Error("no such file"), { code: "ENOENT", syscall: "open" }),
-      // A code of that name from something else than the system.
-      Object.assign(new Error("x"), { code: "EIO" }),
       Object.assign(new Error("duplicate key"), { code: "23505" }),
       undefined,
     ]) {

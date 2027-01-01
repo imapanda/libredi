@@ -181,15 +181,13 @@ describe("the archive fails", () => {
     },
   );
 
-  it("waits for an archive that says itself that it is unavailable", async () => {
+  it("counts the attempts of a failure that is not the storage's, such as a bug", async () => {
     await receive();
     archive.get = async () => {
-      throw new ArchiveError("UNAVAILABLE" as "NOT_FOUND", "the volume is not mounted");
+      throw new TypeError("undefined is not a function");
     };
     const outcomes = await work(new LocalTranslator(archive));
-    expect(outcomes).toMatchObject([
-      { result: "deferred", errorName: "ArchiveUnavailable", errorCode: "ARCHIVE_UNAVAILABLE" },
-    ]);
+    expect(outcomes).toMatchObject([{ result: "retry", errorName: "TypeError" }]);
   });
 
   it.each([
@@ -230,7 +228,7 @@ describe("the translator fails", () => {
   beforeEach(async () => {
     asked = 0;
     server = createServer((request, response) => {
-      asked += 1;
+      if (request.method === "POST") asked += 1;
       let text = "";
       request.on("data", (chunk) => {
         text += chunk;
@@ -262,45 +260,103 @@ describe("the translator fails", () => {
       registry: new Registry(),
     });
 
-  const FAILURES: [string, (response: ServerResponse) => void][] = [
-    ["resets the connection", (response) => response.socket?.resetAndDestroy()],
+  it.each([
     [
-      "closes it with half an answer sent",
-      (response) => {
+      "is stopped",
+      async () => {
+        const { port } = server.address() as AddressInfo;
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        return () => new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+      },
+    ],
+    [
+      "has no free worker",
+      async () => {
+        answer = (response) =>
+          respond(response, 503, { type: "urn:libredi:problem:overloaded", title: "Overloaded" });
+      },
+    ],
+    [
+      "is replaced by a proxy's error page",
+      async () => {
+        answer = (response) => response.writeHead(502).end("<html>");
+      },
+    ],
+    [
+      "is behind something that refuses the worker",
+      async () => {
+        answer = (response) => response.writeHead(403).end("<html>");
+      },
+    ],
+  ])("%s: every message is checked and waits, and goes on once it works", async (_what, fail) => {
+    answer = works;
+    const client = translator();
+    for (let i = 0; i < 8; i++) await receive();
+    const repair = await fail();
+    for (let round = 0; round < 8; round++) {
+      const outcomes = await work(client);
+      // The first round also reads the files: their parse jobs are done.
+      expect(new Set(outcomes.map((o) => o.result))).toEqual(
+        new Set(round === 0 ? ["done", "deferred"] : ["deferred"]),
+      );
+      await later();
+    }
+    expect(states()).toEqual(Array(8).fill("validated"));
+    await repair?.();
+    answer = works;
+    now += 60_000;
+    await work(client);
+    await later();
+    await work(client);
+    expect(states()).toEqual(Array(8).fill("mapped"));
+    expect(await deliveries()).toBe(8);
+    expect(await letters()).toBe(0);
+  });
+
+  it.each([
+    ["resets the call", (response: ServerResponse) => response.socket?.resetAndDestroy()],
+    [
+      "cuts its answer short",
+      (response: ServerResponse) => {
         response.writeHead(200, { "content-length": "90" });
         response.write('{"output":{"sha256":"aaaa');
         setTimeout(() => response.destroy(), 5);
       },
     ],
-    ["says it has no free worker", (response) => respond(response, 503, { title: "Overloaded" })],
-    ["is replaced by a proxy's error page", (response) => response.writeHead(502).end("<html>")],
-  ];
-
-  it.each(FAILURES)(
-    "%s: every message is checked and waits, and goes on once it works",
+  ])(
+    "%s for one document, which may bring it down: that one runs out of attempts",
     async (_what, fails) => {
       const client = translator();
-      for (let i = 0; i < 8; i++) await receive();
-      answer = fails;
-      for (let hour = 0; hour < 8; hour++) {
-        const outcomes = await work(client);
-        // The first round also reads the files: their parse jobs are done.
-        expect(new Set(outcomes.map((o) => o.result))).toEqual(
-          new Set(hour === 0 ? ["done", "deferred"] : ["deferred"]),
-        );
+      const poison = await receive();
+      await receive();
+      let bad = "";
+      answer = (response, text) => {
+        const { input } = JSON.parse(text) as { input: { sha256: string } };
+        if (bad === "") bad = input.sha256;
+        if (input.sha256 === bad) fails(response);
+        else works(response, text);
+      };
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await work(client, { retry: { maxAttempts: 4 } });
         await later();
       }
-      expect(states()).toEqual(Array(8).fill("validated"));
-      answer = works;
-      now += 60_000;
-      await work(client);
-      await later();
-      await work(client);
-      expect(states()).toEqual(Array(8).fill("mapped"));
-      expect(await deliveries()).toBe(8);
-      expect(await letters()).toBe(0);
+      expect(states()).toEqual(["failed", "mapped"]);
+      expect(store.transitions.get(poison)?.at(-1)?.error?.code).toBe("PROCESSING_STOPPED");
     },
   );
+
+  it("does not answer in time though it is well: the attempt counts, for the document may be the cause", async () => {
+    await receive();
+    answer = (response, text) => {
+      if (text === "") respond(response, 200, { status: "ok" }); // the health check
+    };
+    const outcomes = await work(translator(40));
+    expect(outcomes).toMatchObject([
+      { result: "done" },
+      { result: "retry", errorName: "TranslatorInterrupted" },
+    ]);
+  });
 
   it("hangs: after a few calls it is left alone, and the files that arrive are read at once", async () => {
     const client = translator(40);
@@ -323,11 +379,17 @@ describe("the translator fails", () => {
       if (input.sha256 === bad) respond(response, 500, { title: "Internal Server Error" });
       else works(response, text);
     };
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await work(client, { retry: { maxAttempts: 4 } });
+    // More failures in a row than open the circuit, with no other document in between.
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await work(client, { retry: { maxAttempts: 7 } });
       await later();
     }
-    expect(states()).toEqual(["failed", "mapped"]);
+    await receive();
+    expect((await work(client, { retry: { maxAttempts: 7 } })).map((o) => o.result)).toEqual([
+      "dead",
+      "done",
+    ]);
+    expect(states()).toEqual(["failed", "mapped", "mapped"]);
     expect(store.transitions.get(poison)?.at(-1)?.error?.code).toBe("PROCESSING_STOPPED");
   });
 
@@ -338,7 +400,7 @@ describe("the translator fails", () => {
     const outcomes = await work(translator());
     expect(outcomes).toMatchObject([
       { result: "done" },
-      { result: "deferred", error: expect.stringContaining("the same archive folder") },
+      { result: "deferred", errorName: "ArchiveNotShared" },
     ]);
   });
 

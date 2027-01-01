@@ -7,7 +7,7 @@ import type {
 import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
 import type { State, Transition } from "@libredi/lifecycle";
 import type { Mapping } from "@libredi/mapping";
-import type { SqlClient } from "@libredi/queue";
+import { type SqlClient, UnavailableError } from "@libredi/queue";
 
 /*
  * What the pipeline of the worker needs from the rest of Libredi, as ports. Until the data model
@@ -188,6 +188,14 @@ export class MappingFailed extends Error {
 /** The translator does not find the document in its archive, or finds it damaged. */
 export class MappingInputUnreadable extends Error {
   override readonly name = "MappingInputUnreadable";
+}
+
+/**
+ * The translator cannot read a file that the worker reads: they do not share one archive folder, or
+ * the disk of the translator fails. No message can be mapped until they do: the jobs wait.
+ */
+export class ArchiveNotShared extends UnavailableError {
+  override readonly name = "ArchiveNotShared";
 }
 
 /**

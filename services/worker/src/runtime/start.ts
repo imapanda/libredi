@@ -22,7 +22,7 @@ import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
 import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
-import { outcomeEntries } from "./log.ts";
+import { deferralNotice, outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
@@ -221,8 +221,10 @@ export async function startWorker(
     log({ level: "info", msg: "consuming", queue: name });
     return Promise.race([start(client as unknown as SqlClient), lost]);
   };
+  const tellDeferral = deferralNotice(log);
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
+    tellDeferral(queue, outcome);
   };
   const pipeline = createPipeline({ store, archive, translator, flows, references });
   const configuration = new ConfigurationListener(

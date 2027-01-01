@@ -27,15 +27,15 @@ const LEVELS: Readonly<Record<Outcome["result"], "debug" | "info" | "warn" | "er
   done: "debug",
   released: "info",
   retry: "warn",
-  // The dependency that is down has a line of its own (its circuit, at warn): not one per job.
-  deferred: "info",
+  // Every job that waits is read again every few minutes: `deferralNotice` says it once a minute.
+  deferred: "debug",
   lost: "warn",
   dead: "error",
 };
 
 /**
  * The log entries of what became of a job: a dead letter at error, a retry and a lost lease at
- * warn (#439), a job that waits for a dependency at info, with the kind and the code of the error, never its text, which can quote the file
+ * warn (#439), with the kind and the code of the error, never its text, which can quote the file
  * (a price, a GLN). The text goes to a debug entry of its own, and to the dead-letter row.
  */
 export function outcomeEntries(queue: string, outcome: Outcome): LogEntry[] {
@@ -47,4 +47,38 @@ export function outcomeEntries(queue: string, outcome: Outcome): LogEntry[] {
     ];
   }
   return [{ level: LEVELS[outcome.result], msg: "job", queue, ...outcome }];
+}
+
+/** How often the jobs that wait for the same thing are told. */
+const NOTICE_MS = 60_000;
+
+/**
+ * Tells that jobs wait for something that is down, at warn: at once for the first, then once a minute
+ * at most for each kind of error, with how many jobs were put back since the line before. Thousands
+ * of messages may wait for hours, each read again every few minutes.
+ */
+export function deferralNotice(
+  log: (entry: LogEntry) => void,
+  now: () => number = () => performance.now(),
+): (queue: string, outcome: Outcome) => void {
+  const told = new Map<string, { at: number; jobs: number }>();
+  return (queue, outcome) => {
+    if (outcome.result !== "deferred") return;
+    const { errorName, errorCode } = outcome;
+    const key = `${queue} ${errorName} ${errorCode ?? ""}`;
+    const last = told.get(key) ?? { at: Number.NEGATIVE_INFINITY, jobs: 0 };
+    last.jobs += 1;
+    told.set(key, last);
+    if (now() - last.at < NOTICE_MS) return;
+    log({
+      level: "warn",
+      msg: "jobs wait for something that is down: nothing is lost, and they go on once it works again (docs/failure-modes.md)",
+      queue,
+      errorName,
+      ...(errorCode === undefined ? {} : { errorCode }),
+      jobs: last.jobs,
+    });
+    last.at = now();
+    last.jobs = 0;
+  };
 }

@@ -13,7 +13,8 @@ and the command line follow (their own pages say what they do today:
 
 1. **Nothing waits for ever.** Every call has a time limit, chosen on purpose and written below.
 2. **An outage gives up no message.** A job that fails because what it needs is down waits for it,
-   and is not counted as an attempt; it is given up only for its own failures, or after three days.
+   and is not counted as an attempt; it is given up only for what may be its own failures, or after
+   three days.
 3. **Only what is safe to repeat is repeated**: jobs, whose effects commit once with their removal
    from the queue ([ADR 12](adr/0012-message-flow-between-services.md)), and requests with an
    `Idempotency-Key`. Repeats are spaced, with some chance in the delay so that they do not all come
@@ -42,7 +43,7 @@ and the command line follow (their own pages say what they do today:
 | What fails | How | What the api does | What you see | Test |
 | --- | --- | --- | --- | --- |
 | PostgreSQL | Refuses connections, restarts, has no free connection, has a full disk, resets | 503 with `Retry-After` (5 to 15 s), never a 500 or a 401. A change may have been recorded when only its answer was lost: the detail says so, and the same `Idempotency-Key` gives the first answer back. The pool drops the broken connection, and the next request opens another | `request refused: a dependency is unavailable`, with `dependency: "database"` and the `fault` (`unreachable`, `lost`, `timeout`, `exhausted`) | `services/api/src/unavailable.test.ts`, `packages/db/src/connection.test.ts` |
-| PostgreSQL | Hangs, or the network drops what is sent | The same, at the limits above. `/healthz` and `/readyz` still answer: `/readyz` runs a statement and says `not_ready` within 2 s | The same, `fault: "timeout"` | The same |
+| PostgreSQL | Hangs, or the network drops what is sent | The same, at the limits above. `/healthz` and `/readyz` still answer: `/readyz` runs a statement on the api's own connections, once a second at most, and says `not_ready` after 2 s without an answer, also when every connection is busy | The same, `fault: "timeout"` | The same |
 | PostgreSQL | Is down when the api starts | It stops and is started again until the database answers | `cannot start`, `the database cannot be used (unreachable)` | `services/api/src/unavailable.test.ts` |
 | The archive | Full disk, read only, a disk error | 503 with `Retry-After`, and nothing is recorded: the bytes are written before the message | `dependency: "archive"`, and the system's code in `fault` (`ENOSPC`, `EROFS`, `EIO`); `LibrediStorageAlmostFull` before that | `services/api/src/unavailable.test.ts` |
 | The translator (the fixtures of a promotion) | Refuses, hangs, answers 503 or nonsense | Three tries of 10 s at most, then 503: nothing is promoted, and the answer says why | `request refused` | `services/api/src/configuration/translator.test.ts` |
@@ -54,12 +55,14 @@ and the command line follow (their own pages say what they do today:
 | --- | --- | --- | --- | --- |
 | PostgreSQL | Refuses, restarts, hangs, cuts the connection | The replica stops and is started again until the database answers. The jobs in hand roll back, and are read again when their lease ends (a minute at most) | `the database cannot be used: the worker stops, and is started again until it can`, with the `fault` | `services/worker/src/runtime/start-failure.test.ts`, `scripts/chaos-queue.sh` |
 | PostgreSQL | Only the notifications are lost | The queues are polled every second until they are back; the flows are read again every minute | `notifications lost: polling until they are back` | `services/worker/src/runtime/wakeup.test.ts` |
-| PostgreSQL | Takes longer than a statement's limit | The job is rolled back and tried again | The job's line, `"result":"retry"`, `errorCode: "57014"` | `packages/db/src/connection.test.ts` |
-| The translator | Refuses, hangs, cuts its answer, answers 408, 429, 502, 503 or 504 | The files are still read, checked and acknowledged; the messages wait at `validated`, each for as long as it has waited already, 5 minutes at most. After five failures in a row the worker leaves the translator alone for 5 s, then twice as long each time, a minute at most, and asks it once to see whether it is back: a translator that hangs does not hold the worker | `the translator keeps failing`, then `the translator works again`; jobs `"result":"deferred"`; `LibrediMessagesWaiting`, `LibrediDependencyUnavailable` | `services/worker/src/pipeline/failures.test.ts`, `packages/service-kit/src/circuit.test.ts` |
-| The translator | Answers 500, or something that is not an answer, for one document | That message is tried 16 times over about 50 minutes, then fails with `PROCESSING_STOPPED`; the others go on | `"result":"retry"`, then an alert on the failed message | The same |
-| The translator | Does not see the archive of the worker | The messages wait until the two share one folder | `both must use the same archive folder` in the error of the job (`LOG_LEVEL=debug`) | The same |
-| The archive | Full disk, read only, a disk error, a folder that is not mounted | The messages wait as above, however long it lasts, and go on by themselves once there is room | `"errorName":"ArchiveUnavailable"` with the system's code; `LibrediMessagesWaiting`, `LibrediStorageFilling` | The same |
-| The archive | A file of a message is missing or damaged | Looked for three times in about 15 s, then the message fails with `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`; the others go on | The error of the message: restore the archive from a [backup](backup.md), then replay the message | The same |
+| PostgreSQL | Takes longer than a statement's limit, or a lock is held for as long | The job is rolled back and tried again, its attempt counted | The job's line, `"result":"retry"`, `"errorCode":"57014"` | `packages/queue/src/queue.test.ts` |
+| The translator | Is stopped, hangs, or something answers 408, 429, 502, 503 or 504 in its place | The files are still read, checked and acknowledged; the messages wait at `validated`, each for as long as it has waited already, 5 minutes at most. After five failures in a row the worker leaves the translator alone for 5 s, then twice as long each time, a minute at most, and asks it once to see whether it is back: a translator that hangs does not hold the worker | `the translator keeps failing`, then `the translator works again`; `jobs wait for something that is down`, `"errorName":"TranslatorUnavailable"`; `LibrediMessagesWaiting`, `LibrediDependencyUnavailable` | `services/worker/src/pipeline/failures.test.ts`, `packages/service-kit/src/circuit.test.ts` |
+| The translator | Cuts the call, or does not answer it in 30 s although it answers its health check | The document may be the cause, so the attempt counts: that message is tried 16 times over about 50 minutes, then fails with `PROCESSING_STOPPED`. Five in a row also make the worker leave the translator alone, as above | `"errorName":"TranslatorInterrupted"` | `services/worker/src/pipeline/failures.test.ts` |
+| The translator | Answers 500, or something that is not an answer, for a document | The same 16 attempts for that message; the calls for the others go on | `"result":"retry"`, then an alert on the failed message | The same |
+| The translator | Does not see the files of the worker | The messages wait until the two share one folder | `"errorName":"ArchiveNotShared"`; `LibrediMessagesWaiting` | The same |
+| The archive | Full disk, read only, a disk error, a folder it may not use | The messages wait as above, however long it lasts, and go on by themselves once it works | `"errorName":"ArchiveUnavailable"` with the system's code; `LibrediMessagesWaiting`, `LibrediStorageFilling` | The same |
+| The archive | Its folder is not mounted: it holds nothing | The same: an archive without a single file has not lost one of them | `"errorCode":"ARCHIVE_EMPTY"` | `services/worker/src/runtime/archive.test.ts` |
+| The archive | A file of a message is missing or damaged | The message fails at the third attempt, about 15 s later, with `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`; the others go on | The error of the message: restore the archive from a [backup](backup.md), then replay the message | `services/worker/src/pipeline/failures.test.ts` |
 | A job | Takes longer than 5 minutes | It is told to stop, rolled back, and tried again; the other jobs of the replica go on | `"errorName":"JobTooLongError"` | `packages/queue/src/unavailable.test.ts` |
 | The worker itself | Is killed, or freezes | Its jobs are read by another replica once their lease ends; PostgreSQL ends a frozen session and its locks within 6 minutes | `LibrediServiceDown` when no replica is left | `packages/queue/src/leases.test.ts` |
 | Its configuration files | `alerts.json` or `retention.json` cannot be used | It does not start, and says which line is wrong | One `error` line with the reason | `services/worker/src/runtime/start-failure.test.ts` |
@@ -76,11 +79,25 @@ the worker makes them again.
 | The archive | Has no such file, or holds it damaged | 404 `archive-object-not-found`, 500 `archive-corrupted`: the worker looks at the file itself, and the message fails if it is lost | `services/translator/src/mappings.test.ts` |
 | A mapping | Runs for ever, or fills the memory | Its worker process is stopped and replaced: 422 `TIMEOUT` or `OUT_OF_MEMORY` for that document | `packages/mapping/src/pool.test.ts` |
 
+## With a pooler in front of PostgreSQL
+
+The limits are given to PostgreSQL when a connection opens (`statement_timeout`,
+`idle_in_transaction_session_timeout`). PgBouncer refuses such a connection unless they are in its
+`ignore_startup_parameters`; set them on the login roles instead (`ALTER ROLE ... SET`). The services
+need sessions of their own in any case: their leases and their `LISTEN` do not work in transaction
+mode.
+
 ## What is accepted
 
 - **A disk that hangs** (a network share that stopped answering) holds the calls that wait for it
   where no program can interrupt them. The api still answers a 503 at the limit of the route, and a
   worker ends after the limit of its job. The archive belongs on a local disk.
+- **A translator that answers 500 to every document** cannot be told from a few documents that it
+  fails on, and one partner's documents must not stop those of the others: after 50 minutes, the
+  messages fail. Replay them together from the console once it is repaired.
+- **A replica that dies with a job in hand** spends an attempt of that job: 16 such deaths give it
+  up, so that a document that kills its worker does not do so for ever. A database that fails again
+  and again counts the same.
 - **The answer of a COMMIT that is lost** leaves the api not knowing whether the change was made. The
   503 says so; the intake and the replays are safe to send again with the same `Idempotency-Key`,
   and the same file sent without one is recorded as a duplicate.

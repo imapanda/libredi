@@ -126,7 +126,8 @@ describe("a connection to PostgreSQL", () => {
     ["25P03", "lost"],
     ["57014", "timeout"],
     ["53100", "exhausted"],
-    ["25006", "exhausted"],
+    ["25006", "unreachable"],
+    ["28P01", "unreachable"],
   ])("reads SQLSTATE %s as %s", async (sqlstate, fault) => {
     server.behaviour = () => ({ sqlstate });
     const { error } = await failure(() => pool.query("SELECT 1"));
@@ -183,6 +184,13 @@ describe("a transaction", () => {
     await failure(() => inTransaction(pool, (client) => client.query("SELECT slow")));
     expect(server.statements).toEqual(["BEGIN", "SELECT slow", "ROLLBACK"]);
     expect(pool.idleCount).toBe(1);
+  });
+
+  it("closes the connection to a server that only reads: the next one finds the primary", async () => {
+    server.behaviour = (statement) => (statement === "INSERT 1" ? { sqlstate: "25006" } : "answer");
+    await failure(() => inTransaction(pool, (client) => client.query("INSERT 1")));
+    expect(server.statements).toEqual(["BEGIN", "INSERT 1"]);
+    expect(pool.totalCount).toBe(0);
   });
 
   it("closes the connection of a statement that is never answered, without waiting for a ROLLBACK", async () => {

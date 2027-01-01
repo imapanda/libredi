@@ -1,4 +1,4 @@
-import { ArchiveError } from "@libredi/archive";
+import { storageFault } from "@libredi/archive";
 import { databaseFault } from "@libredi/db";
 
 /**
@@ -14,47 +14,16 @@ export interface Unavailable {
   readonly detail: string;
 }
 
-/**
- * The errors of a file system that does not take or give files: the disk, never the request. The
- * archive is the only folder the api writes.
- */
-const STORAGE = new Set([
-  "ENOSPC",
-  "EDQUOT",
-  "EROFS",
-  "EIO",
-  "ESTALE",
-  "ENOTCONN",
-  "EMFILE",
-  "ENFILE",
-  "ENOMEM",
-]);
-
 const DATABASE =
-  "The database cannot be used now: nothing was read, and a change may or may not have been recorded. Send the request again in a moment, with the same Idempotency-Key when it has one.";
+  "The database cannot be used now: the request was not answered, and a change it asked for may or may not have been recorded. Send it again in a moment, with the same Idempotency-Key when it has one.";
 const ARCHIVE =
   "The archive cannot keep or give files now (its disk may be full): nothing was recorded. Send the request again in a moment.";
 
 /** What is unavailable, when that is why `error` was thrown. */
 export function unavailable(error: unknown): Unavailable | undefined {
-  const { code, cause, syscall } = (error ?? {}) as {
-    code?: unknown;
-    cause?: unknown;
-    syscall?: unknown;
-  };
-  // A code the archive gives when its storage does not answer, with the system's error as cause.
-  if (error instanceof ArchiveError) {
-    if ((code as string) !== "UNAVAILABLE") return undefined;
-    const system = (cause as { code?: unknown } | undefined)?.code;
-    return {
-      dependency: "archive",
-      fault: typeof system === "string" ? system : "UNAVAILABLE",
-      detail: ARCHIVE,
-    };
-  }
-  if (typeof code === "string" && syscall !== undefined && STORAGE.has(code)) {
-    return { dependency: "archive", fault: code, detail: ARCHIVE };
-  }
+  // The archive is the only folder the api writes.
+  const storage = storageFault(error);
+  if (storage !== undefined) return { dependency: "archive", fault: storage, detail: ARCHIVE };
   const fault = databaseFault(error);
   return fault === undefined ? undefined : { dependency: "database", fault, detail: DATABASE };
 }

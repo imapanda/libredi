@@ -54,10 +54,11 @@ export function connectionConfig(url: string, limits: ConnectionLimits): pg.Clie
 /**
  * Why the database could not do what was asked, when the request is not the cause:
  *
- * - `unreachable`: no connection (refused, no such host, still starting, no free slot);
+ * - `unreachable`: no connection (refused, no such host, still starting, no free slot, a login it
+ *   does not accept), or one to a server that only reads, as the old primary after a failover;
  * - `lost`: the connection ended while it was used (a restart, a failover, a reset);
  * - `timeout`: no answer in time, from the server or from the pool;
- * - `exhausted`: PostgreSQL has no disk or memory left, or only reads.
+ * - `exhausted`: PostgreSQL has no disk or memory left.
  */
 export type DatabaseFault = "unreachable" | "lost" | "timeout" | "exhausted";
 
@@ -68,6 +69,8 @@ const NETWORK: Readonly<Record<string, DatabaseFault>> = {
   EHOSTUNREACH: "unreachable",
   ENETUNREACH: "unreachable",
   EHOSTDOWN: "unreachable",
+  ENETDOWN: "unreachable",
+  ECONNABORTED: "lost",
   ECONNRESET: "lost",
   EPIPE: "lost",
   ETIMEDOUT: "timeout",
@@ -77,6 +80,9 @@ const NETWORK: Readonly<Record<string, DatabaseFault>> = {
 const SQLSTATES: Readonly<Record<string, DatabaseFault>> = {
   "53300": "unreachable", // too_many_connections
   "57P03": "unreachable", // cannot_connect_now: starting, stopping or in recovery
+  "28P01": "unreachable", // invalid_password
+  "28000": "unreachable", // invalid_authorization_specification
+  "25006": "unreachable", // read_only_sql_transaction
   "57P01": "lost", // admin_shutdown
   "57P02": "lost", // crash_shutdown
   "25P03": "lost", // idle_in_transaction_session_timeout
@@ -84,7 +90,6 @@ const SQLSTATES: Readonly<Record<string, DatabaseFault>> = {
   "57014": "timeout", // query_canceled: statement_timeout
   "53100": "exhausted", // disk_full
   "53200": "exhausted", // out_of_memory
-  "25006": "exhausted", // read_only_sql_transaction: a standby, or a server set read-only to save its disk
   "58030": "exhausted", // io_error
 };
 
@@ -115,7 +120,8 @@ export function databaseFault(error: unknown): DatabaseFault | undefined {
 /**
  * Whether the connection an error came from can still be used. A statement that PostgreSQL itself
  * refused or cancelled leaves it usable; one the client gave up on does not: the answer may still
- * come, and would be read as the answer of the next statement.
+ * come, and would be read as the answer of the next statement. Nor does a server that only reads: a
+ * new connection finds the primary, where this one would stay on the server that was.
  */
 function stillUsable(error: unknown): boolean {
   const fault = databaseFault(error);

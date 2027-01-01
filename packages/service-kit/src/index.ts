@@ -3,6 +3,8 @@ export {
   CircuitOpenError,
   type CircuitOptions,
   type CircuitState,
+  FORGOTTEN_AFTER_MS,
+  type Verdict,
 } from "./circuit.ts";
 export { DEFAULT_PORT, readPort } from "./config.ts";
 export {

@@ -16,6 +16,7 @@ let status = 200;
 /** The problem type and the reference of the output it gives, when a test says. */
 let type: string | undefined;
 let sha256 = "b".repeat(64);
+const problem = (name: string) => `urn:libredi:problem:${name}`;
 beforeEach(() => {
   type = undefined;
   sha256 = "b".repeat(64);
@@ -50,13 +51,29 @@ describe("the translator client", () => {
     await expect(run()).rejects.toBeInstanceOf(MappingFailed);
   });
 
-  it.each([400, 413])("gives the job up on a %i, which a retry would get again", async (code) => {
+  it.each([
+    [400, "invalid-request"],
+    [413, "payload-too-large"],
+  ])("gives the job up on a %i %s, which a retry would get again", async (code, name) => {
     status = code;
+    type = problem(name);
     await expect(run()).rejects.toBeInstanceOf(PermanentError);
   });
 
-  it("says that it cannot read the document on a 404", async () => {
-    status = 404;
+  it.each([400, 401, 404, 405])(
+    "waits on a %i that is not the translator's: something else answers at its address",
+    async (code) => {
+      status = code;
+      await expect(run()).rejects.toBeInstanceOf(TranslatorUnavailable);
+    },
+  );
+
+  it.each([
+    [404, "archive-object-not-found"],
+    [500, "archive-corrupted"],
+  ])("says that it cannot read the document on a %i %s", async (code, name) => {
+    status = code;
+    type = problem(name);
     await expect(run()).rejects.toBeInstanceOf(MappingInputUnreadable);
   });
 
@@ -79,7 +96,7 @@ describe("the translator client", () => {
 
   it("counts a mapping worker that the document brought down, a 503 of its own type", async () => {
     status = 503;
-    type = "urn:libredi:problem:worker-failed";
+    type = problem("worker-failed");
     const error = await run().catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(UnavailableError);
@@ -94,11 +111,14 @@ describe("the translator client", () => {
   });
 
   it("waits for a service that nothing answers for", async () => {
-    const nobody = new HttpTranslator("http://127.0.0.1:1", 5000);
-    await expect(nobody.runMapping({} as Mapping, "a".repeat(64))).rejects.toMatchObject({
-      name: "TranslatorUnavailable",
-      code: "TRANSLATOR_UNAVAILABLE",
-    });
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const nobody = new HttpTranslator(`http://127.0.0.1:${port}`, 5000);
+    await expect(nobody.runMapping({} as Mapping, "a".repeat(64))).rejects.toBeInstanceOf(
+      TranslatorUnavailable,
+    );
   });
 
   it("stops when its job must stop, with the job's reason", async () => {

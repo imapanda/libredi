@@ -29,14 +29,7 @@ import {
 } from "@libredi/erp-formats";
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { MAPPING_ENGINE } from "@libredi/mapping";
-import {
-  type Delivery,
-  type Job,
-  PermanentError,
-  type SqlClient,
-  sendJob,
-  UnavailableError,
-} from "@libredi/queue";
+import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
@@ -50,6 +43,7 @@ import {
 } from "./jobs.ts";
 import {
   type Archive,
+  ArchiveNotShared,
   type DocumentRecord,
   type Flow,
   FlowNotConfigured,
@@ -832,7 +826,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
             // Lost for this worker too: `get` says so. Otherwise they do not share one archive,
             // and no message can be mapped until they do.
             await archive.get(current);
-            throw new UnavailableError(
+            throw new ArchiveNotShared(
               `the translator cannot read a file that the worker reads (${error.message}): both must use the same archive folder`,
               { cause: error },
             );
