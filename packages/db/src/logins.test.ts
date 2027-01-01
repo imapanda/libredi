@@ -1,7 +1,11 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  connectionsOf,
   ensureLogins,
+  GATEWAY_ROLE,
+  GATEWAY_SHARE,
+  LOGIN_SHARE,
   type Login,
   LoginError,
   loginsFromEnv,
@@ -48,6 +52,16 @@ describe("loginsFromEnv", () => {
     } catch (error) {
       expect((error as Error).message).not.toContain(password);
     }
+  });
+});
+
+describe("connectionsOf", () => {
+  it("leaves room for the others whatever the size of the server, and a few to each", () => {
+    // max_connections 200 and 100, less the 3 of a superuser.
+    expect(connectionsOf(197, LOGIN_SHARE)).toBe(147);
+    expect(connectionsOf(97, LOGIN_SHARE)).toBe(72);
+    expect(connectionsOf(197, GATEWAY_SHARE)).toBe(19);
+    expect(connectionsOf(20, GATEWAY_SHARE)).toBe(5);
   });
 });
 
@@ -155,6 +169,72 @@ describe.skipIf(TEST_DATABASE_URL === "")("ensureLogins, on PostgreSQL", () => {
     });
     expect(flags).toEqual({ rolcreaterole: false, rolcreatedb: false, rolcanlogin: true });
     expect(await withClient(loginUrl(login), async () => "connected")).toBe("connected");
+  });
+
+  it("gives each login a share of the connections, and an end to a transaction left open", async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    const login = testLogin(PASSWORD);
+    await withClient(database.url, async (client) => {
+      // The gateway's role, as infra/postgres/20-sftpgo.sh makes it, when this server has none.
+      const { rowCount } = await client.query("SELECT FROM pg_roles WHERE rolname = $1", [
+        GATEWAY_ROLE,
+      ]);
+      if (rowCount === 0) {
+        await client.query(`CREATE ROLE ${GATEWAY_ROLE} NOLOGIN`);
+        roles.push(GATEWAY_ROLE);
+      }
+    });
+    await ensureLogins(database.url, [login]);
+    const limits = await withClient(database.url, async (client) => {
+      const { rows } = await client.query<{ name: string; most: number; settings: string[] }>(
+        `SELECT rolname AS name, rolconnlimit AS most, rolconfig AS settings
+          FROM pg_roles WHERE rolname = ANY($1)`,
+        [[login.role, GATEWAY_ROLE]],
+      );
+      const usable = (
+        await client.query<{ n: number }>(
+          `SELECT current_setting('max_connections')::int
+              - current_setting('superuser_reserved_connections')::int
+              - current_setting('reserved_connections')::int AS n`,
+        )
+      ).rows[0]?.n as number;
+      return { usable, of: new Map(rows.map((row) => [row.name, row])) };
+    });
+    const settings = ["idle_in_transaction_session_timeout=10min"];
+    expect(limits.of.get(login.role)).toMatchObject({
+      most: connectionsOf(limits.usable, LOGIN_SHARE),
+      settings,
+    });
+    expect(limits.of.get(GATEWAY_ROLE)).toMatchObject({
+      most: connectionsOf(limits.usable, GATEWAY_SHARE),
+      settings,
+    });
+    // The services ask for a time of their own, which wins.
+    const own = new URL(loginUrl(login));
+    own.searchParams.set("options", "-c idle_in_transaction_session_timeout=240000");
+    const shown = await withClient(own.toString(), async (client) => {
+      const { rows } = await client.query("SHOW idle_in_transaction_session_timeout");
+      return rows[0];
+    });
+    expect(shown).toEqual({ idle_in_transaction_session_timeout: "4min" });
+  });
+
+  it("refuses the connection past the share of a login, and leaves the others theirs", async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    const login = testLogin(PASSWORD);
+    const other = testLogin(PASSWORD);
+    await ensureLogins(database.url, [login, other]);
+    await withClient(database.url, (client) =>
+      client.query(`ALTER ROLE ${login.role} CONNECTION LIMIT 1`),
+    );
+    await withClient(loginUrl(login), async () => {
+      expect(await sqlState(() => withClient(loginUrl(login), async () => undefined))).toBe(
+        "53300",
+      );
+      expect(await withClient(loginUrl(other), async () => "connected")).toBe("connected");
+    });
   });
 
   it("changes nothing when a group is missing: the migrations come first", async () => {
