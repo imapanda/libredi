@@ -12,8 +12,9 @@ scripts/check-go-live.sh --backups /backups
 
 It runs [`scripts/check-stack.sh`](operations.md#is-my-install-healthy), then checks each item
 below, and prints `ok`, `note` or `PROBLEM` for each, then the items that only a person can
-confirm, as boxes to tick. It changes nothing (its queries are read-only), and prints names and
-counts, never a secret or a value of a file. It exits 1 while a problem remains.
+confirm, as boxes to tick. It changes nothing (its queries are read-only), and prints names,
+identifiers (a partner's, a sender's) and counts: never a secret, nor what a file holds. It exits 1
+while a problem remains.
 
 **Go live** when it ends with `OK: no problem found`, every box is ticked, and the record of the
 go-live is written ([below](#the-record-of-the-go-live)).
@@ -22,7 +23,7 @@ go-live is written ([below](#the-record-of-the-go-live)).
 | --- | --- | --- | --- |
 | 1 | [The stack](#1-the-stack) | `check-stack.sh`: services, database, queues, messages, scheduler, alerts that fire, backups | |
 | 2 | [DNS, HTTPS and published ports](#2-dns-https-and-published-ports) | The domain of `.env` resolves, answers over HTTPS with a trusted certificate, sends HSTS, sends HTTP to HTTPS; no other port published on every address | A front of your own, without `--domain`; the cloud's firewall |
-| 3 | [Keys kept apart](#3-keys-kept-apart) | The sealing key pair of the endpoints' secrets set (a leftover `LIBREDI_MASTER_KEYS` is a note); `.env` readable by its owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the sealing keys, the age private key and the signing key's public half are kept |
+| 3 | [Keys kept apart](#3-keys-kept-apart) | The sealing key pair of the endpoints' secrets set (a leftover `LIBREDI_MASTER_KEYS` is a note); `.env` and the token and secret files readable by their owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the sealing keys, the age private key and the signing key's public half are kept |
 | 4 | [Backups](#4-backups) | A backup within 26 hours, scheduled; one restored as a check within 8 days, when its figure is on the machine | A restore checked where the private key is |
 | 5 | [Alerts](#5-alerts) | Channels for production, not the example's; alerts delivered; none that failed in 7 days | One alert received on each channel |
 | 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; no flow folders left in `.env`; the connectors' intake in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
@@ -71,17 +72,18 @@ Three keys must survive the loss of the machine, and the first two must not be o
 | The **signing key** of the backups, `backup-signing.key` | On the machine; its public half, `backup-signing.key.pub`, beside the age private key | A restore cannot tell a backup of yours from a forged one |
 
 The command checks that both halves of the sealing key pair are set (`LIBREDI_MASTER_KEYS`, no
-longer read, left in `.env` is a note: destroy it once every secret stored with it is stored
-again), that `.env` is readable by its owner only
-(mode 600), that no small file of the installation, of `/etc/libredi`, of your home folder (three
-levels down) or of the backups folder holds an age private key (it names the file, never what it
-holds), and, with `--backups`, that the newest backup is encrypted (`--recipients`) and signed
-(`--sign-key`), as its `backup.txt` says: `verify-backup.sh` is what checks the signature. Where
-the copies are kept is a box to tick. Keep the sealing keys and the age private key in two entries
-of the password manager, each shared only with who needs it: together they open the backups and
-the secrets in them. The signing key stays on the machine by design: whoever controls the machine
-can sign a backup, but then holds the database already. Every other secret of the installation,
-where it lives and who holds it: [key custody](security-operations.md#key-custody).
+longer read, left in `.env` is a note: destroy it once every secret stored with it is stored again),
+that `.env` and the files of tokens and secrets (`config/secrets/`, `first-admin-token`, `.auth`,
+`.sftpgo-auth`) are readable by their owner only (mode 600), that no small file of the installation,
+of `/etc/libredi`, of your home folder (three levels down) or of the backups folder holds an age
+private key (it names the file, never what it holds), and, with `--backups`, that the newest backup
+is encrypted (`--recipients`) and signed (`--sign-key`), as its `backup.txt` says:
+`verify-backup.sh` is what checks the signature. Where the copies are kept is a box to tick. Keep
+the sealing keys and the age private key in two entries of the password manager, each shared only
+with who needs it: together they open the backups and the secrets in them. The signing key stays on
+the machine by design: whoever controls the machine can sign a backup, but then holds the database
+already. Every other secret of the installation, where it lives and who holds it: [key
+custody](security-operations.md#key-custody).
 
 ## 4. Backups
 
@@ -146,21 +148,29 @@ own.
 When the stack runs the gateway (`install.sh --sftp`), the command reads its users (SFTPGo's
 database, read-only):
 
-- **Keys only**: a user that can log in with a password (one set, and not denied by
-  `filters.denied_login_methods`) is a problem: a password can be guessed, a key cannot; partners
-  log in with their public key ([first partner over SFTP](install.md#first-partner-over-sftp)). A
+- **Keys only**: a user that can log in with a password is a problem: a password can be guessed,
+  a key cannot; partners log in with their public key
+  ([first partner over SFTP](install.md#first-partner-over-sftp)). A user with a password logs in
+  with it over SFTP unless `filters.denied_login_methods` denies `keyboard-interactive`, which asks
+  for the same password, as well as `password-over-SSH` (or `password`): checked on SFTPGo 2.7.6. A
   partner that truly cannot stays a problem here: write the exception and its reason in the
   record of the go-live.
 - **A session limit**: `max_sessions` of each user (2 is enough for most partners); none is a
   problem. A user without `filters.allowed_ip` is a note: set the partner's addresses when it
-  gives them.
+  gives them. A user allowed `*`, `delete`, `create_symlinks`, `chmod`, `chown` or `chtimes` is a
+  note: no more than the partner needs
+  ([partners kept apart](sftp-gateway.md#partners-kept-apart)).
 - **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file that a failed
   call of the upload hook left in `in/`; without it, such a file stays there unseen, while the
   partner believes it delivered. Missing is a problem, as are its API key missing from
-  `config/secrets/` and a user it looks at that does not allow it (`filters.allow_api_key_auth`)
-  ([files left in in](sftp-gateway.md#files-left-in-in)).
-- **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem. Close it when
-  you are done, as the install guide says: `SFTPGO_ADMIN_PASSWORD` still in `.env` is a note.
+  `config/secrets/` and a user it looks at that does not let it in: without
+  `filters.allow_api_key_auth`, denying the login method `password` (which SFTPGo applies to API
+  keys too), or without `list`, `download`, `rename` and `create_dirs` on `/in`
+  ([files left in in](sftp-gateway.md#files-left-in-in)). It looks at the users of
+  `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`.
+- **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem, checked even when
+  PostgreSQL does not answer. Close it when you are done, as the install guide says:
+  `SFTPGO_ADMIN_PASSWORD` still in `.env` is a note.
 
 Settings that a user takes from an SFTPGo group are not read: give them to the user. The
 fingerprint of the host key given to each partner is a box to tick, and so is the firewall in
@@ -184,7 +194,11 @@ a box to tick. The command shows `LIBREDI_RETENTION_APPLY` of
   token of their own (console, *API tokens*), revoke it there and remove the file
   ([sign in](install.md#sign-in)). The command notes the file while it is there, and the token
   while it is active; likewise `.auth` and `.sftpgo-auth`, which the install guide's commands
-  write.
+  write. `LIBREDI_ADMIN_TOKEN`, the bootstrap token of `.env`, stops working once an admin token
+  exists: still set, it is a note, to empty
+  ([key custody](security-operations.md#key-custody)).
+- **The images**: their signatures checked before the first start
+  ([verifying an image](ci-cd.md#verifying-an-image)), a box to tick.
 
 ## The record of the go-live
 

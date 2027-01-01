@@ -51,6 +51,10 @@ for dockerfile in services/api services/worker services/translator services/mcp 
   expect "esbuild target in $dockerfile/package.json" "--target=node$node_major" \
     "$(grep -o -e '--target=node[0-9]*' "$dockerfile/package.json")"
 done
+# The build of the registries on an installation runs the same Node.js image as the services.
+expect "Node.js image in scripts/build-registries.sh" \
+  "$(grep -ho 'node:[0-9.]*-alpine@sha256:[0-9a-f]*' services/worker/Dockerfile | sort -u)" \
+  "$(grep -o 'node:[0-9.]*-alpine@sha256:[0-9a-f]*' scripts/build-registries.sh | sort -u)"
 for dockerfile in services/connectors infra/caddy; do
   expect "Go image in $dockerfile/Dockerfile" "golang:$go-alpine" \
     "$(grep -o 'golang:[0-9.]*-alpine' "$dockerfile/Dockerfile" | sort -u)"

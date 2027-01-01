@@ -32,7 +32,7 @@ stub(
   `rows() { printf '%s' "$1" | tr '\\n' '\\000'; }
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
-  "compose ps --format json") printf '%s\\n' "$STUB_PS_JSON" ;;
+  "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
   *"--dbname=sftpgo"*) cat >/dev/null; [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1; rows "\${STUB_SFTP_USERS:-}" ;;
@@ -151,7 +151,9 @@ function layout() {
   );
   writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
   mkdirSync(join(install, "config/secrets"), { recursive: true });
-  writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n");
+  writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n", {
+    mode: 0o600,
+  });
   writeFileSync(
     join(install, "data/metrics/libredi_backup_verify.prom"),
     `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\n`,
@@ -181,8 +183,9 @@ function backup(name: string, created: string, encryption: string, signed: boole
   );
 }
 
-function check(env: Record<string, string> = {}, args = ["--backups", backups]) {
+function check(env: Record<string, string> = {}, args = ["--backups", backups], cwd = folder) {
   const result = spawnSync("sh", [join(install, "scripts/check-go-live.sh"), ...args], {
+    cwd,
     encoding: "utf8",
     env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: folder, ...READY, ...env },
   });
@@ -401,9 +404,9 @@ describe("scripts/check-go-live.sh", () => {
       [],
     );
     expect(problems(run.out)).toEqual([
-      "wholesale can log in with a password: keys only (docs/install.md#first-partner-over-sftp)",
-      "wholesale has no session limit: set its max_sessions (docs/install.md#first-partner-over-sftp)",
       "the gateway's admin API is published on 0.0.0.0:8090: keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)",
+      "wholesale can log in with a password: keys only, denying keyboard-interactive too (docs/install.md#first-partner-over-sftp)",
+      "wholesale has no session limit: set its max_sessions (docs/install.md#first-partner-over-sftp)",
     ]);
     expect(run.out).toContain("note     nobody has no public key: it cannot log in");
     expect(run.out).toContain("note     SFTPGO_ADMIN_PASSWORD is still in .env");
@@ -420,7 +423,7 @@ describe("scripts/check-go-live.sh", () => {
 
   it("notes what the install left behind", () => {
     for (const file of ["first-admin-token", ".auth"])
-      writeFileSync(join(install, file), "secret\n");
+      writeFileSync(join(install, file), "secret\n", { mode: 0o600 });
     const run = check();
     expect(run.out).toContain(
       "note     first-admin-token still holds a token: once you have one of your own, revoke it",
@@ -431,8 +434,11 @@ describe("scripts/check-go-live.sh", () => {
   });
 
   it("leaves the database's checks to check-stack.sh when PostgreSQL does not answer", () => {
-    const run = check({ STUB_DB_DOWN: "1", STUB_STACK_DOWN: "1" });
-    expect(problems(run.out)).toEqual(["check-stack.sh found what needs a person (above)"]);
+    const run = check({ STUB_DB_DOWN: "1", STUB_STACK_DOWN: "1", STUB_ADMIN_PORT: "0.0.0.0:8090" });
+    expect(problems(run.out)).toEqual([
+      "check-stack.sh found what needs a person (above)",
+      "the gateway's admin API is published on 0.0.0.0:8090: keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)",
+    ]);
     expect(run.out).toContain(
       "note     PostgreSQL does not answer (section 1): the alerts sent are not checked",
     );
@@ -443,6 +449,63 @@ describe("scripts/check-go-live.sh", () => {
       "note     PostgreSQL does not answer (section 1): the gateway's users",
     );
     expect(run.status).toBe(1);
+  });
+
+  it("reads a relative --backups from where it is run, and counts a port published twice once", () => {
+    const run = check(
+      {
+        STUB_PS_JSON: JSON.stringify({
+          Service: "api",
+          Publishers: [
+            { URL: "0.0.0.0", TargetPort: 8080, PublishedPort: 8080, Protocol: "tcp" },
+            { URL: "::", TargetPort: 8080, PublishedPort: 8080, Protocol: "tcp" },
+          ],
+        }),
+      },
+      ["--backups", "backups"],
+      folder,
+    );
+    expect(problems(run.out)).toEqual([
+      "api is published on port 8080 of every address: Docker passes the host's firewall; bind it to 127.0.0.1 (docs/operations.md#before-exposing-the-stack)",
+    ]);
+    expect(run.out).toContain("ok       the newest backup, libredi-2030-10-14, is encrypted");
+    expect(problems(check({ STUB_PS_FAILS: "1" }).out)).toEqual([
+      "cannot list the published ports (docker compose ps)",
+    ]);
+  });
+
+  it("names the files of tokens and secrets that others can read, and the bootstrap token left", () => {
+    chmodSync(join(install, "config/secrets/sftpgo-api-key"), 0o644);
+    writeFileSync(join(install, ".sftpgo-auth"), "Authorization: Bearer x\n", { mode: 0o644 });
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_SEAL_PUBLIC_KEY=p\nLIBREDI_SEAL_PRIVATE_KEYS=k\nLIBREDI_ADMIN_TOKEN=libredi_a_b\n",
+      {
+        mode: 0o600,
+      },
+    );
+    const run = check({}, []);
+    expect(problems(run.out)).toEqual([
+      "./config/secrets/sftpgo-api-key, which holds a token or a secret, is readable by others (mode 644): chmod 600 it",
+      ".sftpgo-auth, which holds a token or a secret, is readable by others (mode 644): chmod 600 it",
+    ]);
+    expect(run.out).toContain(
+      "note     LIBREDI_ADMIN_TOKEN, the bootstrap token, is still in .env",
+    );
+    expect(run.out).toContain("[ ] the signatures of the release's images checked");
+    expect(run.out).not.toContain("libredi_a_b");
+  });
+
+  it("strips C1 and bidirectional characters of what the database says, and notes risky permissions", () => {
+    const run = check({
+      STUB_SENDERS: "test|Sample\u009b2J\u202e Retail|no identifiers|add the identifier\n",
+      STUB_SFTP_USERS: "retail|0|1|2|1|1|0||*\nwholesale|0|2|4|0|1|0||chmod,delete\n",
+    });
+    expect(run.out).toContain("note     test, Sample2J Retail: no identifiers");
+    expect(run.out).not.toMatch(/[\u0080-\u009f\u202a-\u202e\u2066-\u2069]/);
+    expect(run.out).toContain("note     retail may *: no more than a partner needs");
+    expect(run.out).toContain("note     wholesale may chmod,delete: no more than a partner needs");
+    expect(problems(run.out)).toEqual([]);
   });
 
   it("names what is wrong with the sweeper of the gateway", () => {
@@ -466,12 +529,14 @@ describe("scripts/check-go-live.sh", () => {
       "ok       the sweeper sends again what a failed hook left in in/, for 1 users",
     );
 
-    writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n");
+    writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n", {
+      mode: 0o600,
+    });
     const denied = check({
       STUB_SFTP_USERS: "retail|0|1|2|1|1|1|\nwholesale|0|1|2|1|1|0|download,rename\n",
     });
     expect(problems(denied.out)).toEqual([
-      "retail denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH instead (docs/sftp-gateway.md#files-left-in-in)",
+      "retail denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH and keyboard-interactive instead (docs/sftp-gateway.md#files-left-in-in)",
       "wholesale lacks download,rename on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)",
     ]);
 

@@ -297,8 +297,9 @@ to read a file left there and move it. With `list` alone on `/`, the user cannot
 (SFTPGo checks `create_dirs` on the parent): make it when you create the user,
 `docker compose exec sftp-gateway mkdir -p /srv/sftpgo/<user>/in`. No `create_symlinks`,
 `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. Keys only: deny
-`password-over-SSH` and `keyboard-interactive` (`filters.denied_login_methods`); denying
-`password` would also refuse the sweeper's API key.
+`password-over-SSH` and `keyboard-interactive` (`filters.denied_login_methods`):
+`keyboard-interactive` asks for the same password, so a user that denies only the first still logs
+in with its password (SFTPGo 2.7.6). Denying `password` would also refuse the sweeper's API key.
 
 ## Not decided yet
 

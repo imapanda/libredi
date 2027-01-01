@@ -16,8 +16,8 @@
 #            --metrics); default LIBREDI_METRICS_PATH (of .env), or ./data/metrics.
 #
 # Exits 0 when no check found a problem (the items to confirm by hand remain), 1 otherwise, 2 on
-# a wrong option. It changes nothing (its queries are read-only), and prints names and counts:
-# never a secret, nor a document value.
+# a wrong option. It changes nothing (its queries are read-only), and prints names, identifiers
+# (a partner's, a sender's of the last 90 days) and counts: never a secret, nor what a file holds.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,6 +38,9 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$backups" ] || [ -d "$backups" ] || { echo "check-go-live: no folder $backups" >&2; exit 2; }
 [ -z "$metrics" ] || [ -d "$metrics" ] || { echo "check-go-live: no folder $metrics" >&2; exit 2; }
+# Absolute, since the checks run from the folder of the installation.
+[ -z "$backups" ] || backups=$(cd "$backups" && pwd)
+[ -z "$metrics" ] || metrics=$(cd "$metrics" && pwd)
 for tool in docker jq curl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "check-go-live: $tool is needed" >&2; exit 2; }
 done
@@ -57,9 +60,15 @@ confirm() {
   by_hand="$by_hand
   [ ] $*"
 }
-# Text from outside (the database, a file name, curl) without control characters, so that what it
-# holds cannot rewrite the terminal.
-clean() { LC_ALL=C tr -d '\001-\011\013-\037\177'; }
+# Text from outside (the database, a file name, curl, check-stack.sh) without control characters,
+# those of C1 (U+0080 to U+009F, in UTF-8) and the bidirectional ones (U+202A to U+202E, U+2066 to
+# U+2069) included, so that what it holds can neither rewrite the terminal nor hide a line.
+c1=$(printf '\302[\200-\237]')
+bidi=$(printf '\342\200[\252-\256]|\342\201[\246-\251]')
+clean() {
+  LC_ALL=C tr -d '\001-\011\013-\037\177' |
+    LC_ALL=C awk -v c1="$c1" -v bidi="$bidi" '{ gsub(c1, ""); gsub(bidi, ""); print }'
+}
 # A setting of .env: the last line that sets it, without quotes, a comment or a carriage return.
 setting() {
   sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d '\r' |
@@ -103,7 +112,7 @@ status=0
 "$repo/scripts/check-stack.sh" "$@" >"$work/stack" 2>&1 || status=$?
 # Failed or stuck messages of test are what test is for: shown, as notes, never a go-live problem.
 sed -e 's/^  PROBLEM  test: /  note     test: /' -e '/^[0-9][0-9]* problems need a person$/d' \
-  "$work/stack" | sed 's/^/  /'
+  "$work/stack" | clean | sed 's/^/  /'
 in_stack=$(grep -c '^  PROBLEM  ' "$work/stack" || true)
 in_test=$(grep -c '^  PROBLEM  test: ' "$work/stack" || true)
 if [ "$status" -eq 0 ]; then
@@ -157,14 +166,15 @@ case "$domain" in
 esac
 # Docker publishes ports past the host's firewall: on every address, only HTTPS (proxy-tls) and
 # the SFTP gateway are for the outside.
-if published=$(compose ps --format json 2>/dev/null | jq -rs 'flatten | .[] | .Service as $s |
-    (.Publishers // [])[] | select(.PublishedPort > 0) | "\($s)|\(.URL)|\(.PublishedPort)|\(.TargetPort)"' \
-    2>/dev/null); then
+# One line per service and port published beyond the machine (0.0.0.0 and :: are one port).
+if compose ps --format json >"$work/ps" 2>/dev/null && published=$(jq -rs 'flatten | .[] |
+    .Service as $s | (.Publishers // [])[] | select(.PublishedPort > 0) |
+    select((.URL // "") | test("^(127\\.|::1$|\\[::1\\]$)") | not) |
+    "\($s)|\(.PublishedPort)|\(.TargetPort)"' "$work/ps" 2>/dev/null); then
   printf '%s\n' "$published" | sort -u | clean >"$work/published"
   before=$problems
-  while IFS='|' read -r service address port target; do
+  while IFS='|' read -r service port target; do
     [ -n "$service" ] || continue
-    case "$address" in 127.* | ::1) continue ;; esac
     case "$service" in
       proxy-tls) ;;
       # Its admin API (8080 inside) is checked in section 7.
@@ -197,6 +207,15 @@ case "$mode" in
   *00) ok ".env is readable by its owner only" ;;
   *) problem ".env, which holds the passwords and the sealing keys, is readable by others (mode $mode): chmod 600 .env" ;;
 esac
+# The files of tokens and of the connectors' secrets: readable by their owner only, like .env.
+for file in "$config"/secrets/* first-admin-token .auth .sftpgo-auth; do
+  [ -f "$file" ] || continue
+  mode=$(stat -c %a "$file" 2>/dev/null || echo "")
+  case "$mode" in
+    "" | *00) ;;
+    *) problem "$(printf '%s' "$file" | clean), which holds a token or a secret, is readable by others (mode $mode): chmod 600 it" ;;
+  esac
+done
 confirm "a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart from this machine and from its backups (docs/operations.md#the-sealing-keys-of-the-secrets)"
 # An age private key on the machine opens every backup: it belongs in a password manager. Small
 # files only; their names are printed, never what they hold.
@@ -365,84 +384,97 @@ fi
 section "7. SFTP gateway"
 if ! printf '%s\n' "$services" | grep -qx sftp-gateway; then
   note "no SFTP gateway in this stack"
-elif [ -z "$database" ]; then
-  note "PostgreSQL does not answer (section 1): the gateway's users are not checked"
-elif users=$(query sftpgo <<'SQL'
+else
+  # Its admin API, whatever the database answers.
+  admin=$(compose port sftp-gateway 8080 2>/dev/null || true)
+  case "$admin" in
+    "" | 127.0.0.1:* | "[::1]":*) ok "the gateway's admin API is not published beyond this machine" ;;
+    *) problem "the gateway's admin API is published on $(printf '%s' "$admin" | clean): keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)" ;;
+  esac
+  [ -z "$(setting SFTPGO_ADMIN_PASSWORD)" ] ||
+    note "SFTPGO_ADMIN_PASSWORD is still in .env: close the gateway's admin when you are done (docs/install.md#first-partner-over-sftp)"
+  # A user with a password logs in with it over SSH unless it denies keyboard-interactive as well
+  # as password or password-over-SSH: keyboard-interactive asks for the same password (SFTPGo 2.7).
+  if [ -z "$database" ]; then
+    note "PostgreSQL does not answer (section 1): the gateway's users are not checked"
+  elif users=$(query sftpgo <<'SQL'
 SELECT username,
-  (coalesce(password, '') <> '' AND NOT coalesce(f -> 'denied_login_methods' ?| ARRAY['password', 'password-over-SSH'], false))::int,
+  (coalesce(password, '') <> '' AND NOT (coalesce(f -> 'denied_login_methods' ? 'keyboard-interactive', false)
+    AND coalesce(f -> 'denied_login_methods' ?| ARRAY['password', 'password-over-SSH'], false)))::int,
   CASE WHEN jsonb_typeof(k) = 'array' THEN jsonb_array_length(k) ELSE 0 END,
   coalesce(max_sessions, 0),
   CASE WHEN jsonb_typeof(f -> 'allowed_ip') = 'array' THEN jsonb_array_length(f -> 'allowed_ip') ELSE 0 END,
   (coalesce(f -> 'allow_api_key_auth', 'false'::jsonb) = 'true'::jsonb)::int,
   coalesce(f -> 'denied_login_methods' ? 'password', false)::int,
   array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'rename', 'create_dirs']) AS need
-    WHERE NOT (coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| ARRAY[need, '*'])), ',')
+    WHERE NOT (coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| CASE need WHEN 'rename'
+      THEN ARRAY['rename', 'rename_files', '*'] ELSE ARRAY[need, '*'] END)), ','),
+  array_to_string(ARRAY(SELECT DISTINCT perm FROM jsonb_each(CASE WHEN jsonb_typeof(p) = 'object'
+      THEN p ELSE '{}'::jsonb END) AS e (path, perms),
+    jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.perms) = 'array' THEN e.perms ELSE '[]'::jsonb END) AS perm
+    WHERE perm IN ('*', 'delete', 'delete_files', 'delete_dirs', 'create_symlinks', 'chmod', 'chown', 'chtimes')
+    ORDER BY perm), ',')
 FROM (SELECT username, password, max_sessions, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
   FROM users WHERE status = 1) AS u
 ORDER BY username
 SQL
-); then
-  printf '%s\n' "$users" | while IFS='|' read -r user password keys sessions allowed _; do
-    [ -n "$user" ] || continue
-    [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only (docs/install.md#first-partner-over-sftp)"
-    [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
-    [ "$sessions" -gt 0 ] || printf '  PROBLEM  %s\n' "$user has no session limit: set its max_sessions (docs/install.md#first-partner-over-sftp)"
-    [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
-  done
-  bad=$(printf '%s\n' "$users" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) } END { print n + 0 }')
-  problems=$((problems + bad))
-  count=$(printf '%s\n' "$users" | grep -c . || true)
-  if [ "$count" -eq 0 ]; then
-    note "the gateway has no active user yet"
-  elif [ "$bad" -eq 0 ]; then
-    ok "$count active users log in with keys only, each with a session limit"
-  fi
-  admin=$(compose port sftp-gateway 8080 2>/dev/null || true)
-  case "$admin" in
-    "" | 127.0.0.1:* | "[::1]":*) ok "the gateway's admin API is not published beyond this machine" ;;
-    *) problem "the gateway's admin API is published on $admin: keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)" ;;
-  esac
-  [ -z "$(setting SFTPGO_ADMIN_PASSWORD)" ] ||
-    note "SFTPGO_ADMIN_PASSWORD is still in .env: close the gateway's admin when you are done (docs/install.md#first-partner-over-sftp)"
-  # The sweeper, which sends again what a failed hook call left in in/ (#421): its key, and each
-  # user it looks at allowing it.
-  gateway=""
-  [ ! -f "$connectors" ] || gateway=$(jq -c '.sftpGateway // empty' "$connectors" 2>/dev/null || true)
-  if [ -z "$gateway" ]; then
-    note "no sftpGateway in $connectors: the gateway's uploads reach nobody"
-  elif [ "$(printf '%s' "$gateway" | jq -r 'has("sweep")')" != true ]; then
-    problem "no sweeper (sftpGateway.sweep of $connectors): a file whose hook call failed stays in in/ unseen (docs/sftp-gateway.md#files-left-in-in)"
-  else
-    key=$(printf '%s' "$gateway" | jq -r '.sweep.apiKey.file // empty' | clean)
-    case "$key" in
-      /etc/libredi/secrets/*)
-        [ -s "$config/secrets/${key#/etc/libredi/secrets/}" ] ||
-          problem "the sweeper's API key $key is not in $config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)" ;;
-    esac
-    printf '%s' "$gateway" | jq -r '((.partners // {}) | keys) + ((.endpoints // {}) | keys) + (.sweep.users // []) | unique | .[]' |
-      clean >"$work/swept"
-    swept=0
-    while IFS= read -r user; do
+  ); then
+    printf '%s\n' "$users" | while IFS='|' read -r user password keys sessions allowed _ _ _ risky; do
       [ -n "$user" ] || continue
-      row=$(printf '%s\n' "$users" | awk -F'|' -v u="$user" '$1 == u' | head -n 1)
-      if [ -z "$row" ]; then
-        note "the sweeper looks at $user, which is no active user of the gateway"
-      elif [ "$(printf '%s' "$row" | cut -d'|' -f6)" != 1 ]; then
-        problem "$user does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again"
-      elif [ "$(printf '%s' "$row" | cut -d'|' -f7)" = 1 ]; then
-        problem "$user denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH instead (docs/sftp-gateway.md#files-left-in-in)"
-      elif [ -n "$(printf '%s' "$row" | cut -d'|' -f8)" ]; then
-        problem "$user lacks $(printf '%s' "$row" | cut -d'|' -f8) on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)"
-      else
-        swept=$((swept + 1))
-      fi
-    done <"$work/swept"
-    [ "$swept" -eq 0 ] || ok "the sweeper sends again what a failed hook left in in/, for $swept users"
+      [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only, denying keyboard-interactive too (docs/install.md#first-partner-over-sftp)"
+      [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
+      [ "$sessions" -gt 0 ] || printf '  PROBLEM  %s\n' "$user has no session limit: set its max_sessions (docs/install.md#first-partner-over-sftp)"
+      [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
+      [ -z "$risky" ] || printf '  note     %s\n' "$user may $risky: no more than a partner needs (docs/sftp-gateway.md#partners-kept-apart)"
+    done
+    bad=$(printf '%s\n' "$users" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) } END { print n + 0 }')
+    problems=$((problems + bad))
+    count=$(printf '%s\n' "$users" | grep -c . || true)
+    if [ "$count" -eq 0 ]; then
+      note "the gateway has no active user yet"
+    elif [ "$bad" -eq 0 ]; then
+      ok "$count active users log in with keys only, each with a session limit"
+    fi
+    # The sweeper, which sends again what a failed hook call left in in/ (#421): its key, and each
+    # user it looks at allowing it.
+    gateway=""
+    [ ! -f "$connectors" ] || gateway=$(jq -c '.sftpGateway // empty' "$connectors" 2>/dev/null || true)
+    if [ -z "$gateway" ]; then
+      note "no sftpGateway in $connectors: the gateway's uploads reach nobody"
+    elif [ "$(printf '%s' "$gateway" | jq -r 'has("sweep")')" != true ]; then
+      problem "no sweeper (sftpGateway.sweep of $connectors): a file whose hook call failed stays in in/ unseen (docs/sftp-gateway.md#files-left-in-in)"
+    else
+      key=$(printf '%s' "$gateway" | jq -r '.sweep.apiKey.file // empty' | clean)
+      case "$key" in
+        /etc/libredi/secrets/*)
+          [ -s "$config/secrets/${key#/etc/libredi/secrets/}" ] ||
+            problem "the sweeper's API key $key is not in $config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)" ;;
+      esac
+      printf '%s' "$gateway" | jq -r '((.partners // {}) | keys) + ((.endpoints // {}) | keys) + (.sweep.users // []) | unique | .[]' |
+        clean >"$work/swept"
+      swept=0
+      while IFS= read -r user; do
+        [ -n "$user" ] || continue
+        row=$(printf '%s\n' "$users" | awk -F'|' -v u="$user" '$1 == u' | head -n 1)
+        if [ -z "$row" ]; then
+          note "the sweeper looks at $user, which is no active user of the gateway"
+        elif [ "$(printf '%s' "$row" | cut -d'|' -f6)" != 1 ]; then
+          problem "$user does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again"
+        elif [ "$(printf '%s' "$row" | cut -d'|' -f7)" = 1 ]; then
+          problem "$user denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH and keyboard-interactive instead (docs/sftp-gateway.md#files-left-in-in)"
+        elif [ -n "$(printf '%s' "$row" | cut -d'|' -f8)" ]; then
+          problem "$user lacks $(printf '%s' "$row" | cut -d'|' -f8) on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)"
+        else
+          swept=$((swept + 1))
+        fi
+      done <"$work/swept"
+      [ "$swept" -eq 0 ] || ok "the sweeper sends again what a failed hook left in in/, for $swept users"
+    fi
+  else
+    problem "cannot read the gateway's users (database sftpgo)"
   fi
   confirm "the fingerprint of the gateway's host key given to each partner (docs/install.md#first-partner-over-sftp)"
-else
-  problem "cannot read the gateway's users (database sftpgo)"
 fi
 
 # 8. Retention: what Libredi keeps, and for how long, is a decision of the business.
@@ -466,6 +498,9 @@ confirm "an upgrade from the previous release tried on a copy of this machine, w
 for file in first-admin-token .auth .sftpgo-auth; do
   [ ! -e "$file" ] || note "$file still holds a token: once you have one of your own, revoke it and remove the file (docs/install.md#sign-in)"
 done
+[ -z "$(setting LIBREDI_ADMIN_TOKEN)" ] ||
+  note "LIBREDI_ADMIN_TOKEN, the bootstrap token, is still in .env: it stops working once an admin token exists; empty it (docs/security-operations.md#key-custody)"
+confirm "the signatures of the release's images checked before the first start (docs/ci-cd.md#verifying-an-image)"
 
 if [ -n "$by_hand" ]; then
   section "To confirm by hand"

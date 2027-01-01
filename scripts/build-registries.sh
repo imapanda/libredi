@@ -20,9 +20,10 @@
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-# The image of the services' build stage, and the pnpm of package.json (pinned by version, as the
-# Dockerfiles install it; the packages it installs are pinned by pnpm-lock.yaml).
-image=node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+# The image of the services' build stage (scripts/check-pins.sh keeps them the same), and the pnpm
+# of package.json (pinned by version, as the Dockerfiles install it; the packages it installs are
+# pinned by pnpm-lock.yaml).
+image=node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
 pnpm=pnpm@12.15.0
 
 usage() {
@@ -59,6 +60,12 @@ out="$config/registries"
 mkdir -p "$out"
 cache=${XDG_CACHE_HOME:-${HOME:?HOME is not set}/.cache}/libredi/registry
 mkdir -p "$cache"
+# A path with a colon or a comma would change what docker run -v mounts.
+for path in "$out" "$cache" "$offline"; do
+  case "$path" in
+    *:* | *,*) echo "build-registries: $path has a colon or a comma, which docker run -v cannot mount" >&2; exit 2 ;;
+  esac
+done
 
 # The workspace that the command line needs, as the services' Dockerfiles copy it.
 work=$(mktemp -d)
@@ -71,11 +78,14 @@ tar -cf - --exclude=node_modules package.json pnpm-lock.yaml pnpm-workspace.yaml
 
 echo "Building the registries into $out (the packages of the command line first: about a minute)"
 # shellcheck disable=SC2086 # set_args holds checked words only
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_update_notifier=false \
+# No capability, no privilege to gain, bounded processes and memory: the container installs packages
+# from the network, and reaches only the copy of the workspace, the registries and the cache.
+docker run --rm --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit 512 --memory 2g -e HOME=/tmp -e npm_config_update_notifier=false \
   -v "$work:/src" -v "$out:/out" -v "$cache:/cache" ${offline:+-v "$offline:/offline:ro"} \
   "$image" sh -c '
     set -e
-    npm install --prefix /tmp/pnpm --no-fund --no-audit --loglevel=error "$0" >/dev/null
+    npm install --prefix /tmp/pnpm --ignore-scripts --no-fund --no-audit --loglevel=error "$0" >/dev/null
     export PATH="/tmp/pnpm/node_modules/.bin:$PATH"
     cd /src
     pnpm install --frozen-lockfile --filter @libredi/cli... --reporter=silent
