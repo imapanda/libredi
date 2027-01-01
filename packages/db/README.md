@@ -422,6 +422,15 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
   COMMITTED, the default: at a stricter level, a row updated since its snapshot fails its commit, as
   it failed the send before.
 
+### The state of a queue ([`0999`](migrations/0999_queue_state.sql))
+
+`api.queue_state(queue, cap, group)` says how many jobs of a queue are ready, and how long the one
+ready the longest has waited, for the whole queue or one group of it (#811). The services read it
+through `queueState` of `packages/queue`: the gauges of the worker and of the connectors, and a
+producer that must slow down. It runs with the rights of its owner, so that a service that may only
+send to a queue learns how long it is: numbers, never a job nor whose they are. It counts up to its
+cap, and never reads the table whole, whatever the statistics say.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway

@@ -452,6 +452,14 @@ scripts/check-postgres.sh --verbose
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
 ```
 
+**Whose jobs wait?** The consumers take turns between partners, and between endpoints, so one that
+has thousands waiting does not hold back the others (#811). This lists the ten with the most, as
+`<environment>/<partner id>` in `messages` and `<environment>/<endpoint>` in `connectors_deliver`:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT headers->>'x-pgmq-group' AS whose, count(*) AS jobs, min(vt) AS first_ready FROM pgmq.q_messages GROUP BY 1 ORDER BY 2 DESC LIMIT 10;"
+```
+
 | The queue | Likely cause | What to do |
 | --- | --- | --- |
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
