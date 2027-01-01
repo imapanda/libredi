@@ -302,6 +302,10 @@ jobs:
               - 'e2e/connectors.json'
               - 'infra/postgres/**'
               - 'packages/db/migrations/**'
+              # The gateway of scripts/test-sftp-intake.sh: its settings, its rules and what sets it up.
+              - 'infra/sftpgo/**'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/test-sftp-intake.sh'
             as2-partner:
               - *self
               - 'tools/as2-partner/**'
@@ -325,6 +329,9 @@ jobs:
               - 'infra/postgres/**'
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
+              # What sets the gateway up, and whose queries of its database the test also runs.
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/check-go-live.sh'
               - 'scripts/test-sftp-isolation.sh'
             # The migrations, and the tests of the worker and the api that need PostgreSQL.
             database:
@@ -663,6 +670,10 @@ jobs:
           LIBREDI_TEST_FTP_ADDR: 127.0.0.1:2121
           LIBREDI_TEST_SERVER_USER: ci-partner
           LIBREDI_TEST_SERVER_PASSWORD: not-a-real-password
+      # What an upload becomes on SFTPGo with its real rules, limits and accounts (#661, #660).
+      - name: The intake of the SFTP gateway, on SFTPGo
+        working-directory: .
+        run: scripts/test-sftp-intake.sh -race
       - name: The logs of the test servers, when a step failed
         if: failure()
         working-directory: .
