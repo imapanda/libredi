@@ -93,6 +93,59 @@ function parseArguments(argv: readonly string[]): { file: string; timeoutMs: num
   return { file, timeoutMs };
 }
 
+/**
+ * Runs the fixtures of a mapping in the sandbox, and says for each whether it gives what it
+ * expects. Shared by `libredi test` and `libredi recheck`.
+ */
+export async function runFixtures(
+  mapping: MappingDocument,
+  timeoutMs: number,
+): Promise<{ lines: string[]; passed: number; total: number }> {
+  const pool = createMappingPool({
+    size: Math.max(1, Math.min(4, mapping.fixtures.length)),
+    limits: { timeoutMs },
+  });
+  const outcomes = await Promise.all(
+    mapping.fixtures.map((fixture) =>
+      pool.run(mapping, fixture.input).then(
+        (output) => ({ fixture, differences: diffJson(fixture.expected, output) }),
+        (error: unknown) => ({ fixture, error: error as MappingError }),
+      ),
+    ),
+  ).finally(() => pool.close());
+
+  const lines: string[] = [];
+  const problems = fixtureProblems(mapping);
+  let passed = 0;
+  for (const outcome of outcomes) {
+    const details: string[] = [];
+    if ("error" in outcome) {
+      const { code, field, message } = outcome.error;
+      details.push(`${code}${field === null ? "" : ` in ${field}`}: ${message}`);
+    } else {
+      details.push(...outcome.differences.slice(0, MAX_DIFFERENCES).map(describe));
+      const more = outcome.differences.length - MAX_DIFFERENCES;
+      if (more > 0) details.push(`... and ${more} more`);
+    }
+    // The fixture itself is wrong: what the mapping gives on it says nothing of real messages.
+    const problem = problems.get(outcome.fixture.name);
+    if (problem !== undefined) details.push(`${FIXTURE_INVALID}: ${problem}`);
+    if (details.length === 0) {
+      passed++;
+      lines.push(`pass ${outcome.fixture.name}`);
+    } else {
+      lines.push(`FAIL ${outcome.fixture.name}`, ...details.map((detail) => `  ${detail}`));
+    }
+  }
+  const total = outcomes.length;
+  lines.push(
+    passed === total
+      ? `Result: ${total === 1 ? "the fixture passes" : `all ${total} fixtures pass`}.`
+      : `Result: ${total - passed} of ${total} ${total === 1 ? "fixture fails" : "fixtures fail"}.`,
+  );
+  return { lines, passed, total };
+}
+
 /** `libredi test`. The arguments are those after the command. Returns the exit status. */
 export async function testMapping(argv: readonly string[], context: CliContext): Promise<number> {
   const { stdout, stderr } = context;
@@ -124,48 +177,8 @@ export async function testMapping(argv: readonly string[], context: CliContext):
     return EXIT.unreadable;
   }
 
-  const pool = createMappingPool({
-    size: Math.min(4, mapping.fixtures.length),
-    limits: { timeoutMs: options.timeoutMs },
-  });
-  const outcomes = await Promise.all(
-    mapping.fixtures.map((fixture) =>
-      pool.run(mapping, fixture.input).then(
-        (output) => ({ fixture, differences: diffJson(fixture.expected, output) }),
-        (error: unknown) => ({ fixture, error: error as MappingError }),
-      ),
-    ),
-  ).finally(() => pool.close());
-
-  const lines = [`${file}: ${mapping.name}, version ${mapping.version}`];
-  const problems = fixtureProblems(mapping);
-  let passed = 0;
-  for (const outcome of outcomes) {
-    const details: string[] = [];
-    if ("error" in outcome) {
-      const { code, field, message } = outcome.error;
-      details.push(`${code}${field === null ? "" : ` in ${field}`}: ${message}`);
-    } else {
-      details.push(...outcome.differences.slice(0, MAX_DIFFERENCES).map(describe));
-      const more = outcome.differences.length - MAX_DIFFERENCES;
-      if (more > 0) details.push(`... and ${more} more`);
-    }
-    // The fixture itself is wrong: what the mapping gives on it says nothing of real messages.
-    const problem = problems.get(outcome.fixture.name);
-    if (problem !== undefined) details.push(`${FIXTURE_INVALID}: ${problem}`);
-    if (details.length === 0) {
-      passed++;
-      lines.push(`pass ${outcome.fixture.name}`);
-    } else {
-      lines.push(`FAIL ${outcome.fixture.name}`, ...details.map((detail) => `  ${detail}`));
-    }
-  }
-  const total = outcomes.length;
-  lines.push(
-    passed === total
-      ? `Result: ${total === 1 ? "the fixture passes" : `all ${total} fixtures pass`}.`
-      : `Result: ${total - passed} of ${total} ${total === 1 ? "fixture fails" : "fixtures fail"}.`,
-  );
+  const { lines: results, passed, total } = await runFixtures(mapping, options.timeoutMs);
+  const lines = [`${file}: ${mapping.name}, version ${mapping.version}`, ...results];
   const low = lowConfidence(mapping.fields);
   if (low.length > 0) {
     lines.push(`Low confidence, to review before promotion: ${low.join(", ")}`);
