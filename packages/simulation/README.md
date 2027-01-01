@@ -1,13 +1,14 @@
 # simulation
 
-Deterministic simulation testing of the message pipeline. It runs the real code of the worker and of the
-api's intake, in one process, under a seeded scheduler that decides every interleaving and every fault,
-and checks that what Libredi promises still holds
-([pilot exit criteria](../../docs/pilot-exit-criteria.md), [ADR 12](../../docs/adr/0012-message-flow-between-services.md)):
-no message lost, none processed twice, nothing sent twice to a partner, whatever crashes and whenever.
+Deterministic simulation testing of the message pipeline. It runs the real code of the worker and
+of the api's intake, in one process, under a seeded scheduler that decides every interleaving and
+every fault, and checks that what Libredi promises still holds ([pilot exit
+criteria](../../docs/pilot-exit-criteria.md), [ADR
+12](../../docs/adr/0012-message-flow-between-services.md)): no message lost, none processed twice,
+nothing sent twice to a partner, whatever crashes and whenever.
 
-The other tests check the crashes someone thought of. This one looks for those nobody thought of. A run
-that breaks a promise gives its seed, and the same seed gives the same run on any machine.
+The other tests check the crashes someone thought of. This one looks for those nobody thought of. A
+run that breaks a promise gives its seed, and the same seed gives the same run on any machine.
 
 ```bash
 node packages/simulation/src/main.ts --from 1 --runs 10000   # many seeds
@@ -21,17 +22,18 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 
 ## How it works
 
-- **One thread of events** (`src/core/simulation.ts`). What the code awaits from outside (a statement, a
-  file, a request, a timer) is an event in virtual time. One event happens at a time, and the code it
-  wakes runs to its next wait before the following one. The order of the events is the interleaving.
-- **Processes that die.** A replica's events are dropped when it is killed: its code stops where it waits
-  and never goes on, as after a `kill -9`. Its connections close, and it is started again.
-- **Decisions by address** (`src/core/dice.ts`). How long a call takes and whether it fails is drawn from
-  the seed and the name of the call (`worker-1 database COMMIT #14`), not from one stream of numbers. So
-  a failing run can lose a fault or a file and stay close to what it was, which is how
-  `src/shrink.ts` makes it small enough to read.
-- **The globals** `Date`, `setTimeout`, `Math.random` and `node:crypto`'s random bytes are the run's
-  (`src/core/globals.ts`), so the code under test needs no change.
+- **One thread of events** (`src/core/simulation.ts`). What the code awaits from outside (a
+  statement, a file, a request, a timer) is an event in virtual time. One event happens at a time,
+  and the code it wakes runs to its next wait before the following one. The order of the events is
+  the interleaving.
+- **Processes that die.** A replica's events are dropped when it is killed: its code stops where it
+  waits and never goes on, as after a `kill -9`. Its connections close, and it is started again.
+- **Decisions by address** (`src/core/dice.ts`). How long a call takes and whether it fails is
+  drawn from the seed and the name of the call (`worker-1 database COMMIT #14`), not from one
+  stream of numbers. So a failing run can lose a fault or a file and stay close to what it was,
+  which is how `src/shrink.ts` makes it small enough to read.
+- **The globals** `Date`, `setTimeout`, `Math.random` and `node:crypto`'s random bytes are the
+  run's (`src/core/globals.ts`), so the code under test needs no change.
 
 ### What is real, and what is a model
 
@@ -46,12 +48,13 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 
 ### The faults
 
-Each call that leaves a process can be struck by one fault: the process dies before it or right after it;
-the connection fails before it arrives or after it was done; it is refused, once or for minutes; it takes
-longer than a lease; the whole process is paused, asked to stop (SIGTERM), or has its clock moved; the
-clock of the database jumps; the database restarts. `src/core/faults.ts` lists them. A run has a few kinds
-of fault and eight faults at most, all in its first 20 minutes: every message must then come to its end.
-The run goes on for a minute after the last fault has ended, for what a paused process still does.
+Each call that leaves a process can be struck by one fault: the process dies before it or right
+after it; the connection fails before it arrives or after it was done; it is refused, once or for
+minutes; it takes longer than a lease; the whole process is paused, asked to stop (SIGTERM), or has
+its clock moved; the clock of the database jumps; the database restarts. `src/core/faults.ts` lists
+them. A run has a few kinds of fault and eight faults at most, all in its first 20 minutes: every
+message must then come to its end. The run goes on for a minute after the last fault has ended, for
+what a paused process still does.
 
 ### The promises
 
@@ -72,41 +75,43 @@ The run goes on for a minute after the last fault has ended, for what a paused p
 | `no-dead-letter` | No job is given up | end |
 | `no-unexplained-repeat` | A file is written a second time at its destination only once its receiver has taken the first, by the same delivery tried again after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | end |
 
-The last one is the limit of "nothing sent twice": over SFTP, a delivery whose answer is lost is made
-again, and only the receiver can tell, by the name, that it has the file already
-(`services/connectors/internal/remote/push.go`). The other checks count such a file once, and the report
-of an exploration says how many there were (`files that arrived twice`).
+The last one is the limit of "nothing sent twice": over SFTP, a delivery whose answer is lost is
+made again, and only the receiver can tell, by the name, that it has the file already
+(`services/connectors/internal/remote/push.go`). The other checks count such a file once, and the
+report of an exploration says how many there were (`files that arrived twice`).
 
-`src/planted.test.ts` plants a bug for each of them, and checks that the simulation finds it under that
-name.
+`src/planted.test.ts` plants a bug for each of them, and checks that the simulation finds it under
+that name.
 
 ## What a green run does not say
 
-- **PostgreSQL and the connectors are models.** The simulation is right about them as far as the models
-  are. `scripts/chaos-queue.sh` and `e2e/chaos.sh` kill the real services on a real database.
-- **Not in the model yet:** replay, promotion and any change of configuration during a run; retention;
-  alerts and scheduled jobs; a CONTRL that comes before the delivery is known
+- **PostgreSQL and the connectors are models.** The simulation is right about them as far as the
+  models are. `scripts/chaos-queue.sh` and `e2e/chaos.sh` kill the real services on a real
+  database.
+- **Not in the model yet:** replay, promotion and any change of configuration during a run;
+  retention; alerts and scheduled jobs; a CONTRL that comes before the delivery is known
   ([#607](https://github.com/imapanda/libredi/issues/607)) or comes twice
   ([#606](https://github.com/imapanda/libredi/issues/606)), or that is in a file with orders
   ([#651](https://github.com/imapanda/libredi/issues/651)); a file uploaded over another
   ([#661](https://github.com/imapanda/libredi/issues/661)) or sent again under the same name
-  ([#579](https://github.com/imapanda/libredi/issues/579)); production and its rules; the limits of a
-  partner.
-- **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename and
-  polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files of a drop
-  folder, or a file read while it is being written.
+  ([#579](https://github.com/imapanda/libredi/issues/579)); production and its rules; the limits of
+  a partner.
+- **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename
+  and polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files
+  of a drop folder, or a file read while it is being written.
 - **Short outages of what a delivery needs.** A delivery is given up within half a minute
-  ([#664](https://github.com/imapanda/libredi/issues/664)), so the archive is never out for longer than
-  half a second, and a partner's server fails one call at a time. No fault strikes the reading of the
-  archive for a partner's server, which gives the delivery up at once
+  ([#664](https://github.com/imapanda/libredi/issues/664)), so the archive is never out for longer
+  than half a second, and a partner's server fails one call at a time. No fault strikes the reading
+  of the archive for a partner's server, which gives the delivery up at once
   ([#808](https://github.com/imapanda/libredi/issues/808)).
-- **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or volume.
-- **The faults are those of the list.** A disk that loses what it said it wrote, a network that hides a
-  dead peer for hours or a restored backup are not among them.
+- **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or
+  volume.
+- **The faults are those of the list.** A disk that loses what it said it wrote, a network that
+  hides a dead peer for hours or a restored backup are not among them.
 
 ## When a statement changes
 
-The model knows the statements the services send. One it does not know stops the run with a message that
-says so: a function of the schema `api` is added to `src/postgres/functions.ts`, written from its
-migration; a statement of the api's intake to `src/postgres/intake.ts`; one of the queue to
+The model knows the statements the services send. One it does not know stops the run with a message
+that says so: a function of the schema `api` is added to `src/postgres/functions.ts`, written from
+its migration; a statement of the api's intake to `src/postgres/intake.ts`; one of the queue to
 `src/postgres/pgmq.ts`. `scripts/test-database.sh` then compares them with PostgreSQL.
