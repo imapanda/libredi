@@ -161,8 +161,11 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const run = async (name: string, start: (client: SqlClient) => Promise<void>) => {
     const client = await connect();
     clients.push(client);
+    // A connection that ends is told as an event too, and one without a listener would stop the
+    // process with the driver's own text. It fails the consumer at once, even between two jobs.
+    const lost = new Promise<never>((_, reject) => client.on("error", reject));
     log({ level: "info", msg: "consuming", queue: name });
-    return start(client as unknown as SqlClient);
+    return Promise.race([start(client as unknown as SqlClient), lost]);
   };
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
