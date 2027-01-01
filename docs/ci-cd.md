@@ -150,7 +150,13 @@ built.
 on a pull request that changes its scripts, its overlay or the PostgreSQL image, every week, and by
 hand. An installation of which only the database runs loses rows, its volume, its repository or its
 machine; each recovery must bring back exactly the rows of its time
-([the guide](point-in-time-recovery.md#measured)). About three minutes.
+([the guide](point-in-time-recovery.md#measured)). About three minutes. A migration runs it too: what
+the gateway did after the time recovered is carried over, table by table, and a table or a column that
+is added must be thought of there (`scripts/pitr-carry.sh`).
+
+Every week and by hand, [`e2e/pitr-drill.sh`](../e2e/pitr-drill.sh) does it on a whole installation:
+a flow deleted by mistake and brought back while partners and the ERP go on, then the machine lost
+while an order arrives every second. Its summary has the counts and the times.
 
 ### Container images
 

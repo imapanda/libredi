@@ -250,6 +250,16 @@ tables=(api.archive_objects api.messages api.interchanges api.documents api.mess
   api.outputs api.output_files api.deliveries api.transitions api.audit_log api.reference_counters
   api.tokens api.alert_acknowledgements worker.alert_sends connectors.file_failures)
 queues=(messages messages_dlq worker_events worker_events_dlq connectors_deliver connectors_deliver_dlq)
+# The others stay as they were at the time recovered: the configuration, which is what a recovery
+# undoes; constants; what the services make again by themselves. A table or a queue that a migration
+# adds belongs to one list or the other (packages/service-kit/src/pitr-carry.script.test.ts).
+# shellcheck disable=SC2034 # for the reader, and that test
+stay=(api.environments api.partners api.partner_identifiers api.endpoints api.endpoint_secrets
+  api.mappings api.mapping_versions api.flows api.flow_mappings api.specifications
+  api.alert_settings api.alert_tests api.retention_floors
+  api.message_states api.state_moves api.enqueuing_moves
+  worker.schedules worker.archive_removals
+  queue:worker_schedules queue:worker_schedules_dlq queue:worker_retention queue:worker_retention_dlq)
 
 # Libredi may have been upgraded since: the columns are compared, not a version.
 columns="SELECT coalesce(string_agg(format('%s.%s %s %s', c.table_schema, c.table_name, c.column_name, c.udt_name), ',' ORDER BY c.table_schema, c.table_name, c.ordinal_position), '')
