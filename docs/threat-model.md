@@ -119,7 +119,10 @@ On `main`:
   linked to the original (#370): an operator replays in test, an admin of production there.
 - **The sender of an inbound interchange** (#485): before anything else reads a file, the sender of
   each of its interchanges must be one of the identifiers of the partner the file came through;
-  otherwise the message fails with `SENDER_NOT_PARTNER`, refused before any translation.
+  otherwise the message fails with `SENDER_NOT_PARTNER`, refused before any translation. One
+  partner only of an environment may own a sender: the api refuses identifiers that one sender
+  could carry for two partners, one registration at a time, and a sender that older identifiers
+  name for two fails with `SENDER_AMBIGUOUS`, whichever of them the file came from (0034).
 - **The database** (#237, #327, #379, #380, #430): tokens, configuration and messages on
   PostgreSQL; one schema and one group role per service (the worker cannot read the api's tables,
   the api cannot change a message's state); each service logs in with its own role, created by the
@@ -258,7 +261,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306); per partner at the intake, whatever the transport: file size (per endpoint too), files per minute, files and bytes per day, refusals in the audit log (#398); a remote file refused for good no longer stops its poller; on the SFTP gateway, 20 connections at once per address, 200 in all, 10 new ones a second, idle sessions closed after 5 minutes and within 8 (#464) | A partner's own limits and an alert when one is reached (#398 follow-ups); the same for a mailbox's poller (#477); quarantine of poison files (#275); connections that never log in hold the total cap for up to 2 minutes each, so a wide attack can fill it: the answer is a front with its own limits |
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2 MDNs only to the configured URL (#342, ADR 13) | |
 | T, I | A test delivery reaches a production partner, or a production file is recorded in test | Flows, partners and tokens of an environment never name another's (#361, #389); each endpoint of the connectors has an environment, a delivery goes only through an endpoint of its job's environment, and a received file is recorded in its endpoint's (#459) | |
-| S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485) | |
+| S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485). One partner only of an environment may own a sender: the api refuses two identifiers that one sender could carry (the same value, with the same qualifier or none on either side), one registration at a time, and a sender that identifiers recorded before could name for two partners fails with `SENDER_AMBIGUOUS`, for whichever of them the file came from | |
 
 ### `api`
 

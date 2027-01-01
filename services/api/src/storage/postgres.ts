@@ -3,6 +3,7 @@ import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
+import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
@@ -40,7 +41,12 @@ import {
   type StoredOutput,
 } from "../messages/repository.ts";
 import type { SpecificationRepository } from "../specifications/service.ts";
-import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
+import {
+  PgAcknowledgementStore,
+  PgAlertMessageSource,
+  PgAlertOutbox,
+  PgAlertSettingsRepository,
+} from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
@@ -878,7 +884,7 @@ export class PgEndpointDirectory implements EndpointDirectory {
   }
 }
 
-/** Jobs to the worker: pgmq.send on the queue (api.grant_queue gives the api `messages`). */
+/** Jobs to the worker: pgmq.send on the queue (api.grant_send lets the api send to `messages`). */
 export class PgProcessingQueue implements ProcessingQueue {
   readonly #pool: Db;
 
@@ -1006,6 +1012,8 @@ export interface PostgresStorage {
   readonly specifications: SpecificationRepository;
   readonly alertMessages: AlertMessageSource;
   readonly alertAcknowledgements: AcknowledgementStore;
+  readonly alertSettings: AlertSettingsRepository;
+  readonly alertTests: AlertOutbox;
   close(): Promise<void>;
 }
 
@@ -1064,6 +1072,8 @@ export async function postgresStorage(
     specifications: new PgSpecificationRepository(pool),
     alertMessages: new PgAlertMessageSource(pool),
     alertAcknowledgements: new PgAcknowledgementStore(pool),
+    alertSettings: new PgAlertSettingsRepository(pool),
+    alertTests: new PgAlertOutbox(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

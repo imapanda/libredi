@@ -4,7 +4,7 @@ import { type CompiledMapping, compileMapping, type Limits, type Mapping } from 
 /** A document to map, as the pool sends it. */
 export interface Job {
   readonly id: number;
-  /** Names the mapping, the SHA-256 of its canonical JSON: the same key is always the same `source`. */
+  /** Names the mapping, the SHA-256 of its JSON as written: the same key is always the same `source`. */
   readonly key: string;
   /** The mapping as JSON, parsed and compiled once per worker. */
   readonly source: string;
