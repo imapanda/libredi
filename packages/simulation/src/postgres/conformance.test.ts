@@ -257,11 +257,11 @@ function storyOf(
           await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
         }),
       () =>
-        statement("SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
-          MESSAGES_QUEUE,
-          pick("lease", [0, 600]),
-          pick("batch", [1, 2]),
-        ]),
+        // The jobs of a batch come in no order that pgmq promises.
+        statement(
+          "SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3) ORDER BY msg_id",
+          [MESSAGES_QUEUE, pick("lease", [0, 600]), pick("batch", [1, 2])],
+        ),
       () =>
         statement(
           `DELETE FROM pgmq."q_messages" WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,

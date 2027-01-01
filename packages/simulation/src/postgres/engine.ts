@@ -101,12 +101,15 @@ export class Transaction {
   savepoints: Savepoint[] = [];
   /** The locks it took, in order: a rollback to a savepoint gives back those after it. */
   locks: { readonly key: string; readonly mode: LockMode }[] = [];
+  /** The lock on its number, which it holds until it ends. */
+  readonly ownLock: string;
   /** The lock it waits for, if it waits. */
   waitsFor: string | undefined;
 
   constructor(database: Database, id: number) {
     this.database = database;
     this.id = id;
+    this.ownLock = `transaction ${id}`;
     this.startedAt = database.clock();
   }
 
@@ -183,8 +186,9 @@ export class Transaction {
       }
       // Refused: it holds nothing of a row it did not insert.
       this.database.release(this, before);
-      if (rows === undefined || !this.database.changing(this, rows, taken)) return taken;
-      await this.lock(rows, taken, "key share");
+      const changing = rows && this.database.changing(this, rows, taken);
+      if (changing === undefined) return taken;
+      await this.database.lock(this, changing.ownLock, "share");
       this.database.release(this, before);
     }
   }
@@ -327,7 +331,7 @@ export class Database {
       }
     }
     // Outside a transaction, a statement is one of its own.
-    const own = new Transaction(this, ++this.#transactions);
+    const own = this.#begin();
     session.transaction = own;
     try {
       const result = await this.interpret(own, text, values);
@@ -391,7 +395,7 @@ export class Database {
     switch (text) {
       case "BEGIN":
         if (tx !== undefined) throw new HarnessError("BEGIN in a transaction");
-        session.transaction = new Transaction(this, ++this.#transactions);
+        session.transaction = this.#begin();
         return NO_ROWS;
       case "COMMIT":
       case "ROLLBACK":
@@ -473,11 +477,17 @@ export class Database {
     tx.locks.push({ key, mode });
   }
 
-  /** Whether another transaction has written a row and not ended yet. */
-  changing(tx: Transaction, of: Table<unknown>, key: string): boolean {
-    return (this.#held.get(`${of.name} ${key}`) ?? []).some(
-      (held) => held.tx !== tx && held.tx.writes.get(of.name)?.has(key) === true,
-    );
+  /** The other transaction that has written a row and not ended yet, if there is one. */
+  changing(tx: Transaction, of: Table<unknown>, key: string): Transaction | undefined {
+    const held = this.#held.get(`${of.name} ${key}`) ?? [];
+    return held.find((one) => one.tx !== tx && one.tx.writes.get(of.name)?.has(key) === true)?.tx;
+  }
+
+  /** A transaction, which holds the lock of its own number until it ends: who waits takes that. */
+  #begin(): Transaction {
+    const tx = new Transaction(this, ++this.#transactions);
+    this.#take(tx, tx.ownLock, "update");
+    return tx;
   }
 
   tryLock(tx: Transaction, key: string, mode: LockMode): boolean {

@@ -107,7 +107,7 @@ export async function delay(
   return true;
 }
 
-const READ = /^SELECT .* FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
+const READ = /^SELECT .* FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)(?: ORDER BY msg_id)?$/;
 const SEND = /^SELECT pgmq\.send\(\$1, \$2::jsonb(?:, \$3::integer)?\)(?:::text AS (\w+))?$/;
 const FENCED_DELETE =
   /^DELETE FROM pgmq\."q_(\w+)" WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
