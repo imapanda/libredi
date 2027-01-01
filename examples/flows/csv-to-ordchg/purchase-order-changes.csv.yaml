@@ -4,7 +4,7 @@ format: csv
 name: ERP changes of purchase orders, header and lines in one file
 description: >-
   The changes of purchase orders, as a fictitious ERP exports them: one H row per change, with the
-  number of the order it is about, then one L row per line that changes. French conventions:
+  number of the order it is about, then its L rows. French conventions:
   semicolons, a decimal comma, UTF-8 with a byte order mark, CRLF. The same layout as the changes of
   customer orders of ordchg-to-csv, which the supplier's ERP imports.
 encoding: utf-8
@@ -33,7 +33,7 @@ files:
         source: lines
         columns:
           - { name: RECORD, value: L }
-          - { name: ACTION, field: action, required: true }
+          - { name: ACTION, field: action }
           - { name: LINE, field: line, type: integer, required: true }
           - { name: GTIN, field: gtin }
           - { name: SUPPLIER_ITEM, field: supplierItem }

@@ -3,9 +3,11 @@ formatVersion: 1
 name: Canonical order change to the order change file of the ERP
 description: >-
   Turns a canonical order change into what the ERP of the supplier imports: a header that says
-  which order is changed or cancelled, then one line per line that changes. The notes of a header
-  or of a line go in one column, with a slash between them. A change about several orders is
-  refused: the ERP applies a change to one order.
+  which order is changed, replaced or cancelled, then its lines. The notes of a header or of a line
+  go in one column, with a slash between them. The names of the parties are not written: the ERP
+  knows them by their GLN. Refused, as this file has no place for it: a change about several orders
+  or that refers to something else, an invoicee, a price for more than one unit and a line in
+  several units.
 version: 1
 flow:
   direction: outbound
@@ -19,6 +21,7 @@ flow:
 lookups:
   kinds:
     change: CHG
+    replacement: REP
     cancellation: CAN
   actions:
     added: ADD
@@ -35,7 +38,9 @@ fields:
         expression: >-
           ($orders := references[type = "order"];
           $count($orders) = 1
-            ? $orders.value
+            ? $exists(references[type != "order"]) or $exists(parties.invoicee)
+              ? $error("the change " & documentNumber & " gives an invoicee or another reference than its order, which this file has no column for")
+              : $orders.value
             : $error("the change " & documentNumber & " is about " & $count($orders) & " orders, and the ERP changes one at a time"))
       orderDate: { expression: 'references[type = "order"][0].date' }
       deliveryDate: { expression: requestedDeliveryDate }
@@ -47,15 +52,24 @@ fields:
   lines:
     forEach: lines
     fields:
-      action: { expression: "$lookup($lookups.actions, action)" }
+      action: { expression: 'action ? $lookup($lookups.actions, action)' }
       line: { expression: lineNumber }
       gtin: { expression: product.gtin }
       supplierItem: { expression: product.supplierItemId }
       description: { expression: product.description }
       quantity: { expression: quantity.value }
       previousQuantity: { expression: previousQuantity.value }
-      unit: { expression: quantity.unit ?? previousQuantity.unit }
-      unitPrice: { expression: unitPrice.amount }
+      unit:
+        expression: >-
+          ($units := $distinct([quantity.unit, previousQuantity.unit]);
+          $count($units) > 1
+            ? $error("line " & lineNumber & " is in several units (" & $join($units, ", ") & "), and this file has one per line")
+            : $units[0])
+      unitPrice:
+        expression: >-
+          $number(unitPrice.basisQuantity ?? "1") = 1
+            ? unitPrice.amount
+            : $error("line " & lineNumber & ": a price for " & unitPrice.basisQuantity & " units, and this file has the price of one")
       deliveryDate: { expression: requestedDeliveryDate }
       note: { expression: '$join(notes, " / ")' }
 fixtures:

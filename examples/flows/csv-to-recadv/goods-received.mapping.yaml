@@ -4,7 +4,8 @@ name: ERP goods received (CSV) to canonical receiving advice
 description: >-
   Reads one receipt of the ERP's goods received file (its H row, its R rows, its L rows and its D
   rows) and builds the canonical receiving advice. Quantities are copied as the ERP counted them:
-  nothing is computed here. A D row whose line is not in the receipt is refused.
+  nothing is computed here. Refused: a D row whose line is not in the receipt, a line number given
+  twice, and a line that is damaged, expired or wrong without the quantity accepted.
 version: 1
 flow:
   direction: inbound
@@ -37,7 +38,9 @@ fields:
       ($lost := discrepancies[$not(line in $root.lines.line)];
       $exists($lost)
         ? $error("receipt " & header.receiptNumber & " has a D row for line " & $lost[0].line & ", which has no L row")
-        : header.receiptNumber)
+        : $count($distinct(lines.line)) < $count(lines)
+          ? $error("receipt " & header.receiptNumber & " has two L rows with the same line number")
+          : header.receiptNumber)
   issueDate:
     expression: header.issueDate
   receivedDate:
@@ -66,6 +69,7 @@ fields:
       product:
         fields:
           gtin: { expression: gtin }
+          supplierItemId: { expression: supplierItem }
       despatchedQuantity:
         fields:
           value: { expression: despatched }
@@ -76,7 +80,13 @@ fields:
           unit: { expression: unit }
       acceptedQuantity:
         fields:
-          value: { expression: accepted }
+          value:
+            expression: >-
+              ($line := line;
+              $doubt := $root.discrepancies[line = $line and reason in ["DAMAGED", "EXPIRED", "WRONG"]];
+              $exists($doubt) and $not($exists(accepted))
+                ? $error("line " & line & " is " & $doubt[0].reason & " and does not say how much of it is accepted")
+                : accepted)
           unit: { expression: 'accepted ? unit' }
       discrepancies:
         forEach: '($line := line; $unit := unit; $root.discrepancies[line = $line].{"item": $, "unit": $unit})'
@@ -88,7 +98,7 @@ fields:
               value: { expression: item.quantity }
               unit: { expression: 'item.quantity ? unit' }
       sscc:
-        expression: 'sscc ? $split(sscc, " ")[]'
+        expression: 'sscc ? $split(sscc, " ")[$ != ""][]'
         note: The units a line arrived on, with a space between, in one column.
       batchNumber: { expression: batch }
 fixtures:

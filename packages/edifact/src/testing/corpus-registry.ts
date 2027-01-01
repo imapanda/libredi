@@ -105,8 +105,10 @@ const dataElements: Record<string, DataElementView> = {
   "5153": element("tax type", "an", 1, AN),
   "5278": element("tax rate", "n", 1, N),
   "5283": element("duty function", "an", 1, AN),
+  "5284": element("price basis", "n", 1, N),
   "5305": element("tax category", "an", 1, AN),
   "5375": element("price type", "an", 1, AN),
+  "5387": element("price type qualifier", "an", 1, AN),
   "6060": element("quantity", "an", 1, AN),
   "6063": element("quantity qualifier", "an", 1, AN),
   "6064": element("quantity variance", "n", 1, N),
@@ -157,7 +159,10 @@ const composites: RegistryView["composites"] = {
   C241: { name: "Test tax type", components: [C("5153")] },
   // The INVOIC fixture sends the rate as the fourth component; the three before it stay empty.
   C243: { name: "Test tax rate", components: [C("0000"), C("0000"), C("0000"), C("5278")] },
-  C509: { name: "Test price information", components: [M("5125"), C("5118"), C("5375")] },
+  C509: {
+    name: "Test price information",
+    components: [M("5125"), C("5118"), C("5375"), C("5387"), C("5284"), C("6411")],
+  },
   C516: { name: "Test monetary amount", components: [M("5025"), C("5004")] },
 };
 
@@ -181,7 +186,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
     name: "Test free text",
     elements: [M("4451"), C("0000"), C("0000"), C("C108"), C("3453")],
   },
-  GIN: { name: "Test identity", elements: [M("7405"), M("C208")] },
+  GIN: { name: "Test identity", elements: [M("7405"), M("C208"), C("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("0000"), C("C273")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212")] },
   MOA: { name: "Test monetary amount", elements: [M("C516")] },
@@ -219,6 +224,8 @@ const codeLists: RegistryView["codeLists"] = {
     codes: {
       BY: { name: "Test buyer" },
       DP: { name: "Test delivery party" },
+      IV: { name: "Test invoicee" },
+      SF: { name: "Test ship from" },
       SU: { name: "Test supplier" },
     },
   },
@@ -313,6 +320,9 @@ const messages = (release: Release): RegistryView["messages"] => {
         group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
         ...parties("SG4", "SG5"),
         group("SG16", "CPS", GROUPS, [
+          group("SG17", "PAC", GROUPS, [
+            group("SG18", "PCI", GROUPS, [group("SG20", "GIN", GROUPS)]),
+          ]),
           group("SG22", "LIN", GROUPS, [
             seg("PIA", "C", SEGMENTS),
             seg("IMD", "C", SEGMENTS),

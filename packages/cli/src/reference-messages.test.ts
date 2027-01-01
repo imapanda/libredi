@@ -24,8 +24,10 @@ interface MessageType {
   readonly outbound: string;
   /** A segment of the fixture that its message cannot do without. */
   readonly mandatory: string;
-  /** Qualifiers the partner does not use: what to write in place of what, and what is said. */
+  /** What is wrong in a message: what to write in place of what, and what is said. */
   readonly wrong: readonly (readonly [from: string, to: string, says: RegExp])[];
+  /** The same in the ERP file of the outbound flow's fixture. */
+  readonly wrongFile: readonly (readonly [from: string, to: string, says: RegExp])[];
   /** The segments of one occurrence of a group that repeats, for the n-th one. */
   readonly group: {
     /** The group starts at the first segment that begins with this, and runs up to `end`. */
@@ -47,8 +49,23 @@ const TYPES: readonly MessageType[] = [
     wrong: [
       ["NAD+DP+", "NAD+QQQ+", /UNKNOWN_CODE/],
       ["RFF+AAK:", "RFF+QQQ:", /unknown reference QQQ/],
-      ["QVR+6:124+AF'", "QVR+6:124+QQQ'\nQVR+6:999'", /unknown discrepancy 999/],
+      ["QVR+6:124+AF'", "QVR+6:124+QQQ'", /unknown discrepancy code QQQ/],
+      ["QVR+4:119'", "QVR+4:999'", /nor a known qualifier 999/],
       ["QTY+48:48:PCE", "QTY+46:48:PCE", /line 1 has no quantity received \(QTY 48\)/],
+      ["DTM+50:20301021:102", "DTM+50:20301020-20301022:718", /is in format 718/],
+      ["LIN+2++", "CPS+2'\nLIN+1++", /REC-0001 is given more than once, on several levels/],
+      // What the ERP file could not say, and would get wrong without a word.
+      ["BGM+632+REC-0001+9", "BGM+632+REC-0001+1", /is a cancellation, and the ERP only books/],
+      ["QTY+12:48:PCE", "QTY+12:4:CT", /line 1 is in several units \(PCE, CT\)/],
+      ["QTY+194:42:PCE'\n", "", /line 1 is damaged and does not say how much of it is accepted/],
+    ],
+    wrongFile: [
+      ["D;2;SHORT", "D;3;SHORT", /REC-0101 has a D row for line 3, which has no L row/],
+      ["D;1;", "L;1;9520000010034;;;1;1;PCE;;\r\nD;1;", /two L rows with the same line number/],
+      ["D;1;DAMAGED", "D;1;BROKEN", /unknown reason BROKEN/],
+      ["D;1;DAMAGED", "D;1;EXPIRED", /no code agreed for the reason expired/],
+      ["48;48;42;PCE", "48;48;;PCE", /does not say how much of it is accepted/],
+      ["D;2;SHORT;4", "D;2;SHORT;", /the reason missing needs its quantity/],
     ],
     group: {
       start: "LIN+",
@@ -65,9 +82,31 @@ const TYPES: readonly MessageType[] = [
     mandatory: "UNS",
     wrong: [
       ["NAD+DP+", "NAD+QQQ+", /UNKNOWN_CODE/],
-      ["BGM+230+POC-0100+4", "BGM+230+POC-0100+9", /message function 9 is neither a change/],
+      ["BGM+230+POC-0100+4", "BGM+230+POC-0100+9", /message function 9 is not a change/],
+      ["BGM+230+POC-0100+4", "BGM+230+POC-0100+5", /line 1 of a replacement has an action/],
+      ["BGM+230+POC-0100+4", "BGM+230+POC-0100+1", /the cancellation POC-0100 has lines/],
       ["RFF+ON:", "RFF+CT:", /does not name its order \(RFF\+ON\)/],
-      ["LIN+3+2+", "LIN+3+7+", /line 3: unknown action 7/],
+      ["LIN+3+2+", "LIN+3+7+", /line 3 does not say what changes.*: 7/],
+      ["LIN+3+2+", "LIN+3++", /line 3 does not say what changes/],
+      ["DTM+2:20301024:102", "DTM+2:203010240700:203", /is in format 203/],
+      // What the ERP file could not say, and would get wrong without a word.
+      ["QTY+18:12:PCE", "QTY+18:2:CT", /line 1 is in several units \(PCE, CT\)/],
+      ["PRI+AAA:1.00", "PRI+AAA:100:::100", /line 1: a price for 100 units/],
+      ["NAD+DP+", "NAD+IV+", /gives an invoicee/],
+    ],
+    wrongFile: [
+      ["H;CAN;", "H;CHG;", /POC-0201 changes nothing/],
+      ["H;CHG;", "H;CAN;", /the cancellation POC-0200 has lines/],
+      [
+        "L;CHG;1;9520000010010;SUP-001;;18;12;PCE;1,00",
+        "L;CHG;1;9520000010010;SUP-001;;;;;",
+        /nothing of it changes/,
+      ],
+      ["SAMPLE TEA 100G;10;", "SAMPLE TEA 100G;;", /line 4 is ordered without a quantity/],
+      ["L;DEL;3;", "L;;3;", /line 3 has no action/],
+      ["H;CHG;", "H;REP;", /line 1 of a replacement has an action/],
+      ["L;DEL;3;", "L;DEL;1;", /two L rows with the same line number/],
+      ["NEW PROMOTION WEEK", "N".repeat(71), /a note is longer than 70 characters/],
     ],
     group: {
       start: "LIN+",
@@ -91,7 +130,8 @@ function counted(edi: string): Uint8Array {
   return Buffer.from(edi.replace(/UNT\+\d+\+/, `UNT+${segments + 1}+`), "latin1");
 }
 
-describe.each(TYPES)("$type", ({ inbound, fixture, outbound, mandatory, wrong, group }) => {
+describe.each(TYPES)("$type", (tested) => {
+  const { inbound, fixture, outbound, mandatory, wrong, wrongFile, group } = tested;
   const pool = createMappingPool({ size: 1 });
   afterAll(() => pool.close());
   const edi = readFileSync(`${flows}${inbound}/fixtures/${fixture}.edi`, "latin1");
@@ -127,6 +167,29 @@ describe.each(TYPES)("$type", ({ inbound, fixture, outbound, mandatory, wrong, g
     expect(edi).toContain(from);
     await expect(read(counted(edi.replace(from, to)))).rejects.toThrow(says);
   });
+
+  it.each(wrongFile)(
+    "is not written from an ERP file with %s changed to %s",
+    async (from, to, says) => {
+      const out = await flow(outbound);
+      const [{ input, reference, preparedAt } = { input: {} }] = out.fixtures;
+      const [[file, path] = ["", ""]] = Object.entries(input as Record<string, string>);
+      const text = await readFile(`${out.folder}/${path}`, "utf8");
+      expect(text).toContain(from);
+      await expect(
+        convertOutbound(
+          out,
+          { [file]: Buffer.from(text.replace(from, to)) },
+          corpusRegistries,
+          pool,
+          {
+            reference: reference as string,
+            preparedAt: preparedAt as string,
+          },
+        ),
+      ).rejects.toThrow(says);
+    },
+  );
 
   it("holds a repeated group up to its limit, and is refused past it", async () => {
     const start = edi.indexOf(group.start);

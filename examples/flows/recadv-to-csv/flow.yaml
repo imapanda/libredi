@@ -18,7 +18,7 @@ fixtures:
     input: fixtures/rec-0001.edi
     expected:
       customer-receipts.csv: fixtures/rec-0001.customer-receipts.csv
-  - name: two receipts, one complete and one with goods nobody announced
+  - name: two receipts, one on two pallets and one with goods nobody announced
     input: fixtures/rec-0002.edi
     expected:
       customer-receipts.csv: fixtures/rec-0002.customer-receipts.csv

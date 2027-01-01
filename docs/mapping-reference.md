@@ -119,6 +119,11 @@ the segments and the codes that two fictitious partners use, no more: your partn
 for yours. The group numbers of another directory differ (`SG26` is the line of an ORDCHG in
 D.96A, `SG27` in D.01B), so a mapping is written for one directory.
 
+**What a mapping does not name, it does not read, and nothing says so.** Before you use one, list
+the segments and the qualifiers of your partner's samples with `libredi inspect`, and compare them
+with the tables below: a second price, another date or a level of packages that your partner sends
+needs a field, or an `$error` that refuses it.
+
 | Message | Canonical document | Reference flows |
 | --- | --- | --- |
 | ORDERS | `order` | [`orders-to-csv`](../examples/flows/orders-to-csv) |
@@ -134,16 +139,20 @@ What the receiver counted, against what was announced.
 
 | In the message (D.96A) | In the canonical document |
 | --- | --- |
-| `BGM.e2`; `DTM` 137, 50 | `documentNumber`; `issueDate`, `receivedDate` |
+| `BGM.e3` 9, 5, 1; `BGM.e2` | `documentFunction`; `documentNumber` |
+| `DTM` 137, 50 | `issueDate`, `receivedDate`, in format 102: another format is refused |
 | `SG1.RFF` `AAK`, `ON` | `references`: the despatch advice, the order |
-| `SG4.NAD` `BY`, `SU`, `DP` | `parties`: `buyer`, `supplier`, `shipTo` |
-| `SG16.SG22.LIN` | One of `lines`; the levels (`CPS`) are not kept |
+| `SG4.NAD` `BY`, `SU`, `SF`, `DP` | `parties`: `buyer`, `supplier`, `shipFrom`, `shipTo` |
+| `SG16.SG22.LIN`, and its `PIA` `SA` | One of `lines`; the levels (`CPS`) are not kept, and a line on several levels is refused |
 | `QTY` 12, 48, 194 | `despatchedQuantity`, `receivedQuantity` (required), `acceptedQuantity` |
 | `QVR` | One of `discrepancies`: its quantity, and its reason from the discrepancy code (`AC` `excess`, `AE` `notAnnounced`, `AF` `damaged`, `AG` `late`) or else from the quantity qualifier (119 `missing`, 121 `excess`, 124 `damaged`) |
-| `SG26.GIN` `BJ`, `BX` | `sscc`, `batchNumber` |
+| `SG26.GIN` `BX`, `BJ` | `batchNumber`, `sscc`. A line without an SSCC takes those of the packages of its level (`SG17.SG18.SG20.GIN`), else of the level that holds it |
 
 - **No accepted quantity means that all of it is accepted**: the ERP mapping writes the quantity
-  received in its place.
+  received in its place, and refuses a line that is damaged, expired or of another product without
+  saying how much of it is accepted.
+- **An ERP file has less room than the message.** The ERP mapping refuses what its file cannot say:
+  an advice that replaces or cancels an earlier one, a line in several units, a note.
 - **QVR gives no unit**: its quantity is in the unit of the quantity received. A document that has
   a discrepancy in another unit is refused on the way out.
 - **Refused on the way out**: a reason without an agreed code (`expired`, `wrongProduct`, `other`),
@@ -151,27 +160,29 @@ What the receiver counted, against what was announced.
 
 ### ORDCHG, order change
 
-What changes in an order that was already sent, and nothing else.
+What changes in an order that was already sent, or the whole order again.
 
 | In the message (D.96A) | In the canonical document |
 | --- | --- |
-| `BGM.e3` 4, 1 | `changeKind`: `change`, `cancellation` of the whole order |
-| `BGM.e2`; `DTM` 137, 2 | `documentNumber` (of the change); `issueDate`, `requestedDeliveryDate` |
+| `BGM.e3` 4, 5, 1 | `changeKind`: `change`, `replacement`, `cancellation` of the whole order |
+| `BGM.e2`; `DTM` 137, 2 | `documentNumber` (of the change); `issueDate`, `requestedDeliveryDate`, in format 102: another format is refused |
 | `SG1.RFF` `ON`, and its `DTM` 171 | `references`: the order, with its date. Required: a change that names no order is refused |
-| `SG3.NAD` `BY`, `SU`, `DP` | `parties`: `buyer`, `supplier`, `shipTo` |
+| `SG3.NAD` `BY`, `SU`, `DP`, `IV` | `parties`: `buyer`, `supplier`, `shipTo`, `invoicee` |
 | `SG8.CUX` 2 | `currency` |
-| `SG26.LIN.e2` 1, 2, 3, 4 | `action` of the line: `added`, `cancelled`, `changed`, `unchanged` |
+| `SG26.LIN.e2` 1, 2, 3, 4 | `action` of the line of a change: `added`, `cancelled`, `changed`, `unchanged` |
 | `QTY` 21, 18 | `quantity` after the change, `previousQuantity` before it |
-| `SG30.PRI` `AAA`; `DTM` 2 | `unitPrice`, `requestedDeliveryDate` of the line |
+| `SG30.PRI` `AAA`; `DTM` 2 | `unitPrice` and the quantity it is for, `requestedDeliveryDate` of the line |
 | `FTX`, of the message or a line | `notes` |
 
 - **The line number is that of the order**, so that the ERP finds what changes; an added line has a
   new one, and always a quantity.
-- **What is not there does not change.** A mapping for a partner that sends the whole order again
-  (its lines without a change marked with action 4) gives `unchanged` lines, which the ERP can
-  skip.
+- **What a change does not name does not change**; what a replacement does not name is no longer
+  ordered. Ask your partner which of the two it sends.
+- **A cancellation cancels the whole order.** One that has lines is refused: partners write it to
+  cancel those lines only, which is a change with action 2.
 - **Refused on the way out**: a note longer than one line of `FTX` (70 characters), rather than
-  cut.
+  cut. Refused by the ERP mapping, whose file has no column for it: an invoicee, a reference to
+  something else than the order, a price for several units and a line in several units.
 
 ## JSONata cheat sheet
 

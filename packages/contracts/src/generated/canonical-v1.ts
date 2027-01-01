@@ -369,14 +369,14 @@ export interface ReceivingAdvice {
   lines: [ReceivingLine, ...ReceivingLine[]];
 }
 /**
- * `receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it.
+ * `receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.
  */
 export interface ReceivingLine {
   lineNumber: LineNumber;
   product: Product;
-  despatchedQuantity?: Quantity;
-  receivedQuantity: Quantity;
-  acceptedQuantity?: Quantity;
+  despatchedQuantity?: UnsignedQuantity;
+  receivedQuantity: UnsignedQuantity;
+  acceptedQuantity?: UnsignedQuantity;
   /**
    * Why the line differs from what was announced, one entry per reason.
    */
@@ -389,7 +389,14 @@ export interface ReceivingLine {
   notes?: Notes;
 }
 /**
- * A quantity that is missing, was not announced, or is not accepted. The quantity is positive: `reason` says which way it goes. `note` says what an `other` reason is.
+ * A quantity that cannot be negative: what was counted or asked for.
+ */
+export interface UnsignedQuantity {
+  value: UnsignedDecimal;
+  unit?: UnitCode;
+}
+/**
+ * A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.
  */
 export interface ReceivingDiscrepancy {
   reason:
@@ -401,19 +408,19 @@ export interface ReceivingDiscrepancy {
     | "wrongProduct"
     | "late"
     | "other";
-  quantity?: Quantity;
+  quantity?: UnsignedQuantity;
   note?: Text;
 }
 /**
- * A buyer's request to change an order it has already sent, line by line, or to cancel it (canonical document, version 1). It says what changes and nothing else: what it does not mention stays as it was ordered. `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.
+ * A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.
  */
 export interface OrderChange {
   documentType: "orderChange";
   schemaVersion: 1;
   /**
-   * `change` alters the order as the lines and the other properties say; `cancellation` cancels all of it.
+   * `change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.
    */
-  changeKind: "change" | "cancellation";
+  changeKind: "change" | "replacement" | "cancellation";
   documentNumber: Identifier;
   issueDate: Moment;
   requestedDeliveryDate?: CalendarDate;
@@ -430,21 +437,21 @@ export interface OrderChange {
   references: Reference[];
   notes?: Notes;
   /**
-   * The lines that change. Absent when the whole order is cancelled, or when only its header changes.
+   * The lines that change, or all of them in a replacement. Absent from a cancellation, and from a change of the header alone.
    *
    * @minItems 1
    */
   lines?: [OrderChangeLine, ...OrderChangeLine[]];
 }
 /**
- * `lineNumber` is that of the order, or a new one for an added line. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line always has a quantity.
+ * `lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.
  */
 export interface OrderChangeLine {
   lineNumber: LineNumber;
-  action: "added" | "changed" | "cancelled" | "unchanged";
+  action?: "added" | "changed" | "cancelled" | "unchanged";
   product: Product;
-  quantity?: Quantity;
-  previousQuantity?: Quantity;
+  quantity?: UnsignedQuantity;
+  previousQuantity?: UnsignedQuantity;
   unitPrice?: UnitPrice;
   requestedDeliveryDate?: CalendarDate;
   notes?: Notes;

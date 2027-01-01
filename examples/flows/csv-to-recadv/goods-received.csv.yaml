@@ -36,6 +36,7 @@ files:
           - { name: RECORD, value: L }
           - { name: LINE, field: line, type: integer, required: true }
           - { name: GTIN, field: gtin }
+          - { name: SUPPLIER_ITEM, field: supplierItem }
           - { name: DESPATCHED, field: despatched, type: decimal }
           - { name: RECEIVED, field: received, type: decimal, required: true }
           - { name: ACCEPTED, field: accepted, type: decimal }

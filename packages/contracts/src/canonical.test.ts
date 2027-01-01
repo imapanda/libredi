@@ -192,6 +192,15 @@ describe("canonical documents, version 1", () => {
     const line = (path: string, value?: unknown) =>
       validate("receivingAdvice", edit("receivingAdvice", `lines.0.${path}`, value));
 
+    it.each(["receivedQuantity", "acceptedQuantity", "despatchedQuantity"])(
+      "rejects a negative %s: what was counted is never below zero",
+      (path) => {
+        expect(line(`${path}.value`, "-1")).toBe(false);
+      },
+    );
+    it("rejects a negative discrepancy: its reason says which way it goes", () => {
+      expect(line("discrepancies.0.quantity.value", "-6")).toBe(false);
+    });
     it("accepts a line of which nothing arrived", () => {
       expect(line("receivedQuantity.value", "0")).toBe(true);
     });
@@ -214,6 +223,17 @@ describe("canonical documents, version 1", () => {
       const cancelled = editDocument(edit("orderChange", "lines"), "changeKind", "cancellation");
       expect(validate("orderChange", cancelled)).toBe(true);
     });
+    it("accepts a replacement: every line with its quantity, and no action", () => {
+      const line = { product: { gtin: "9520000010010" }, quantity: { value: "18", unit: "PCE" } };
+      const whole = { ...(edit("orderChange", "changeKind", "replacement") as object) };
+      expect(validate("orderChange", { ...whole, lines: [{ lineNumber: 1, ...line }] })).toBe(true);
+      const { quantity: _, ...unquantified } = line;
+      expect(
+        validate("orderChange", { ...whole, lines: [{ lineNumber: 1, ...unquantified }] }),
+      ).toBe(false);
+      expect(validate("orderChange", { ...whole, lines: [] })).toBe(false);
+      expect(validate("orderChange", editDocument(whole, "lines"))).toBe(false);
+    });
     it("accepts a cancelled line without a quantity", () => {
       expect(
         change("lines.1", {
@@ -225,7 +245,9 @@ describe("canonical documents, version 1", () => {
     });
     it.each([
       ["a change without its kind", "changeKind", undefined],
-      ["an unknown kind", "changeKind", "replacement"],
+      ["an unknown kind", "changeKind", "amendment"],
+      ["a cancellation that has lines", "changeKind", "cancellation"],
+      ["a replacement whose lines have an action", "changeKind", "replacement"],
       ["a change that does not name the order", "references", [{ type: "contract", value: "C-1" }]],
       ["a change without any reference", "references", []],
       ["a line without its action", "lines.0.action", undefined],

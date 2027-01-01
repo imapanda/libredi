@@ -72,6 +72,7 @@ fields:
       [
         {"qualifier": "BY", "party": parties.buyer},
         {"qualifier": "SU", "party": parties.supplier},
+        {"qualifier": "SF", "party": parties.shipFrom},
         {"qualifier": "DP", "party": parties.shipTo}
       ][party]
     fields:
@@ -99,6 +100,8 @@ fields:
                 fields:
                   c1: { expression: product.gtin }
                   c2: { expression: 'product.gtin ? "EN"' }
+          PIA:
+            expression: 'product.supplierItemId ? [{"e1": "1", "e2": {"c1": product.supplierItemId, "c2": "SA"}}]'
           QTY:
             expression: >-
               [

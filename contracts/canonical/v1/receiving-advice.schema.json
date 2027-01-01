@@ -35,14 +35,14 @@
   "$defs": {
     "line": {
       "title": "ReceivingLine",
-      "description": "`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it.",
+      "description": "`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.",
       "type": "object",
       "properties": {
         "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
         "product": { "$ref": "common.schema.json#/$defs/product" },
-        "despatchedQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
-        "receivedQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
-        "acceptedQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
+        "despatchedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "receivedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "acceptedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
         "discrepancies": {
           "description": "Why the line differs from what was announced, one entry per reason.",
           "type": "array",
@@ -61,7 +61,7 @@
     },
     "discrepancy": {
       "title": "ReceivingDiscrepancy",
-      "description": "A quantity that is missing, was not announced, or is not accepted. The quantity is positive: `reason` says which way it goes. `note` says what an `other` reason is.",
+      "description": "A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.",
       "type": "object",
       "properties": {
         "reason": {
@@ -76,7 +76,7 @@
             "other"
           ]
         },
-        "quantity": { "$ref": "common.schema.json#/$defs/quantity" },
+        "quantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
         "note": { "$ref": "common.schema.json#/$defs/text" }
       },
       "required": ["reason"],

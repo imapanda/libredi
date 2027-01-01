@@ -6,7 +6,7 @@
 formatVersion: 1
 name: ERP order changes to the supplier
 description: >-
-  Reads the order change file of the ERP, turns each change or cancellation into a canonical order
+  Reads the order change file of the ERP, turns each change, replacement or cancellation into a canonical order
   change (an ERP mapping), then into an ORDCHG D.96A message (the supplier's mapping), in one
   interchange.
 mappings:
@@ -21,7 +21,7 @@ envelope:
   recipient: { id: "9520000000035", qualifier: "14" }
   lineBreak: lf
 fixtures:
-  - name: an order of which three lines change, and an order cancelled
+  - name: an order of which three lines change, one cancelled and one replaced
     input:
       purchase-order-changes.csv: fixtures/poc-0200.csv
     reference: IC000961
