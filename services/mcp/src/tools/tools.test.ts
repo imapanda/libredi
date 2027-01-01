@@ -217,11 +217,23 @@ describe("mappings and flows", () => {
     const versions = await ok(operator, "list_mapping_versions", { mappingId });
     expect(versions).toMatch(/^2 versions, newest first\./);
     expect(dataOf(versions)).toMatchObject([
-      { version: 2, status: "draft", lowConfidence: 1, fixtures: 2 },
-      { version: 1, lowConfidence: 0 },
+      { version: 2, status: "draft", promotedAt: null },
+      { version: 1, status: "draft", promotedAt: null },
     ]);
+    expect(versions).not.toContain("expression");
     const document = await ok(operator, "get_mapping_version", { mappingId, version: 2 });
     expect(dataOf(document)).toEqual(withDate("low"));
+
+    // The same fields in another order write another output: it is another version, and version 1,
+    // asked again after it, is still found.
+    const [head, ...rest] = Object.entries(DRAFT.fields);
+    const moved = { ...DRAFT, fields: Object.fromEntries([...rest, head as [string, object]]) };
+    const other = idIn(await ok(admin, "create_mapping", { name: "Sample orders, moved" }));
+    const draft = (document: object) =>
+      ok(admin, "create_mapping_version", { mappingId: other, document });
+    expect(await draft(DRAFT)).toMatch(/^Kept as version 1 /);
+    expect(await draft(moved)).toMatch(/^Kept as version 2 /);
+    expect(await draft(DRAFT)).toMatch(/^Version 1 \(draft\) /);
   });
 
   it("runs a version on the input of a fixture", async () => {
