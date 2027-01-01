@@ -1,5 +1,5 @@
 import type { Known } from "./known.ts";
-import { LONGEST_LINE, opaqueRuns, scrubText } from "./text.ts";
+import { LONGEST_LINE, opaqueRuns, scrubText, visible } from "./text.ts";
 
 /*
  * The lines a container logged. Libredi's own logs quote nothing of a document from `info` up (ADR
@@ -21,6 +21,8 @@ export const TRACE_FIELDS = ["traceId", "spanId", "traceparent"] as const;
 /** An id as it is, unless it is known, or looks like a key: a caller chooses some of them. */
 function id(known: Known, key: string, text: string): string {
   if (!ID.test(text)) return known.alias("id", text);
+  // As long as a phone or an account number: by a pseudonym, which follows a message as well.
+  if (/^\d{8,}$/.test(text)) return pseudonym(known, "id", text);
   if (TRACE_FIELDS.some((field) => field === key)) return text;
   const replaced = known.replace(text);
   return replaced !== text || opaqueRuns(text).length === 0 ? replaced : known.alias("id", text);
@@ -73,22 +75,52 @@ const PATHS = new Set(["url", "uri", "path"]);
 /** The services whose sentences are constants of Libredi's own code. */
 const OWN = new Set(["api", "worker", "translator", "connectors", "mcp", "web", "migrate"]);
 
-/** A sentence of another program, which can quote a value, a file or a person. */
-function foreign(known: Known, sentence: string): string {
-  // First what quotes hold: a name with a space in it would be cut by the rules that follow.
-  const quoted = sentence
-    .replace(/\\?"((?:[^"\\]|\\[^"])*)\\?"/g, (_, held: string) => quotedValue(known, held, '"'))
-    .replace(/(?<![\w])'([^']*)'/g, (_, held: string) => quotedValue(known, held, "'"));
+/**
+ * A sentence of another program, which can quote a value, a file or a person. First the secrets and the
+ * addresses, which are told by their whole shape: the rules for quotes and paths would take them apart,
+ * and nothing would know what is left.
+ */
+function foreign(known: Known, sentence: string, schema = false): string {
+  const quoted = scrubText(known, sentence)
+    .replace(/\\?"((?:[^"\\]|\\[^"])*)\\?"/g, (_, held: string) =>
+      quotedValue(known, held, '"', schema),
+    )
+    .replace(/(?<![\w])'([^']*)'/g, (_, held: string) => quotedValue(known, held, "'", schema));
   // A path goes with what follows it, up to what went wrong (`: permission denied`): a partner chooses
   // the names of its files, which can hold spaces, and nothing says where such a name ends.
-  return scrubText(known, quoted.replace(/(?<![\w\]])\/(?:(?!: )[^\r\n]){1,16384}/g, "[path]"));
+  // The slashes of an address that was replaced (`https://[host-1]/[path]`) begin no path.
+  return quoted.replace(
+    /(?<![\w\]/:])\/+(?:(?!: )[^\r\n]){1,16384}|(?<=:)\/(?!\/)(?:(?!: )[^\r\n]){1,16384}/g,
+    "[path]",
+  );
 }
 
-/** A name of the schema (a table, an index, a role) says what failed; anything else is a value. */
-function quotedValue(known: Known, held: string, quote: string): string {
+/**
+ * What quotes hold is a value, unless it is a pseudonym or, in a sentence of PostgreSQL, a name of the
+ * schema (a table, an index), which says what failed.
+ */
+function quotedValue(known: Known, held: string, quote: string, schema: boolean): string {
   const replaced = known.replace(held);
-  const kept = /^[a-z]+(?:_[a-z0-9]+)+$/.test(held) || /^\[[a-z-]+-\d+\]$/.test(replaced);
+  const kept =
+    (schema && /^[a-z]+(?:_[a-z0-9]+)+$/.test(held)) ||
+    /^\[[a-z-]+-(?:\d+|[0-9a-f]{6})\]$/.test(replaced);
   return `${quote}${kept ? replaced : "[removed]"}${quote}`;
+}
+
+/** The roles that the installation makes. */
+const ROLES = /^(?:postgres|libredi(?:_[a-z_]{1,40})?|sftpgo)$/;
+
+/**
+ * A sentence of PostgreSQL: what it could not read, and the user who could not log in, are whatever a
+ * client sent, even when they look like a name of the schema.
+ */
+function ofPostgres(known: Known, sentence: string): string {
+  const without = sentence
+    .replace(/^(invalid input (?:syntax|value) for [\w ]{1,80}): .*/, "$1: [removed]")
+    .replace(/\b(user|role|database) "([^"]*)"/g, (match, what: string, name: string) =>
+      ROLES.test(name) ? match : `${what} "[removed]"`,
+    );
+  return foreign(known, without, true);
 }
 
 /** The words of the routes of the api, the MCP server, the console and the health checks. */
@@ -110,7 +142,7 @@ const ROUTE_WORDS = new Set([
   ...["acknowledge", "usage", "healthz", "readyz", "metrics", "openapi.json", "assets", "hooks"],
   ...["sftpgo", "upload"],
 ]);
-const ROUTE_ID = /^(?:\d{1,12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+const ROUTE_ID = /^(?:\d{1,7}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 
 /** The path of a request without its query, and with only the words of the routes and the ids. */
 export function requestPath(known: Known, path: string): string {
@@ -119,7 +151,9 @@ export function requestPath(known: Known, path: string): string {
     .split("/")
     .map((part) => {
       if (part === "" || ROUTE_WORDS.has(part)) return part;
-      return ROUTE_ID.test(part) ? known.replace(part) : pseudonym(known, "part", part);
+      if (ROUTE_ID.test(part)) return known.replace(part);
+      // The pseudonym that the id has in the other lines.
+      return pseudonym(known, /^\d+$/.test(part) ? "id" : "part", part);
     })
     .join("/");
   return route.length === path.length ? shown : `${shown}?[query]`;
@@ -131,6 +165,8 @@ export const TIMES = ["time", "ts"] as const;
 function field(known: Known, own: boolean, key: string, value: unknown, depth: number): unknown {
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "number") {
+    if (IDS.has(key) && Number.isSafeInteger(value) && value >= 1e7)
+      return pseudonym(known, "id", String(value));
     const plain = TIMES.some((time) => time === key) || Math.abs(value) < 1e7;
     return plain && !known.has(String(value)) ? value : "[number]";
   }
@@ -188,7 +224,7 @@ const FRAME =
 export function redactLogLine(known: Known, service: string, line: string): string {
   if (line.length > LONGEST_LINE) return `[a line of ${line.length} characters, removed]`;
   const own = OWN.has(service);
-  const text = line.trimEnd();
+  const text = visible(line).trimEnd();
   if (text === "") return "";
   if (text.startsWith("{")) {
     try {
@@ -206,7 +242,7 @@ export function redactLogLine(known: Known, service: string, line: string): stri
     const shown =
       POSTGRES_SENTENCES.test(sentence) &&
       !/^(?:DETAIL|STATEMENT|CONTEXT|QUERY|HINT|LOCATION)$/.test(severity);
-    return `${at} ${pid} ${severity}: ${shown ? foreign(known, sentence) : "[removed]"}`;
+    return `${at} ${pid} ${severity}: ${shown ? ofPostgres(known, sentence) : "[removed]"}`;
   }
   // The one-shot that migrates the database writes sentences: what it applied, or why it stopped.
   if (
@@ -215,7 +251,7 @@ export function redactLogLine(known: Known, service: string, line: string): stri
       text,
     )
   ) {
-    return foreign(known, text);
+    return ofPostgres(known, text);
   }
   // The stack of a crash: where, and never why, which can quote a document.
   const frame = FRAME.exec(text);

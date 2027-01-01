@@ -81,12 +81,13 @@ cd "$repo"
 umask 077
 work=$(mktemp -d)
 made=""
+parts=""
 cleanup() {
   status=$?
   rm -rf "$work"
   # Half a bundle, or one that did not pass its last check, is never left behind.
+  [ -z "$parts" ] || rm -rf "$parts"
   if [ -n "$made" ]; then
-    rm -f "$made.tar.gz.part" "$made.names.part"
     [ "$status" -eq 0 ] || rm -f "$made.tar.gz" "$made.names"
   fi
   exit "$status"
@@ -352,13 +353,15 @@ fi
 made="$out/libredi-support-$(date -u +%Y%m%dT%H%M%SZ)"
 [ ! -e "$made.tar.gz" ] && [ ! -e "$made.names" ] || { taken=$made; made=""; fail "$taken.tar.gz exists already"; }
 mv "$work/bundle" "$work/${made##*/}"
+# In a folder of the caller only: others may write beside, and wait for a name they can guess.
+parts=$(mktemp -d "$out/.libredi-support.XXXXXX") || fail "cannot write in $out"
 # Without the name of the user who made it.
-tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$made.tar.gz.part" "${made##*/}" || fail "cannot write $made.tar.gz"
+tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$parts/bundle" "${made##*/}" || fail "cannot write $made.tar.gz"
 mkdir "$work/bundle"
-redact names >"$made.names.part" || fail "cannot write $made.names"
-# Under their names only once they are whole.
-mv "$made.names.part" "$made.names"
-mv "$made.tar.gz.part" "$made.tar.gz"
+redact names >"$parts/names" || fail "cannot write $made.names"
+# Under their names only once they are whole, and in the place of whatever has the name by then (-T).
+mv -fT "$parts/names" "$made.names" || fail "cannot write $made.names"
+mv -fT "$parts/bundle" "$made.tar.gz" || fail "cannot write $made.tar.gz"
 
 echo "Wrote $made.tar.gz ($(($(wc -c <"$made.tar.gz") / 1024)) KiB): read it before you send it:"
 echo "  tar -xzf $made.tar.gz -C /tmp"

@@ -186,7 +186,7 @@ describe("free text", () => {
     ["a token of a chat", `xoxb-${"1234-abcd1234"}`],
   ])("removes %s", (_, text) => {
     const shown = scrubText(unknown, text);
-    expect(shown).toMatch(/\[secret\]|\[opaque\]/);
+    expect(shown).toMatch(/\[secret\]|\[opaque\]|\[user\]@/);
     for (const held of [
       "hunter22",
       "correct",
@@ -353,6 +353,59 @@ describe("a line of a log", () => {
     expect(requestPath(known, "/messages/retail")).toBe("/messages/[sftp-user-1]");
   });
 
+  it("takes an address with a password whole, in the sentence of any program", () => {
+    for (const [sent, shown] of [
+      [
+        "login failed for https://bob:pw9999@sftp-partner/in/orders.edi",
+        /^login failed for https:\/\/\[user\]@\[host-\w{6}\]\/\[path\]$/,
+      ],
+      [
+        "cannot open //bob:pw9999@sftp-partner/in/a b.edi: refused",
+        /^cannot open \[path\]: refused$/,
+      ],
+      ['dial "sftp://bob:p\'w)9@10.0.0.7:22/in"', /^dial "\[removed\]"$/],
+      [
+        "GET https://bob:pw9999@partner.test/x",
+        /^GET https:\/\/\[user\]@\[host-\w{6}\]\/\[path\]$/,
+      ],
+    ] as const) {
+      for (const service of ["sftp-gateway", "proxy"]) {
+        for (const key of ["msg", "message"]) {
+          const said = log({ [key]: sent }, service)[key];
+          expect(said).toMatch(shown);
+          expect(scan(unknown, JSON.stringify({ [key]: said }))).toEqual([]);
+        }
+      }
+      // What the rules would have missed, the last look refuses.
+      expect(scan(unknown, sent).length, sent).toBeGreaterThan(0);
+    }
+    expect(scan(unknown, "for https:[path]//bob:pw9999@sftp-partner")).toHaveLength(1);
+  });
+
+  it("removes what shows nothing, behind which a name could hide", () => {
+    const hidden = "S\u200bample\u202e Re\u00adtail\u0007 at\ttwo\ufeff";
+    expect(scrubText(known, hidden)).toBe("[partner-1] at\ttwo");
+    const shown = log({ msg: hidden, name: "Sample \u2066Retail" }, "api");
+    expect(shown).toMatchObject({ msg: "[partner-1] at\ttwo" });
+    expect(JSON.stringify(shown)).not.toMatch(/Retail|\u2066/);
+  });
+
+  it("gives a pseudonym to an id as long as an account number, the same wherever it is", () => {
+    const first = log({
+      messageId: "123456789",
+      reqId: 33123456,
+      req: { url: "/messages/123456789" },
+    });
+    expect(first["messageId"]).toMatch(/^\[id-\w{6}\]$/);
+    expect(first["req"]).toEqual({ url: `/messages/${first["messageId"]}` });
+    expect(first["reqId"]).toMatch(/^\[id-\w{6}\]$/);
+    expect(scan(unknown, JSON.stringify(first))).toEqual([]);
+    expect(log({ messageId: "1234567", req: { url: "/messages/1234567" } })).toEqual({
+      messageId: "1234567",
+      req: { url: "/messages/1234567" },
+    });
+  });
+
   it("removes the VAT numbers and accounts of companies that nothing here knows", () => {
     for (const number of [
       "FR40303265045",
@@ -403,7 +456,30 @@ describe("a line of a log", () => {
     expect(said("removed /in/ORDERS Dupont: 4711 and more")).toBe("removed [path]: 4711 and more");
     expect(said("upload of /in/facture Dupont SA.xml done")).toBe("upload of [path]");
 
+    // Only PostgreSQL names our schema: a word with an underscore is a user's anywhere else.
+    expect(said('User "retail_shop" logged in')).toBe('User "[removed]" logged in');
     const pg = (line: string) => redactLogLine(known, "postgres", line);
+    for (const [sentence, shown] of [
+      [
+        'password authentication failed for user "dupont_sa"',
+        'password authentication failed for user "[removed]"',
+      ],
+      [
+        'password authentication failed for user "libredi_api_login"',
+        'password authentication failed for user "libredi_api_login"',
+      ],
+      ['role "dupont_sa" does not exist', 'role "[removed]" does not exist'],
+      [
+        'invalid input syntax for type bigint: "dupont_sa"',
+        "invalid input syntax for type bigint: [removed]",
+      ],
+      ['relation "api.messages_old" does not exist', 'relation "[removed]" does not exist'],
+      ['relation "old_messages" does not exist', 'relation "old_messages" does not exist'],
+    ] as const) {
+      expect(pg(`2027-01-01 20:40:03.123 UTC [77] FATAL:  ${sentence}`)).toBe(
+        `2027-01-01 20:40:03.123 UTC [77] FATAL: ${shown}`,
+      );
+    }
     expect(
       pg(
         '2027-01-01 20:40:03.123 UTC [77] ERROR:  duplicate key value violates unique constraint "messages_pkey"',
@@ -416,7 +492,7 @@ describe("a line of a log", () => {
         '2027-01-01 20:40:03.123 UTC [77] ERROR:  invalid input syntax for type bigint: "Retail 12"',
       ),
     ).toBe(
-      '2027-01-01 20:40:03.123 UTC [77] ERROR: invalid input syntax for type bigint: "[removed]"',
+      "2027-01-01 20:40:03.123 UTC [77] ERROR: invalid input syntax for type bigint: [removed]",
     );
     for (const what of [
       "DETAIL:  Key (name)=(Acme) already exists.",
