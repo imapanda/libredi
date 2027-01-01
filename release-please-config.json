@@ -3,6 +3,9 @@
   "release-type": "simple",
   "include-component-in-tag": false,
   "bump-minor-pre-major": true,
+  "skip-github-release": true,
+  "versioning": "prerelease",
+  "prerelease-type": "rc",
   "changelog-sections": [
     { "type": "feat", "section": "Features" },
     { "type": "fix", "section": "Bug Fixes" },
