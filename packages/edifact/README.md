@@ -624,9 +624,9 @@ messages it names, each with its action and its error, and an `outcome`:
 - `rejected`; `received` (action 8), which says nothing of what became of it;
 - `unknown`: an action is none of 4, 7 and 8. It could be a rejection.
 
-A file that is cut gives the acknowledgements that are whole, and `complete` is false; so it is for a
-CONTRL without its UNT, and for a part that does not say what it answers. Do not apply such a file
-without a person: what is missing could reject what the rest accepts.
+A file that is cut gives the acknowledgements that are whole, and `complete` is false; so it is for
+a CONTRL without its UNT, and for a part that does not say what it answers. Do not apply such a
+file without a person: what is missing could reject what the rest accepts.
 
 `correlate(acknowledgements, sent)` finds the interchange that each one answers, by its reference and
 its parties (`UNKNOWN_INTERCHANGE`, `PARTIES_DIFFER`), once: a second answer is a
