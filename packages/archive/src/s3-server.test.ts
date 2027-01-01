@@ -143,7 +143,7 @@ describe.skipIf(endpoint === undefined)("the S3 archive on a real server", () =>
 
   it("stores a large stream in parts, each checked by the server, and lists it", async () => {
     // Parts of 5 MiB, the least S3 takes.
-    const prefix = `${randomUUID()}/`;
+    const prefix = `${randomUUID()}/a b+c/é%/`;
     const archive = new S3Archive(client, { bucket, prefix, partSize: 5 * 1024 * 1024 });
     const large = new Uint8Array(randomBytes(12 * 1024 * 1024 + 7));
     async function* chunks() {

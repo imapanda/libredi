@@ -177,6 +177,11 @@ export class CrashDisk {
     if (!this.#folder(path).names.delete(this.#name(path))) throw errno("ENOENT", path);
   }
 
+  /** There are no links here: `stat` and `lstat` are the same. */
+  stat(path: string) {
+    return this.lstat(path);
+  }
+
   async lstat(path: string) {
     this.#step(`stat ${path}`, path);
     const node = this.#find(path);

@@ -37,6 +37,7 @@ Every failure is an `ArchiveError` with a `code`:
 | `NOT_FOUND` | No object has this address |
 | `CORRUPTED` | The stored bytes no longer hash to their address: a disk fault, or a change made behind the archive's back. The message names the address and the hash found; restore the object from a backup or from its source |
 | `HASH_MISMATCH` | `put` was given bytes that do not hash to `expectedSha256` |
+| `TOO_LARGE` | The content given to `put` is over the largest object the store takes (5 GiB in S3) |
 | `UNAVAILABLE` | The store could not be read or written: a full disk, a volume that is not there, no permission, a connection cut before the end. It says nothing against the object: the same call may work later. `cause` is the system's own error |
 
 An error thrown by the stream given to `put` is the caller's own and comes back as it is.
@@ -107,11 +108,11 @@ const archive = new S3Archive(client, { bucket: "libredi-archive", prefix: "prod
   larger one goes up in parts, one in memory at a time and one more to see whether it is the last,
   to a temporary key under `<prefix>tmp/`: its address is known at its end only. The store then
   copies it to its address, whole or not at all, and the temporary key goes. One object is at most
-  5 GiB, what a copy takes. A process that stops half-way leaves a temporary key or an unfinished
+  5 GiB (`maxSize`), what a copy takes: `TOO_LARGE` past it. A process that stops half-way leaves a temporary key or an unfinished
   upload, never an object: give the bucket lifecycle rules that expire `<prefix>tmp/` after a day
   and abort incomplete uploads after a day.
-- **A store that fails.** Each call has a time limit (`timeoutMs`, 20 s, more for an upload by its
-  size) and is tried four times (`attempts`) with random waits that double from 200 ms (`backoffMs`)
+- **A store that fails.** Each call has a time limit (`timeoutMs`, 20 s, and as much again for each
+  5 MiB to take or to copy) and is tried four times (`attempts`) with random waits that double from 200 ms (`backoffMs`)
   up to 5 s, when its failure may pass: no answer, 408, 409, 429, 5xx, a body that arrived damaged.
   A download that is cut, or that gives no byte for `timeoutMs`, goes on from where it stopped.
 - **Errors.** A missing key (404) is `NOT_FOUND`. Any other error of the store (no permission, a
@@ -119,7 +120,8 @@ const archive = new S3Archive(client, { bucket: "libredi-archive", prefix: "prod
   before the size the store announced: only bytes received whole can be `CORRUPTED`.
 - **Rights.** `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and `s3:DeleteObject` for retention.
   Without `ListBucket`, S3 answers 403 for a key that does not exist, which reads as `UNAVAILABLE`.
-  A `HEAD` cannot tell a bucket that does not exist from a key that does not: `has` and `stat` then
+  On a bucket with versions, a removal leaves the earlier version: expire the noncurrent ones, or
+  what retention removes stays. A `HEAD` cannot tell a bucket that does not exist from a key that does not: `has` and `stat` then
   say that there is no object; every other call fails.
 
 It passes the same conformance suite as the other backends twice:

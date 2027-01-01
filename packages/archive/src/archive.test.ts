@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   symlink,
   utimes,
@@ -218,7 +219,7 @@ describe("the S3 archive", () => {
     const { sha256 } = await archive.put(order);
     const pooled = Buffer.from(order);
     const client = bucketWith({
-      getObject: async () => ({ Body: pooled, ContentLength: pooled.length }),
+      getObject: async () => ({ Body: pooled, ContentLength: pooled.length, ETag: "tag" }),
     });
     const bytes = await new S3Archive(client, { bucket: "archive", backoffMs: 0 }).get(sha256);
     expect(Buffer.isBuffer(bytes)).toBe(false);
@@ -247,7 +248,9 @@ describe("the S3 archive", () => {
       }
     }
     for (const Body of [web, node()]) {
-      const client = bucketWith({ getObject: async () => ({ Body }) as never });
+      const client = bucketWith({
+        getObject: async () => ({ Body, ContentLength: 1_000_000 }) as never,
+      });
       for await (const _ of new S3Archive(client, { bucket: "archive", backoffMs: 0 }).read(
         sha256Of(order),
       )) {
@@ -365,6 +368,22 @@ describe("the filesystem archive", () => {
         expect((await lstat(path)).isFile(), what).toBe(true);
       }
       expect((await readFile(elsewhere)).length).toBe(3 * 1024 * 1024);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("may be a link to a volume, whose objects are not missing when the volume goes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
+    try {
+      await mkdir(join(root, "volume/objects"), { recursive: true });
+      await symlink(join(root, "volume/objects"), join(root, "objects"));
+      const archive = await FilesystemArchive.open(root);
+      const { sha256 } = await archive.put(new TextEncoder().encode("UNB+UNOA:3'"));
+      expect((await archive.stat(sha256))?.size).toBe(11);
+      await rename(join(root, "volume"), join(root, "gone"));
+      await expect(archive.stat(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      await expect(archive.get(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

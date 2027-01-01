@@ -328,7 +328,7 @@ func (f *Filesystem) Stat(_ context.Context, ref Ref) (int64, error) {
 	if err := f.open(); err != nil {
 		return 0, err
 	}
-	info, err := f.fs().Stat(f.pathOf(ref))
+	info, err := f.fs().Lstat(f.pathOf(ref))
 	if err == nil && !info.Mode().IsRegular() {
 		err = errNotAFile
 	}

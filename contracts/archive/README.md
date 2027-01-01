@@ -16,7 +16,7 @@ always the same bytes.
 | Path | Holds |
 | --- | --- |
 | `objects/<first 2 characters>/<next 2>/<the 64 characters>` | One object, whole: a file of mode `0440`, or an object of the bucket under the prefix of the archive |
-| `tmp/<32 random hexadecimal characters>.part` | A write in progress, in a folder only. One that is over an hour old belongs to a process that stopped: the worker removes them, every hour |
+| `tmp/<32 random hexadecimal characters>.part` | A write in progress; in a bucket, of a large object only, and its lifecycle rules expire what is left there. In a folder, one that is over an hour old belongs to a process that stopped: the worker removes them, every hour |
 
 Nothing else is written there. An object is a regular file: a file of `objects/` whose name is not the
 SHA-256 of its bytes, or anything that is not a regular file at the address of an object, is damaged.
@@ -59,7 +59,8 @@ The store shows an object whole or not at all.
 
 A file is opened as what it must be: without following a link or waiting for a pipe (`O_NOFOLLOW`,
 `O_NONBLOCK`), then checked to be a regular file (`fstat`), and read up to the size it has then, which
-an object keeps. Anything else is damaged, and gives no byte.
+an object keeps. Anything else is damaged, and gives no byte; asked for its size, it is damaged too. The
+folders above it may be links: to a volume mounted elsewhere, for instance.
 
 The bytes are hashed as they are read. The last ones are given out only once the whole matches the
 address, so a reader that copies an object elsewhere never completes a damaged one.
@@ -71,7 +72,7 @@ address, so a reader that copies an object elsewhere never completes a damaged o
 | The stored bytes do not hash to their address | `CORRUPTED` | `ErrCorrupted` | No: restore the object |
 | The disk, the volume or the store failed, or the answer was cut before its end | `UNAVAILABLE` | `ErrUnavailable` | Yes |
 | The bytes to store do not hash to the address announced | `HASH_MISMATCH` | | No |
-| The file to store is over the limit | | `ErrTooLarge` | No |
+| The file to store is over the limit | `TOO_LARGE` | `ErrTooLarge` | No |
 
 An archive without its `objects` folder is a volume that is not there: `UNAVAILABLE`, never
 `NOT_FOUND`.

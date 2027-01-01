@@ -8,6 +8,7 @@ import {
   ArchiveError,
   type ListableArchive,
   type ListedObject,
+  type ListOptions,
   type RemovableArchive,
   type Sha256,
 } from "./archive.ts";
@@ -158,11 +159,11 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
 
     it("lists every object by address, from any point, whatever their number", async () => {
       await withArchive(async (archive) => {
-        if (!("list" in archive)) return;
-        const { list } = archive as ListableArchive;
-        const all = async (options?: Parameters<typeof list>[0]) => {
+        expect("list" in archive, "the archive lists its objects").toBe(true);
+        const listable = archive as ListableArchive;
+        const all = async (options?: ListOptions) => {
           const found: ListedObject[] = [];
-          for await (const object of (archive as ListableArchive).list(options)) found.push(object);
+          for await (const object of listable.list(options)) found.push(object);
           return found;
         };
         expect(await all()).toEqual([]);
