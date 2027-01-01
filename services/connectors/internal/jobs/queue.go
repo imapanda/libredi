@@ -53,7 +53,10 @@ type Outgoing struct {
 // DeadLetter report false when the claim is no longer the current one.
 type Queue interface {
 	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
-	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
+	// Claim takes ready jobs, limit at most, the oldest first, and hides them for the lease. The
+	// jobs skip describes are left where they are, in their order: a job is left when one of
+	// these JSON objects is contained in it, as the operator @> of PostgreSQL has it.
+	Claim(ctx context.Context, queue string, limit int, lease time.Duration, skip ...json.RawMessage) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)
 	Release(ctx context.Context, c Claim, delay time.Duration) (bool, error)
@@ -67,6 +70,9 @@ type Queue interface {
 	// comes after the delivery), so the job still ends once.
 	Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error)
 	DeadLetter(ctx context.Context, c Claim, reason string, then ...Outgoing) (bool, error)
+	// Waiting is Stats without the dead letters, which are kept until a person deals with them:
+	// counting them costs more and more.
+	Waiting(ctx context.Context, queue string) (Stats, error)
 	Stats(ctx context.Context, queue string) (Stats, error)
 }
 

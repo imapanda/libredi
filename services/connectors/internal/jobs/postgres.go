@@ -64,15 +64,30 @@ func (p *Postgres) Send(ctx context.Context, queue string, message json.RawMessa
 }
 
 // Claim implements Queue. pgmq.read hides the jobs for whole seconds: the lease is
-// rounded up.
-func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
-	if err := CheckQueue(queue); err != nil {
+// rounded up. It cannot leave jobs aside, so a claim that skips some is its statement, with the
+// condition.
+func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease time.Duration, skip ...json.RawMessage) ([]ClaimedJob, error) {
+	q, _, err := tables(queue)
+	if err != nil {
 		return nil, err
 	}
 	vt := max(1, int(math.Ceil(seconds(lease))))
-	rows, err := p.Pool.Query(ctx,
-		"select msg_id, read_ct, enqueued_at, vt, message from pgmq.read($1::text, $2::integer, $3::integer)",
-		queue, vt, limit)
+	sql := "select msg_id, read_ct, enqueued_at, vt, message from pgmq.read($1::text, $2::integer, $3::integer)"
+	args := []any{queue, vt, limit}
+	if len(skip) > 0 {
+		sql = `with next as (
+				select msg_id from ` + q + `
+				where vt <= clock_timestamp() and not (message @> any($3::text[]::jsonb[]))
+				order by msg_id limit $2 for update skip locked
+			), claimed as (
+				update ` + q + ` job set read_ct = job.read_ct + 1, last_read_at = clock_timestamp(),
+					vt = clock_timestamp() + make_interval(secs => $1)
+				from next where job.msg_id = next.msg_id
+				returning job.msg_id, job.read_ct, job.enqueued_at, job.vt, job.message
+			) select * from claimed order by msg_id`
+		args = []any{vt, limit, texts(skip)}
+	}
+	rows, err := p.Pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("jobs: claim from %s: %w", queue, err)
 	}
@@ -89,6 +104,15 @@ func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease tim
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// texts are JSON values as PostgreSQL takes an array of them.
+func texts(values []json.RawMessage) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = string(v)
+	}
+	return out
 }
 
 func msgID(c Claim) (int64, error) {
@@ -257,8 +281,8 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then 
 	return done, err
 }
 
-// Stats implements Queue.
-func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
+// Waiting implements Queue.
+func (p *Postgres) Waiting(ctx context.Context, queue string) (Stats, error) {
 	q, _, err := tables(queue)
 	if err != nil {
 		return Stats{}, err
@@ -269,6 +293,12 @@ func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 		count(*) filter (where vt > clock_timestamp() and read_ct > 0),
 		coalesce(extract(epoch from clock_timestamp() - min(enqueued_at) filter (where vt <= clock_timestamp())), 0)::bigint
 	from `+q).Scan(&s.Depth, &s.InFlight, &s.OldestAgeSeconds)
+	return s, err
+}
+
+// Stats implements Queue.
+func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
+	s, err := p.Waiting(ctx, queue)
 	if err != nil || checkWithDeadLetter(queue) != nil {
 		return s, err // a queue with no room for "_dlq" has no dead-letter queue
 	}

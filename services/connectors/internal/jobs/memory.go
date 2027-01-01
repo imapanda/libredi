@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -75,7 +76,7 @@ func (m *Memory) Send(_ context.Context, queue string, message json.RawMessage, 
 }
 
 // Claim implements Queue.
-func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
+func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Duration, skip ...json.RawMessage) ([]ClaimedJob, error) {
 	if err := CheckQueue(queue); err != nil {
 		return nil, err
 	}
@@ -87,7 +88,7 @@ func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Du
 		if len(out) == limit {
 			break
 		}
-		if e.visibleAt.After(now) {
+		if e.visibleAt.After(now) || containsAny(e.message, skip) {
 			continue
 		}
 		e.attempts++
@@ -96,6 +97,39 @@ func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Du
 			Message: slices.Clone(e.message), EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt})
 	}
 	return out, nil
+}
+
+// containsAny reports whether one of the objects in parts is contained in message, as the jsonb
+// operator @> has it for the objects and the plain values that a job is described with.
+func containsAny(message json.RawMessage, parts []json.RawMessage) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	var whole any
+	if json.Unmarshal(message, &whole) != nil {
+		return false
+	}
+	return slices.ContainsFunc(parts, func(raw json.RawMessage) bool {
+		var part any
+		return json.Unmarshal(raw, &part) == nil && contains(whole, part)
+	})
+}
+
+func contains(whole, part any) bool {
+	p, ok := part.(map[string]any)
+	if !ok {
+		return reflect.DeepEqual(whole, part)
+	}
+	w, ok := whole.(map[string]any)
+	if !ok {
+		return false
+	}
+	for name, value := range p {
+		if in, has := w[name]; !has || !contains(in, value) {
+			return false
+		}
+	}
+	return true
 }
 
 // Extend implements Queue.
@@ -173,7 +207,14 @@ func (m *Memory) DeadLetter(_ context.Context, c Claim, reason string, then ...O
 }
 
 // Stats implements Queue.
-func (m *Memory) Stats(_ context.Context, queue string) (Stats, error) {
+func (m *Memory) Stats(ctx context.Context, queue string) (Stats, error) {
+	s, err := m.Waiting(ctx, queue)
+	s.DeadLettered = int64(len(m.Dead(queue)))
+	return s, err
+}
+
+// Waiting implements Queue.
+func (m *Memory) Waiting(_ context.Context, queue string) (Stats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
@@ -191,7 +232,6 @@ func (m *Memory) Stats(_ context.Context, queue string) (Stats, error) {
 			s.OldestAgeSeconds = age
 		}
 	}
-	s.DeadLettered = int64(len(q.dead))
 	return s, nil
 }
 

@@ -29,9 +29,13 @@ type Handler func(ctx context.Context, job ClaimedJob, jc JobContext) error
 
 // Options configure a Consumer. Zero values take the defaults of @libredi/jobs.
 type Options struct {
-	Queue       Queue
-	Queues      []string // in order of priority
-	Handler     Handler
+	Queue   Queue
+	Queues  []string // in order of priority
+	Handler Handler
+	// Skip, when set, describes the jobs to leave in their queues for now (see Queue.Claim): those
+	// whose handler could not start them. Without it, each is claimed and given back again and
+	// again while it waits: with n of them, n squared claims, before which the others wait.
+	Skip        func() []json.RawMessage
 	Concurrency int           // jobs at the same time; 4
 	Lease       time.Duration // 30 s
 	Heartbeat   time.Duration // lease renewal period; Lease/3; negative turns it off
@@ -74,6 +78,14 @@ type StopReport struct {
 	Completing int
 }
 
+// A claim that skips jobs goes past each of them, however many wait. So that these searches take
+// the database a small part of its time whatever their number, the next one waits for searchPause
+// times what the last one took, and maxSearchPause at most.
+const (
+	searchPause    = 10
+	maxSearchPause = 5 * time.Second
+)
+
 // Consumer takes jobs from queues and runs them.
 type Consumer struct {
 	o       Options
@@ -85,6 +97,7 @@ type Consumer struct {
 	halted  chan struct{} // closed when Stop has returned: completions still pending give up
 	loop    chan struct{} // closed when the loop has exited
 	started bool
+	search  time.Time // the loop's own: when the next claim that skips jobs may come
 }
 
 type run struct {
@@ -194,13 +207,26 @@ func (c *Consumer) takeJobs() {
 	defer close(c.loop)
 	ctx := context.Background()
 	for !c.stopping() {
-		claimed := 0
+		claimed, wait := 0, c.o.Poll
 		for _, q := range c.o.Queues {
 			free := c.o.Concurrency - c.Running()
 			if free <= 0 || c.stopping() {
 				break
 			}
-			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
+			var skip []json.RawMessage
+			if c.o.Skip != nil {
+				skip = c.o.Skip()
+			}
+			started := time.Now()
+			if pause := c.search.Sub(started); len(skip) > 0 && pause > 0 {
+				wait = min(wait, pause)
+				continue
+			}
+			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease, skip...)
+			if len(skip) > 0 {
+				ended := time.Now()
+				c.search = ended.Add(min(searchPause*ended.Sub(started), maxSearchPause))
+			}
 			if err != nil {
 				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
 				continue
@@ -218,7 +244,7 @@ func (c *Consumer) takeJobs() {
 		if claimed > 0 && c.Running() < c.o.Concurrency {
 			continue
 		}
-		timer := time.NewTimer(c.o.Poll)
+		timer := time.NewTimer(wait)
 		select {
 		case <-c.stop:
 		case <-c.slot:

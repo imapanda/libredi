@@ -386,7 +386,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
+			Handler: s.handle, Skip: s.waiting, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -906,21 +906,52 @@ func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, 
 	if s.busy == nil {
 		s.busy, s.fullSince = map[string]int{}, map[string]time.Time{}
 	}
-	if s.busy[endpoint] >= cmp.Or(s.perEndpoint, DefaultPerEndpoint) {
-		now := s.clock()
-		since, full := s.fullSince[endpoint]
-		if !full {
-			s.fullSince[endpoint], since = now, now
-		}
-		return nil, now.Sub(since), false
+	if fullFor, full := s.fullFor(endpoint); full {
+		return nil, fullFor, false
 	}
 	s.busy[endpoint]++
 	return func() {
 		s.slotsMu.Lock()
 		defer s.slotsMu.Unlock()
-		s.busy[endpoint]--
+		if s.busy[endpoint]--; s.busy[endpoint] == 0 {
+			delete(s.busy, endpoint)
+		}
 		delete(s.fullSince, endpoint)
 	}, 0, true
+}
+
+// fullFor says whether an endpoint has all the deliveries it may take, and since when, as far as
+// it was asked. s.slotsMu is held.
+func (s *Service) fullFor(endpoint string) (time.Duration, bool) {
+	if s.busy[endpoint] < cmp.Or(s.perEndpoint, DefaultPerEndpoint) {
+		return 0, false
+	}
+	now := s.clock()
+	since, asked := s.fullSince[endpoint]
+	if !asked {
+		s.fullSince[endpoint], since = now, now
+	}
+	return now.Sub(since), true
+}
+
+// waiting describes the deliveries that cannot start now, for the consumer to leave them in the
+// queue (jobs.Options.Skip): those of the endpoints that have all they may take. They keep their
+// order, cost no claim, and the consumer finds the other endpoints' behind them. An endpoint that
+// has been full for MaxBusyWait is stuck: its deliveries are taken, and fail (handle).
+func (s *Service) waiting() []json.RawMessage {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	var out []json.RawMessage
+	for endpoint := range s.busy {
+		if fullFor, full := s.fullFor(endpoint); !full || fullFor > MaxBusyWait {
+			continue
+		}
+		environment, name, _ := strings.Cut(endpoint, "/") // as senderKey joined them
+		if one, err := json.Marshal(map[string]any{"environment": environment, "payload": map[string]string{"endpoint": name}}); err == nil {
+			out = append(out, one)
+		}
+	}
+	return out
 }
 
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
@@ -976,7 +1007,7 @@ func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		if st, err := s.queue.Stats(ctx, s.queueNm); err == nil {
+		if st, err := s.queue.Waiting(ctx, s.queueNm); err == nil {
 			s.metrics.depth.Set(float64(st.Depth), s.queueNm)
 			s.metrics.oldest.Set(float64(st.OldestAgeSeconds), s.queueNm)
 		} else if ctx.Err() == nil {

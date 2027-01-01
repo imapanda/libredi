@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +100,7 @@ func TestQueueContract(t *testing.T) {
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
 			t.Run("a lease run out that nobody took", func(t *testing.T) { contractLateHolder(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
+			t.Run("claim leaving some jobs aside", func(t *testing.T) { contractSkip(t, h(t)) })
 			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 		})
@@ -111,6 +114,53 @@ func claimOne(t *testing.T, h harness) ClaimedJob {
 		t.Fatalf("claim: %v, %v", jobs, err)
 	}
 	return jobs[0]
+}
+
+// A claim leaves the jobs it is told to where they are: in their order, their attempts not counted,
+// and it finds the others behind them.
+func contractSkip(t *testing.T, h harness) {
+	ctx := t.Context()
+	for i, where := range [][2]string{{"test", "slow"}, {"test", "slow"}, {"test", "fast"}, {"production", "slow"}, {"test", "slow"}, {"test", "other"}} {
+		body := fmt.Sprintf(`{"type":"transport.deliver","environment":%q,"payload":{"endpoint":%q,"n":%d}}`, where[0], where[1], i)
+		if _, err := h.q.Send(ctx, h.queue, json.RawMessage(body), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(limit int, skip ...string) (got []int) {
+		t.Helper()
+		raw := make([]json.RawMessage, len(skip))
+		for i, s := range skip {
+			raw[i] = json.RawMessage(s)
+		}
+		jobs, err := h.q.Claim(ctx, h.queue, limit, time.Minute, raw...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			var m struct{ Payload struct{ N int } }
+			if err := json.Unmarshal(j.Message, &m); err != nil {
+				t.Fatal(err)
+			}
+			if j.Attempt != 1 || !j.LeaseEndsAt.After(j.EnqueuedAt.Add(50*time.Second)) || j.Queue != h.queue || j.ID == "" {
+				t.Errorf("claimed %+v", j)
+			}
+			got = append(got, m.Payload.N)
+		}
+		return got
+	}
+	slow := `{"environment":"test","payload":{"endpoint":"slow"}}`
+	if got := claim(2, slow); !slices.Equal(got, []int{2, 3}) {
+		t.Fatalf("leaving test's slow endpoint: %v, want the first two others, in order", got)
+	}
+	if got := claim(5, slow, `{"payload":{"endpoint":"other"}}`); got != nil {
+		t.Fatalf("leaving all there is: %v", got)
+	}
+	if got := claim(1); !slices.Equal(got, []int{0}) {
+		t.Fatalf("leaving none: %v, want the oldest, on its first attempt", got)
+	}
+	if got := claim(5, `{"payload":{"endpoint":"gone"}}`); !slices.Equal(got, []int{1, 4, 5}) {
+		t.Fatalf("leaving an endpoint without jobs: %v", got)
+	}
 }
 
 func contractComplete(t *testing.T, h harness) {
