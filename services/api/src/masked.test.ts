@@ -55,7 +55,7 @@ describe("what a caller who may not change a setting reads of it (#469)", () => 
       keys: [{ hmac: "…" }],
       pw: "…",
       auth: { type: "basic", user: "edi", value: "…", other: { env: "NAME" } },
-      login: { auth: { 0: "…" } },
+      login: { auth: "…" },
       password: { stored: "password" },
       requirePassword: true,
       token: null,
