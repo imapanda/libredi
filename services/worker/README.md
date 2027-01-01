@@ -209,8 +209,10 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
   partner's identifiers (with their qualifier, when they have one), or it fails with
   `CONTRL_SENDER_NOT_PARTNER`, and no other partner of the environment may own it too, or it fails
   with `CONTRL_SENDER_AMBIGUOUS`, as an inbound file fails with `SENDER_AMBIGUOUS`
-  (`api.worker_sender_partners`, migration 0034); a CONTRL with no partner fails with
-  `CONTRL_NO_PARTNER`. In all these cases nothing else is touched. A partner that sends under an
+  (`api.worker_sender_partners`, migration 0034). That is asked once for all the senders of a file,
+  of which there are at most 50: a file of more, a CONTRL or any other, fails with
+  `TOO_MANY_SENDERS`. A CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In all these cases
+  nothing else is touched. A partner that sends under an
   identifier it does not have yet gets it added, then its CONTRL replayed;
 - it is matched only with the interchanges sent to that partner
   ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only those it names
@@ -223,6 +225,14 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);
 - a CONTRL that only says it was received changes no state;
+- a file is read whole or not at all (#651). One that holds a CONTRL and other messages, in any
+  order, fails with `CONTRL_MIXED`: no acknowledgement is applied, and the other interchanges are
+  rejected to the partner when they ask for a CONTRL. One damaged or cut fails with the place of the
+  damage, and applies nothing either: what is left of it may accept an interchange and no longer
+  name the message of it that it rejects. That includes a control count or reference (UNT, UNZ) that
+  does not match, as for any file. One whose action is not 4, 7 or 8 fails with
+  `CONTRL_NOT_UNDERSTOOD`, and an interchange only received (8) with a message rejected is a
+  rejection;
 - the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
   `failed` when a person must look at it: the cases are
   [below](#when-an-acknowledgement-goes-wrong).
@@ -285,8 +295,8 @@ the api's).
 | An accepted interchange with a message, a segment or an element rejected | The message fails (`CONTRL_REJECTED`) with the partner's reasons: an interchange is one message here, sent again whole |
 | A rejection after an acceptance, or the other way round | The first answer stays, the second is kept as not applied, and the CONTRL fails (`CONTRL_NOT_MATCHED`): two files may arrive in another order than they were written, so a person asks the partner. Two read at the same moment by two replicas: one is taken, the other fails |
 | "Received", without accepting or rejecting (action 8) | Kept; the message still waits for the answer |
-| An action code that is not known | Kept as not applied, and the CONTRL fails: nothing is taken for accepted |
-| A file that cannot be read to its end | The answers before the damage are applied, and the CONTRL fails (`CONTRL_INCOMPLETE`, whatever else is wrong with it): what came after is lost, and may be a rejection |
+| An action code that is not known | The CONTRL fails whole (`CONTRL_NOT_UNDERSTOOD`): nothing is taken for accepted |
+| A file cut or damaged, or that holds other messages too | It fails whole, and applies nothing: what is lost may be a rejection |
 | One weeks late, after retention removed the message | The CONTRL fails (`CONTRL_NOT_MATCHED`), and says that retention may be why |
 | Nothing | `missing-acknowledgement` alerts once, and ends when the CONTRL comes |
 | Nothing, or an APERAK, by agreement | The flow asks for no CONTRL (`acknowledgementRequest` left out): the message ends `delivered`, and waits for nothing. Libredi does not read APERAK: one that comes to an endpoint fails as a message its flow does not read (`UNEXPECTED_MESSAGE`) |

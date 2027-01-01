@@ -98,9 +98,8 @@ export interface AcknowledgementSent {
 /** What a partner's CONTRL says of an outbound message it was matched with. */
 export interface AcknowledgementReceived {
   readonly messageId: string;
-  /** `unknown`: with an action code that is not known. */
-  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received" | "unknown";
-  /** False when the message keeps the answer it has, or waits for one that can be read. */
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /** False when it says the contrary of the answer the message has, which stays. */
   readonly applied: boolean;
 }
 
@@ -216,16 +215,15 @@ export interface MessageStore {
   /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
   partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
   /**
-   * How many partners of the environment could own a sender: those with an identifier of its value
-   * whose qualifier is the same or empty (which takes any). More than one: the sender is
-   * ambiguous. A count, never who they are.
+   * How many partners of the environment could own each of these senders, in their order: those
+   * with an identifier of its value whose qualifier is the same or empty (which takes any). More
+   * than one: the sender is ambiguous. Counts, never who they are, in one query.
    */
   senderPartners(
     client: SqlClient,
     environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number>;
+    senders: readonly PartnerIdentifier[],
+  ): Promise<number[]>;
 }
 
 /** How another message of the same file as a replay left `received`. */

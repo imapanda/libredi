@@ -51,10 +51,8 @@ CREATE TABLE api.acknowledgements (
   -- CONTRL can write it (an interchange may be refused for its reference).
   position integer NOT NULL CHECK (position >= 1),
   interchange_reference text NOT NULL CHECK (length(interchange_reference) <= 35),
-  -- `received`: the partner has the interchange, and says nothing of it yet. `unknown`: its CONTRL
-  -- has an action code that is not known.
-  outcome text NOT NULL CHECK (
-    outcome IN ('accepted', 'partially_rejected', 'rejected', 'received', 'unknown')),
+  -- `received`: the partner has the interchange, and says nothing of it yet.
+  outcome text NOT NULL CHECK (outcome IN ('accepted', 'partially_rejected', 'rejected', 'received')),
   -- When it was written (sent) or read (received).
   at timestamptz NOT NULL DEFAULT now(),
   -- Sent: the control reference of the CONTRL itself; when the connectors delivered it, or the error
@@ -64,7 +62,7 @@ CREATE TABLE api.acknowledgements (
   failed_at timestamptz,
   error jsonb CHECK (error IS NULL OR (jsonb_typeof(error) = 'object' AND octet_length(error::text) <= 16384)),
   -- Received: the message of the CONTRL (null once retention removed it), and whether the message
-  -- acknowledged took it: false for the contrary of an answer it had already, or an unknown one.
+  -- acknowledged took it: false for the contrary of an answer it had already.
   contrl_message_id uuid REFERENCES api.messages ON DELETE SET NULL,
   applied boolean,
   FOREIGN KEY (message_id, role, sha256)

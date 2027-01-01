@@ -10,16 +10,6 @@ import type { StoredMessage } from "./ports.ts";
  * missing acknowledgement (@libredi/alerts, #281).
  */
 
-/**
- * What a partner's file says, as the database can hold it and the console show it: PostgreSQL takes
- * U+0000 in no text, and the other control characters have no place in a sentence.
- */
-export const printable = (text: string): string =>
-  Array.from(text.toWellFormed(), (char) => {
-    const code = char.codePointAt(0) as number;
-    return code < 0x20 || (code >= 0x7f && code < 0xa0) ? "?" : char;
-  }).join("");
-
 /** A syntax error code in plain words, as @libredi/edifact writes and reads them, one table. */
 const words = syntaxErrorWords;
 
@@ -57,11 +47,9 @@ export function refusal(acknowledgement: InterchangeAcknowledgement): string {
       ? `The partner rejected interchange ${acknowledgement.reference}: ${words(acknowledgement.code)}${where(acknowledgement)}.`
       : `The partner rejected ${rejected.length} message${rejected.length === 1 ? "" : "s"} of interchange ${acknowledgement.reference}.`;
   const details = rejected.map(messageReason).join("; ");
-  return printable(
-    `${head}${details === "" ? "" : ` ${details[0]?.toUpperCase()}${details.slice(1)}.`}`.slice(
-      0,
-      2000,
-    ),
+  return `${head}${details === "" ? "" : ` ${details[0]?.toUpperCase()}${details.slice(1)}.`}`.slice(
+    0,
+    2000,
   );
 }
 
