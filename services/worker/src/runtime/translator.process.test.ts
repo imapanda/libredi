@@ -63,7 +63,10 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
     const lost = new HttpTranslator(first.base)
       .runMapping(mapping, sha256)
       .catch((e: unknown) => e);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await vi.waitFor(
+      async () => expect(await first.metric('libredi_translator_workers{state="busy"}')).toBe(1),
+      { timeout: 10_000 },
+    );
     first.child.kill("SIGKILL");
     mayBeSentAgain(await lost);
     expect(files(archive)).toEqual(kept);
@@ -87,7 +90,6 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
   it("stopped, answers the documents it has, gives the others back at once, and exits with 0", async () => {
     // A wait longer than the test: those that wait come back because the service stops.
     const service = await start({
-      TRANSLATOR_TIMEOUT_MS: "2000",
       TRANSLATOR_MAX_WAIT_MS: "25000",
     });
     const { sha256 } = await service.archive.put(input);
@@ -96,7 +98,10 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
     const answers = Array.from({ length: 8 }, () =>
       new HttpTranslator(service.base).runMapping(mapping, sha256).catch((e: unknown) => e),
     );
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await vi.waitFor(
+      async () => expect(await service.metric("libredi_translator_documents_waiting")).toBe(6),
+      { timeout: 10_000 },
+    );
     const stopped = performance.now();
     service.child.kill("SIGTERM");
     let back = 0;

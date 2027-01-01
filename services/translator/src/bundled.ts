@@ -33,6 +33,8 @@ export interface BundledService {
   readonly exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   /** The processes started by the service, with what each was started with. */
   workers(): { pid: number; args: string }[];
+  /** The value of one of its metrics, as it is written: with its labels. */
+  metric(series: string): Promise<number>;
   /** Runs a mapping of one expression, or a whole one, on a file. */
   run(mapping: unknown, file?: Uint8Array | string): Promise<Response>;
   /** Kills it if it still runs, and removes its files. */
@@ -58,10 +60,12 @@ export async function startBundle(env: Record<string, string> = {}): Promise<Bun
     logLevel: "silent",
   });
   const port = await freePort();
+  const metricsPort = await freePort();
   const child = spawn(process.execPath, [join(folder, "dist/main.js")], {
     env: {
       PATH: process.env["PATH"] ?? "",
       PORT: String(port),
+      METRICS_PORT: String(metricsPort),
       ARCHIVE_DIR: archiveDir,
       ...env,
     },
@@ -96,6 +100,11 @@ export async function startBundle(env: Record<string, string> = {}): Promise<Bun
           args: spawnSync("ps", ["-o", "args=", "-p", pid], { encoding: "utf8" }).stdout.trim(),
         }))
         .filter(({ args }) => args !== "");
+    },
+    async metric(series) {
+      const text = await (await fetch(`http://127.0.0.1:${metricsPort}/metrics`)).text();
+      const line = text.split("\n").find((found) => found.startsWith(`${series} `));
+      return Number(line?.split(" ").at(-1) ?? Number.NaN);
     },
     async run(mapping, file = "{}") {
       const bytes = typeof file === "string" ? new TextEncoder().encode(file) : file;

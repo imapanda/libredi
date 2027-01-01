@@ -9,6 +9,7 @@ import {
 } from "@libredi/mapping/pool";
 import {
   createHealthServer,
+  createLogger,
   defaultRegistry,
   errorDetails,
   errorFields,
@@ -73,9 +74,12 @@ export function createApp(
     // Well under the 30 s after which the worker service gives the call up.
     startMs: 10_000,
     onAnswer: () => readiness.workerAnswered(),
-    onWorkerEnd: (reason) => {
+    onWorkerEnd: (reason, error) => {
       metrics.workerEnded(reason);
-      if (reason === "failed") readiness.workerFailed();
+      if (reason !== "failed") return;
+      readiness.workerFailed();
+      // The text is the pool's own: how the process ended, and nothing of its document.
+      logger.warn("a worker failed", { reason: error?.message });
     },
     ...(bundled
       ? {
@@ -90,12 +94,22 @@ export function createApp(
     large: Math.max(1, config.poolSize - 1),
     maxWaitMs: config.maxWaitMs,
   });
+  const logger = createLogger({ service: SERVICE });
   const metrics = translatorMetrics(registry, { pool, places, workers: config.poolSize });
   const nothing = mappingSource({ fields: { ready: { expression: "true" } } });
   const readiness = new Readiness({
     service: SERVICE,
     archive,
     mapOne: () => pool.runJson(nothing, new TextEncoder().encode("{}")),
+    onChange(ready, failed) {
+      if (ready) logger.info("ready again");
+      for (const [check, error] of Object.entries(failed)) {
+        logger.warn("not ready", {
+          check,
+          ...(typeof error === "string" ? { reason: error } : errorFields(error)),
+        });
+      }
+    },
   });
   return {
     archive,
@@ -368,11 +382,10 @@ async function runMapping(
   );
   let workerMs = 0;
   const asked = performance.now();
-  const leave = await app.places.enter(
-    { key: mapping.key, cost: costOf(size), large: size > LARGE_BYTES },
-    left,
-  );
-  app.metrics.waited((performance.now() - asked) / 1000);
+  const leave = await app.places
+    .enter({ key: mapping.key, cost: costOf(size), large: size > LARGE_BYTES }, left)
+    // Those that got no place too: under load, they are the ones that waited the longest.
+    .finally(() => app.metrics.waited((performance.now() - asked) / 1000));
   try {
     if (left.aborted) throw new CallerLeftError();
     const bytes = await withinTime(archiveMs(), held, (signal) =>

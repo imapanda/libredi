@@ -196,6 +196,7 @@ describe("the whole memory of a worker process", () => {
 describe("what a pool says of its workers", () => {
   it("counts them by what they do, and tells why each one ended", async () => {
     const ended: string[] = [];
+    const errors: string[] = [];
     let answers = 0;
     const told = poolOf(
       "if (job.source.includes('stuck')) for (;;); else if (job.source.includes('crash')) process.abort(); else if (job.source.includes('hog')) allocate(); else answer(job);",
@@ -205,7 +206,10 @@ describe("what a pool says of its workers", () => {
         residentMb: 200,
         limits: { timeoutMs: 1000 },
         idleMs: 100,
-        onWorkerEnd: (reason) => ended.push(reason),
+        onWorkerEnd: (reason, error) => {
+          ended.push(reason);
+          if (reason === "failed") errors.push(error?.message ?? "");
+        },
         onAnswer: () => {
           answers += 1;
         },
@@ -224,6 +228,7 @@ describe("what a pool says of its workers", () => {
       await expect(told.run(one("'hog'"), {})).rejects.toMatchObject({ limit: "residentMb" });
     // Twice for the crash: the document ran again in a new worker.
     expect(ended).toEqual(["idle", "time", "failed", "failed", ...(linux ? ["memory"] : [])]);
+    expect(errors).toEqual(Array(2).fill("The worker process exited with SIGABRT."));
     expect(answers).toBe(1);
   });
 });
@@ -267,8 +272,9 @@ describe("the places of a pool", () => {
     const starts: string[] = [];
     const first = slow.runJson(source, bytes("{}"), () => starts.push("first"));
     const second = slow.runJson(source, bytes("{}"), () => starts.push("second"));
-    expect(starts).toEqual(["first"]);
-    await Promise.all([first, second]);
+    await vi.waitFor(() => expect(starts).toEqual(["first"]), { interval: 5 });
+    await first;
+    await second;
     expect(starts).toEqual(["first", "second"]);
   });
 

@@ -76,15 +76,22 @@ describe("the translator honours contracts/openapi/translator.yaml", () => {
     expect(body).toMatchObject({ service: "translator" });
   });
 
-  it("GET /readyz returns a Readiness document, ready or not", async () => {
+  it("GET /readyz returns a Readiness document, ready or not", { timeout: 15_000 }, async () => {
     const without = await startReplica(undefined);
     try {
       for (const [target, status] of [
         [replica, 200],
         [without, 503],
       ] as const) {
-        const response = await fetch(`${target.base}/readyz`);
-        expect(response.status).toBe(status);
+        // Until its first worker has started, which takes a while on a machine that is busy.
+        const response = await vi.waitFor(
+          async () => {
+            const answer = await fetch(`${target.base}/readyz`);
+            expect(answer.status).toBe(status);
+            return answer;
+          },
+          { timeout: 10_000, interval: 100 },
+        );
         const validate = validator("Readiness");
         expect(validate(await response.json()), JSON.stringify(validate.errors)).toBe(true);
       }

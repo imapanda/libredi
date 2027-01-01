@@ -753,6 +753,11 @@ describe("the turn of a document", () => {
         type: "urn:libredi:problem:overloaded",
         detail: "This replica is busy, and the call has waited as long as it may.",
       });
+      // Two that did not wait, and the one that waited for nothing.
+      expect(replica.registry.render()).toMatch(/^libredi_translator_wait_seconds_count 3$/m);
+      expect(replica.registry.render()).toMatch(
+        /^libredi_translator_wait_seconds_bucket\{le="0.05"\} 2$/m,
+      );
       open();
       for (const answer of first) expect((await answer).status).toBe(200);
     } finally {

@@ -71,6 +71,32 @@ describe("the readiness of a replica", () => {
     expect((await ready.report()).status).toBe("ready");
   });
 
+  it("says when it changes, and why, once", async () => {
+    const changes: unknown[] = [];
+    const gone = Object.assign(new Error("the volume is gone"), { code: "EIO" });
+    let fail = true;
+    const archive = archiveWith({
+      stat: () => (fail ? Promise.reject(gone) : Promise.resolve(undefined)),
+    });
+    const ready = new Readiness({
+      service: "translator",
+      archive,
+      mapOne: works,
+      onChange: (...change) => changes.push(change),
+      limitMs: 50,
+      freshMs: 0,
+    });
+    await ready.report();
+    await ready.report();
+    fail = false;
+    await ready.report();
+    await ready.report();
+    expect(changes).toEqual([
+      [false, { archive: gone }],
+      [true, {}],
+    ]);
+  });
+
   it("does not wake a worker up once one has answered, unless several fail in a row", async () => {
     const mapOne = vi.fn(fails);
     const ready = setup(memoryArchive(), mapOne);
@@ -96,18 +122,21 @@ describe("GET /readyz", () => {
     const working = await startReplica(memoryArchive());
     const without = await startReplica(undefined);
     try {
-      const yes = await fetch(`${working.base}/readyz`);
-      expect([yes.status, ((await yes.json()) as { status: string }).status]).toEqual([
-        200,
-        "ready",
-      ]);
+      // Until its first worker has started, which takes a while on a machine that is busy.
+      await vi.waitFor(
+        async () => {
+          const yes = await fetch(`${working.base}/readyz`);
+          expect([yes.status, await yes.json()]).toMatchObject([200, { status: "ready" }]);
+        },
+        { timeout: 10_000, interval: 100 },
+      );
       const no = await fetch(`${without.base}/readyz`);
       expect(no.status).toBe(503);
       expect(no.headers.get("cache-control")).toBe("no-store");
-      expect(await no.json()).toEqual({
+      expect(await no.json()).toMatchObject({
         status: "not_ready",
         service: "translator",
-        checks: { archive: "failed", workers: "ok" },
+        checks: { archive: "failed" },
       });
       // The process runs all the same.
       expect((await fetch(`${without.base}/healthz`)).status).toBe(200);

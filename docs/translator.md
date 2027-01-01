@@ -196,6 +196,8 @@ callers that leave and a wait that is too long.
 - `workers`: a worker has started and answered. It is checked with a small document at start, and
   again when three workers in a row end by themselves. Otherwise no worker is woken up for it.
 
+A change is in the log: `not ready`, with the check and why, then `ready again`.
+
 Whoever chooses between replicas reads `/readyz`: on Kubernetes it is the readiness probe, and
 `/healthz` the liveness probe. The health check of the container is `/healthz`, as for the other
 services: Compose chooses nothing by it, and a volume that is gone is not mended by another
@@ -227,10 +229,10 @@ Nothing is shared between replicas but the archive.
 | `libredi_translator_workers` | gauge | `state` | Workers: `busy`, `idle`, `stopping` |
 | `libredi_translator_workers_max` | gauge | | Workers it may run at once |
 | `libredi_translator_documents_waiting` | gauge | | Documents that wait for their turn. Above 0 for long: add replicas |
-| `libredi_translator_wait_seconds` | histogram | | How long documents waited |
+| `libredi_translator_wait_seconds` | histogram | | How long documents waited for their turn, those that did not get it included |
 | `libredi_translator_run_seconds` | histogram | | How long documents were in a worker |
 | `libredi_translator_limits_reached_total` | counter | `limit` | Documents stopped by a limit, by its name. Any: look at the mapping of the message that failed |
-| `libredi_translator_workers_ended_total` | counter | `reason` | `idle`, `time` and `memory` (stopped for a document), `failed` (ended by itself: look at the log and at the memory of the container), `closed` |
+| `libredi_translator_workers_ended_total` | counter | `reason` | `idle`, `time` and `memory` (stopped for a document), `failed` (ended by itself, or could not start: `a worker failed` in the log says how), `closed` |
 
 The calls refused are the `503` of `libredi_http_requests_total{route="/v1/mappings/run"}`.
 

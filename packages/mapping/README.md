@@ -108,8 +108,8 @@ thread once a worker has mapped a few hundred orders of 80 lines, and 0 to 13 % 
 So a worker, and the pool of processes that watches it from outside (on Linux), count what a
 processor spent on the document once its time on the clock is over: a machine with too much to do
 fails no document for being slow. One that has not had its time after `longestMs` (10 times
-`timeoutMs`) fails with `WORKER_FAILED`, to be sent again. In the browser, and for a thread seen
-from outside, the clock decides.
+`timeoutMs`) fails with `WORKER_FAILED`, to be sent again. In the browser, and in a pool of threads,
+the clock decides.
 
 **A file stays a file.** `runJson(mappingSource(mapping), bytes)` is `run` for a document that is
 JSON in UTF-8: the worker reads it and writes the output, within the limits, and the process of the

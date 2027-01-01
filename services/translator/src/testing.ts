@@ -60,6 +60,8 @@ export const testConfig = (changes: Partial<Config> = {}): Config => ({
 
 export interface Replica {
   readonly app: App;
+  /** Its metrics, which are its own. */
+  readonly registry: Registry;
   readonly base: string;
   stop(): Promise<void>;
 }
@@ -69,11 +71,13 @@ export async function startReplica(
   archive: Archive | undefined,
   changes: Partial<Config> = {},
 ): Promise<Replica> {
-  const app = createApp(testConfig(changes), archive, new Registry());
+  const registry = new Registry();
+  const app = createApp(testConfig(changes), archive, registry);
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     app,
+    registry,
     base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     stop: () =>
       new Promise<void>((resolve) => {

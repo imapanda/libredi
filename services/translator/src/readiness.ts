@@ -3,7 +3,7 @@ import type { Archive } from "@libredi/archive";
 /**
  * Whether a replica can do its work now: map a document, which takes an archive that answers and a
  * worker that starts. `/healthz` says that the process runs, which is not the same: a replica whose
- * volume is gone answers it, and a 503 to every document.
+ * volume does not answer says so to every document, and is healthy.
  */
 
 export type CheckResult = "ok" | "failed";
@@ -34,6 +34,8 @@ export class Probe {
   readonly #limitMs: number;
   readonly #freshMs: number;
   #running: Promise<boolean> | undefined;
+  /** Why it failed last, when it was not for its time. */
+  error: unknown;
   #last: { readonly at: number; readonly ok: boolean } | undefined;
 
   constructor(run: () => Promise<unknown>, limitMs = PROBE_MS, freshMs = FRESH_MS) {
@@ -48,8 +50,14 @@ export class Probe {
     }
     this.#running ??= this.#run()
       .then(
-        () => true,
-        () => false,
+        () => {
+          this.error = undefined;
+          return true;
+        },
+        (error: unknown) => {
+          this.error = error;
+          return false;
+        },
       )
       .then((ok) => {
         this.#running = undefined;
@@ -73,6 +81,8 @@ export interface ReadinessOptions {
   readonly archive: Archive | undefined;
   /** Maps a document that cannot fail, to see that a worker starts and answers. */
   readonly mapOne: () => Promise<unknown>;
+  /** Told when the replica stops being ready or is again, with what failed and why. */
+  readonly onChange?: (ready: boolean, failed: Readonly<Record<string, unknown>>) => void;
   /** See {@link Probe}; shorter in the tests. */
   readonly limitMs?: number;
   readonly freshMs?: number;
@@ -86,9 +96,12 @@ export class Readiness {
   /** No worker has answered yet, or the last ones ended by themselves: a document is mapped to see. */
   #doubt = true;
   #failures = 0;
+  readonly #onChange: ReadinessOptions["onChange"];
+  #ready: boolean | undefined;
 
-  constructor({ service, archive, mapOne, limitMs, freshMs }: ReadinessOptions) {
+  constructor({ service, archive, mapOne, onChange, limitMs, freshMs }: ReadinessOptions) {
     this.#service = service;
+    this.#onChange = onChange;
     this.#archive = new Probe(
       async () => {
         if (archive === undefined) throw new Error("no archive");
@@ -129,9 +142,17 @@ export class Readiness {
       this.#archive.ok(),
       this.#doubt ? this.#workers.ok() : true,
     ]);
+    const ready = archive && workers;
+    if (ready !== (this.#ready ?? true)) {
+      this.#onChange?.(ready, {
+        ...(archive ? {} : { archive: this.#archive.error ?? "no answer in time" }),
+        ...(workers ? {} : { workers: this.#workers.error ?? "no answer in time" }),
+      });
+    }
+    this.#ready = ready;
     const result = (ok: boolean): CheckResult => (ok ? "ok" : "failed");
     return {
-      status: archive && workers ? "ready" : "not_ready",
+      status: ready ? "ready" : "not_ready",
       service: this.#service,
       checks: { archive: result(archive), workers: result(workers) },
     };

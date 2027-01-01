@@ -80,8 +80,12 @@ export interface PoolOptions {
    * document fails with `WORKER_FAILED`. Default 30 000: a worker starts in tens of milliseconds.
    */
   readonly startMs?: number;
-  /** Told of each worker that ends, for metrics. */
-  readonly onWorkerEnd?: (reason: WorkerEnd) => void;
+  /**
+   * Told of each worker that ends, for metrics, and for a log when one failed by itself: its
+   * document may run again and succeed, and nobody else would hear of it. `error` quotes nothing of
+   * a document.
+   */
+  readonly onWorkerEnd?: (reason: WorkerEnd, error?: MappingError) => void;
   /** Told of each document a worker has answered, mapped or not: the workers work. */
   readonly onAnswer?: () => void;
 }
@@ -350,14 +354,14 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
    * Stops a worker. Its place in the pool is free once it has exited, not before: a worker that is
    * stopped for its memory holds it until then, and the next one would add its own.
    */
-  const stop = (slot: Slot, reason: WorkerEnd): void => {
-    options.onWorkerEnd?.(reason);
+  const stop = (slot: Slot, reason: WorkerEnd, error?: MappingError): void => {
     const gone = slot.worker.terminate().catch(() => undefined);
     stopping.add(gone);
     void gone.then(() => {
       stopping.delete(gone);
       dispatch();
     });
+    options.onWorkerEnd?.(reason, error);
   };
 
   /** Stops a worker that has had nothing to do for a while: a process is memory held for nothing. */
@@ -398,7 +402,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     } else {
       pending?.reject(error);
     }
-    stop(slot, reason);
+    stop(slot, reason, error);
   };
 
   const outOfMemory = (limit: "memoryMb" | "residentMb" = "memoryMb") =>
@@ -581,16 +585,18 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       return;
     }
     if (slot.current?.job.id !== reply.id) return;
-    options.onAnswer?.();
     const pending = settle(slot);
     if (reply.ok) pending?.resolve(reply.output);
     else pending?.reject(new MappingError(reply.error));
     slot.worker.unref();
     retireWhenIdle(slot);
     dispatch();
+    options.onAnswer?.();
   };
 
+  /** The worker has loaded its code and has a document: its time and its memory count from now. */
   const arm = (slot: Slot): void => {
+    slot.current?.onStart?.();
     const since = performance.now();
     const before = slot.worker.processorMs?.();
     const look = () => {
@@ -621,7 +627,6 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     clearTimeout(slot.idleTimer);
     slot.current = pending;
     slot.given += 1;
-    pending.onStart?.();
     slot.worker.ref();
     if (slot.ready) arm(slot);
     try {
@@ -657,8 +662,9 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
           // The system refuses a worker (no memory, too many processes or files): the caller is told
           // to send the document again later. The next one tries again.
           queue.splice(i, 1);
-          options.onWorkerEnd?.("failed");
-          pending.reject(failure("WORKER_FAILED", "The system could not start a worker."));
+          const error = failure("WORKER_FAILED", "The system could not start a worker.");
+          pending.reject(error);
+          options.onWorkerEnd?.("failed", error);
           continue;
         }
       }
