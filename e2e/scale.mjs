@@ -116,13 +116,13 @@ async function make() {
   };
   await Promise.all(Array.from({ length: 8 }, one));
   times.sort((a, b) => a - b);
-  const at = (p) => times[Math.floor(p * (times.length - 1))].toFixed(0);
+  const at = (p) => times[Math.ceil(p * times.length) - 1].toFixed(0);
   say(
     `- ${partners} partners, ${partners * 2} endpoints and ${partners * flows} flows created through the api, 8 at a time, in ${((performance.now() - started) / 1000).toFixed(0)} s: ${at(0.5)} ms a request at the median, ${at(0.95)} ms at the 95th percentile`,
   );
 }
 
-/** What the console asks for when it opens a page, each ten times. */
+/** What the console asks for when it opens a page, each 40 times, one after the other. */
 async function lists() {
   say("| The console asks for | Items | Size | p50 | p95 |");
   say("| --- | ---: | ---: | ---: | ---: |");
@@ -138,14 +138,14 @@ async function lists() {
   ]) {
     const times = [];
     let answer;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 40; i++) {
       const from = performance.now();
       answer = await call("GET", path);
       times.push(performance.now() - from);
     }
     times.sort((a, b) => a - b);
     say(
-      `| ${label} | ${answer.body.items?.length ?? "-"} | ${(answer.bytes / 1024).toFixed(0)} KiB | ${times[5].toFixed(0)} ms | ${times[9].toFixed(0)} ms |`,
+      `| ${label} | ${answer.body.items?.length ?? "-"} | ${(answer.bytes / 1024).toFixed(0)} KiB | ${times[19].toFixed(0)} ms | ${times[37].toFixed(0)} ms |`,
     );
   }
 }

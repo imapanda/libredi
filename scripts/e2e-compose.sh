@@ -59,10 +59,14 @@ cleanup() {
     compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink proxy partner-sftp partner-ftp 2>&1 |
       sed "s/${E2E_MAIL_PASSWORD:-no mail password yet}/[mail password]/g" >&2 || true
   fi
+  # What the drills and the load run in the background (e2e/drills.sh, e2e/load.sh).
+  for pid in ${drill_sender:-} ${drill_takers_pid:-} ${load_pid:-} ${load_sampler:-}; do kill "$pid" 2>/dev/null || true; done
+  [ -z "${drill_holder:-}" ] || docker rm --force "$drill_holder" >/dev/null 2>&1 || true
   if [ "${E2E_KEEP:-}" = "" ]; then
     # The images built for this run go too (they are named after the project): only the pulled
     # base images stay, shared with the other stacks.
     compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+    docker volume rm "${project}_small-archive" >/dev/null 2>&1 || true
     as_root sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
     rm -rf "$work"
   else

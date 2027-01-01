@@ -46,12 +46,13 @@ drill_takers() {
   rm -f "$work/drills/stop"
   (
     k=0
-    while [ ! -e "$work/drills/stop" ]; do
+    # (Its folder gone, the run ended without stopping it.)
+    while [ -d "$work/drills" ] && [ ! -e "$work/drills/stop" ]; do
       for where in pilot/sftp/in pilot/ftp/in erp/pilot/orders erp/ftp/orders erp/in; do
         for f in "$work/$where"/*.edi "$work/$where"/*.csv; do
           [ -e "$f" ] || continue
           k=$((k + 1))
-          mv "$f" "$drill/$(echo "$where" | tr / -)/$k-${f##*/}" 2>/dev/null || true
+          mv "$f" "$drill/$(echo "$where" | tr / -)/$k-${f##*/}" 2>>"$drill/takers.log" || true
         done
       done
       sleep 0.1
@@ -93,14 +94,17 @@ drill_make() {
 
 # One rename into the polled folder: never read half-written.
 drill_drop() {
-  cp "$drill/make/$1" "$work/$2/.$1.part" && chmod a+rw "$work/$2/.$1.part" && mv "$work/$2/.$1.part" "$work/$2/$1"
+  if ! { cp "$drill/make/$1" "$work/$2/.$1.part" && chmod a+rw "$work/$2/.$1.part" && mv "$work/$2/.$1.part" "$work/$2/$1"; }; then
+    echo "  $1 could not be put in $2"
+    exit 1
+  fi
 }
 # The partner's client uploads to the SFTP gateway, and tries again while it does not answer.
 drill_upload() {
   drill_u=0
   until printf '%s\n' "put $drill/make/$1 in/$1" | partner_sftp >/dev/null 2>&1; do
     drill_u=$((drill_u + 1))
-    [ "$drill_u" -lt 60 ] || { echo "  $1 could not be uploaded to the SFTP gateway"; return 0; }
+    [ "$drill_u" -lt 60 ] || { echo "  $1 could not be uploaded to the SFTP gateway"; exit 1; }
     sleep 3
   done
 }
@@ -130,34 +134,45 @@ drill_middle() {
     sleep 0.2
   done
 }
+# What breaks must break traffic: fewer files arrived than the drill sends and is owed (three
+# orders, two despatches and two CONTRL a round).
+drill_live() {
+  [ "$(drill_arrived)" -lt $((drill_rounds * 7)) ] || drill_bad "$1 after the traffic had ended: nothing was tried (raise E2E_DRILL_ROUNDS)"
+}
 drill_arrived() {
   find "$drill/pilot-sftp-in" "$drill/pilot-ftp-in" "$drill/erp-pilot-orders" "$drill/erp-ftp-orders" "$drill/erp-in" -type f | wc -l
 }
 
 # --- What breaks --------------------------------------------------------------------------------
 
+# drill_down_for <service> <seconds>: killed, and checked down for that long, then started. (Docker
+# does not restart a container killed by hand, whatever its restart policy.)
+drill_down_for() {
+  drill_victim=$(compose ps --quiet "$1" | head -n 1)
+  drill_live "$1 was killed"
+  docker kill --signal KILL "$drill_victim" >/dev/null
+  sleep "$2"
+  [ "$(docker inspect --format '{{.State.Running}}' "$drill_victim")" = false ] || drill_bad "$1 was not down for $2 s"
+  docker start "$drill_victim" >/dev/null
+}
 drill_kill() {
   for drill_k in 1 2 3; do
-    drill_victim=$(compose ps --quiet "$1" | head -n 1)
-    docker kill --signal KILL "$drill_victim" >/dev/null
-    sleep 2
-    docker start "$drill_victim" >/dev/null
+    drill_down_for "$1" 2
     echo "  $1 killed and started again ($drill_k)"
     sleep 3
   done
 }
 drill_postgres() {
+  drill_live "PostgreSQL was restarted"
   compose restart postgres >/dev/null 2>&1
   echo "  PostgreSQL restarted"
   sleep 5
-  drill_victim=$(compose ps --quiet postgres)
-  docker kill --signal KILL "$drill_victim" >/dev/null
-  sleep 2
-  docker start "$drill_victim" >/dev/null
+  drill_down_for postgres 2
   echo "  PostgreSQL killed and started again"
 }
 drill_network() {
   drill_victim=$(compose ps --quiet partner-sftp)
+  drill_live "the partner's server was cut off"
   docker network disconnect "${project}_egress" "$drill_victim"
   echo "  The server of the SFTP partner is off the network"
   # The other partner does not wait for it: all its files arrive meanwhile.
@@ -173,6 +188,7 @@ drill_network() {
 }
 # The whole stack down, as for an upgrade, the partners' servers with it; then up again.
 drill_down() {
+  drill_live "the stack was stopped"
   compose down >/dev/null 2>&1
   echo "  docker compose down"
   drill_up || drill_bad "the stack did not start again"
@@ -250,6 +266,10 @@ drill_answers() {
     done
   done
 }
+# The despatches at the partners, taken from their folders: what they answer.
+drill_received() {
+  [ "$(grep -l '^BGM+351+' "$drill/pilot-sftp-in"/*.edi "$drill/pilot-ftp-in"/*.edi 2>/dev/null | wc -l)" -ge $((drill_rounds * 2)) ]
+}
 drill_acknowledged() {
   [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ 'despatch-d$drill_t-' AND m.state = 'acknowledged'")" = $((drill_rounds * 2)) ]
 }
@@ -322,10 +342,11 @@ drill_start() {
 }
 # drill_settle <seconds>: waits for the end of every message, then has the partners answer.
 drill_settle() {
-  wait "$drill_sender" 2>/dev/null || true
+  wait "$drill_sender" || drill_bad "the partners stopped sending before the end"
   drill_mended=$(date +%s)
   drill_wait "$1" "every message in a final state" drill_settled
   drill_took=$(($(date +%s) - drill_mended))
+  drill_wait 30 "every despatch at its partner" drill_received
   drill_answers
   drill_wait 90 "every despatch acknowledged" drill_acknowledged
   drill_wait 30 "the queues empty" pilot_idle
@@ -339,6 +360,7 @@ drill_end() {
     echo "OK: drill $drill_name: $((drill_rounds * 5)) files in, $((drill_rounds * 5)) messages, $((drill_rounds * 5)) deliveries and $((drill_rounds * 2)) CONTRL out, each once; settled ${drill_took} s after the last file, $(($(date +%s) - drill_began)) s in all."
   else
     drill_failed="$drill_failed $drill_name"
+    [ ! -s "$drill/takers.log" ] || { echo "    The partners and the ERP could not take files:"; head -n 3 "$drill/takers.log" | sed 's/^/    /'; }
     query "SELECT m.file_name, m.state, m.error ->> 'code', left(m.error ->> 'message', 160) FROM api.messages m
       WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.state NOT IN ('delivered', 'acknowledged') LIMIT 8" | sed 's/^/    /'
   fi
@@ -367,15 +389,15 @@ drill_service() {
   drill_end
 }
 drill_mcp() {
-  curl --silent --fail --header "Authorization: Bearer $pilot_operator" --header 'content-type: application/json' \
+  printf 'Authorization: Bearer %s\n' "$pilot_operator" | curl --silent --fail --header @- --header 'content-type: application/json' \
     --header 'accept: application/json, text/event-stream' \
     --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_partners","arguments":{"environment":"test"}}}' \
     "http://127.0.0.1:$LIBREDI_PORT/mcp/" | grep -q 'Sample Pilot Retail'
 }
 
-# The archive on a volume of its own, 64 MiB in memory, filled to the last byte for 100 s, longer
-# than the connectors try a file again and than a person takes to notice: whatever gave up is then
-# replayed by an operator, and nothing is lost nor sent twice.
+# The archive on a volume of its own, 64 MiB in memory, filled to the last byte for 100 s: the files
+# wait where they are. Whatever gave up meanwhile is then replayed by an operator, and nothing is
+# lost nor sent twice.
 drill_small() {
   docker compose -p "$project" -f compose.yaml -f e2e/compose.e2e.yaml -f e2e/compose.small-archive.yaml \
     --project-directory "$repo" "$@"
@@ -388,17 +410,24 @@ drill_archive() {
   drill_start archive
   drill_send
   drill_middle
-  docker exec "$drill_holder" sh -c 'dd if=/dev/zero of=/a/ballast bs=64k 2>/dev/null; df -h /a | tail -n 1' | awk '{ print "  The archive is full: " $3 " of " $2 }'
-  sleep 100
+  docker exec "$drill_holder" sh -c 'dd if=/dev/zero of=/a/ballast bs=64k 2>/dev/null; df -k /a | tail -n 1' >"$drill/full" || true
+  [ "$(awk '{ print $4 }' "$drill/full")" = 0 ] || drill_bad "the archive was not filled: $(cat "$drill/full")"
+  echo "  The archive is full: $(awk '{ print $3 " KiB of " $2 }' "$drill/full")"
+  sleep 20 # what was under way ends
+  drill_then=$(drill_arrived)
+  sleep 80
+  # Nothing is taken in without a place to keep it: the files wait, and none is delivered.
+  drill_live "the archive was full"
+  [ "$(drill_arrived)" = "$drill_then" ] || echo "  $(($(drill_arrived) - drill_then)) files were still delivered while it was full"
   docker exec "$drill_holder" rm /a/ballast
-  echo "  It has room again after 100 s"
+  echo "  It has room again after 100 s, with $(drill_arrived) of the $((drill_rounds * 7)) files arrived"
   drill_wait 300 "every message in a final state" drill_settled
   # The operator replays what gave up, all at once, as the console's list does.
   drill_gave_up=$(query "SELECT coalesce(json_agg(m.id), '[]') FROM api.messages m
     WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.state = 'failed' AND m.error ->> 'code' = 'PROCESSING_STOPPED'")
   drill_replays=$(printf '%s' "$drill_gave_up" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).length))")
   if [ "$drill_replays" -gt 0 ]; then
-    curl --silent --show-error --fail-with-body --header "Authorization: Bearer $pilot_operator" \
+    printf 'Authorization: Bearer %s\n' "$pilot_operator" | curl --silent --show-error --fail-with-body --header @- \
       --header 'content-type: application/json' --header "Idempotency-Key: drill-$drill_t" \
       --data "{\"messageIds\":$drill_gave_up,\"reason\":\"The archive was full\"}" \
       "$pilot_console/environments/test/messages/replays" >/dev/null
@@ -407,12 +436,16 @@ drill_archive() {
   drill_settle 240
   drill_counts
   drill_checks
+  # A message that gave up leaves a dead letter; nothing else may.
+  [ "$(($(drill_dead) - drill_dead_before))" = "$drill_replays" ] ||
+    drill_bad "$(($(drill_dead) - drill_dead_before)) dead letters for $drill_replays messages that gave up"
   # Back to the archive of the run, with what was written meanwhile.
   # (tar merges the folders; cp -n of busybox would skip those that are there.)
   docker exec "$drill_holder" sh -c 'cd /a && tar cf - objects | tar xf - -C /archive' ||
     drill_bad "the small archive was not copied back"
   compose up --detach --wait --no-deps api worker translator connectors >/dev/null 2>&1
   docker rm --force "$drill_holder" >/dev/null
+  drill_holder=""
   docker volume rm "${project}_small-archive" >/dev/null
   drill_end
 }

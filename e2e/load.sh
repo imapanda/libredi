@@ -8,8 +8,9 @@
 #   E2E_LOAD=600 E2E_LOAD_DESCRIPTIONS=1 scripts/e2e-compose.sh # the largest files of 6,309 small
 #                                          # orders each instead of 1,243 of about 50 KB (#720)
 #
-# 50,000 messages a day, sent in ten hours, are 1.4 files a second; every minute, a burst of 20 a
-# second for 10 seconds comes on top, and two files of the size limit in the run. Half are orders
+# 50,000 messages a day, sent in ten hours, are 1.4 files a second: the steady rate. Every minute, a
+# burst of 20 a second for 10 seconds comes on top, so that the run sends 4.7 files a second on
+# average, and two files of the size limit come in the run. Half are orders
 # polled from the two partners' servers (SFTP, FTP over TLS), of 3, 20 and 90 lines, which each ask
 # for a CONTRL; half are despatches of the ERP, pushed to those servers, which the partners answer
 # with a CONTRL. e2e/load.mjs is the partners and the ERP: it sends, takes, answers and counts. The
@@ -21,9 +22,10 @@
 #   - the latency of each step, in percentiles, in the steady minutes and for what came in a burst:
 #     waiting for the poll and the intake, in the worker's queue, and the delivery; from the
 #     database's times, and the whole way from the sender's folder to the receiver's;
-#   - the jobs waiting, the growth of the database, of its journal and of the archive, the
-#     connections of PostgreSQL;
-#   - the memory and the CPU of each container, against its limits in compose.yaml.
+#   - the jobs waiting and the connections of PostgreSQL, seen every second; the growth of the
+#     database, of its journal and of the archive, less what an idle stack writes;
+#   - the memory and the CPU of each container, against its limits in compose.yaml, seen every few
+#     seconds: a shorter peak is not in them.
 
 load_seconds=$E2E_LOAD
 load_rate=${E2E_LOAD_RATE:-1.4}
@@ -59,13 +61,11 @@ mkdir -p "$work/load/before"
 for load_where in pilot/sftp/in pilot/ftp/in erp/pilot/orders erp/ftp/orders; do
   find "$work/$load_where" -maxdepth 1 -type f -exec mv {} "$work/load/before/" \;
 done
-load_config=$(node -e "
-  const large = Number('$load_large');
-  const seconds = Number('$load_seconds');
+load_config=$(LOAD="$load_seconds $load_rate $load_burst $load_tag $load_large ${E2E_LOAD_DESCRIPTIONS:-9}" node -e "
+  const [seconds, rate, burst, tag, large, descriptions] = process.env.LOAD.split(' ').map(Number);
   console.log(JSON.stringify({
-    seconds, rate: Number('$load_rate'), burst: Number('$load_burst'), burstSeconds: 10, burstEvery: 60,
-    tag: '$load_tag', lines: [3, 20, 90, 20, 3],
-    large: Array.from({ length: large }, (_, i) => ({ at: Math.round(seconds * (i + 1) / (large + 1)), bytes: $pilot_limit, descriptions: Number('${E2E_LOAD_DESCRIPTIONS:-9}') })),
+    seconds, rate, burst, burstSeconds: 10, burstEvery: 60, tag: String(tag), lines: [3, 20, 90, 20, 3],
+    large: Array.from({ length: large }, (_, i) => ({ at: Math.round(seconds * (i + 1) / (large + 1)), bytes: $pilot_limit, descriptions })),
     partners: [
       { name: 'sftp', gln: '$pilot_gln', out: 'pilot/sftp/out', in: 'pilot/sftp/in', orders: 'erp/pilot/orders', despatch: 'erp/pilot/despatch' },
       { name: 'ftp', gln: '$pilot_ftp_gln', out: 'pilot/ftp/out', in: 'pilot/ftp/in', orders: 'erp/ftp/orders', despatch: 'erp/ftp/despatch' },
@@ -73,7 +73,16 @@ load_config=$(node -e "
   }));
 ")
 load_stats >"$work/load/rest"
+# What the stack writes at rest, for 30 s: taken off the figures of the run.
+# shellcheck disable=SC2046 # numbers
+set -- $(load_counters)
+load_wal0=$1 load_xacts0=$3
+sleep 30
+# shellcheck disable=SC2046 # numbers
+set -- $(load_counters)
+load_idle_wal=$((($1 - load_wal0) / 30)) load_idle_xacts=$((($3 - load_xacts0) / 30))
 load_start=$(query "SELECT now()")
+load_began=$(date +%s)
 load_since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 load_deadlocks0=$(query "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
 # shellcheck disable=SC2046 # numbers
@@ -84,10 +93,16 @@ node e2e/load.mjs --work "$work" --config "$load_config" --result "$work/load/re
 load_pid=$!
 : >"$work/load/stats"
 : >"$work/load/queues"
+(
+  while [ -d "$work/load" ]; do
+    query "SELECT (SELECT count(*) FROM pgmq.q_messages) || ' ' || (SELECT count(*) FROM pgmq.q_connectors_deliver)
+    || ' ' || (SELECT count(*) FROM pgmq.q_worker_events) || ' ' || (SELECT count(*) FROM pg_stat_activity WHERE datname = 'libredi' AND usename LIKE 'libredi\_%')" >>"$work/load/queues"
+    sleep 1
+  done
+) &
+load_sampler=$!
 while kill -0 "$load_pid" 2>/dev/null; do
   load_stats >>"$work/load/stats"
-  query "SELECT (SELECT count(*) FROM pgmq.q_messages) || ' ' || (SELECT count(*) FROM pgmq.q_connectors_deliver)
-    || ' ' || (SELECT count(*) FROM pgmq.q_worker_events) || ' ' || (SELECT count(*) FROM pg_stat_activity WHERE datname = 'libredi')" >>"$work/load/queues"
   sleep 1
 done
 load_status=0
@@ -99,7 +114,9 @@ pilot_idle || { load_status=1; echo "  The queues are not empty 3 minutes after 
 sleep 2
 # shellcheck disable=SC2046 # numbers
 set -- $(load_counters) $(load_archive)
-load_wal=$(($1 - load_wal0)) load_size=$(($2 - load_size0)) load_xacts=$(($3 - load_xacts0))
+kill "$load_sampler" 2>/dev/null || true
+load_took=$(($(date +%s) - load_began))
+load_wal=$(($1 - load_wal0 - load_idle_wal * load_took)) load_size=$(($2 - load_size0)) load_xacts=$(($3 - load_xacts0 - load_idle_xacts * load_took))
 load_kib=$(($4 - load_kib0)) load_files=$(($5 - load_files0))
 
 load_mine="m.received_at >= '$load_start' AND m.file_name ~ 'load-$load_tag-(order|despatch|large)-'"
@@ -107,6 +124,7 @@ load_messages=$(query "SELECT count(*) FROM api.messages m WHERE m.received_at >
 load_say "## $load_seconds s at $load_rate files a second, bursts of $load_burst a second for 10 s every minute, $load_large files of $pilot_limit bytes"
 load_say ""
 load_say "- $(cat "$work/load/summary")"
+load_say "- Sent in $load_seconds s, $(awk -v n="$(grep -o '^[0-9]*' "$work/load/summary" || echo 0)" -v s="$load_seconds" 'BEGIN { printf "%.1f", n / s }') files a second on average"
 load_say "- Messages: $load_messages, $(query "SELECT string_agg(state || ' ' || n, ', ' ORDER BY state) FROM (SELECT m.direction || ' ' || m.state AS state, count(*) AS n FROM api.messages m WHERE m.received_at >= '$load_start' GROUP BY 1) s")"
 
 # The steps of each message: when its file was sent and when it arrived, from e2e/load.mjs, and the
@@ -132,7 +150,7 @@ node -e "
   const groups = { 'Steady': [], 'In a burst': [], 'Files of the size limit': [] };
   for (const f of files.values())
     groups[f.kind === 'large' ? 'Files of the size limit' : f.burst ? 'In a burst' : 'Steady'].push(f);
-  const at = (list, p) => list.length === 0 ? '-' : (list[Math.min(list.length - 1, Math.floor(p * list.length))] / 1000).toFixed(2);
+  const at = (list, p) => list.length === 0 ? '-' : (list[Math.max(0, Math.ceil(p * list.length) - 1)] / 1000).toFixed(2);
   const columns = [
     ['Sent to recorded (poll, download, intake)', (f, s) => s[1] - f.at],
     ['Recorded to read (queue)', (f, s) => s[2] - s[1]],
@@ -153,7 +171,7 @@ node -e "
 
 load_say ""
 load_say "- Jobs waiting, at most: $(awk '{ for (i = 1; i <= 3; i++) if ($i > m[i]) m[i] = $i } END { printf "messages %d, connectors_deliver %d, worker_events %d", m[1], m[2], m[3] }' "$work/load/queues"); PostgreSQL connections, at most: $(awk '{ if ($4 > m) m = $4 } END { print m + 0 }' "$work/load/queues")"
-load_say "- For each message: database $(awk -v b="$load_size" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n / 1024 }'), journal (WAL) $(awk -v b="$load_wal" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n / 1024 }'), $(awk -v b="$load_xacts" -v n="$load_messages" 'BEGIN { printf "%.1f", b / n }') transactions; archive $(awk -v b="$load_kib" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n }') and $(awk -v b="$load_files" -v n="$load_messages" 'BEGIN { printf "%.1f", b / n }') files, the largest files included"
+load_say "- For each message, CONTRL included: database $(awk -v b="$load_size" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n / 1024 }'), journal (WAL) $(awk -v b="$load_wal" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n / 1024 }'), $(awk -v b="$load_xacts" -v n="$load_messages" 'BEGIN { printf "%.1f", b / n }') transactions; archive, on disk $(awk -v b="$load_kib" -v n="$load_messages" 'BEGIN { printf "%.1f KiB", b / n }') and $(awk -v b="$load_files" -v n="$load_messages" 'BEGIN { printf "%.1f", b / n }') files, the files of the size limit included"
 load_deadlocks=$(query "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
 load_say "- Jobs tried again or given up by the worker: $(compose logs --no-color --no-log-prefix --since "$load_since" worker | grep -c '"result":"\(retry\|dead\)"'); PostgreSQL deadlocks: $((load_deadlocks - load_deadlocks0))"
 if [ "$load_deadlocks" -gt "$load_deadlocks0" ]; then

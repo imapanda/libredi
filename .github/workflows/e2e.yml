@@ -95,10 +95,11 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
   # Each part of the stack broken in the middle of the traffic, then every file counted
-  # (e2e/drills.sh). In groups, each on a machine of its own, so that they all end in time.
+  # (e2e/drills.sh), every night and by hand. In groups, each on a machine of its own, so that they
+  # all end in time; not on pull requests, whose checks wait for the same machines.
   drills:
     name: Failure drills (${{ matrix.drills }})
-    if: github.event_name != 'workflow_dispatch' || inputs.drills
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.drills)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
