@@ -20,6 +20,8 @@ import { InvalidJobError, type Job, type JobTypes } from "./jobs.ts";
  * - a handler that fails is retried after a delay that doubles at each attempt, with jitter, until
  *   the policy gives up; a job that cannot succeed (an invalid job, a PermanentError) is not
  *   retried. Both end in the dead-letter queue of the queue, with the error, and can be redriven.
+ * - a job that could not be done because what it needs is down (an UnavailableError) waits without
+ *   spending an attempt: an outage of an hour, or of a weekend, gives up no job.
  */
 
 /** What this module needs of a PostgreSQL client: one connection, as pg.Client or PGlite. */
@@ -30,9 +32,24 @@ export interface SqlClient {
   ): Promise<{ rows: R[] }>;
 }
 
-/** A failure that a retry cannot fix: the job goes to the dead-letter queue at once. */
+/**
+ * A failure that a retry cannot fix: the job goes to the dead-letter queue at once. A class of its
+ * own per cause may extend it: its name opens the reason of the letter.
+ */
 export class PermanentError extends Error {
-  override readonly name = "PermanentError";
+  override readonly name: string = "PermanentError";
+}
+
+/**
+ * What the job needs is down (a service that does not answer, a disk that is full): nothing is
+ * known against the job itself. It is delayed for as long as it has waited already, from
+ * `baseDelaySeconds` up to {@link LONGEST_DEFERRAL_SECONDS}, and the attempt is not counted, until
+ * the job is `unavailableForSeconds` old; after that the attempts count, and run out as for any
+ * failure. Throw it only for a failure that any other job would meet too: a job that alone brings
+ * a service down would wait for days before anyone is told.
+ */
+export class UnavailableError extends Error {
+  override readonly name: string = "UnavailableError";
 }
 
 export interface RetryPolicy {
@@ -44,6 +61,12 @@ export interface RetryPolicy {
   readonly maxDelaySeconds: number;
   /** Share of the delay drawn at random, up or down, so that failed jobs do not come back together. Default 0.2. */
   readonly jitter: number;
+  /**
+   * The age of a job, in seconds since it was sent, past which an {@link UnavailableError} counts as
+   * an attempt like any failure. Default 3 days: an outage that starts on a Friday evening is over
+   * on Monday before any job is given up.
+   */
+  readonly unavailableForSeconds: number;
 }
 
 export const DEFAULT_RETRY: RetryPolicy = {
@@ -51,7 +74,14 @@ export const DEFAULT_RETRY: RetryPolicy = {
   baseDelaySeconds: 5,
   maxDelaySeconds: 3600,
   jitter: 0.2,
+  unavailableForSeconds: 3 * 24 * 3600,
 };
+
+/**
+ * Longest a job waits before it tries again a dependency that was down: once the dependency is
+ * back, every job goes on within this time, without a person.
+ */
+export const LONGEST_DEFERRAL_SECONDS = 300;
 
 /** The name of the dead-letter queue of a queue. */
 /** The name of the dead-letter queue of a queue, the same in TypeScript and in Go (#300). */
@@ -89,6 +119,23 @@ export function retryDelaySeconds(
   );
   const spread = exact * policy.jitter * (2 * random() - 1);
   return Math.max(1, Math.round(exact + spread));
+}
+
+/**
+ * How long a job whose dependency is down waits: as long as it has waited since it was sent, so that
+ * a short outage is over soon and a long one costs little, however many jobs wait.
+ */
+export function deferralSeconds(
+  ageSeconds: number,
+  policy: RetryPolicy = DEFAULT_RETRY,
+  random: () => number = Math.random,
+): number {
+  const exact = Math.min(
+    LONGEST_DEFERRAL_SECONDS,
+    policy.maxDelaySeconds,
+    Math.max(policy.baseDelaySeconds, ageSeconds),
+  );
+  return Math.max(1, Math.round(exact + exact * policy.jitter * (2 * random() - 1)));
 }
 
 export interface SendOptions {
@@ -135,9 +182,18 @@ export class LeaseLostError extends Error {
 }
 
 /**
- * A handler went past the time limit of a job. The connection it was given may still be in use by
- * the handler, so it must not be used again: `processJobs` throws this without another query, and
- * the service exits; the job comes back when its lease ends.
+ * A handler went past the time limit of its job, and stopped when it was told to
+ * (`delivery.signal`): its transaction is rolled back and the job tried again, as for any failure.
+ */
+export class JobTooLongError extends Error {
+  override readonly name = "JobTooLongError";
+  readonly code = "JOB_TOO_LONG";
+}
+
+/**
+ * A handler went past the time limit of a job, and did not stop when it was told to. The connection
+ * it was given may still be in use by the handler, so it must not be used again: `processJobs`
+ * throws this without another query, and the service exits; the job comes back when its lease ends.
  */
 export class JobTimeoutError extends Error {
   override readonly name = "JobTimeoutError";
@@ -161,6 +217,12 @@ export type Outcome =
   | ({
       readonly msgId: string;
       readonly result: "retry";
+      readonly delaySeconds: number;
+    } & OutcomeError)
+  /** What it needs is down: it comes back after the delay, with no attempt spent. */
+  | ({
+      readonly msgId: string;
+      readonly result: "deferred";
       readonly delaySeconds: number;
     } & OutcomeError)
   | ({ readonly msgId: string; readonly result: "dead" } & OutcomeError)
@@ -205,9 +267,12 @@ export interface ProcessOptions {
   readonly heartbeat?: SqlClient;
   /**
    * Longest time a handler may take, in milliseconds. Past it, the handler is told to stop
-   * (`delivery.signal`) and `processJobs` throws a {@link JobTimeoutError}. Default 5 minutes.
+   * (`delivery.signal`): if it does within `graceMs`, its job alone fails ({@link JobTooLongError});
+   * otherwise `processJobs` throws a {@link JobTimeoutError}. Default 5 minutes.
    */
   readonly timeoutMs?: number;
+  /** How long a handler told to stop has to do so, in milliseconds. Default 10 s. */
+  readonly graceMs?: number;
   /**
    * Called when a job is dead-lettered (a PermanentError, the last attempt, an invalid job, a
    * poison job), in the transaction that sends the letter and removes the job, before the letter
@@ -240,7 +305,13 @@ async function inTransaction(client: SqlClient, work: () => Promise<void>): Prom
   }
 }
 
-type Row = { readonly msg_id: string; readonly read_ct: number; readonly message: unknown };
+type Row = {
+  readonly msg_id: string;
+  readonly read_ct: number;
+  readonly message: unknown;
+  /** Seconds since it was sent, when it was read. */
+  readonly age: number;
+};
 
 /*
  * Fencing: every change to a job read by this worker names the attempt it read (`read_ct`). pgmq's
@@ -284,6 +355,28 @@ async function fencedDelay(
   const { rows } = await client.query(
     `UPDATE ${queueTable(queue)} SET vt = clock_timestamp() + make_interval(secs => $3)
       WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+    [row.msg_id, row.read_ct, seconds],
+  );
+  return rows.length === 1;
+}
+
+/**
+ * Hands the job back for `seconds` as if it had not been read: the attempt is not counted, as the Go
+ * connectors do (`Queue.Defer`). The next reader gets the same attempt number, so this worker must
+ * be done with the job, its heartbeat stopped. An older holder, whose lease ended before this one
+ * read the job, has that number too until the job is read again: it may then finish the job, which
+ * nobody holds, and its effect is still committed once. It changes nothing while another holds it.
+ */
+async function fencedDefer(
+  client: SqlClient,
+  queue: string,
+  row: Row,
+  seconds: number,
+): Promise<boolean> {
+  const { rows } = await client.query(
+    `UPDATE ${queueTable(queue)}
+        SET vt = clock_timestamp() + make_interval(secs => $3), read_ct = read_ct - 1
+      WHERE msg_id = $1::bigint AND read_ct = $2 AND read_ct > 0 RETURNING msg_id`,
     [row.msg_id, row.read_ct, seconds],
   );
   return rows.length === 1;
@@ -357,20 +450,39 @@ const reasonOf = (error: unknown): OutcomeError => {
   };
 };
 
-/** Runs the handler within the time limit; aborts `controller` when it is reached. */
+/**
+ * Runs the handler within the time limit. When it is reached, aborts `controller` and waits `graceMs`
+ * for the handler to stop: it then fails as any handler does (JobTooLongError), and its connection
+ * is free. A handler that is still running after that holds its connection (JobTimeoutError).
+ */
 function limited(
   work: Promise<void>,
   timeoutMs: number,
+  graceMs: number,
   controller: AbortController,
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let late: JobTooLongError | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller.abort(new JobTimeoutError(`the job took longer than ${timeoutMs} ms`));
-      reject(controller.signal.reason);
+      late = new JobTooLongError(`the job took longer than ${timeoutMs} ms`);
+      controller.abort(late);
+      timer = setTimeout(
+        () =>
+          reject(
+            new JobTimeoutError(
+              `the job took longer than ${timeoutMs} ms, and did not stop within ${graceMs} ms`,
+            ),
+          ),
+        graceMs,
+      );
     }, timeoutMs);
   });
-  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+  // Told to stop, a handler throws whatever it was doing: the reason is the time it took.
+  const stopped = work.catch((error: unknown) => {
+    throw late !== undefined && controller.signal.reason === late ? late : error;
+  });
+  return Promise.race([stopped, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -383,7 +495,8 @@ function limited(
  *
  * - A job read more than `maxAttempts` times without finishing (its worker died each time) is a
  *   poison: it goes to the dead-letter queue without being run again.
- * - A handler past `timeoutMs` makes this throw a {@link JobTimeoutError} at once (see there).
+ * - A handler past `timeoutMs` is told to stop; one that does not makes this throw a
+ *   {@link JobTimeoutError} (see there).
  */
 export async function processJobs(
   client: SqlClient,
@@ -397,18 +510,26 @@ export async function processJobs(
   const policy: RetryPolicy = { ...DEFAULT_RETRY, ...options.retry };
   const visibilitySeconds = options.visibilitySeconds ?? 30;
   const timeoutMs = options.timeoutMs ?? 5 * 60_000;
+  const graceMs = options.graceMs ?? 10_000;
   const { rows } = await client.query<{
     msg_id: string | number;
     read_ct: number;
     message: unknown;
-  }>("SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
-    queue,
-    visibilitySeconds,
-    options.batch ?? 1,
-  ]);
+    age: number;
+  }>(
+    `SELECT msg_id::text AS msg_id, read_ct, message,
+        extract(epoch FROM clock_timestamp() - enqueued_at)::float8 AS age
+      FROM pgmq.read($1, $2, $3)`,
+    [queue, visibilitySeconds, options.batch ?? 1],
+  );
   const outcomes: Outcome[] = [];
   for (const raw of rows) {
-    const row: Row = { msg_id: String(raw.msg_id), read_ct: raw.read_ct, message: raw.message };
+    const row: Row = {
+      msg_id: String(raw.msg_id),
+      read_ct: raw.read_ct,
+      message: raw.message,
+      age: Math.max(0, raw.age),
+    };
     if (options.signal?.aborted) {
       // Stopping: another worker takes it now rather than when the lease ends.
       const held = await fencedDelay(client, queue, row, 0);
@@ -454,6 +575,7 @@ export async function processJobs(
               signal: controller.signal,
             }),
             timeoutMs,
+            graceMs,
             controller,
           ),
       );
@@ -464,6 +586,15 @@ export async function processJobs(
       if (error instanceof JobTimeoutError) throw error;
       if (error instanceof LeaseLostError || lease.lost()) {
         outcomes.push({ msgId: row.msg_id, result: "lost" });
+        continue;
+      }
+      if (error instanceof UnavailableError && row.age < policy.unavailableForSeconds) {
+        const delaySeconds = deferralSeconds(row.age, policy, options.random);
+        outcomes.push(
+          (await fencedDefer(client, queue, row, delaySeconds))
+            ? { msgId: row.msg_id, result: "deferred", delaySeconds, ...reasonOf(error) }
+            : { msgId: row.msg_id, result: "lost" },
+        );
         continue;
       }
       if (

@@ -23,4 +23,6 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   INTERCHANGE_RECEIVED_ALREADY: "Des interchanges du fichier ont déjà été reçus",
   TOO_MANY_MESSAGES:
     "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
+  ARCHIVE_FILE_MISSING: "Un fichier du message manque dans l’archive\u00A0: restaurez-le",
+  ARCHIVE_FILE_DAMAGED: "Un fichier du message est abîmé dans l’archive\u00A0: restaurez-le",
 };

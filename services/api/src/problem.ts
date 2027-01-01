@@ -3,6 +3,7 @@ import { errorDetails, errorFields } from "@libredi/service-kit";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ZodError } from "zod";
 import type { Problem, ValidationIssue } from "./schemas.ts";
+import { retryAfterSeconds, unavailable } from "./unavailable.ts";
 
 export const PROBLEM_TYPE = "application/problem+json; charset=utf-8";
 
@@ -64,6 +65,17 @@ export function registerProblemHandlers(app: FastifyInstance): void {
         detail:
           "An archived file of this request is being removed by retention: send the request again.",
       });
+    }
+    const down = unavailable(error);
+    if (down !== undefined) {
+      const { dependency, fault, detail } = down;
+      request.log.error(
+        { dependency, fault, ...errorFields(error) },
+        "request refused: a dependency is unavailable",
+      );
+      request.log.debug(errorDetails(error), "request refused: a dependency is unavailable");
+      reply.header("retry-after", String(retryAfterSeconds()));
+      return sendProblem(request, reply, 503, { detail });
     }
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {

@@ -14,6 +14,9 @@ export {
   type DeadLetter,
   type Delivery,
   deadLetterQueue,
+  JobTimeoutError,
+  JobTooLongError,
+  LONGEST_DEFERRAL_SECONDS,
   type Outcome,
   type OutcomeError,
   PermanentError,
@@ -26,4 +29,5 @@ export {
   type SendOptions,
   type SqlClient,
   sendJob,
+  UnavailableError,
 } from "./queue.ts";
