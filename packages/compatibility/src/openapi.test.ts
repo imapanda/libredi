@@ -1,16 +1,18 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { ROOT } from "./baseline.ts";
+import { baseline, snapshot } from "./baseline.ts";
 import { compareOpenApi } from "./openapi.ts";
 
 /*
- * Breaks planted in the contract of the api itself, one of each kind, against the same document.
+ * Breaks planted in the contract of the api of the last release, one of each kind, against the same
+ * document. Not in the one of this checkout: a change of the api would then fail here too.
  */
 
 // biome-ignore lint/suspicious/noExplicitAny: a document edited in place by each test
 type Document = any;
-const text = readFileSync(`${ROOT}contracts/openapi/api.yaml`, "utf8");
+const release = snapshot(baseline.release, baseline.commit);
+const text = release.text("contracts/openapi/api.yaml");
+release.remove();
 const document = (): Document => parse(text);
 
 /** What the comparison lists once `change` has edited the document. */
