@@ -716,8 +716,9 @@ data is removed.
 
 Until retention is applied, the database and the archive grow with the traffic: watch them with
 `scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for the retention of
-production. At 100,000 orders a day, the database grows by a few GiB a month
-([performance](performance.md#end-to-end-on-the-compose-stack)).
+production. At 100,000 orders a day, the database grows by 10 to 14 GiB a month
+([performance](performance.md#end-to-end-on-the-compose-stack)). The audit log is nearly a fifth
+of it, and no retention removes it.
 
 ## Retention
 
@@ -881,8 +882,11 @@ So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 10 + th
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
 ```
 
-More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
-about 300, give the postgres service more memory in an override file.
+More connections cost memory, 3.4 MB each in use, in the 1 GiB of the container, which 190 of them fill
+([measured](performance.md#the-database-at-a-year-of-production-2027-01-01)). Before you run with more
+than about 150 in use, whatever `LIBREDI_POSTGRES_MAX_CONNECTIONS` allows, give the postgres service
+more memory (`mem_limit` and `memswap_limit`) in `compose.override.yaml`: a container out of memory
+loses one of its processes, and PostgreSQL then ends every session to start again.
 
 ### Settings
 

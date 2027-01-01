@@ -463,8 +463,14 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    and errors, more rows and transitions per file.
 2. **Partitioning.** `messages`, `transitions` and `audit_log` grow without end. Partitioning by
    month makes retention a `DROP` instead of mass deletes, but a partitioned table cannot have a
-   unique index without the partition key, which the duplicate indexes would need. Decide before
-   the first production data: changing later means rewriting the tables.
+   unique index without the partition key, which the duplicate indexes would need. Measured on a
+   year of 2 million messages, **retention does not call for it**: a job removes 1,000 messages in
+   about a second, while the lists read the same pages, and autovacuum follows
+   ([performance](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+   What is left to decide is `audit_log`: an entry for each file received, 2.5 million in the
+   year, 1.8 GB with its indexes, kept for ever by design. It has no unique index but its key, so
+   it can be partitioned by month on its own, if a retention of the entries of files received and
+   of MCP calls is wanted.
 3. **Multi-tenancy.** There is no tenant column: an instance is one customer, as the hosted offer
    (M10) was planned with row-level security later. Adding a tenant to every table later is a
    large migration; adding it now costs a column on each row.
@@ -472,8 +478,9 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    `migrate` service in Compose that the others wait for (clearer rights: the services' login
    roles would then not need to create roles).
 5. **Measure before tuning**: re-run the load test on this schema (with `record_transition` and the
-   duplicate indexes) on the target PostgreSQL, then decide fillfactor, autovacuum per table, and
-   whether the content-hash index stays unique.
+   duplicate indexes) on the target PostgreSQL, then decide fillfactor and whether the content-hash
+   index stays unique. Autovacuum per table is measured: its defaults keep up with a sweep, and old
+   statistics change no plan (same page).
 6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
    and pgmq must be installable there (the load test verified it on the image only).
 
