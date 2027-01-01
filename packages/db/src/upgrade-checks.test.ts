@@ -10,9 +10,9 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "./testing.t
 
 /*
  * scripts/upgrade-checks/senders.sql, the check run before the upgrade that brings migration 0019
- * (the worker refuses an inbound file whose sender is not one of its partner's identifiers). It
- * runs on the database of the version upgraded from, so it is tried on the schema before 0019,
- * then after it.
+ * (the worker refuses an inbound file whose sender is not one of its partner's identifiers) or
+ * 0034 (nor one another partner could own too). It runs on the database of the version upgraded
+ * from, so it is tried on the schema before 0019, then after it.
  */
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
@@ -154,6 +154,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
     const h = await partner(test, "Partner H");
     await flow(test, h, "inbound");
     await pool.query("UPDATE api.flows SET enabled = false WHERE partner_id = $1", [h]);
+    // I and J: one sender could be either's, since I's identifier has no qualifier; K, the same
+    // value in production, and L, the same value under another qualifier than J's, are apart.
+    await partner(test, "Partner I", [["SHARED", ""]]);
+    await partner(test, "Partner J", [["SHARED", "14"]]);
+    await partner(production, "Partner K", [["SHARED", ""]]);
+    await partner(test, "Partner L", [["OWN", "14"]]);
+    await partner(test, "Partner M", [["OWN", "ZZ"]]);
     // Files from no partner: posted to the api, or through an endpoint of the ERP.
     await file(test, null, [["X", ""]]);
     await file(test, null, []);
@@ -212,6 +219,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
       "sender TWO (qualifier ZZ), in 1 files of the last 90 days",
     ],
     ["test", "Partner D", "no identifiers", NO_IDENTIFIERS],
+    [
+      "test",
+      "Partner I",
+      "an identifier that names another partner too",
+      "identifier SHARED also names partner Partner J",
+    ],
+    [
+      "test",
+      "Partner J",
+      "an identifier that names another partner too",
+      "identifier SHARED (qualifier 14) also names partner Partner I",
+    ],
     ["test", "Partner E", "no identifiers", NO_IDENTIFIERS],
     ["test", "Partner G", "no identifiers", NO_IDENTIFIERS],
   ];

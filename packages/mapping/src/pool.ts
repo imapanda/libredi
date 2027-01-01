@@ -66,19 +66,6 @@ export interface MappingPool {
   compiledMappings(): Promise<number[]>;
 }
 
-/** JSON with the keys of every object sorted: equal mappings give the same text. */
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    item !== null && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
-            a < b ? -1 : a > b ? 1 : 0,
-          ),
-        )
-      : item,
-  );
-}
-
 interface Pending {
   readonly job: Job;
   readonly resolve: (output: Record<string, unknown>) => void;
@@ -184,9 +171,10 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   }
 
   // The mapping as JSON, taken when it is first given, and a key for the workers' caches.
-  // The key is the SHA-256 of the canonical JSON: it names the content, not the object. A service
-  // that parses its mapping again for each document (the translator, from each request) still gets
-  // one compiled copy per worker. Keyed by object, each worker compiled and kept a copy per
+  // The key is the SHA-256 of that JSON, as written: it names the content and its order (the order
+  // of the fields is the order of the output, #533), not the object. A service that parses its
+  // mapping again for each document (the translator, from each request) still gets one compiled
+  // copy per worker, as long as the mapping is written in one order. Keyed by object, each worker compiled and kept a copy per
   // document, until its heap ran out and the document in hand failed with OUT_OF_MEMORY.
   const sources = new WeakMap<Mapping, { key: string; source: string }>();
   let nextJob = 0;
@@ -432,7 +420,9 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       }
       let known = sources.get(mapping);
       if (known === undefined) {
-        const source = canonicalJson(mapping);
+        // As written: the order of the fields is the order of the output (#533), so two orders
+        // are two mappings, compiled and cached apart.
+        const source = JSON.stringify(mapping);
         known = { key: createHash("sha256").update(source).digest("hex"), source };
         sources.set(mapping, known);
       }
