@@ -59,6 +59,14 @@ export function plainError(
   return title === undefined ? { text: error.message, known: false } : { text: title, known: true };
 }
 
+/**
+ * Whether the failure is in the file itself (its syntax, its envelopes, its size): a replay runs
+ * the same bytes and fails the same way, so the partner has to send a corrected file.
+ */
+export function isFileProblem(code: string): boolean {
+  return isIssue(code) || code === "INVALID" || code === "TOO_MANY_MESSAGES";
+}
+
 /** The worker's codes the console has words for, for the tests of both languages. */
 export const WORKER_CODES = Object.keys(WORKER_TITLES.en);
 export const WORKER_TITLES_FOR_TESTS = WORKER_TITLES;

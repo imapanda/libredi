@@ -22,6 +22,8 @@ export const detailEn = {
     "The worker gave up on this message after its retries: a service it needs, or the disk, was most likely unavailable. Once the cause is fixed, replay it with the versions of its flow: it runs again from its file, as a new message.",
   "detail.failure.fixThenReplay":
     "Once the cause is fixed, replay this message (operators in test, administrators of production in production): the same file sent again is recorded as a duplicate of this one, and does not run. A file the partner corrects is a new message.",
+  "detail.failure.fileProblem":
+    "The problem is in the file itself: a replay would fail the same way. Ask the partner for a corrected file, which comes as a new message.",
   "detail.failure.sendersReading": "Reading the sender from the file…",
   "detail.failure.sendersUnread":
     "The sender could not be read from the file here: see its UNB segment in the file.",

@@ -4,7 +4,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { saveBytes } from "../download.ts";
 import { checkFile, type UnbParty } from "../features/errors/check.ts";
-import { plainError } from "../features/errors/plain.ts";
+import { isFileProblem, plainError } from "../features/errors/plain.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
 import { FileProblem } from "../features/message-detail/FileProblem.tsx";
@@ -38,12 +38,24 @@ const SHOWN = 2000;
  * shows the sender its interchanges name, read from the file in this browser: the worker's
  * sentence does not give it.
  */
+/** Control and direction characters a partner could put in a UNB party to make it look like another. */
+const HIDDEN = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+/** A UNB party as the page shows it: without hidden characters, and at most 35 of them (UNB 0004). */
+export function shownParty(text: string): string {
+  const visible = text.replace(HIDDEN, "");
+  return visible.length <= 35 ? visible : `${visible.slice(0, 35)}…`;
+}
+
 function Failure({
   error,
+  partnered,
   senders,
   onWhere,
 }: {
   error: NonNullable<History["error"]>;
+  /** The message came from a partner: only then can a sender be added to its identifiers. */
+  partnered: boolean;
   /** The senders of the file's interchanges; "reading" while the check runs; "unread" without. */
   senders: readonly UnbParty[] | "reading" | "unread";
   onWhere: () => void;
@@ -59,8 +71,11 @@ function Failure({
           ...new Set(
             senders.map((sender) =>
               sender.qualifier === null
-                ? sender.id
-                : dt("detail.failure.party", { id: sender.id, qualifier: sender.qualifier }),
+                ? shownParty(sender.id)
+                : dt("detail.failure.party", {
+                    id: shownParty(sender.id),
+                    qualifier: shownParty(sender.qualifier),
+                  }),
             ),
           ),
         ];
@@ -76,7 +91,9 @@ function Failure({
       <p>
         {dt("detail.failure.code")} <code>{error.code}</code>
       </p>
-      {error.code === "SENDER_NOT_PARTNER" && (
+      {/* A file of no partner, or of a partner with no identifiers: the worker's sentence says
+          what to do; the senders help only to add one to the partner's identifiers. */}
+      {error.code === "SENDER_NOT_PARTNER" && partnered && (
         // Polite: the sender comes once the file is checked, after the rest of the section.
         <div aria-live="polite">
           {senders === "reading" ? (
@@ -98,7 +115,9 @@ function Failure({
       <p className="hint">
         {error.code === "PROCESSING_STOPPED"
           ? dt("detail.failure.stopped")
-          : dt("detail.failure.fixThenReplay")}
+          : isFileProblem(error.code)
+            ? dt("detail.failure.fileProblem")
+            : dt("detail.failure.fixThenReplay")}
       </p>
       {error.issues.length > 0 && (
         <p>
@@ -367,6 +386,7 @@ function MessageDetail({ id }: { id: string }) {
       {history.data !== undefined && history.data.error !== null && (
         <Failure
           error={history.data.error}
+          partnered={m.partnerId !== null}
           senders={
             check.data !== undefined
               ? check.data.ok

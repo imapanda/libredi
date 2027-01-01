@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App.tsx";
+import { shownParty } from "../../routes/MessagePage.tsx";
 import { fakeApi } from "../../test-api.ts";
 import { VALID } from "../errors/fixtures.ts";
 
@@ -310,7 +311,10 @@ describe("the detail page of a message", () => {
     "shows the sender a refused file names, and to fix then replay (%s)",
     async (language, title, plain, sender, fix) => {
       const api = fakeApi();
-      const id = api.addMessage({ fileName: "po-0100.edi", state: "failed" }, VALID);
+      const id = api.addMessage(
+        { fileName: "po-0100.edi", state: "failed", partnerId: "1" },
+        VALID,
+      );
       api.histories.set(id, {
         error: {
           code: "SENDER_NOT_PARTNER",
@@ -342,12 +346,15 @@ describe("the detail page of a message", () => {
 
   it("says when the sender of a refused file cannot be read here", async () => {
     const api = fakeApi();
-    const id = api.addMessage({ fileName: "no-unb.edi", state: "failed" }, "not an interchange");
+    const id = api.addMessage(
+      { fileName: "no-unb.edi", state: "failed", partnerId: "1" },
+      "not an interchange",
+    );
     api.histories.set(id, {
       error: {
         code: "SENDER_NOT_PARTNER",
         message:
-          "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.",
+          "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed.",
         issues: [],
         issueCount: null,
       },
@@ -362,6 +369,57 @@ describe("the detail page of a message", () => {
       await within(failure).findByText(/^The sender could not be read from the file here/),
     ).toBeTruthy();
     expect(within(failure).queryByText(/^The file names as its sender/)).toBeNull();
+  });
+
+  it("offers no sender to add for a file that came from no partner", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "nobody.edi", state: "failed" }, VALID);
+    api.histories.set(id, {
+      error: {
+        code: "SENDER_NOT_PARTNER",
+        message:
+          "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.",
+        issues: [],
+        issueCount: null,
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("ops", "operator"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    // The worker's sentence says what to do; there is no partner to add an identifier to.
+    expect(within(failure).getByText(/^The file came from no partner/)).toBeTruthy();
+    expect(within(failure).queryByText(/^The file names as its sender/)).toBeNull();
+    expect(within(failure).queryByText(/^If this identifier is the partner's/)).toBeNull();
+  });
+
+  it("asks for a corrected file, not a replay, when the problem is in the file", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "broken.edi", state: "failed", partnerId: "1" }, VALID);
+    api.histories.set(id, {
+      error: {
+        code: "UNT_COUNT_MISMATCH",
+        message: "UNT says 4 segments; the message has 3.",
+        issues: [],
+        issueCount: null,
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("ops", "operator"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    expect(within(failure).getByText(/^The problem is in the file itself/)).toBeTruthy();
+    expect(within(failure).queryByText(/^Once the cause is fixed, replay/)).toBeNull();
+  });
+
+  it("shows a sender without its hidden characters, and not beyond 35 of them", () => {
+    expect(shownParty("SENDER\u202Eevil\u0007")).toBe("SENDERevil");
+    expect(shownParty("A".repeat(50))).toBe(`${"A".repeat(35)}…`);
+    expect(shownParty("9520000000011")).toBe("9520000000011");
   });
 
   it("names the flow and the mapping versions that processed it, and those of a replay", async () => {
@@ -452,6 +510,8 @@ describe("what a partner sent, on the detail page", () => {
         {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
+          // The versions of the output, as the api gives them since #492.
+          mappings: [],
           files: [
             { fileName: '<b onmouseover="alert(5)">out</b>.csv', ...output, deliveredAt: null },
           ],
