@@ -40,7 +40,7 @@ compose() {
 # The services write the run's files as E2E_UID (the caller by default), with modes such as 600
 # and 700. The script reads and removes them through a container running as root, so that it works
 # whatever user wrote them: the base image of the services (Node.js on Alpine).
-node_image=node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
+node_image=node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 as_root() { docker run --rm --user 0:0 --volume "$work:/w" "$node_image" "$@"; }
 # The content of a file of the run that a service wrote, by its path in the run's folder.
 produced() { as_root cat "/w/$1"; }
