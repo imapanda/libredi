@@ -7,6 +7,7 @@ import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import type { ApiLimits } from "../limits.ts";
 import { ArchiveObjectGone, IdempotencyConflict, IntakeService } from "./intake.ts";
 import {
   type EndpointDirectory,
@@ -1250,7 +1251,7 @@ describe("downloads", () => {
     return { archive, state };
   }
 
-  async function setup(archive: IntakeArchive) {
+  async function setup(archive: IntakeArchive, limits: Partial<ApiLimits> = {}) {
     const tokens = new TokenService(new InMemoryTokenRepository());
     const secrets = await Promise.all(
       ["first", "second", "third"].map(
@@ -1259,7 +1260,7 @@ describe("downloads", () => {
     );
     const intake = new IntakeService({ archive, endpoints: PARTNERS });
     const { message } = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
-    const app = buildApp({ tokens, intake });
+    const app = buildApp({ tokens, intake, limits });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const { port } = app.server.address() as AddressInfo;
     const url = `http://127.0.0.1:${port}/messages/${message.id}/content`;
@@ -1323,6 +1324,52 @@ describe("downloads", () => {
       await expect(cut.arrayBuffer()).rejects.toThrow();
     } finally {
       await Promise.all([small.app.close(), large.app.close()]);
+    }
+  });
+
+  it("cuts a client that stops reading, which then keeps neither its place nor the file", async () => {
+    const { archive, state } = largeFiles(50);
+    const { app, stalled } = await setup(archive, { downloadTimeoutMs: 100 });
+    try {
+      const all = await Promise.all(
+        Array.from({ length: CONCURRENT_DOWNLOADS_PER_TOKEN }, () => stalled()),
+      );
+      await vi.waitFor(() => expect(state.open).toBe(0), { timeout: 5_000 });
+      // None of them left: the api did, and the token may download again.
+      const next = await stalled();
+      expect(next.start).toContain("HTTP/1.1 200");
+      for (const { socket } of [...all, next]) socket.destroy();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("closes a file opened after the route answered that it took too long", async () => {
+    const { archive, state } = largeFiles(3);
+    let letGo = () => {};
+    let gate: Promise<void> | undefined;
+    const stat = archive.stat;
+    const { app, get } = await setup(
+      {
+        ...archive,
+        // The file is open when its size is asked for, and the answer is slow to come.
+        stat: async (sha256) => {
+          await gate;
+          return stat(sha256);
+        },
+      },
+      { routeTimeoutMs: 100 },
+    );
+    try {
+      gate = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      expect((await get()).status).toBe(503);
+      expect(state.open).toBe(1);
+      letGo();
+      await vi.waitFor(() => expect(state.open).toBe(0));
+    } finally {
+      await app.close();
     }
   });
 

@@ -13,12 +13,18 @@ import { sendProblem } from "./problem.ts";
 export class Places {
   readonly total: number;
   readonly perToken: number;
+  readonly #maxMs: number | undefined;
   readonly #ofToken = new Map<string, number>();
   #taken = 0;
 
-  constructor(total: number, perToken: number) {
+  /**
+   * `maxMs` is how long a place may be held: past it the connection is cut, so that clients that
+   * stop reading, or read a byte at a time, do not keep the places of the others.
+   */
+  constructor(total: number, perToken: number, maxMs?: number) {
     this.total = total;
     this.perToken = perToken;
+    this.#maxMs = maxMs;
   }
 
   /**
@@ -53,10 +59,18 @@ export class Places {
     }
     this.#taken += 1;
     this.#ofToken.set(token, held + 1);
+    const limit =
+      this.#maxMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            request.log.warn({ maxMs: this.#maxMs }, "answer cut: its client took too long");
+            reply.raw.destroy();
+          }, this.#maxMs).unref();
     let back = false;
     const giveBack = () => {
       if (back) return;
       back = true;
+      clearTimeout(limit);
       this.#taken -= 1;
       const left = (this.#ofToken.get(token) ?? 1) - 1;
       if (left > 0) this.#ofToken.set(token, left);

@@ -620,9 +620,11 @@ export class IntakeService {
     const parts = this.#archive.read(sha256)[Symbol.asyncIterator]();
     let first: IteratorResult<Uint8Array> | undefined = await parts.next();
     try {
-      const size = (await this.#archive.stat(sha256))?.size ?? 0;
+      const object = await this.#archive.stat(sha256);
+      // Removed by retention since its first part was read: as missing as a moment before.
+      if (object === undefined) throw new Error(`object ${sha256} left the archive as it was read`);
       return {
-        size,
+        size: object.size,
         // An iterator of its own, not a generator: one never started would not close the file.
         body: Readable.from({
           [Symbol.asyncIterator]: () => ({

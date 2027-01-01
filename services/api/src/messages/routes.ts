@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
+import { DEFAULT_LIMITS } from "../limits.ts";
 import { Places } from "../places.ts";
 import { sendProblem } from "../problem.ts";
 import {
@@ -21,7 +22,7 @@ import {
 } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeService, ReplayPolicy } from "./intake.ts";
+import type { IntakeService, OpenFile, ReplayPolicy } from "./intake.ts";
 import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
 import {
   type MessageHistory as History,
@@ -302,6 +303,7 @@ export function registerMessageRoutes(
   intake: IntakeService,
   replayPolicy: ReplayPolicy = NO_REPLAY,
   log?: AuditLog,
+  downloadTimeoutMs = DEFAULT_LIMITS.downloadTimeoutMs,
 ): void {
   // When each partner's refusals for each reason were last noted (#398).
   const noted = new Map<string, number>();
@@ -313,9 +315,26 @@ export function registerMessageRoutes(
   });
   // The files this replica is receiving, and those it is sending.
   const uploads = new Places(CONCURRENT_UPLOADS, CONCURRENT_UPLOADS_PER_TOKEN);
-  const downloads = new Places(CONCURRENT_DOWNLOADS, CONCURRENT_DOWNLOADS_PER_TOKEN);
+  const downloads = new Places(
+    CONCURRENT_DOWNLOADS,
+    CONCURRENT_DOWNLOADS_PER_TOKEN,
+    downloadTimeoutMs,
+  );
   const download = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!downloads.take(request, reply, { replica: "sends", token: "receives" })) return reply;
+  };
+  const sendFile = (reply: FastifyReply, name: string, file: OpenFile) => {
+    if (reply.sent || reply.raw.destroyed) {
+      // Answered meanwhile (the route timed out), or its client left: nobody else closes the file.
+      file.body.destroy();
+      return reply;
+    }
+    return reply
+      .type("application/octet-stream")
+      .header("content-disposition", attachment(name))
+      .header("cache-control", "private, no-store")
+      .header("content-length", file.size)
+      .send(file.body);
   };
   /**
    * Who may say which partner a file comes from (#480). A partner's files come through its
@@ -528,6 +547,8 @@ export function registerMessageRoutes(
         response: { 200: z.instanceof(Readable) },
       },
       onRequest: download,
+      // Fastify would answer HEAD by reading the whole file.
+      exposeHeadRoute: false,
     },
     async (request, reply) => {
       // A message of an environment the token does not have is not there for it (#274). It is
@@ -537,13 +558,7 @@ export function registerMessageRoutes(
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
       const name = message.fileName ?? `${message.id}.bin`;
-      const file = await intake.content(message);
-      return reply
-        .type("application/octet-stream")
-        .header("content-disposition", attachment(name))
-        .header("cache-control", "private, no-store")
-        .header("content-length", file.size)
-        .send(file.body);
+      return sendFile(reply, name, await intake.content(message));
     },
   );
 
@@ -578,6 +593,8 @@ export function registerMessageRoutes(
         response: { 200: z.instanceof(Readable) },
       },
       onRequest: download,
+      // Fastify would answer HEAD by reading the whole file.
+      exposeHeadRoute: false,
     },
     async (request, reply) => {
       const message = await found(intake, request.params.id);
@@ -590,12 +607,7 @@ export function registerMessageRoutes(
           detail: "This message has no document or output file with this SHA-256.",
         });
       }
-      return reply
-        .type("application/octet-stream")
-        .header("content-disposition", attachment(file.name))
-        .header("cache-control", "private, no-store")
-        .header("content-length", file.size)
-        .send(file.body);
+      return sendFile(reply, file.name, file);
     },
   );
 
