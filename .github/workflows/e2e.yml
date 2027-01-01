@@ -8,6 +8,11 @@ name: E2E
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: "Run the end-to-end suite itself; untick it for the drills or the load alone"
+        required: false
+        type: boolean
+        default: true
       measure:
         description: "Also measure the chain with this many orders per run (e2e/measure.sh); empty for none"
         required: false
@@ -48,6 +53,7 @@ concurrency:
 jobs:
   e2e:
     name: E2E (#114, #115)
+    if: github.event_name != 'workflow_dispatch' || inputs.suite
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
