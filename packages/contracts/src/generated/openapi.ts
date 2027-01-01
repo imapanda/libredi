@@ -1531,6 +1531,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "description": "Replays the messages named, at most 100, one after the other, as `replayMessage` does\neach: a new message linked to its original, the same mapping versions for all, and the\nsame rules (states, roles, promoted versions in production). A message the rules refuse\nis reported with its status and reason, and the others go on. Each replay is in the audit\nlog as `message.replay`, and the action as `message.bulk-replay`, with the messages named\nand the replays made. The `Idempotency-Key` is required: each message is replayed with\n`<key>:<its id>`, so the same action sent again gives back the replays it made\n(`already-replayed`) and makes only those that are missing. A token asks for 30 of these\nactions a minute at most (429 past them, with `Retry-After`).\n",
         "x-libredi-audit": "message.bulk-replay",
         "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
         "parameters": [
           {
             "name": "environment",
@@ -2297,6 +2298,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Say \"I am on it\" for an incident",
         "description": "Records, once, that the token is on the incident, with an optional note. Acknowledging does\nnot stop the worker's alerts: it tells the team that someone is on it. The same incident\nacknowledged again answers 200 with the first acknowledgement. An incident that is not\ncurrent in the environment: 404. Operators acknowledge in test; in production, admins of\nproduction (403 otherwise). It is in the audit log as `alert.acknowledge`.\n",
         "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
         "parameters": [
           {
             "name": "environment",

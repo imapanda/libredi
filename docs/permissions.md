@@ -87,7 +87,7 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too |
 | `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too |
 | `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path |
-| `replayMessages` | `POST /environments/{environment}/messages/replays` | operator | The one of the path |
+| `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path |
 | `listMessages` | `GET /messages` | viewer | The one of the query |
 | `receiveMessage` | `POST /messages` | operator | The one of the query |
 | `receiveArchivedMessage` | `POST /messages/archived` | operator | The one of the body (403 when the token does not have it) |
@@ -100,6 +100,8 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `getAlertSettings` | `GET /environments/{environment}/alert-settings` | viewer | The one of the path |
 | `saveAlertSettings` | `PUT /environments/{environment}/alert-settings` | admin | The one of the path |
 | `sendTestAlert` | `POST /environments/{environment}/alert-settings/test` | admin | The one of the path |
+| `listAlertIncidents` | `GET /environments/{environment}/alerts` | viewer | The one of the path |
+| `acknowledgeAlertIncident` | `POST /environments/{environment}/alerts/{incident}/acknowledge` | operator; admin in production | The one of the path |
 | `getUsage` | `GET /usage` | admin | The rows of the token's environments only |
 
 <!-- api-matrix end -->

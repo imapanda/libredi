@@ -1097,6 +1097,7 @@ paths:
         actions a minute at most (429 past them, with `Retry-After`).
       x-libredi-audit: message.bulk-replay
       x-libredi-role: operator
+      x-libredi-role-in-production: admin
       parameters:
         - name: environment
           in: path
@@ -1632,6 +1633,7 @@ paths:
         current in the environment: 404. Operators acknowledge in test; in production, admins of
         production (403 otherwise). It is in the audit log as `alert.acknowledge`.
       x-libredi-role: operator
+      x-libredi-role-in-production: admin
       parameters:
         - name: environment
           in: path

@@ -43,6 +43,8 @@ const bodyNamesEnvironment = (operation: Operation) => {
 /** A valid body for each operation run below, by operationId. */
 const BODIES: Readonly<Record<string, (environment: string) => object>> = {
   replayMessage: () => ({ mappings: [{ mappingId: "1", version: 1 }] }),
+  replayMessages: () => ({ messageIds: ["0190a0b0-0000-7000-8000-000000000001"] }),
+  acknowledgeAlertIncident: () => ({}),
   receiveArchivedMessage: (environment) => ({
     environment,
     archiveSha256: "a".repeat(64),
@@ -80,8 +82,12 @@ describe("the rules of the permission matrix the 403 sweep cannot reach (#149)",
       const body = BODIES[operation.operationId];
       expect(body, `a request for ${operation.operationId} in BODIES`).toBeDefined();
       const { token, call } = await setup();
+      // An incident is named by its 64 hex digits: anything else stops at the schema, before the role.
       const url = (environment: string) =>
-        path.replace("{environment}", environment).replace(/\{\w+\}/g, "x");
+        path
+          .replace("{environment}", environment)
+          .replace("{incident}", "a".repeat(64))
+          .replace(/\{\w+\}/g, "x");
       const needed = operation["x-libredi-role-in-production"] as "admin";
       const below = (await token("operator", ["production"])) as string;
       const refused = await call(below, method, url("production"), body?.("production"));
