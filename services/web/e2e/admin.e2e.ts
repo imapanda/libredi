@@ -129,7 +129,9 @@ test("a token is created, shown once, and revoked", async ({ page }) => {
   await expect(
     page.getByRole("row").filter({ has: row }).getByText("Revoked", { exact: true }),
   ).toBeVisible();
-  await expect(row).toBeFocused();
+  await expect(
+    page.getByText("The token “browser spec” is revoked: it no longer works."),
+  ).toBeFocused();
 });
 
 test("unsaved changes of a mapping are not lost without a question", async ({ page }) => {
