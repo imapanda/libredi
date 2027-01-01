@@ -57,13 +57,15 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
 so a service has only the queues it was given: the service that consumes a queue gets its tables
 and its dead-letter queue (`api.grant_queue`), and a service that only sends to it can insert a job
-and get its id, nothing more (`api.grant_send`,
+(its message, when it is visible, its headers) and get its id, nothing more (`api.grant_send`,
 [`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
 `worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
 msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
 sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer
 updates `last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that
-column only.
+column only: no service sets the throttle interval. The column is granted on every row, so a service
+can still move when another's queue was last notified, which delays its wake-ups (its consumer also
+polls), never its jobs.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -225,7 +227,8 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
 
 - `api.outputs`: each run of the mappings of a message gives an output, version 1, then a new
   version linked to the one before (`replay_of`), with the mapping versions it used and its files
-  (`api.output_files`). The worker records it with `api.record_output`.
+  (`api.output_files`). The worker records it with `api.worker_record_output`, which calls
+  `api.record_output` as its owner: no service calls that one itself (#558).
 - Each output has an **idempotency key**. `api.record_delivery(output, endpoint, delivered)` records
   an attempt and gives the key to send with it: the same at every attempt, so that a delivery
   retried after a timeout cannot be imported twice by an ERP or partner that checks it, and says

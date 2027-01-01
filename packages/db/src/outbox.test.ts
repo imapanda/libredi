@@ -132,13 +132,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the outbox", () => {
         asWorker("SELECT api.apply_transition($1, 'received', 'parsed', 'worker')", [id]),
       ),
     ).toBe("42501");
-    for (const call of [
-      "SELECT api.record_transition($1, 'received', 'parsed', 'worker')",
-      "SELECT * FROM api.move_and_enqueue($1, 'received', 'parsed', 'worker', $2)",
-    ]) {
-      expect(await sqlState(() => asWorker(call, call.includes("$2") ? [id, job(id)] : [id]))).toBe(
-        "42501",
-      );
+    const calls: [string, unknown[]][] = [
+      ["SELECT api.record_transition($1, 'received', 'parsed', 'worker')", [id]],
+      ["SELECT * FROM api.move_and_enqueue($1, 'received', 'parsed', 'worker', $2)", [id, job(id)]],
+    ];
+    for (const [call, values] of calls) {
+      expect(await sqlState(() => asWorker(call, values)), call).toBe("42501");
     }
   });
 

@@ -5,8 +5,9 @@ import { migrate } from "./migrate.ts";
 import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
 /*
- * Gap-free numbering (reliability rule 7): transactions allocate references at the same time, as
- * the worker would, and some of them roll back. Whatever the order, the references of the
+ * Gap-free numbering (reliability rule 7): transactions allocate references at the same time, and
+ * some of them roll back. They call api.allocate_reference as its owner: the worker reaches it
+ * through api.allocate_flow_reference (stores.test.ts, #558). Whatever the order, the references of the
  * transactions that commit are 1, 2, 3... with no gap and no repeat, and the counter is ready for
  * the next one.
  */
@@ -40,7 +41,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
     await database?.drop();
   });
 
-  /** One transaction: allocate as the worker, keep the reference, then commit or roll back. */
+  /** One transaction: allocate, keep the reference, then commit or roll back. */
   const allocate = async (partner: number, kind: string, commit: boolean, pauseMs: number) => {
     const client = await pool.connect();
     try {

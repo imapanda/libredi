@@ -557,6 +557,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as(role, `SELECT count(*) FROM pgmq.a_${queue}`)).toBe("42501");
       expect(await as(role, `SELECT count(*) FROM pgmq.q_${queue}_dlq`)).toBe("42501");
       expect(await as(role, "SELECT pgmq.send($1, '{}'::jsonb)", [`${queue}_dlq`])).toBe("42501");
+      // A job as pgmq.send makes it, with a delay too: not one whose id, reads or dates it chose.
+      expect(
+        await as(role, "SELECT pgmq.send($1, '{}'::jsonb, 30)", [queue]),
+        "a delayed send",
+      ).toBeNull();
+      expect(
+        await as(role, `INSERT INTO pgmq.q_${queue} (vt, message) VALUES (now(), '{}')`),
+      ).toBeNull();
+      for (const column of ["msg_id", "read_ct", "enqueued_at", "last_read_at"]) {
+        const value = column === "msg_id" || column === "read_ct" ? "1" : "now()";
+        expect(
+          await as(
+            role,
+            `INSERT INTO pgmq.q_${queue} (${column}, vt, message) OVERRIDING SYSTEM VALUE VALUES (${value}, now(), '{}')`,
+          ),
+          column,
+        ).toBe("42501");
+      }
+      // The ids, which send returns, say how many jobs wait: never what they are.
+      expect(await as(role, `SELECT count(msg_id), max(msg_id) FROM pgmq.q_${queue}`)).toBeNull();
+      // The ids come from the identity column: the sequence is not the sender's.
+      expect(await as(role, `SELECT nextval('pgmq.q_${queue}_msg_id_seq')`)).toBe("42501");
     });
 
     it.each([
@@ -574,6 +596,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         expect(await as(role, "SELECT api.grant_send('messages', 'libredi_api')"), role).toBe(
           "42501",
         );
+        // Not only for want of the schema: the function itself is not the services'.
+        const { rows } = await client.query<{ may: boolean }>(
+          "SELECT has_function_privilege($1, 'api.grant_send(text, text)', 'EXECUTE') AS may",
+          [role],
+        );
+        expect(rows[0]?.may, role).toBe(false);
       }
     });
 

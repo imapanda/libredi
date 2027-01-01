@@ -787,7 +787,7 @@ export class PgEndpointDirectory implements EndpointDirectory {
   }
 }
 
-/** Jobs to the worker: pgmq.send on the queue (api.grant_queue gives the api `messages`). */
+/** Jobs to the worker: pgmq.send on the queue (api.grant_send lets the api send to `messages`). */
 export class PgProcessingQueue implements ProcessingQueue {
   readonly #pool: Db;
 
