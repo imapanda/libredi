@@ -206,9 +206,8 @@ What it does not count, and what to add to it for a real machine:
   (its TTL), the partners who allow one address: they take longer than the rest.
 - **The images**: a release pulls them instead of building them, a few hundred MB, which depends
   on the network.
-- **The size of the archive**: the restore grows with it. Most of the 70 s was the copy of the
-  objects into the archive, one at a time. Since
-  [#503](https://github.com/imapanda/libredi/issues/503), `restore.sh` links the objects into
-  place in one pass, so the archive now weighs less in this table, which was measured before.
-  A message usually has several files in the archive (the file received, its documents, what it
-  was written to): count a few times its number of messages ([storage](operations.md#storage)).
+- **The size of the archive**: the restore grows with it. These times were taken when the objects
+  were copied into the archive one at a time; they are now linked into place in one pass (#525,
+  [restore](backup.md#restore)), and the drill was not timed again. A message usually has several
+  files in the archive (the file received, its documents, what it was written to): time a restore
+  of your own backup before you rely on a figure ([storage](operations.md#storage)).

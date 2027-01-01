@@ -72,10 +72,12 @@ by environment, never their `sum`.
 | `libredi_acknowledgement_oldest_wait_seconds` | `environment` | Oldest acknowledgement awaited; alert past a day |
 | `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting, or never counted since its start |
 
-These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
+These are close to the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
-worker or the connectors, which send the in-app alerts, are down. Without `METRICS_PORT` on the api,
-none of them is counted, and the alerts that read them stay silent.
+worker or the connectors, which send the in-app alerts, are down. One differs: the acknowledgements
+awaited also count the interchanges that did not ask for one, which the in-app alert leaves out
+(#653). Without `METRICS_PORT` on the api, none of them is counted, and the alerts that read them
+stay silent.
 
 From the worker, about the in-app alerts it sends (#457):
 
@@ -127,5 +129,5 @@ fails the test until it moves to the tables of live metrics.
 [runbook](runbook.md) (`runbook_url`).
 
 Not checked yet: the import into a real Grafana, and the alerts of the services against real
-series. The stack has no
-Prometheus or Grafana add-on; running them is a choice of the deployment.
+series. Prometheus and Alertmanager are an optional overlay, `compose.monitoring.yaml`
+([monitoring](monitoring.md)); Grafana is a choice of the deployment.

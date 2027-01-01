@@ -198,9 +198,10 @@ itself, and promoting the flow to production, are in [partner onboarding](partne
 port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set the public address of the
 machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-gateway`. Open that
 port in the cloud's security group to your partners' addresses only, when you know them: as for
-HTTPS, the host firewall does not filter it, and the gateway has no protection of its own against
-password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
-which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
+HTTPS, the host firewall does not filter it. The gateway takes keys only and bans an address whose
+logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give
+partners the fingerprint of its host key, which they pin:
+`ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and in the
@@ -467,12 +468,15 @@ another machine, from the addresses of the [registry generator](registry-generat
 archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
 
 **7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
-`in/`, here the fictitious order of the reference flow, sent by the GLN of
-step 3; the first connection asks to accept the host key, to compare with the
-fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
-its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
+`in/`, here the fictitious order of the reference flow, sent by the GLN of step 3. The first
+connection asks to accept the host key: compare it with the fingerprint of step 1, answer `yes`,
+then leave with `bye`. The second sends the file without asking anything (`-b` never asks, and
+refuses a server it does not know). The file moves to `in/.processed/`, the console's
+**Messages** page shows its message, from `received` to `delivered`, and the ERP's file is in
+`data/erp/in/`:
 
 ```bash
+sftp -P 2022 -i ~/retail retail@edi.example.org
 printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
   sftp -b - -P 2022 -i ~/retail retail@edi.example.org
 curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
