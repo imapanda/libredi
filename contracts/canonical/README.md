@@ -1,6 +1,6 @@
 # Canonical documents
 
-Libredi's neutral model of the four business documents a trading relationship needs. A partner
+Libredi's neutral model of the business documents a trading relationship needs. A partner
 mapping turns a message into one of them and an ERP export reads one, so the two sides never
 meet directly and a new partner or a new ERP format costs one mapping, not one per pair (see
 [architecture](../../docs/architecture.md) and
@@ -11,6 +11,8 @@ meet directly and a new partner or a new ERP format costs one mapping, not one p
 | Order | [`order.schema.json`](v1/order.schema.json) | [`order.json`](v1/examples/order.json) | Parties, requested delivery date, references, lines with product, quantity and price |
 | Order response | [`order-response.schema.json`](v1/order-response.schema.json) | [`order-response.json`](v1/examples/order-response.json) | Accepted, changed or rejected as a whole and per line, with ordered and confirmed quantities and the confirmed price |
 | Despatch advice | [`despatch-advice.schema.json`](v1/despatch-advice.schema.json) | [`despatch-advice.json`](v1/examples/despatch-advice.json) | Despatched lines and, optionally, the nested logistic units with their SSCC, contents and batch numbers |
+| Receiving advice | [`receiving-advice.schema.json`](v1/receiving-advice.schema.json) | [`receiving-advice.json`](v1/examples/receiving-advice.json) | What was received and accepted per line, and the reason of each difference with what was announced |
+| Order change | [`order-change.schema.json`](v1/order-change.schema.json) | [`order-change.json`](v1/examples/order-change.json) | The lines added, changed or cancelled in an order, with their values after the change, or the cancellation of the whole order |
 | Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms |
 
 [`common.schema.json`](v1/common.schema.json) holds what they share: party, address,
@@ -54,8 +56,8 @@ SSCC. Everything in them is fictitious.
 A document says which schema it follows: `"documentType": "order", "schemaVersion": 1`. The
 schemas of a version live in `contracts/canonical/v<N>/` and their `$id` contains it.
 
-- **Within a version**, only compatible changes: add an optional property or definition, or
-  relax a constraint.
+- **Within a version**, only compatible changes: add a document type, an optional property or a
+  definition, or relax a constraint.
 - **A new major version** is needed to remove or rename a property, make one required, tighten
   a constraint or add a value to an enumeration. It is published in `v2/` next to `v1/`, which
   stays until no mapping targets it.
@@ -85,6 +87,21 @@ pnpm --filter @libredi/contracts generate
 
 The CI regenerates the types in memory and fails when the committed file differs, so the types
 cannot drift from the schemas. Go types come with the generated clients of issue #182.
+
+## Adding a document type
+
+1. Write its schema and an example in `v1/`, from the definitions of `common.schema.json`.
+2. Add it to `CANONICAL_DOCUMENTS` in
+   [`canonical.ts`](../../packages/contracts/src/canonical.ts), to the `documentType` of the
+   [mapping schema](../mapping/mapping.schema.json), and, with the message types it stands for, to
+   `MESSAGE_TYPES` in [`retention.ts`](../../services/worker/src/runtime/retention.ts). Tests fail
+   until the three agree.
+3. Add its variants to `canonical.test.ts`, and regenerate: the types (above), then the validator
+   of the console (`pnpm --filter @libredi/web generate`).
+4. Add a reference flow each way to [`examples/flows`](../../examples/README.md), and the message
+   type to the tests of `packages/cli/src/reference-messages.test.ts`, to the
+   [mapping reference](../../docs/mapping-reference.md#message-types) and to the names the console
+   shows (`services/web/src/features/message-types`).
 
 ## Changing a schema
 

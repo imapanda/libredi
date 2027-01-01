@@ -42,7 +42,7 @@ fixtures:
 | `version` | yes | Revision, a whole number from 1; a promoted revision is never edited |
 | `flow.direction` | yes | `inbound` (message to canonical) or `outbound` (canonical to message) |
 | `flow.message` | yes | `syntax` (`edifact`, `x12`, `csv`, `fixed-width`, `json`, `xml`), `type`, optional `version` |
-| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`), `schemaVersion: 1` |
+| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`), `schemaVersion: 1` |
 | `lookups` | no | Tables of string keys to string values, by name |
 | `fields` | yes | The properties of the output, by name (below) |
 | `fixtures` | yes | At least one: `name` (unique), `input`, `expected` |
@@ -110,6 +110,68 @@ corpus, shortened):
   ]
 }
 ```
+
+## Message types
+
+What the reference mappings of [`examples/flows`](../examples/README.md) read and write for each
+message, to start a mapping of your own from. They follow the message structure of D.96A, with
+the segments and the codes that two fictitious partners use, no more: your partner's guide decides
+for yours. The group numbers of another directory differ (`SG26` is the line of an ORDCHG in
+D.96A, `SG27` in D.01B), so a mapping is written for one directory.
+
+| Message | Canonical document | Reference flows |
+| --- | --- | --- |
+| ORDERS | `order` | [`orders-to-csv`](../examples/flows/orders-to-csv) |
+| ORDRSP | `orderResponse` | [`ordrsp-to-csv`](../examples/flows/ordrsp-to-csv), [`csv-to-ordrsp`](../examples/flows/csv-to-ordrsp) |
+| DESADV | `despatchAdvice` | [`desadv-to-csv`](../examples/flows/desadv-to-csv), [`csv-to-desadv`](../examples/flows/csv-to-desadv) |
+| INVOIC | `invoice` | [`invoic-to-csv`](../examples/flows/invoic-to-csv), [`csv-to-invoic`](../examples/flows/csv-to-invoic) |
+| [RECADV](#recadv-receiving-advice) | `receivingAdvice` | [`recadv-to-csv`](../examples/flows/recadv-to-csv), [`csv-to-recadv`](../examples/flows/csv-to-recadv) |
+| [ORDCHG](#ordchg-order-change) | `orderChange` | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv), [`csv-to-ordchg`](../examples/flows/csv-to-ordchg) |
+
+### RECADV, receiving advice
+
+What the receiver counted, against what was announced.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e2`; `DTM` 137, 50 | `documentNumber`; `issueDate`, `receivedDate` |
+| `SG1.RFF` `AAK`, `ON` | `references`: the despatch advice, the order |
+| `SG4.NAD` `BY`, `SU`, `DP` | `parties`: `buyer`, `supplier`, `shipTo` |
+| `SG16.SG22.LIN` | One of `lines`; the levels (`CPS`) are not kept |
+| `QTY` 12, 48, 194 | `despatchedQuantity`, `receivedQuantity` (required), `acceptedQuantity` |
+| `QVR` | One of `discrepancies`: its quantity, and its reason from the discrepancy code (`AC` `excess`, `AE` `notAnnounced`, `AF` `damaged`, `AG` `late`) or else from the quantity qualifier (119 `missing`, 121 `excess`, 124 `damaged`) |
+| `SG26.GIN` `BJ`, `BX` | `sscc`, `batchNumber` |
+
+- **No accepted quantity means that all of it is accepted**: the ERP mapping writes the quantity
+  received in its place.
+- **QVR gives no unit**: its quantity is in the unit of the quantity received. A document that has
+  a discrepancy in another unit is refused on the way out.
+- **Refused on the way out**: a reason without an agreed code (`expired`, `wrongProduct`, `other`),
+  and a note, which RECADV D.96A has no segment for (D.01B has `FTX`).
+
+### ORDCHG, order change
+
+What changes in an order that was already sent, and nothing else.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 4, 1 | `changeKind`: `change`, `cancellation` of the whole order |
+| `BGM.e2`; `DTM` 137, 2 | `documentNumber` (of the change); `issueDate`, `requestedDeliveryDate` |
+| `SG1.RFF` `ON`, and its `DTM` 171 | `references`: the order, with its date. Required: a change that names no order is refused |
+| `SG3.NAD` `BY`, `SU`, `DP` | `parties`: `buyer`, `supplier`, `shipTo` |
+| `SG8.CUX` 2 | `currency` |
+| `SG26.LIN.e2` 1, 2, 3, 4 | `action` of the line: `added`, `cancelled`, `changed`, `unchanged` |
+| `QTY` 21, 18 | `quantity` after the change, `previousQuantity` before it |
+| `SG30.PRI` `AAA`; `DTM` 2 | `unitPrice`, `requestedDeliveryDate` of the line |
+| `FTX`, of the message or a line | `notes` |
+
+- **The line number is that of the order**, so that the ERP finds what changes; an added line has a
+  new one, and always a quantity.
+- **What is not there does not change.** A mapping for a partner that sends the whole order again
+  (its lines without a change marked with action 4) gives `unchanged` lines, which the ERP can
+  skip.
+- **Refused on the way out**: a note longer than one line of `FTX` (70 characters), rather than
+  cut.
 
 ## JSONata cheat sheet
 

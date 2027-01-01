@@ -606,7 +606,9 @@ describe("configuration screens", () => {
     await user.selectOptions(screen.getByLabelText("Mapping"), "7");
     expect((screen.getByLabelText("Mapping version") as HTMLInputElement).value).toBe("2");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByRole("rowheader", { name: "broken orders" })).toBeTruthy();
+    const row = (await screen.findByRole("rowheader", { name: "broken orders" })).closest("tr");
+    // What an ORDERS is, for a person who does not know the code.
+    expect(within(row as HTMLElement).getByText("order")).toBeTruthy();
     expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
 
     await user.click(

@@ -7,6 +7,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { messageTypeName, NAMED_MESSAGE_TYPES } from "../features/message-types/names.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -15,7 +16,7 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 type NewFlow = Components["schemas"]["NewFlow"];
 
 export function FlowsPage() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { api } = useSession();
   const admin = roleAllows(useMe().role, "admin");
   const start = useStartEnvironment("test");
@@ -75,6 +76,9 @@ export function FlowsPage() {
                 <td>
                   {t(`flows.direction.${flow.direction}`)} {flow.messageType} {flow.messageVersion}
                   {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
+                  {messageTypeName(flow.messageType, language) !== undefined && (
+                    <p className="hint">{messageTypeName(flow.messageType, language)}</p>
+                  )}
                 </td>
                 <td>
                   <ol className="plain">
@@ -115,7 +119,7 @@ export function FlowsPage() {
 }
 
 function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone: () => void }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
@@ -217,8 +221,16 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
         {...set("messageType")}
         required
         pattern="[A-Z0-9]{1,6}"
+        list={`${id}-types`}
         aria-describedby={`${id}-type-hint`}
       />
+      <datalist id={`${id}-types`}>
+        {NAMED_MESSAGE_TYPES.filter((type) => type !== "CONTRL").map((type) => (
+          <option key={type} value={type}>
+            {messageTypeName(type, language)}
+          </option>
+        ))}
+      </datalist>
       <p id={`${id}-type-hint`} className="hint">
         {t("flows.field.messageTypeHint")}
       </p>

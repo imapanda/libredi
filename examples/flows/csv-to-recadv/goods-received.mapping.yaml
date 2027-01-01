@@ -1,0 +1,130 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP goods received (CSV) to canonical receiving advice
+description: >-
+  Reads one receipt of the ERP's goods received file (its H row, its R rows, its L rows and its D
+  rows) and builds the canonical receiving advice. Quantities are copied as the ERP counted them:
+  nothing is computed here. A D row whose line is not in the receipt is refused.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: goods-received
+    version: "1"
+  canonical:
+    documentType: receivingAdvice
+    schemaVersion: 1
+lookups:
+  kinds:
+    DESPATCH: despatchAdvice
+    ORDER: order
+  reasons:
+    SHORT: missing
+    OVER: excess
+    DAMAGED: damaged
+    EXPIRED: expired
+    UNANNOUNCED: notAnnounced
+    WRONG: wrongProduct
+    LATE: late
+fields:
+  documentType:
+    expression: '"receivingAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: >-
+      ($lost := discrepancies[$not(line in $root.lines.line)];
+      $exists($lost)
+        ? $error("receipt " & header.receiptNumber & " has a D row for line " & $lost[0].line & ", which has no L row")
+        : header.receiptNumber)
+  issueDate:
+    expression: header.issueDate
+  receivedDate:
+    expression: header.receivedDate
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln: { expression: header.buyerGln }
+      supplier:
+        fields:
+          gln: { expression: header.supplierGln }
+      shipTo:
+        fields:
+          gln: { expression: header.shipToGln }
+  references:
+    forEach: references
+    fields:
+      type:
+        expression: '$lookup($lookups.kinds, kind) ?? $error("unknown reference kind " & kind)'
+      value: { expression: number }
+  lines:
+    forEach: lines
+    fields:
+      lineNumber: { expression: line }
+      product:
+        fields:
+          gtin: { expression: gtin }
+      despatchedQuantity:
+        fields:
+          value: { expression: despatched }
+          unit: { expression: 'despatched ? unit' }
+      receivedQuantity:
+        fields:
+          value: { expression: received }
+          unit: { expression: unit }
+      acceptedQuantity:
+        fields:
+          value: { expression: accepted }
+          unit: { expression: 'accepted ? unit' }
+      discrepancies:
+        forEach: '($line := line; $unit := unit; $root.discrepancies[line = $line].{"item": $, "unit": $unit})'
+        fields:
+          reason:
+            expression: '$lookup($lookups.reasons, item.reason) ?? $error("unknown reason " & item.reason)'
+          quantity:
+            fields:
+              value: { expression: item.quantity }
+              unit: { expression: 'item.quantity ? unit' }
+      sscc:
+        expression: 'sscc ? $split(sscc, " ")[]'
+        note: The units a line arrived on, with a space between, in one column.
+      batchNumber: { expression: batch }
+fixtures:
+  - name: a line accepted in part
+    input:
+      header:
+        receiptNumber: REC-0101
+        issueDate: "2030-10-21"
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"
+      references:
+        - { kind: DESPATCH, number: DES-0001 }
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          despatched: "48"
+          received: "48"
+          accepted: "42"
+          unit: PCE
+          sscc: 395200000000000012 395200000000000029
+      discrepancies:
+        - { line: 1, reason: DAMAGED, quantity: "6" }
+    expected:
+      documentType: receivingAdvice
+      schemaVersion: 1
+      documentNumber: REC-0101
+      issueDate: "2030-10-21"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: despatchAdvice, value: DES-0001 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          despatchedQuantity: { value: "48", unit: PCE }
+          receivedQuantity: { value: "48", unit: PCE }
+          acceptedQuantity: { value: "42", unit: PCE }
+          discrepancies: [{ reason: damaged, quantity: { value: "6", unit: PCE } }]
+          sscc: ["395200000000000012", "395200000000000029"]

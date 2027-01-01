@@ -93,6 +93,7 @@ const dataElements: Record<string, DataElementView> = {
   "3412": element("contact name", "an", 1, AN),
   "3413": element("contact code", "an", 1, AN),
   "3453": element("language", "an", 1, AN),
+  "4221": element("discrepancy", "an", 1, AN),
   "4233": element("marking instruction", "an", 1, AN),
   "4347": element("product identification function", "an", 1, AN),
   "4440": element("free text", "an", 1, 50),
@@ -108,6 +109,7 @@ const dataElements: Record<string, DataElementView> = {
   "5375": element("price type", "an", 1, AN),
   "6060": element("quantity", "an", 1, AN),
   "6063": element("quantity qualifier", "an", 1, AN),
+  "6064": element("quantity variance", "n", 1, N),
   "6066": element("control value", "an", 1, AN),
   "6069": element("control qualifier", "an", 1, AN),
   "6343": element("currency type", "an", 1, AN),
@@ -148,6 +150,7 @@ const composites: RegistryView["composites"] = {
     name: "Test item description",
     components: [C("0000"), C("0000"), C("0000"), C("7008")],
   },
+  C279: { name: "Test quantity variance", components: [M("6064"), C("6063")] },
   C504: { name: "Test currency details", components: [M("6347"), C("6345"), C("6343")] },
   C506: { name: "Test reference", components: [M("1153"), C("1154")] },
   C507: { name: "Test date and time", components: [M("2005"), C("2380"), C("2379")] },
@@ -201,6 +204,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
   PIA: { name: "Test additional product id", elements: [M("4347"), M("C212")] },
   PRI: { name: "Test price", elements: [C("C509")] },
   QTY: { name: "Test quantity", elements: [M("C186")] },
+  QVR: { name: "Test quantity variances", elements: [C("C279"), C("4221")] },
   RFF: { name: "Test reference", elements: [M("C506")] },
   TAX: {
     name: "Test duty or tax",
@@ -301,6 +305,41 @@ const messages = (release: Release): RegistryView["messages"] => {
           ]),
         ]),
         seg("CNT", "C", SEGMENTS),
+      ],
+    },
+    RECADV: {
+      nodes: [
+        ...header,
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        ...parties("SG4", "SG5"),
+        group("SG16", "CPS", GROUPS, [
+          group("SG22", "LIN", GROUPS, [
+            seg("PIA", "C", SEGMENTS),
+            seg("IMD", "C", SEGMENTS),
+            seg("QTY", "C", SEGMENTS),
+            seg("QVR", "C", SEGMENTS),
+            group("SG26", "GIN", GROUPS),
+          ]),
+        ]),
+        seg("CNT", "C", SEGMENTS),
+      ],
+    },
+    ORDCHG: {
+      nodes: [
+        ...header,
+        seg("FTX", "C", SEGMENTS),
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        ...parties("SG3", "SG4"),
+        group("SG8", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        group(d96a ? "SG26" : "SG27", "LIN", GROUPS, [
+          seg("PIA", "C", SEGMENTS),
+          seg("IMD", "C", SEGMENTS),
+          seg("QTY", "C", SEGMENTS),
+          seg("DTM", "C", SEGMENTS),
+          seg("FTX", "C", SEGMENTS),
+          group(d96a ? "SG30" : "SG32", "PRI", GROUPS),
+        ]),
+        ...trailer,
       ],
     },
   };

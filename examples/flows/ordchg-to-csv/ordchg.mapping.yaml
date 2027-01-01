@@ -1,0 +1,156 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Distributor order changes (EDIFACT ORDCHG D.96A) to canonical order change
+description: >-
+  Reads the ORDCHG a fictitious distributor sends when it changes or cancels an order and builds
+  the canonical order change: the order it is about, the new delivery date, the parties, and per
+  line whether it is added, changed or cancelled, with its values after the change. The distributor
+  sends only the lines that change. A change that names no order is refused.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: ORDCHG
+    version: D.96A
+  canonical:
+    documentType: orderChange
+    schemaVersion: 1
+lookups:
+  changeKinds:
+    "1": cancellation
+    "4": change
+  lineActions:
+    "1": added
+    "2": cancelled
+    "3": changed
+    "4": unchanged
+  referenceTypes:
+    "ON": order
+    CT: contract
+fields:
+  documentType:
+    expression: '"orderChange"'
+  schemaVersion:
+    expression: "1"
+  changeKind:
+    expression: >-
+      $lookup($lookups.changeKinds, BGM.e3)
+      ?? $error("the message function " & BGM.e3 & " is neither a change (4) nor a cancellation (1)")
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 1225, message function (1 cancellation, 4 change)
+  documentNumber:
+    expression: BGM.e2
+  issueDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "137"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  requestedDeliveryDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "2"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  currency:
+    expression: SG8.CUX.e1[c1 = "2"].c2
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln: { expression: 'SG3.NAD[e1 = "BY"].e2.c1' }
+          name: { expression: 'SG3.NAD[e1 = "BY"].e4.c1' }
+      supplier:
+        fields:
+          gln: { expression: 'SG3.NAD[e1 = "SU"].e2.c1' }
+          name: { expression: 'SG3.NAD[e1 = "SU"].e4.c1' }
+      shipTo:
+        fields:
+          gln: { expression: 'SG3.NAD[e1 = "DP"].e2.c1' }
+          name: { expression: 'SG3.NAD[e1 = "DP"].e4.c1' }
+  references:
+    forEach: '"ON" in SG1.RFF.e1.c1 ? SG1 : $error("the change does not name its order (RFF+ON)")'
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, RFF.e1.c1) ?? $error("unknown reference " & RFF.e1.c1)'
+      value:
+        expression: RFF.e1.c2
+      date:
+        expression: >-
+          ($d := DTM[e1.c1 = "171"].e1.c2;
+          $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  notes:
+    expression: 'FTX.$join(e4.*, " ")[]'
+  lines:
+    forEach: SG26
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+      action:
+        expression: >-
+          $lookup($lookups.lineActions, LIN.e2)
+          ?? $error("line " & LIN.e1 & ": unknown action " & LIN.e2)
+        specRef:
+          source: UN/EDIFACT D.96A
+          location: Data element 1229, action request (1 added, 2 deleted, 3 changed, 4 no action)
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'PIA.e2[c2 = "SA"].c1' }
+          description: { expression: 'IMD[e1 = "F"].e3.c4' }
+      quantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = "21"].c2' }
+          unit: { expression: 'QTY.e1[c1 = "21"].c3' }
+      previousQuantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = "18"].c2' }
+          unit: { expression: 'QTY.e1[c1 = "18"].c3' }
+      unitPrice:
+        fields:
+          amount: { expression: 'SG30.PRI.e1[c1 = "AAA"].c2' }
+      requestedDeliveryDate:
+        expression: >-
+          ($d := DTM[e1.c1 = "2"].e1.c2;
+          $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+      notes:
+        expression: 'FTX.$join(e4.*, " ")[]'
+fixtures:
+  - name: a line changed and one cancelled
+    input:
+      BGM: { e1: { c1: "230" }, e2: POC-0100, e3: "4" }
+      DTM: [{ e1: { c1: "137", c2: "20301017", c3: "102" } }]
+      SG1:
+        - RFF: { e1: { c1: "ON", c2: PO-0100 } }
+          DTM: [{ e1: { c1: "171", c2: "20301015", c3: "102" } }]
+      SG3:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" }, e4: { c1: SAMPLE RETAIL SA } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG26:
+        - LIN: { e1: "1", e2: "3", e3: { c1: "9520000010010", c2: EN } }
+          QTY:
+            - { e1: { c1: "21", c2: "18", c3: PCE } }
+            - { e1: { c1: "18", c2: "12", c3: PCE } }
+          SG30: [{ PRI: { e1: { c1: AAA, c2: "1.00" } } }]
+        - LIN: { e1: "3", e2: "2", e3: { c1: "9520000010034", c2: EN } }
+          FTX: [{ e1: AAI, e4: { c1: NO LONGER, c2: IN THE RANGE } }]
+      UNS: { e1: S }
+    expected:
+      documentType: orderChange
+      schemaVersion: 1
+      changeKind: change
+      documentNumber: POC-0100
+      issueDate: "2030-10-17"
+      parties:
+        buyer: { gln: "9520000000011", name: SAMPLE RETAIL SA }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: order, value: PO-0100, date: "2030-10-15" }]
+      lines:
+        - lineNumber: 1
+          action: changed
+          product: { gtin: "9520000010010" }
+          quantity: { value: "18", unit: PCE }
+          previousQuantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "1.00" }
+        - lineNumber: 3
+          action: cancelled
+          product: { gtin: "9520000010034" }
+          notes: [NO LONGER IN THE RANGE]
