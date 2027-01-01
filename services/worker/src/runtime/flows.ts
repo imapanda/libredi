@@ -10,6 +10,7 @@ import {
 } from "@libredi/erp-formats";
 import type { Mapping } from "@libredi/mapping";
 import type { SqlClient } from "@libredi/queue";
+import { deliveryNameProblem, perMessage as perMessageName } from "../pipeline/jobs.ts";
 import {
   type ErpFormat,
   type Flow,
@@ -100,6 +101,9 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
       throw new Error("its format must be csv, fixed-width, json or xml");
   }
 }
+
+/** An id as long as any message's, for the length of a name that holds it. */
+const ANY_MESSAGE = "00000000-0000-4000-8000-000000000000";
 
 /** The names of what goes to a partner hold the message id: as its settings ask, or as they must. */
 const perMessage = (asked: unknown, shared: boolean): { fileNames?: "per-message" } =>
@@ -229,15 +233,23 @@ export function flowOfRecord(
       };
     }
     const fileNames = settings["fileNames"];
+    const outputName =
+      typeof settings["outputName"] === "string"
+        ? settings["outputName"]
+        : `output.${format.format}`;
+    // The names its files would be delivered under, before any file of the partner is accepted
+    // (#654): a name the connectors refuse would fail each message once its CONTRL is sent.
+    for (const name of "files" in format ? format.files.map((file) => file.name) : [outputName]) {
+      const delivered = fileNames === "as-configured" ? name : perMessageName(name, ANY_MESSAGE);
+      const refused = deliveryNameProblem(delivered);
+      if (refused !== undefined) throw problem(`${refused}.`);
+    }
     return {
       ...common,
       direction: "inbound",
       message: { type: record.messageType, ...unh, agency },
       format,
-      outputName:
-        typeof settings["outputName"] === "string"
-          ? settings["outputName"]
-          : `output.${format.format}`,
+      outputName,
       ...(fileNames === "per-message" || fileNames === "as-configured" ? { fileNames } : {}),
       ...(acknowledgements === undefined ? {} : { acknowledgements }),
     };

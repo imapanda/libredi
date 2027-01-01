@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -151,6 +152,26 @@ describe("a stored flow", () => {
     expect(contrls(undefined, true)).toHaveProperty("acknowledgements.fileNames", "per-message");
     // The names of the ERP files are another setting.
     expect(contrls(undefined, true)).not.toHaveProperty("fileNames");
+  });
+
+  it("is refused, before any file is accepted, when its files could not be delivered under their names (#654)", async () => {
+    const record = await example("orders-to-csv");
+    const named = (name: string, more: Record<string, unknown> = {}) => {
+      const format = structuredClone(record.settings["format"]) as { files: { name: string }[] };
+      (format.files[0] as { name: string }).name = name;
+      return { ...record, settings: { ...record.settings, format, ...more } };
+    };
+    expect(refusal(named("orders: daily.csv"))).toBe(
+      "Flow 7: the file name of the delivery has a character Windows refuses (/ \\ : * ? \" < > |): change the file names of the flow's format, or its outputName.",
+    );
+    // As delivered, with the id of the message: CON-<id>.txt is no reserved name, CON.txt is.
+    expect(flowOfRecord(named("CON.txt"), [])).toMatchObject({ direction: "inbound" });
+    expect(refusal(named("CON.txt", { fileNames: "as-configured" }))).toContain("Windows reserves");
+    expect(refusal(named(`${"a".repeat(180)}.csv`))).toContain("221 bytes of UTF-8");
+    const json = await yaml("contracts/erp-formats/v1/examples/order.json.yaml");
+    expect(
+      refusal({ ...record, settings: { format: json, outputName: "orders?.json" } }),
+    ).toContain("a character Windows refuses");
   });
 
   it("leaves the test indicator to the environment, whatever its envelope says (#604)", async () => {
@@ -467,4 +488,105 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
     );
     expect(fields(rows[0].document)).not.toEqual(fields(record.mappings[0]?.document ?? {}));
   });
+
+  it("is listed by the check before an upgrade when the worker would refuse its file names (#654)", async () => {
+    const check = await readFile(new URL("scripts/upgrade-checks/file-names.sql", repo), "utf8");
+    const record = await example("orders-to-csv");
+    const format = record.settings["format"] as { files: object[] };
+    const json = await yaml("contracts/erp-formats/v1/examples/order.json.yaml");
+    const one = async (sql: string, values: unknown[] = []) =>
+      (await owner.query(sql, values)).rows[0]?.id as string;
+    await owner.query("DELETE FROM api.flow_mappings; DELETE FROM api.flows");
+    const environment =
+      (await one("SELECT id FROM api.environments WHERE key = 'test'")) ??
+      (await one("INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id"));
+    const characters = [
+      ..."/\\:*?\"<>|%_'$",
+      "\t",
+      "\u0085",
+      "\u00a0",
+      "\u061c",
+      "\u200b",
+      "\u202e",
+      "\u2069",
+      "\ufeff",
+    ];
+    const names = [
+      ...characters.flatMap((c) => [`a${c}b.csv`, `${c}a.csv`, `a.csv${c}`]),
+      ...[
+        "orders.csv",
+        "ORDERS",
+        ".csv",
+        "a.",
+        "a ",
+        " a",
+        "a .csv",
+        "a. .csv",
+        "a.b.csv",
+        "..",
+        ".",
+      ],
+      ...[
+        "CON",
+        "con.txt",
+        "NUL .csv",
+        "com1",
+        "LPT\u00b2.a.b",
+        "com0",
+        "console",
+        "CONIN$",
+        "aux.",
+      ],
+      ...[159, 160, 196, 197, 200, 201].map((length) => "a".repeat(length)),
+      `${"\u00e9".repeat(80)}.csv`,
+      `${"\u00e9".repeat(90)}.csv`,
+    ];
+    const refusedByTheWorker: string[][] = [];
+    for (const [i, name] of names.entries()) {
+      // A partner for each, as one flow handles a message of a partner.
+      const partner = await one(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, $2) RETURNING id",
+        [environment, `Partner ${i}`],
+      );
+      for (const settings of [
+        { format: { ...format, files: [{ ...format.files[0], name }] } },
+        {
+          format: { ...format, files: [{ ...format.files[0], name }] },
+          fileNames: "as-configured",
+        },
+        { format: json, outputName: name },
+        { format: json },
+      ]) {
+        const flow = `${i} ${settings.format["format" as never]} ${"fileNames" in settings}`;
+        await owner.query(
+          `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings, association_code)
+            VALUES ($1, $2, $3, 'inbound', 'ORDERS', 'D.96A', $4::jsonb, $5)`,
+          [environment, partner, flow, JSON.stringify(settings), randomUUID()],
+        );
+        try {
+          flowOfRecord({ ...record, settings }, []);
+        } catch (error) {
+          const { message } = error as Error;
+          if (message.includes("the file name of the delivery")) {
+            refusedByTheWorker.push([flow, name]);
+          } else {
+            // A name its format refuses too: no version ever ran this flow.
+            expect(message).toContain("its ERP format (settings.format) is not valid");
+            await owner.query("DELETE FROM api.flows WHERE name = $1", [flow]);
+          }
+        }
+      }
+    }
+    // Neither an outbound flow, which names what it sends itself, nor one without a format.
+    await owner.query(
+      `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings)
+        SELECT $1::smallint, min(id), 'outbound', 'outbound', 'DESADV', 'D.96A', $2::jsonb FROM api.partners
+        UNION ALL SELECT $1::smallint, min(id), 'bare', 'inbound', 'INVOIC', 'D.96A', '{}' FROM api.partners`,
+      [environment, JSON.stringify({ format: { format: "csv", files: [{ name: "a:b" }] } })],
+    );
+    const { rows } = await owner.query({ text: check, rowMode: "array" });
+    const listed = (rows as string[][]).map((row) => [row[2], row[4]]);
+    expect(refusedByTheWorker.length).toBeGreaterThan(50);
+    expect(listed.sort()).toEqual(refusedByTheWorker.sort());
+  }, 30_000);
 });
