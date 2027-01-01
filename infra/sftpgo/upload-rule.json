@@ -42,6 +42,49 @@
           ]
         }
       }
+    },
+    {
+      "name": "libredi-intake-renamed",
+      "description": "Post a file renamed in a user's folders (its new name) to the Libredi connectors hook",
+      "type": 1,
+      "options": {
+        "http_config": {
+          "endpoint": "http://connectors:8080/hooks/sftpgo/upload",
+          "username": "sftpgo",
+          "password": { "status": "Plain", "payload": "REPLACE_WITH_LIBREDI_SFTPGO_HOOK_PASSWORD" },
+          "method": "POST",
+          "timeout": 60,
+          "parts": [
+            { "name": "user", "body": "{{.Name}}" },
+            { "name": "path", "body": "{{.VirtualTargetPath}}" },
+            { "name": "file", "filepath": "{{.VirtualTargetPath}}" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "libredi-mkdir-processed-renamed",
+      "description": "Make sure the folder of processed files exists beside a renamed file",
+      "type": 9,
+      "options": {
+        "fs_config": { "type": 3, "mkdirs": ["{{.VirtualTargetDirPath}}/.processed"] }
+      }
+    },
+    {
+      "name": "libredi-move-processed-renamed",
+      "description": "Move a renamed file recorded by Libredi out of the in folder, under a unique name",
+      "type": 9,
+      "options": {
+        "fs_config": {
+          "type": 1,
+          "renames": [
+            {
+              "key": "{{.VirtualTargetPath}}",
+              "value": "{{.VirtualTargetDirPath}}/.processed/{{.Timestamp}}-{{.TargetName}}"
+            }
+          ]
+        }
+      }
     }
   ],
   "event_rules": [
@@ -62,6 +105,29 @@
           "relation_options": { "stop_on_failure": true }
         },
         { "name": "libredi-move-processed", "order": 3 }
+      ]
+    },
+    {
+      "name": "libredi-rename-to-intake",
+      "description": "A file renamed into an in folder (a client that uploads under a temporary name, then renames it) becomes a Libredi message, then moves to in/.processed",
+      "status": 1,
+      "trigger": 1,
+      "conditions": {
+        "fs_events": ["rename"],
+        "options": { "fs_paths": [{ "pattern": "/in/*" }, { "pattern": "/*" }] }
+      },
+      "actions": [
+        {
+          "name": "libredi-intake-renamed",
+          "order": 1,
+          "relation_options": { "stop_on_failure": true }
+        },
+        {
+          "name": "libredi-mkdir-processed-renamed",
+          "order": 2,
+          "relation_options": { "stop_on_failure": true }
+        },
+        { "name": "libredi-move-processed-renamed", "order": 3 }
       ]
     }
   ]
