@@ -70,58 +70,56 @@ export function checkSchema(document: unknown): Problem[] {
 
 let compiled: ReturnType<Ajv2020["compile"]> | undefined;
 
-/** What to say where the JSON Schema offers a choice: ajv lists what is wrong with every branch. */
-const CHOICES: Readonly<Record<string, string>> = {
-  "#/$defs/max/oneOf": 'must be a whole number of at least 1, or "unlimited"',
-  "#/$defs/element/properties/codes/oneOf":
+const FACT = "must be a fact (`from`, one of those in the README), a `text`, or `components`";
+
+/**
+ * What to say where the JSON Schema offers a choice, by the place in the document: ajv lists what is wrong
+ * with every branch, which does not help anyone who meant one of them.
+ */
+const CHOICES: readonly (readonly [RegExp, string])[] = [
+  [/\/(max|maxRepeat)$/, 'must be a whole number of at least 1, or "unlimited"'],
+  [
+    /\/codes$/,
     "must be a list of codes, or an object with a code and its meaning on each line: texts, of 1 to 80 characters, none twice (quote a code that YAML would read as a number or as true or false)",
-  "#/$defs/segment/properties/elements/items/oneOf":
-    "must have either `element` or `composite`, and not both",
-  "#/$defs/rules/items/oneOf":
+  ],
+  [
+    /\/rules\/\d+$/,
     "must be one rule: `allOrNone`, `atLeastOne` or `atMostOne` with two positions or more, or `ifPresent` with `thenAll` or `thenAtLeastOne`",
-  "#/$defs/structure/items/oneOf":
+  ],
+  [
+    /\/structure\/\d+$/,
     "must be either a `segment`, or a `loop` with its `structure` (the `when` of a loop goes to its first segment)",
-  "#/$defs/templates/items/properties/elements/items/oneOf":
-    "must be a fact (`from`, one of those in the README), a `text`, or `components`",
-  "#/$defs/templateValue/oneOf": "must be a fact (`from`, one of those in the README) or a `text`",
-};
+  ],
+  [/^\/acknowledgement\//, FACT],
+  [/\/elements\/\d+$/, "must have either `element` or `composite`, and not both"],
+];
 
 function checkShape(document: unknown): Problem[] {
-  compiled ??= new Ajv2020({ strict: true, allErrors: true, allowUnionTypes: true }).compile(shape);
+  // The schema asks for properties in its branches that it describes beside them, which is no mistake.
+  compiled ??= new Ajv2020({
+    strict: true,
+    strictRequired: false,
+    strictTypes: false,
+    allErrors: true,
+  }).compile(shape);
   if (compiled(document)) {
     return [];
   }
   const errors = compiled.errors ?? [];
-  const choices = errors.filter((error) => error.keyword === "oneOf" || error.keyword === "if");
-  const inside = (error: ErrorObject): boolean =>
-    choices.some(
-      (choice) =>
-        choice !== error &&
-        error.instancePath.startsWith(choice.instancePath) &&
-        (choice.keyword === "if"
-          ? error.schemaPath.includes("/then/")
-          : // The branch of a choice can be a $ref, whose errors have a path of their own.
-            error.instancePath !== choice.instancePath || error.schemaPath !== choice.schemaPath) &&
-        !isOutside(error, choice),
-    );
+  const choices = errors.filter((error) => error.keyword === "oneOf").map((e) => e.instancePath);
   const problems = new Map<string, Problem>();
   for (const error of errors) {
-    if (error.keyword === "propertyNames" || inside(error)) {
+    const { instancePath, schemaPath, keyword } = error;
+    const isOfBranch =
+      /\/(oneOf|then)\//.test(schemaPath) ||
+      choices.some((choice) => instancePath.startsWith(`${choice}/`));
+    if (keyword === "propertyNames" || isOfBranch) {
       continue; // said by the error of the name itself, or of the choice
     }
-    const problem = { path: error.instancePath, message: describe(error) };
+    const problem = { path: instancePath, message: describe(error) };
     problems.set(JSON.stringify(problem), problem);
   }
   return [...problems.values()].slice(0, MAX_PROBLEMS);
-}
-
-/** Whether an error at the place of a choice is about something next to the choice, and not in it. */
-function isOutside(error: ErrorObject, choice: ErrorObject): boolean {
-  return (
-    error.instancePath === choice.instancePath &&
-    !error.schemaPath.startsWith(`${choice.schemaPath}/`) &&
-    error.schemaPath.startsWith(choice.schemaPath.replace(/\/oneOf$/, "/"))
-  );
 }
 
 function describe(error: ErrorObject): string {
@@ -143,7 +141,10 @@ function describe(error: ErrorObject): string {
     case "pattern":
       return `${name}does not match ${String(params["pattern"])}`;
     case "oneOf":
-      return CHOICES[error.schemaPath] ?? "must match exactly one of the choices";
+      return (
+        CHOICES.find(([place]) => place.test(error.instancePath))?.[1] ??
+        "must match exactly one of the choices"
+      );
     default:
       return `${name}${error.message ?? "is not valid"}`;
   }

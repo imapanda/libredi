@@ -39,8 +39,8 @@ describe("the shape of a document", () => {
     ["another version of the format", (d) => (d.formatVersion = 2), "/formatVersion: must be 1"],
     [
       "a type that does not exist",
-      (d) => (d.elements.price.type = "money"),
-      "/elements/price/type: must be one of text, integer, decimal, date, time",
+      (d) => (d.elements.note.type = "money"),
+      "/elements/note/type: must be one of text, integer, decimal, date, time",
     ],
     [
       "decimals that are implied in a text",

@@ -53,9 +53,9 @@ function wrap(text: string): string {
 const INTRO = `# X12 validation errors
 
 What the validator tells you when an ANSI X12 file is wrong, and how to read it. The validator is
-\`validate(bytes, { schemas })\` in [\`@libredi/x12\`](../packages/x12/README.md). Its issues have the fields of the
-[EDIFACT ones](validation-errors.md): \`code\`, \`message\`, \`position\`, \`line\`, \`column\`, \`expected\`,
-\`found\`, \`hint\`, \`severity\` and \`layer\`.
+\`validate(bytes, { schemas })\` in [\`@libredi/x12\`](../packages/x12/README.md). Its issues have the
+fields of the [EDIFACT ones](validation-errors.md): \`code\`, \`message\`, \`position\`, \`line\`,
+\`column\`, \`expected\`, \`found\`, \`hint\`, \`severity\` and \`layer\`.
 
 - **The codes are stable.** A program may switch on \`code\`; renaming one is a breaking change.
   Messages and hints are English text for people: they may be improved without notice.

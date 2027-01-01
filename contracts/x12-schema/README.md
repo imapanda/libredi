@@ -96,7 +96,7 @@ segments:
 transactionSets:
   Q50:
     name: fictitious order
-    group: QO
+    group: QQQ
     structure:
       - { segment: QHD, required: true }
       - loop: party

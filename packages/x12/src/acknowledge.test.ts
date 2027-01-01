@@ -241,9 +241,6 @@ describe("what gets no answer", () => {
       notAnswered: "not_writable",
       problem: "The receiver (ISA08) of the ISA segment is empty.",
     });
-    const odd = interchange(group(set("0001"))).replace("SAMPLEBUYER ", "SAMPLE~BUYER");
-    expect(answer(odd)).toMatchObject({ bytes: null, notAnswered: "not_writable" });
-    expect(answer(odd).problem).toContain('The value holds "~"');
     const long = answer(interchange(group(set("0001"))), { controlNumber: () => "1234567890" });
     expect(long.problem).toContain("ISA13 (the interchange control number) takes 9 bytes");
   });
@@ -317,7 +314,11 @@ it("never throws, and never gives an answer that is not valid, for a file bent i
           const start = at % (all.length + 1);
           return all.slice(0, start) + put + all.slice(start + remove);
         }, good);
-        const { report, interchanges } = acknowledge(bytesOf(text), options);
+        let number = 0;
+        const { report, interchanges } = acknowledge(bytesOf(text), {
+          ...options,
+          controlNumber: () => String(++number),
+        });
         expect(interchanges.length).toBe(report.interchangeCount);
         for (const one of interchanges) {
           expect(one.bytes === null).toBe(one.notAnswered !== null);

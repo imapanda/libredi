@@ -18,10 +18,10 @@ const SELLER = "QPT*SELLER*SAMPLE SUPPLIES";
 const LINE = "QLN*1*12*EACH*ITEM-100";
 const ORDER = [HEADER, BUYER, SELLER, LINE, "QTL*1"];
 
-/** What is wrong: the code, the number of the segment in the transaction set (ST is 1), and the message. */
+/** What is wrong: the code, the index of the segment in the body, and the message. */
 const wrong = (body: readonly string[], schema?: X12Schema): string[] =>
   check(file(body, schema === undefined ? "Q50" : "Q1"), schema).issues.map(
-    ({ code, position, message }) => `${code} ${position.segment - 2}: ${message}`,
+    ({ code, position, message }) => `${code} ${position.segment - 4}: ${message}`,
   );
 
 describe("which schema a transaction set is checked against", () => {
@@ -131,15 +131,9 @@ describe("the structure", () => {
   });
 
   it("tells what could come when a segment is out of order", () => {
-    expect(wrong([HEADER, BUYER, HEADER, LINE, "QTL*1"])).toEqual(
-      [
-        "TOO_MANY_REPETITIONS 2: QHD occurs more often than allowed: 2 occurrences, and at most 1 occurrence.",
-      ]
-        .slice(1)
-        .concat([
-          "SEGMENT_OUT_OF_ORDER 2: The QHD segment is out of order: at this point the transaction set can go on with QTX, QPT (loop party) or QLN (loop line).",
-        ]),
-    );
+    expect(wrong([HEADER, BUYER, HEADER, LINE, "QTL*1"])).toEqual([
+      "SEGMENT_OUT_OF_ORDER 2: The QHD segment is out of order: at this point the transaction set can go on with QTX, QPT (loop party) or QLN (loop line).",
+    ]);
     expect(wrong([...ORDER, LINE])).toEqual([
       "SEGMENT_OUT_OF_ORDER 5: The QLN segment is out of order: nothing more can come at this point of the transaction set.",
     ]);

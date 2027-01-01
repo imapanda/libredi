@@ -172,7 +172,10 @@ export class Summaries implements EnvelopeListener {
   note(draft: IssueDraft): void {
     const set = this.#set;
     const info = ISSUE_CATALOGUE[draft.code];
-    const isEnvelope = (draft.layer ?? info.layer) === "envelope" || ENVELOPE.has(draft.tag ?? "");
+    // What is missing at the end of a transaction set is found at its SE, and is not about it.
+    const isEnvelope =
+      (draft.layer ?? info.layer) === "envelope" ||
+      (info.layer === "tokenizer" && ENVELOPE.has(draft.tag ?? ""));
     if (set !== null && !isEnvelope) {
       set.errorCount++;
       set.detailCount++;
