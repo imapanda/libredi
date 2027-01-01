@@ -111,14 +111,14 @@ the folder of the stack:
    with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
    Then check the promoted mappings against the new engine, with an API token of the running
    instance that is allowed in every environment: `LIBREDI_API_TOKEN=<token> pnpm --filter
-   @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the engine that runs it is not: the version
-   of `jsonata` is in the release notes, and each mapped message records the engine of the
-   worker's release (`engine` in the `detail` of its move to `mapped`, in `api.transitions`).
-   Every version that an enabled flow runs must pass: one that fails would map its messages
-   differently after the upgrade. Fix it in test, promote the flow with the new version, and run the
-   check again. The versions that no flow runs any more are listed apart, as warnings: only the
-   replay of an old message runs them. A release that changes the engine is best upgraded
-   all at once, not one service at a time.
+   @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the
+   engine that runs it is not: the version of `jsonata` is in the release notes, and each mapped
+   message records the engine of the worker's release (`engine` in the `detail` of its move to
+   `mapped`, in `api.transitions`). Every version that an enabled flow runs must pass: one that
+   fails would map its messages differently after the upgrade. Fix it in test, promote the flow with
+   the new version, and run the check again. The versions that no flow runs any more are listed
+   apart, as warnings: only the replay of an old message runs them. A release that changes the
+   engine is best upgraded all at once, not one service at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here

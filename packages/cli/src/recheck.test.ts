@@ -128,12 +128,10 @@ describe("libredi recheck", () => {
     });
     const ran = await recheck(fetch);
     expect(ran.status).toBe(1);
-    expect(ran.out).toContain(
-      `Engine: ${MAPPING_ENGINE}. Enabled flows run 2 of the 2 promoted or retired mapping versions.`,
-    );
-    expect(ran.out).toMatch(/pass mapping 1 version 1 \(.*\): \d+ fixtures/);
-    expect(ran.out).toContain("FAIL mapping 2 version 1");
-    expect(ran.out).toContain("Result: 1 of the 2 versions that enabled flows run fail on");
+    expect(ran.out).toContain(`Engine: ${MAPPING_ENGINE}.`);
+    expect(ran.out).toMatch(/pass mapping 1 version 1 \([^)]*(\([^)]*\))?\): \d+ fixture/);
+    expect(ran.out).toMatch(/FAIL mapping 2 version 1 .*: the output is not the one expected/);
+    expect(ran.out).toContain("Result: 1 of the 2 versions that enabled flows run fails on");
     // A draft runs only in test: it is not part of the upgrade's question.
     expect(ran.out).not.toContain("mapping 1 version 2");
     // Nothing is written: these are reads.
@@ -162,13 +160,12 @@ describe("libredi recheck", () => {
     const ran = await recheck(after.fetch);
     expect(ran.status).toBe(0);
     expect(ran.out).toContain("pass mapping 1 version 2");
-    // The versions that only a replay runs are still checked, and said, apart.
-    const [service, replays] = ran.out.split("Versions that no enabled flow runs");
-    expect(service).not.toContain("version 1");
-    expect(replays).toContain("warn mapping 1 version 1");
-    expect(replays).toContain("warn mapping 1 version 3");
-    expect(replays).not.toContain("FAIL mapping");
-    expect(ran.out).toContain("Warning: 2 other versions fail");
+    // The versions that only a replay runs are still checked, and said, and do not decide.
+    expect(ran.out).toMatch(/warn mapping 1 version 1 .*, which no flow runs: the output is not/);
+    expect(ran.out).toMatch(/warn mapping 1 version 3 .*, which no flow runs: the output is not/);
+    expect(ran.out).not.toContain("FAIL mapping");
+    expect(ran.out).toContain("only the replay of an old message: 2, of which 2 fail.");
+    expect(ran.out).toContain("Result: the version that enabled flows run passes on");
   });
 
   it("counts every environment and every step of a chain, and no disabled flow", async () => {
@@ -183,7 +180,12 @@ describe("libredi recheck", () => {
       [{ production: [{ runs: ["1.1"] }, { runs: ["2.1"], enabled: false }] }, 0],
     ] as const) {
       const { fetch } = await instance(versions, flows as unknown as Flows);
-      expect((await recheck(fetch)).status, JSON.stringify(flows)).toBe(status);
+      const ran = await recheck(fetch);
+      expect(ran.status, JSON.stringify(flows)).toBe(status);
+      // Whoever enables that flow after the upgrade would run a version that fails.
+      if (status === 0) {
+        expect(ran.out).toMatch(/warn mapping 2 version 1 .*, which only a disabled flow runs/);
+      }
     }
   });
 
@@ -227,7 +229,7 @@ describe("libredi recheck", () => {
     });
     expect(ran.status).toBe(0);
     expect(ran.out).toContain(
-      `Result: the fixtures of every version that an enabled flow runs pass on ${MAPPING_ENGINE}.`,
+      `Result: the version that enabled flows run passes on ${MAPPING_ENGINE}.`,
     );
   });
 
@@ -288,7 +290,7 @@ describe("libredi recheck", () => {
     expect(ran.status).toBe(0);
     expect(ran.out).toContain("warn mapping 1 version 1");
     expect(ran.out).toContain(
-      "gives what its 1 fixture expect, but this release refuses 1 as a fixture",
+      "the output is the one expected (1 fixture), but this release refuses 1 as a fixture",
     );
     expect(ran.out).toMatch(
       /FIXTURE_INVALID: input must NOT have additional properties \(colour\)/,

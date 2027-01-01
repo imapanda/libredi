@@ -238,25 +238,28 @@ token of `LIBREDI_API_TOKEN` (any role, allowed in every environment), and chang
 - **What decides is the versions that an enabled flow runs**, in any environment. To repair one that
   fails, make a version that passes, and have the flows run it: the old one stays in the instance,
   and no longer counts ([#652](https://github.com/imapanda/libredi/issues/652)).
-- **The other versions**, superseded or retired, only run when an old message is replayed with
-  them. They are checked too and listed apart; one that fails is a warning.
-- **A fixture that this release refuses** (`FIXTURE_INVALID`: its canonical document breaks a rule
-  newer than the version) is a warning when the mapping gives what it expects: the engine gives the
-  same output as before. Correct the fixture in the next version, or its promotion is refused.
+- **The other versions**, promoted and replaced since, or retired, only run when an old message is
+  replayed with them. They are checked too; one that fails is a warning, which says when a
+  disabled flow runs it: do not enable that flow before it runs a version that passes.
+- **A fixture that this release refuses** (`FIXTURE_INVALID`: it breaks a rule newer than the
+  version) is a warning when the mapping gives the output it expects, which is all the engine is
+  asked. It may say little of real messages, for example when it holds a number where a message
+  gives text: correct it in the next version, whose promotion is refused otherwise.
 - **Drafts are left out**: they run in test only.
 
 An instance whose enabled flows run no promoted version is not a pass: nothing was checked (3).
 
+Each line is printed as it is known, one mapping after the other:
+
 ```text
-Engine: jsonata 2.3.3. Enabled flows run 2 of the 3 promoted or retired mapping versions.
-pass mapping 1 version 2 (Order to CSV): 3 fixtures
-FAIL mapping 2 version 1 (Order to CSV):
+Engine: jsonata 2.3.3.
+warn mapping 1 version 1 (Order to CSV), which no flow runs: the output is not the one expected
   FAIL first order
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
-Versions that no enabled flow runs, only the replay of an old message:
-pass mapping 1 version 1 (Order to CSV): 3 fixtures
-Result: 1 of the 2 versions that enabled flows run fail on jsonata 2.3.3: do not upgrade before the flows run a version that passes.
+pass mapping 1 version 2 (Order to CSV): 3 fixtures
+Versions that no enabled flow runs, only the replay of an old message: 1, of which 1 fails. They do not change the result.
+Result: the version that enabled flows run passes on jsonata 2.3.3.
 ```
 
 | Status | Meaning |
