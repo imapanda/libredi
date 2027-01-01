@@ -60,6 +60,14 @@ for dockerfile in services/connectors infra/caddy infra/postgres; do
     "$(grep -o 'golang:[0-9.]*-alpine' "$dockerfile/Dockerfile" | sort -u)"
 done
 
+# One script in three folders, each the whole context of the build of its image.
+for copy in infra/caddy infra/postgres; do
+  cmp -s services/connectors/third-party-licences.sh "$copy/third-party-licences.sh" || {
+    echo "MISMATCH $copy/third-party-licences.sh is not the one of services/connectors: copy it" >&2
+    status=1
+  }
+done
+
 for version in "$node" "$pnpm" "$go"; do
   grep -q -F "$version" docs/development.md || {
     echo "MISMATCH docs/development.md does not mention $version" >&2

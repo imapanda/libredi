@@ -30,9 +30,10 @@ print_licence() {
     \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'notice*' \) ! -name '*.go' | sort)
   [ -n "$files" ] || { echo "third-party-licences: $2 has no licence file" >&2; exit 1; }
   text=$(printf '%s\n' "$files" | while IFS= read -r file; do cat "$file" && echo; done)
-  # Licences whose terms an AGPL-3.0 program can meet: MIT, BSD, ISC, Apache-2.0, MPL-2.0.
+  # Licences whose terms an AGPL-3.0 program can meet: MIT, BSD, ISC, Apache-2.0, MPL-2.0,
+  # CC0-1.0.
   printf '%s' "$text" | tr -s '[:space:]' ' ' | grep -qE \
-    'Permission is hereby granted, free of charge|Redistribution and use in source and binary forms|Permission to use, copy, modify, and(/or)? distribute this software|Apache License,? Version 2\.0|Mozilla Public License,? [Vv]ersion 2\.0' || {
+    'Permission is hereby granted, free of charge|Redistribution and use in source and binary forms|Permission to use, copy, modify, and(/or)? distribute this software|Apache License,? Version 2\.0|Mozilla Public License,? [Vv]ersion 2\.0|CC0 1\.0 Universal' || {
     echo "third-party-licences: read the licence of $2, and add it here if Libredi may ship it" >&2
     exit 1
   }

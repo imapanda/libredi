@@ -335,6 +335,13 @@ directory.
   see [CI and release](ci-cd.md)); a new service adds its image to that script.
 - `HEALTHCHECK` runs `main.js healthcheck` (or `connectors healthcheck`), which probes the
   local `/healthz`. Distroless has no `curl` or shell, so the binary checks itself.
+- **Third-party licences** go with the code (#649): each image has
+  `/licenses/THIRD_PARTY_LICENSES.txt`, written by its build from what is really in its programs. For
+  npm, the source maps of the bundle say so (`third-party-licences.ts` of the service kit, a step of
+  each `build` script); for Go, the binary itself (`third-party-licences.sh`). The console serves its
+  own, linked from *About and licences*. The build fails on a licence that is not in the list of
+  those two scripts: read it, and add it only if an AGPL-3.0 program may hold it. Alpine, PostgreSQL
+  and Node.js come from their own images, as they publish them.
 - `org.opencontainers.image.source` points to the repository, so that GitHub Container
   Registry links an image to it. `images.yml` publishes every image on `main` and on release
   tags, signed and attested ([CI/CD](ci-cd.md#publishing)).

@@ -37,6 +37,10 @@ describe("the licences (SFTPGo's additional terms, Libredi's AGPL)", () => {
       await screen.findByRole("heading", { level: 1, name: "About and licences" }),
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: "SFTPGo's additional terms" })).toBeTruthy();
+    // The file that the build writes next to the page (third-party-licences.ts).
+    expect(
+      screen.getByRole("link", { name: "Their notices and licences" }).getAttribute("href"),
+    ).toBe("/THIRD_PARTY_LICENSES.txt");
     expect(screen.getByRole("link", { name: "Libredi's licence (GNU AGPL v3.0)" })).toBeTruthy();
   });
 });

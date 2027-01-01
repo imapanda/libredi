@@ -32,7 +32,7 @@ describe("the licences of what a bundle holds", () => {
     const b = install(
       "@scope/b",
       { license: "(Apache-2.0 OR GPL-3.0-only)" },
-      { "LICENSE.md": "Apache of b", NOTICE: "Notice of b", "licenses.js": "code" },
+      { "LICENSE.md": "Apache of b", NOTICE: "Notice of b", "licenses.js": "a module of b" },
     );
     install("unused", { license: "MIT" }, { LICENSE: "MIT of unused" });
     bundle([`../${a}/index.js`, `../${a}/lib/x.js?commonjs-module`, "../src/main.ts", null]);
@@ -44,7 +44,7 @@ describe("the licences of what a bundle holds", () => {
     expect(text).toContain("Copyright (c) Ada\n\nMIT of a");
     expect(text).toContain("Apache of b\n\nNotice of b");
     expect(text).not.toContain("unused");
-    expect(text).not.toContain("code");
+    expect(text).not.toContain("a module of b");
   });
 
   it("writes the MIT licence with the author when the package forgot its file", () => {

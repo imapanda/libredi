@@ -45,6 +45,12 @@ if [ "$ready" != yes ]; then
   exit 1
 fi
 
+# The licences of the third-party code it holds go with it (#649).
+docker cp "$container:/licenses/THIRD_PARTY_LICENSES.txt" - | tar -xOf - | grep -q 'each under its own licence' || {
+  echo "postgres: no /licenses/THIRD_PARTY_LICENSES.txt in the image" >&2
+  exit 1
+}
+
 queued=$(docker exec -i "$container" psql --username=libredi --dbname=libredi \
   --set=ON_ERROR_STOP=1 --tuples-only --no-align --quiet <<'SQL'
 select pgmq.create('smoke');
