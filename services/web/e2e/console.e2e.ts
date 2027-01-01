@@ -122,7 +122,12 @@ test("delivered messages are replayed in bulk from the list", async ({ page }) =
   await bulk.getByRole("button", { name: "Replay now (1)" }).click();
   await expect(bulk).toContainText("Replayed: 1.");
 
-  await bulk.getByRole("link").first().click();
+  // The link of the ORDERS's replay, by its line: not any link the region may hold.
+  await bulk
+    .getByRole("listitem")
+    .filter({ hasText: `${ORDER_FILE} replayed as` })
+    .getByRole("link")
+    .click();
   await expectStateWithin(page, "Delivered", 60);
 });
 
@@ -135,9 +140,10 @@ test("the dashboard counts the messages of the partner per state", async ({ page
   const row = table
     .getByRole("row")
     .filter({ has: page.getByRole("rowheader", { name: PARTNER }) });
-  const cells = await row.getByRole("cell").allTextContents();
-  // The first header is the partner's: the cells start with the first state.
-  expect(Number(cells[column - 1])).toBeGreaterThanOrEqual(1);
+  // The first header is the partner's, a row header: the cells start with the first state.
+  const delivered = row.getByRole("cell").nth(column - 1);
+  await expect(delivered).toHaveText(/^\d+$/);
+  expect(Number(await delivered.textContent())).toBeGreaterThanOrEqual(1);
 });
 
 // WCAG 2.0 to 2.2, A and AA, in the real browser: the contrast of colours is measured there, which

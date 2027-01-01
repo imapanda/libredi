@@ -37,7 +37,7 @@ query "
     SELECT environment_id, direction, partner_id, flow_id, endpoint_id, file_sha256,
       'stopped-po-0100.edi', 'received', id
     FROM api.messages
-    WHERE direction = 'inbound' AND state = 'delivered' AND replay_of IS NULL
+    WHERE file_name = 'retail:/in/po-0100.edi' AND state = 'delivered' AND replay_of IS NULL
     ORDER BY received_at LIMIT 1
     RETURNING id
   )
@@ -54,12 +54,17 @@ done
   { echo "The message failed, but not with PROCESSING_STOPPED" >&2; query "SELECT state, error FROM api.messages"; exit 1; }
 echo "It failed with PROCESSING_STOPPED."
 
-mkdir -m 777 "$work/playwright"
+# The traces of a failed spec hold the admin token (the sign-in is recorded): they stay in the
+# run's folder, readable by this user only (mktemp -d), and go when it is removed.
+mkdir -m 700 "$work/playwright"
 echo "Playwright in $playwright_image..."
 started=$(date +%s)
+# The token from this shell's environment, not the command line, where `ps` and `docker inspect`
+# would show it.
+export LIBREDI_E2E_TOKEN="$LIBREDI_ADMIN_TOKEN"
 if docker run --rm --network "${project}_edge" --user "$(id -u):$(id -g)" \
   --volume "$repo:/work:ro" --volume "$work/playwright:/results" --workdir /work \
-  --env HOME=/tmp --env CONSOLE_URL=http://proxy --env LIBREDI_E2E_TOKEN="$LIBREDI_ADMIN_TOKEN" \
+  --env HOME=/tmp --env CONSOLE_URL=http://proxy --env LIBREDI_E2E_TOKEN \
   --env PLAYWRIGHT_OUTPUT=/results/traces --env CI=1 \
   "$playwright_image" node services/web/node_modules/@playwright/test/cli.js test \
   -c services/web/playwright.config.ts; then
