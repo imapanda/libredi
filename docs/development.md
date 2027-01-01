@@ -200,8 +200,9 @@ against the partner's identifiers. So (#480):
 - `POST /messages/archived`, where an endpoint names the partner, is the route of the services of
   the deployment (the connectors, the SFTP gateway's hook): they call the api on the private
   network. The api refuses it through the reverse proxy, which always says the client's address
-  (`X-Forwarded-For`), and from outside the private networks (403). A `receivedAt` still to come is
-  recorded as the time the api received the file.
+  (`X-Forwarded-For`), and from outside the private networks (403). There an operator token may
+  name any endpoint of its environments, production's too: the route trusts the services that hold
+  one. A `receivedAt` still to come is recorded as the time the api received the file.
 
 ## Commands
 

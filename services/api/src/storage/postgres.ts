@@ -41,7 +41,7 @@ import {
 } from "../messages/repository.ts";
 import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
-import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
+import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 
 /*
@@ -122,10 +122,6 @@ type Db = pg.Pool | pg.PoolClient;
 
 /** Longest a file waits for the other files of its partner to be recorded (#480). */
 export const PARTNER_LOCK_TIMEOUT = "5s";
-
-/** Whether an id can be one of a bigint column: digits, at most 2^63 - 1. */
-const isRowId = (id: string) =>
-  /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
 
 /**
  * The partner a message is recorded with, as SQL over the parameters named: the intake's, or, for a
@@ -445,8 +441,10 @@ export class PgMessageRepository implements MessageRepository {
    * An advisory lock of the transaction on the partner of an environment: the intake's unit of
    * work takes it before it reads the partner's usage and records a file, and keeps it until it
    * commits (#480). The first key names the lock's purpose, the second the partner. A unit waits
-   * PARTNER_LOCK_TIMEOUT at most, holding its connection: past it, PartnerBusy (503), so that a
-   * burst of one partner's files cannot hold every connection of the pool.
+   * PARTNER_LOCK_TIMEOUT at most, holding its connection: past it, PartnerBusy (503). The wait
+   * alone does not spare the pool: what does is how many files come in at once, a few per replica
+   * through `POST /messages` (CONCURRENT_UPLOADS), as many as the connectors send through the
+   * archived route.
    */
   async lockPartner(environment: string, partnerId: string): Promise<void> {
     await this.#pool.query(`SET LOCAL lock_timeout = '${PARTNER_LOCK_TIMEOUT}'`);

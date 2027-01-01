@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { type AddressInfo, connect } from "node:net";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
@@ -20,7 +21,12 @@ import {
   type MessageRepository,
   type StoredMessage,
 } from "./repository.ts";
-import { attachment, CONCURRENT_UPLOADS, UPLOADS_PER_MINUTE } from "./routes.ts";
+import {
+  attachment,
+  CONCURRENT_UPLOADS,
+  CONCURRENT_UPLOADS_PER_TOKEN,
+  UPLOADS_PER_MINUTE,
+} from "./routes.ts";
 import { uuidv7 } from "./uuid.ts";
 
 const FILE = new TextEncoder().encode(
@@ -964,18 +970,22 @@ describe("who may send a file as a partner (#480)", () => {
 });
 
 describe("ids, cursors and uploads (#469)", () => {
-  async function setup(archive: IntakeArchive = new MemoryIntakeArchive()) {
-    const tokens = new TokenService(new InMemoryTokenRepository());
-    const operator = (
-      await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
-    ).secret;
+  async function setup(
+    archive: IntakeArchive = new MemoryIntakeArchive(),
+    repository = new InMemoryTokenRepository(),
+  ) {
+    const tokens = new TokenService(repository);
+    const operator = async (name: string) =>
+      (await tokens.create({ name, role: "operator", environments: ["test", "production"] }))
+        .secret;
+    const secrets = [await operator("erp"), await operator("other")];
     const app = buildApp({ tokens, intake: new IntakeService({ archive, endpoints: PARTNERS }) });
-    const call = (method: "GET" | "POST", url: string, payload?: unknown) =>
+    const call = (method: "GET" | "POST", url: string, payload?: unknown, as = 0) =>
       app.inject({
         method,
         url,
         headers: {
-          authorization: `Bearer ${operator}`,
+          authorization: `Bearer ${secrets[as]}`,
           // A replay needs its key (#439); a file sent does not.
           ...(url.endsWith("/replay") ? { "idempotency-key": "replay-1" } : {}),
           ...(payload instanceof Uint8Array ? { "content-type": "application/octet-stream" } : {}),
@@ -986,8 +996,31 @@ describe("ids, cursors and uploads (#469)", () => {
               payload: payload instanceof Uint8Array ? Buffer.from(payload) : (payload as object),
             }),
       });
-    return { call };
+    return { app, call, secret: secrets[0] as string };
   }
+
+  /** An archive whose writes wait for `release`; `waiting` counts the writes begun. */
+  function slowArchive() {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const inner = new MemoryIntakeArchive();
+    const state = { waiting: 0, release: () => release() };
+    const archive: IntakeArchive = {
+      put: async (bytes, options) => {
+        state.waiting += 1;
+        await gate;
+        return inner.put(bytes, options);
+      },
+      get: (sha256) => inner.get(sha256),
+      stat: (sha256) => inner.stat(sha256),
+    };
+    return { archive, state };
+  }
+  const until = async (condition: () => boolean) => {
+    while (!condition()) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
 
   it("answers an id that is no message's with 404, and a cursor that is none with 400", async () => {
     const { call } = await setup();
@@ -1015,31 +1048,23 @@ describe("ids, cursors and uploads (#469)", () => {
   });
 
   it("receives a few files at once on a replica, and asks the others to come back", async () => {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const inner = new MemoryIntakeArchive();
-    let waiting = 0;
-    const slow: IntakeArchive = {
-      put: async (bytes, options) => {
-        waiting += 1;
-        await gate;
-        return inner.put(bytes, options);
-      },
-      get: (sha256) => inner.get(sha256),
-      stat: (sha256) => inner.stat(sha256),
-    };
-    const { call } = await setup(slow);
+    const { archive, state } = slowArchive();
+    const { call } = await setup(archive);
     const body = (n: number) => new TextEncoder().encode(`UNB+${n}'`);
+    // Two tokens, each at its own limit: together they fill the replica.
     const first = Array.from({ length: CONCURRENT_UPLOADS }, (_, n) =>
-      call("POST", "/messages?environment=test&partnerId=p1", body(n)),
+      call(
+        "POST",
+        "/messages?environment=test&partnerId=p1",
+        body(n),
+        Math.floor(n / CONCURRENT_UPLOADS_PER_TOKEN),
+      ),
     );
-    while (waiting < CONCURRENT_UPLOADS) await new Promise((resolve) => setTimeout(resolve, 5));
-    const busy = await call("POST", "/messages?environment=test&partnerId=p1", body(99));
+    await until(() => state.waiting >= CONCURRENT_UPLOADS);
+    const busy = await call("POST", "/messages?environment=test&partnerId=p1", body(99), 1);
     expect(busy.statusCode).toBe(503);
     expect(busy.headers["retry-after"]).toBe("5");
-    release();
+    state.release();
     expect((await Promise.all(first)).map((answer) => answer.statusCode)).toEqual(
       Array(CONCURRENT_UPLOADS).fill(201),
     );
@@ -1047,5 +1072,85 @@ describe("ids, cursors and uploads (#469)", () => {
     expect(
       (await call("POST", "/messages?environment=test&partnerId=p1", body(100))).statusCode,
     ).toBe(201);
+  });
+
+  it("lets one token send only a part of the files a replica receives at once", async () => {
+    expect(CONCURRENT_UPLOADS_PER_TOKEN).toBeLessThan(CONCURRENT_UPLOADS);
+    const { archive, state } = slowArchive();
+    const { call } = await setup(archive);
+    const body = (n: number) => new TextEncoder().encode(`UNB+${n}'`);
+    const first = Array.from({ length: CONCURRENT_UPLOADS_PER_TOKEN }, (_, n) =>
+      call("POST", "/messages?environment=test&partnerId=p1", body(n)),
+    );
+    await until(() => state.waiting >= CONCURRENT_UPLOADS_PER_TOKEN);
+    // A token that trickles its bodies cannot take the places of the others.
+    const more = await call("POST", "/messages?environment=test&partnerId=p1", body(50));
+    expect(more.statusCode).toBe(503);
+    expect(more.json().detail).toContain("A token sends");
+    const other = call("POST", "/messages?environment=test&partnerId=p2", body(51), 1);
+    await until(() => state.waiting > CONCURRENT_UPLOADS_PER_TOKEN);
+    state.release();
+    expect((await other).statusCode).toBe(201);
+    expect((await Promise.all(first)).map((answer) => answer.statusCode)).toEqual(
+      Array(CONCURRENT_UPLOADS_PER_TOKEN).fill(201),
+    );
+    // The refused upload spent none of the token's files of the minute, and its places are back.
+    expect(
+      (await call("POST", "/messages?environment=test&partnerId=p1", body(52))).statusCode,
+    ).toBe(201);
+  });
+
+  it("takes no place for an upload whose client left while its token was checked", async () => {
+    // Token checks that wait until the test lets them go.
+    let hold: Promise<void> | undefined;
+    let checking = 0;
+    class SlowTokens extends InMemoryTokenRepository {
+      override async findById(id: string) {
+        checking += 1;
+        await hold;
+        return super.findById(id);
+      }
+    }
+    const { app, call, secret } = await setup(new MemoryIntakeArchive(), new SlowTokens());
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const { port } = app.server.address() as AddressInfo;
+      for (let n = 0; n < CONCURRENT_UPLOADS; n++) {
+        let letGo = () => {};
+        hold = new Promise<void>((resolve) => {
+          letGo = resolve;
+        });
+        const before = checking;
+        const socket = connect(port, "127.0.0.1");
+        socket.on("error", () => {});
+        socket.write(
+          `POST /messages?environment=test&partnerId=p1 HTTP/1.1\r\nhost: api\r\n` +
+            `authorization: Bearer ${secret}\r\ncontent-type: application/octet-stream\r\n` +
+            `content-length: 10\r\n\r\nUNB`,
+        );
+        await until(() => checking > before);
+        // Gone before the token is known: the api has nothing to answer it.
+        await new Promise<void>((resolve) => socket.destroy() && socket.once("close", resolve));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        letGo();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      hold = undefined;
+      // Had they kept their places, the token and the replica would be full.
+      const sent = await Promise.all(
+        Array.from({ length: CONCURRENT_UPLOADS_PER_TOKEN }, (_, n) =>
+          call(
+            "POST",
+            "/messages?environment=test&partnerId=p1",
+            new TextEncoder().encode(`UNB+${n}'`),
+          ),
+        ),
+      );
+      expect(sent.map((answer) => answer.statusCode)).toEqual(
+        Array(CONCURRENT_UPLOADS_PER_TOKEN).fill(201),
+      );
+    } finally {
+      await app.close();
+    }
   });
 });

@@ -144,7 +144,7 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 | `LIBREDI_PARTNER_MAX_FILE_BYTES` | 50 MiB | Size of one file; 413, for good |
 | `LIBREDI_PARTNER_FILES_PER_MINUTE` | 120 | Files of a partner in the last minute, duplicates included; 429 |
 | `LIBREDI_PARTNER_FILES_PER_DAY` | 20000 | Files of a partner in the day (UTC), duplicates included; 429 |
-| `LIBREDI_PARTNER_BYTES_PER_DAY` | 10 GiB | Bytes a partner archived in the day (UTC); 429 |
+| `LIBREDI_PARTNER_BYTES_PER_DAY` | 10 GiB | Bytes a partner archived in the day (UTC), with the file's own, even a duplicate's; 429 |
 
 - **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
   console's endpoint form, or the api), smaller or larger than the partner's default, up to what
@@ -168,7 +168,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - The counts come from the messages recorded, by the time they were received. The files of one
   partner are recorded one at a time (a lock per partner, in the transaction that records the
   file), so files that arrive at the same moment cannot all take the last place. A file that
-  waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again. A
+  waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.
+  While it waits it holds a connection to the database: a replica receives 4 files at once through
+  `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
   file already in the archive is checked against its size and its partner's limits before the
   archive is read.
   The time of a file the connectors archived is the one they give, never later than the api's
