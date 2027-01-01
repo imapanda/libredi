@@ -283,11 +283,11 @@ function storyOf(
           await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
         }),
       () =>
-        // The jobs of a batch come in no order that pgmq promises.
-        statement(
-          "SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3) ORDER BY msg_id",
-          [MESSAGES_QUEUE, pick("lease", [0, 600]), pick("batch", [1, 2])],
-        ),
+        statement("SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
+          MESSAGES_QUEUE,
+          pick("lease", [0, 600]),
+          pick("batch", [1, 2]),
+        ]),
       () =>
         statement(
           `DELETE FROM pgmq."q_messages" WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
@@ -420,11 +420,16 @@ async function tell(side: Side, seed: number): Promise<string[]> {
   /** The answers of a step: two that come at the same moment have no order. */
   let answers: string[] = [];
   const jobNames = new Map<string, string>();
-  /** An answer as text, with the keys in order, and each job by the name both sides know it by. */
+  const jobOf = (row: unknown) => Number((row as { msg_id?: string } | null)?.msg_id ?? 0);
+  /**
+   * An answer as text, with the keys in order, and each job by the name both sides know it by. The
+   * jobs of a batch come in no order that pgmq promises: in that of their ids.
+   */
   const plain = (value: unknown) =>
     JSON.stringify(value, (key, inner) => {
+      if (Array.isArray(inner)) return [...inner].sort((a, b) => jobOf(a) - jobOf(b));
       if (key === "msg_id") return jobNames.get(inner as string) ?? "a job of its own";
-      if (typeof inner !== "object" || inner === null || Array.isArray(inner)) return inner;
+      if (typeof inner !== "object" || inner === null) return inner;
       return Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)));
     }) ?? "nothing";
 
