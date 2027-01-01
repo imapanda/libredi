@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,26 +74,77 @@ func TestUntrustedErrors(t *testing.T) {
 	}
 }
 
-// A delivery that waited MaxBusyWait for a slot is no longer deferred: it fails as any other,
-// its attempts counted, so that a stuck endpoint ends in dead letters a person sees.
+// A delivery is given back while its endpoint is full, whatever the age of its job, and fails as
+// any other, its attempts counted, once no slot of the endpoint was freed for MaxBusyWait: a
+// stuck endpoint ends in dead letters a person sees. A freed slot starts the count again.
 func TestADeliveryWaitsForASlotOnlySoLong(t *testing.T) {
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	advance := func(d time.Duration) { clock.Add(int64(d)) }
 	block := make(chan struct{})
-	defer close(block)
-	started := make(chan struct{}, 1)
-	s := &Service{perEndpoint: 1, log: slog.New(slog.NewTextHandler(io.Discard, nil)), senders: map[string]sender{
-		senderKey("test", "stuck"): func(context.Context, Delivery) error { started <- struct{}{}; <-block; return nil },
-	}}
+	started, finished := make(chan struct{}, 2), make(chan struct{}, 2)
+	s := &Service{perEndpoint: 1, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		now: func() time.Time { return time.Unix(0, clock.Load()) },
+		senders: map[string]sender{
+			senderKey("test", "stuck"): func(context.Context, Delivery) error { started <- struct{}{}; <-block; return nil },
+		}}
 	job := jobs.ClaimedJob{Message: envelope(t, "44444444-4444-4444-8444-444444444444", map[string]any{
 		"endpoint": "stuck", "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}
-	go func() { _ = s.handle(t.Context(), job, jobs.JobContext{}) }()
-	select {
-	case <-started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first delivery did not start")
+	hold := func() {
+		t.Helper()
+		go func() { _ = s.handle(t.Context(), job, jobs.JobContext{}); finished <- struct{}{} }()
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the delivery holding the slot did not start")
+		}
 	}
-	job.EnqueuedAt = time.Now().Add(-MaxBusyWait - time.Minute)
-	err := s.handle(t.Context(), job, jobs.JobContext{})
-	if err == nil || errors.Is(err, jobs.ErrBusy) || retry.IsPermanent(err) {
-		t.Fatalf("a delivery waiting for %v: %v; want a plain failure", MaxBusyWait, err)
+	given := func(what string) time.Duration {
+		t.Helper()
+		err := s.handle(t.Context(), job, jobs.JobContext{})
+		wait, later := retry.AfterOf(err)
+		if !errors.Is(err, jobs.ErrBusy) || !later {
+			t.Fatalf("%s: %v; want it given back", what, err)
+		}
+		return wait
+	}
+	hold()
+	job.EnqueuedAt = time.Now().Add(-2 * time.Hour) // retried for a while, or late in a backlog
+	if wait := given("an old job that meets a full endpoint"); wait < jobs.DefaultBusyDelay || wait >= 2*jobs.DefaultBusyDelay {
+		t.Errorf("a first give-back waits %v, want 5 to 10 s", wait)
+	}
+	advance(10 * time.Minute)
+	if wait := given("a job after ten minutes of a full endpoint"); wait < time.Minute || wait >= 2*time.Minute {
+		t.Errorf("after ten minutes of a full endpoint, the give-back waits %v, want 1 to 2 minutes", wait)
+	}
+	advance(MaxBusyWait)
+	if err := s.handle(t.Context(), job, jobs.JobContext{}); err == nil || errors.Is(err, jobs.ErrBusy) || retry.IsPermanent(err) {
+		t.Fatalf("a delivery to an endpoint full for %v: %v; want a plain failure", MaxBusyWait, err)
+	}
+	block <- struct{}{} // the delivery ends: its slot is freed
+	<-finished
+	hold()
+	given("a job once a slot was freed, the endpoint full again")
+	close(block)
+	<-finished
+}
+
+// A job given back waits longer the longer it has waited, a minute at most (and as much again
+// at random), so a backlog of jobs that cannot go yet is not offered again every few seconds.
+func TestAGivenBackJobWaitsLongerTheLongerItWaited(t *testing.T) {
+	for _, c := range []struct {
+		base, waited, from time.Duration
+	}{
+		{5 * time.Second, 0, 5 * time.Second},
+		{5 * time.Second, 10 * time.Second, 5 * time.Second},
+		{5 * time.Second, 5 * time.Minute, 30 * time.Second},
+		{5 * time.Second, 29 * time.Minute, time.Minute},
+		{2 * time.Minute, time.Minute, 2 * time.Minute}, // a base over the bound is kept
+	} {
+		for range 50 {
+			if got := giveBackDelay(c.base, c.waited); got < c.from || got >= 2*c.from {
+				t.Fatalf("base %v, waited %v: %v, want from %v to twice that", c.base, c.waited, got, c.from)
+			}
+		}
 	}
 }

@@ -205,15 +205,15 @@ func (s *ftpSession) List(dir string) ([]Entry, error) {
 func (s *ftpSession) Stat(p string) (Entry, error) {
 	if s.c.IsTimePreciseInList() {
 		e, err := s.c.GetEntry(p)
-		if err == nil {
+		switch {
+		case err == nil && !e.Time.IsZero():
 			return Entry{Name: path.Base(p), Size: size(e.Size), ModTime: e.Time, Dir: e.Type != ftp.EntryTypeFile}, nil
-		}
-		var ftpErr *textproto.Error
-		if !errors.As(err, &ftpErr) || ftpErr.Code < 500 || ftpErr.Code > 550 || (ftpErr.Code > 504 && ftpErr.Code < 550) {
+		case err != nil && !mlstFallsBack(err):
 			return Entry{}, err // the connection
 		}
-		// 500 to 504: the server does not take MLST after all. 550: no such file, or one it
-		// will not describe: the listing says which.
+		// A 5xx: the server does not take MLST after all, or (550) has no such file or will not
+		// describe it. A reply that does not parse, or one without the file's time, which the
+		// listing gives and the poll compares. The listing says.
 	}
 	entries, err := s.List(path.Dir(p))
 	if err != nil {
@@ -225,6 +225,19 @@ func (s *ftpSession) Stat(p string) (Entry, error) {
 		}
 	}
 	return Entry{}, fmt.Errorf("%s: %w", p, fs.ErrNotExist)
+}
+
+// mlstFallsBack reports whether a failed MLST is answered by a listing of the folder instead:
+// anything but the connection failing (a 4xx, or the network), which a listing would meet too.
+func mlstFallsBack(err error) bool {
+	var ftpErr *textproto.Error
+	if errors.As(err, &ftpErr) {
+		return ftpErr.Code >= 500 && ftpErr.Code <= 599
+	}
+	var netErr net.Error
+	return !errors.As(err, &netErr) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) &&
+		!errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 func (s *ftpSession) Open(p string) (io.ReadCloser, error) {

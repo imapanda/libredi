@@ -329,6 +329,32 @@ func caOf(t *testing.T, cfg *tls.Config) *x509.CertPool {
 // A transfer refused for its host key checks that endpoint at once, and alerts; the gauge says
 // it is refused, then fine once the pin is right. The same endpoint is not probed again within
 // OnDemandInterval.
+// A transfer refused for its identity makes the endpoint read as refused even when the check
+// cannot reach it (the server went away since): only a check that finds it fine clears it.
+func TestARefusedEndpointTheCheckCannotReachStaysRefused(t *testing.T) {
+	ln := listen(t)
+	addr := ln.Addr().String()
+	_ = ln.Close() // nothing answers there
+	now := time.Now()
+	c := checker([]Target{
+		{Endpoint: "gone", Protocol: ProtoSSH, Addr: addr, HostKeyFingerprint: "SHA256:pinnedpinnedpinnedpinnedpinnedpinnedpinnedpi"},
+	}, &recorder{}, func() time.Time { return now })
+	r := obs.NewRegistry()
+	c.Untrusted = r.Gauge("libredi_connector_endpoint_untrusted", "refused", "endpoint", "environment")
+	if err := c.CheckEndpoint(t.Context(), "test", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Render(), `libredi_connector_endpoint_untrusted{endpoint="gone",environment="test"} 1`) {
+		t.Fatalf("a refused endpoint the check cannot reach:\n%s", r.Render())
+	}
+	c.mu.Lock()
+	bad := c.bad["test/gone"]
+	c.mu.Unlock()
+	if !bad {
+		t.Fatal("not checked again later: the recheck only looks at the endpoints refused")
+	}
+}
+
 func TestARefusedTransferChecksItsEndpointAtOnce(t *testing.T) {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(key)

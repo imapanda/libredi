@@ -166,9 +166,9 @@ type DeliverConfig struct {
 // DefaultPerEndpoint is how many deliveries go to one endpoint at once, per replica.
 const DefaultPerEndpoint = 2
 
-// MaxBusyWait is how long a delivery waits for a slot of its endpoint without its attempts
-// counted. After, the endpoint is taken as stuck: the delivery fails as any other, and ends
-// dead-lettered.
+// MaxBusyWait is how long an endpoint may have all its delivery slots taken, none of them freed,
+// before it is taken as stuck. Until then, a delivery waiting for a slot is given back without
+// its attempts counted; after, it fails as any other, and ends dead-lettered.
 const MaxBusyWait = 30 * time.Minute
 
 // Endpoint kinds.

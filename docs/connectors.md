@@ -419,10 +419,13 @@ gives the days left per endpoint and environment.
 
 A transfer refused for the host key or the certificate (a poll, a delivery) does not wait for
 the next check: the service checks that endpoint at once, at most once a minute, and alerts.
-`libredi_connector_endpoint_untrusted{endpoint,environment}` is 1 while the endpoint is refused (an
-endpoint refused is checked again every 10 minutes, so it goes back to 0 soon after it is
-fixed), and the Prometheus rule `LibrediEndpointUntrusted` alerts on it
-([recovery](operations.md#a-certificate-or-a-host-key)):
+`libredi_connector_endpoint_untrusted{endpoint,environment}` is 1 from the refused transfer on,
+even when the check cannot reach the server, and goes back to 0 only when a check finds the key
+or the certificate fine (an endpoint refused is checked again every 10 minutes, so soon after it
+is fixed). The Prometheus rule `LibrediEndpointUntrusted` alerts on it
+([recovery](operations.md#a-certificate-or-a-host-key)). Each replica keeps its own memory of the
+alerts it sent: with several replicas, one incident may be alerted once by each replica that
+saw a refused transfer.
 
 - **A host key that is not the pinned one:** the endpoint's polling stops (`polling stopped`
   in the logs), and its deliveries fail at once and are dead-lettered. Nothing is retried, as a
@@ -468,14 +471,20 @@ service restarted; this check then reads the key the server presents and alerts 
     file the one before took, so names that sort first do not keep the others waiting. The
     files after the 500th are still looked at, so they are found stable at the next poll.
 - **An FTP server with MLST** (RFC 3659): each file is checked with MLST, not by listing its
-  folder again. A poll of 500 files in a folder of 10,000 reads the folder once.
+  folder again. A poll of 500 files in a folder of 10,000 reads the folder once. An MLST that
+  fails for another reason than the connection (a 5xx, a reply that does not parse, one
+  without the file's time) is answered by a listing of the folder, as without MLST.
 - **A slow or silent partner server for deliveries:**
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
     never all of them;
-  - a job beyond waits 5 to 10 seconds without its attempts running out (`deferred` in
-    `libredi_jobs_total`), and the workers go to the other endpoints;
-  - after 30 minutes of waiting, the endpoint is taken as stuck: the job fails as any other, its
-    attempts counted, and ends dead-lettered, where a person sees it.
+  - a job beyond is given back without its attempts running out (`deferred` in
+    `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
+    at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
+    at most, with as much again at random;
+  - once no slot of the endpoint was freed for 30 minutes, the endpoint is taken as stuck: a job
+    that meets it fails as any other, its attempts counted, and ends dead-lettered, where a
+    person sees it. An endpoint that is slow but delivers frees its slots, so its jobs only wait,
+    whatever their age.
 
   One poll runs at a time per endpoint, under its lease.
 - **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
@@ -513,7 +522,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint` |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
-| `libredi_connector_certificate_days_left` | gauge | `endpoint` |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |

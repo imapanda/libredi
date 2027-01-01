@@ -113,13 +113,16 @@ const (
 
 // CheckEndpoint checks the endpoint named endpoint now, rather than at the next interval: a
 // transfer to or from it was just refused for its host key or its certificate. It alerts at
-// once, as a scheduled check would (once per incident). It does nothing for an endpoint it
-// checked less than OnDemandInterval ago, or one it does not know.
+// once, as a scheduled check would (once per incident). The refusal itself sets Untrusted, so
+// the endpoint reads as refused even when the check cannot reach it; only a check that finds
+// the identity fine clears it. It checks nothing for an endpoint it checked less than
+// OnDemandInterval ago, and does nothing for one it does not know.
 func (c *Checker) CheckEndpoint(ctx context.Context, environment, endpoint string) error {
 	for _, t := range c.Targets {
 		if t.Endpoint != endpoint || c.env(t) != environment {
 			continue
 		}
+		c.untrusted(t, true)
 		c.mu.Lock()
 		if c.checked == nil {
 			c.checked = map[string]time.Time{}

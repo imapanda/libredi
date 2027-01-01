@@ -69,7 +69,9 @@ docker run --rm --network "$net" "$go_image" sh -c '
     --header "Content-Type: application/json" http://toxiproxy:8474/proxies' >/dev/null
 
 status=0
-export LIBREDI_TEST_SFTP_PASSWORD="$password" # passed by name: not on a command line
+# Passed to the tests by name. The SFTP container takes it as an argument, so it shows in
+# docker inspect while the run lasts: random, fictitious, and gone with the container.
+export LIBREDI_TEST_SFTP_PASSWORD="$password"
 docker run --rm --name "$run-go" --network "$net" \
   -v "$PWD":/repo:ro -w /repo/services/connectors \
   -e LIBREDI_TEST_TOXIPROXY=http://toxiproxy:8474 \

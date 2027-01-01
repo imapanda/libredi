@@ -72,7 +72,11 @@ type Service struct {
 	perEndpoint int                // deliveries to one endpoint at once, per replica
 	slotsMu     sync.Mutex
 	busy        map[string]int       // endpoint -> deliveries running
+	fullSince   map[string]time.Time // endpoint -> since when all its slots are taken, none freed
 	lastCheck   map[string]time.Time // endpoint -> last check asked by a refused transfer
+	checks      sync.WaitGroup       // the checks refused transfers started, which Run waits for
+	stopChecks  context.CancelFunc   // ends them when the service stops
+	checksCtx   context.Context
 }
 
 // sender sends one archived file to one destination.
@@ -361,6 +365,18 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.consumer = c
 	}
 	return s, nil
+}
+
+// maxGiveBackDelay bounds the wait of a job given back before it is offered again.
+const maxGiveBackDelay = time.Minute
+
+// giveBackDelay is how long a job given back (its endpoint busy, or for another deployment)
+// waits before it is offered again: base at first, then a tenth of how long it has waited, a
+// minute at most, with as much again at random. A backlog of jobs that cannot go yet then takes
+// the workers and the database less and less often.
+func giveBackDelay(base, waited time.Duration) time.Duration {
+	d := max(base, min(waited/10, maxGiveBackDelay))
+	return d + rand.N(d)
 }
 
 // senderKey names a destination: its environment and its name (#437).
@@ -717,16 +733,17 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		}
 		return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, d.Endpoint))
 	}
-	release, ok := s.slot(senderKey(string(env.Environment), d.Endpoint))
+	release, fullFor, ok := s.slot(senderKey(string(env.Environment), d.Endpoint))
 	if !ok {
 		busy := fmt.Errorf("endpoint %s has all the deliveries it may take at once", d.Endpoint)
-		if !job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) > MaxBusyWait {
-			// Waited long enough without a slot: the endpoint is stuck. The job now fails as any
-			// other, its attempts counted, and is dead-lettered in the end: a person sees it.
+		if fullFor > MaxBusyWait {
+			// No slot freed for that long: the endpoint is stuck. The job now fails as any other,
+			// its attempts counted, and is dead-lettered in the end: a person sees it.
 			return busy
 		}
-		// The job waits, its attempt not counted, and the worker goes to another endpoint's job.
-		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), jobs.DefaultBusyDelay+rand.N(jobs.DefaultBusyDelay))
+		// The job waits, its attempt not counted, and the worker goes to another endpoint's job:
+		// longer the longer the endpoint has been full.
+		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
 	if err := send(ctx, d); err != nil {
@@ -748,22 +765,46 @@ func (s *Service) refused(environment, endpoint string, err error) {
 	if s.lastCheck == nil {
 		s.lastCheck = map[string]time.Time{}
 	}
-	key := senderKey(environment, endpoint)
-	due := time.Since(s.lastCheck[key]) >= certcheck.OnDemandInterval
-	if due {
-		s.lastCheck[key] = time.Now()
+	if s.checksCtx == nil {
+		s.checksCtx, s.stopChecks = context.WithCancel(context.Background())
 	}
+	key := senderKey(environment, endpoint)
+	now := s.clock()
+	due := now.Sub(s.lastCheck[key]) >= certcheck.OnDemandInterval
+	if due {
+		s.lastCheck[key] = now
+	}
+	base := s.checksCtx
 	s.slotsMu.Unlock()
 	if !due {
 		return // checked a moment ago: no goroutine for each refused transfer
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	// Under the service: a minute at most, ended when it stops, and waited for by Run.
+	s.checks.Go(func() {
+		ctx, cancel := context.WithTimeout(base, time.Minute)
 		defer cancel()
-		if err := s.checker.CheckEndpoint(ctx, environment, endpoint); err != nil && !errors.Is(err, lease.ErrHeld) {
+		if err := s.checker.CheckEndpoint(ctx, environment, endpoint); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			obs.LogWarn(ctx, s.log, "could not check the endpoint's host key or certificate", err, "endpoint", endpoint, "environment", environment)
 		}
-	}()
+	})
+}
+
+// endChecks ends the checks refused transfers started, and waits for them.
+func (s *Service) endChecks() {
+	s.slotsMu.Lock()
+	stop := s.stopChecks
+	s.slotsMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	s.checks.Wait()
+}
+
+func (s *Service) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // untrusted reports whether err is a connection refused for the server's identity: a host key
@@ -778,22 +819,30 @@ func untrusted(err error) bool {
 }
 
 // slot takes one of the delivery slots of an endpoint (by senderKey: its environment and name),
-// without waiting: ok is false when the endpoint has all it may take.
-func (s *Service) slot(endpoint string) (release func(), ok bool) {
+// without waiting: ok is false when the endpoint has all it may take, and fullFor says for how
+// long no slot of it was freed. A delivery that ends frees its slot, so an endpoint that is slow
+// but delivers is never taken as stuck.
+func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, ok bool) {
 	s.slotsMu.Lock()
 	defer s.slotsMu.Unlock()
 	if s.busy == nil {
-		s.busy = map[string]int{}
+		s.busy, s.fullSince = map[string]int{}, map[string]time.Time{}
 	}
 	if s.busy[endpoint] >= cmp.Or(s.perEndpoint, DefaultPerEndpoint) {
-		return nil, false
+		now := s.clock()
+		since, full := s.fullSince[endpoint]
+		if !full {
+			s.fullSince[endpoint], since = now, now
+		}
+		return nil, now.Sub(since), false
 	}
 	s.busy[endpoint]++
 	return func() {
 		s.slotsMu.Lock()
 		defer s.slotsMu.Unlock()
 		s.busy[endpoint]--
-	}, true
+		delete(s.fullSince, endpoint)
+	}, 0, true
 }
 
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
@@ -838,6 +887,7 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 			"completing", report.Completing)
 	}
 	wg.Wait()
+	s.endChecks()
 	s.Close()
 }
 
