@@ -380,6 +380,14 @@ jobs:
       # Every filter matches files, and every job that waits for a filter keeps to its files.
       - run: .github/scripts/test-keep-paths.sh
       - run: .github/scripts/keep-paths.sh --check
+      # Two pull requests with one migration number each pass alone, and break main together.
+      - run: .github/scripts/test-check-migration-numbers.sh
+      - name: No other open pull request uses the number of a migration added here
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: .github/scripts/check-migration-numbers.sh
       - id: plan
         env:
           CHANGES: ${{ steps.filter.outputs.changes }}

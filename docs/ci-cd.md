@@ -70,7 +70,10 @@ flowchart LR
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
   `CI result`, and the required check would block the merge. A manual run checks everything. See
-  [Path filters](#path-filters).
+  [Path filters](#path-filters). On a pull request that adds a migration, it also fails when
+  another open pull request, draft or not, uses the same number
+  ([`check-migration-numbers.sh`](../.github/scripts/check-migration-numbers.sh)): one of the two
+  takes the next free one.
 - **Fuzzing** (EDIFACT engine): property-based fuzzing of the tokenizer, parser, serializer,
   validator and CONTRL, 20,000 seeded runs of each property, when the engine changes. A manual run
   takes a `fuzz-seed` and `fuzz-runs`. See [Performance](performance.md#fuzzing).
