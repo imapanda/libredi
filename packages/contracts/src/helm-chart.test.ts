@@ -880,22 +880,86 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
   });
 
   it("refuses more replicas than PostgreSQL has connections for", () => {
-    // 200 less 3, for (n + 1) workers of 12, 3 apis of 10 and 3 connectors of 10.
+    // 200 less 3, for (n + 2) workers of 12, 4 apis of 10 and 4 connectors of 10.
     const workers = (replicas: number) => refusal({ worker: { replicas } });
-    expect(workers(10)).toBe("accepted");
-    expect(workers(11)).toMatch(/take 204 connections and PostgreSQL has 197/);
+    expect(workers(7)).toBe("accepted");
+    expect(workers(8)).toMatch(/take 200 connections and PostgreSQL has 197/);
     // The most replicas of an autoscaler count, not those it starts with.
     const scaled = (values: object, maxConnections = 200) =>
       refusal({
         database: { maxConnections },
-        worker: { autoscaling: { enabled: true, maxReplicas: 9 }, ...values },
+        worker: { autoscaling: { enabled: true, maxReplicas: 7 }, ...values },
       });
     expect(scaled({})).toBe("accepted");
-    expect(scaled({}, 180)).toMatch(/take 181 connections and PostgreSQL has 177/);
-    expect(scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 8 } })).toMatch(/take 221 connections/);
+    expect(scaled({}, 190)).toMatch(/take 189 connections and PostgreSQL has 187/);
+    expect(scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 8 } })).toMatch(/take 225 connections/);
     expect(
-      scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 4, LIBREDI_WORKER_NOTIFY: "off" } }, 170),
+      scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 4, LIBREDI_WORKER_NOTIFY: "off" } }, 175),
     ).toBe("accepted");
+    // What the chart offers fits what it asks of PostgreSQL.
+    const on = { autoscaling: { enabled: true } };
+    expect(refusal({ api: on, worker: on, translator: on, connectors: on })).toBe("accepted");
+  });
+
+  /** The seconds of preStop, of the whole stop, and that a new pod waits before the next one. */
+  const timing = (component: string) => {
+    const spec = ofKind(objects("minimal"), "Deployment").find(
+      (d) => d.metadata.labels?.["app.kubernetes.io/component"] === component,
+    )?.spec;
+    return {
+      linger: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds as number,
+      grace: spec.template.spec.terminationGracePeriodSeconds as number,
+      settle: (spec.minReadySeconds ?? 0) as number,
+    };
+  };
+
+  it("lets a pod serve until the proxy has forgotten it, then finish its requests", () => {
+    // 30 s in the cache of the DNS, and the refresh of the "dynamic a" upstreams of infra/caddy.
+    const routes = readFileSync(join(root, "infra/caddy/routes.caddy"), "utf8");
+    const refresh = Number(/^\t\t\trefresh (\d+)s$/m.exec(routes)?.[1]);
+    expect(refresh).toBeGreaterThan(0);
+    for (const component of ["api", "mcp", "web"]) {
+      expect(timing(component).linger, component).toBeGreaterThan(30 + refresh);
+    }
+    for (const component of services.filter((name) => !/migrate|sftp/.test(name))) {
+      // SHUTDOWN_TIMEOUT_MS of service-kit, 10 s, and some room.
+      expect(timing(component).grace, component).toBeGreaterThanOrEqual(
+        timing(component).linger + 15,
+      );
+    }
+  });
+
+  it("replaces the pods that hold connections one by one, as the count of them supposes", () => {
+    for (const component of ["api", "worker", "connectors"]) {
+      const { linger, settle } = timing(component);
+      expect(settle, component).toBeGreaterThanOrEqual(linger + 15);
+    }
+  });
+
+  it("stops what uses the database for a maintenance, and runs no migration", () => {
+    const stopped = template(["minimal.yaml", "full.yaml"], { maintenance: true });
+    const replicas = Object.fromEntries(
+      ofKind(stopped, "Deployment").map((d) => [
+        d.metadata.labels?.["app.kubernetes.io/component"],
+        d.spec.replicas,
+      ]),
+    );
+    expect(replicas).toMatchObject({ api: 0, worker: 0, connectors: 0, proxy: 2, web: 2 });
+    // Every service with a login of ours is one of those.
+    const logins = workloads(stopped)
+      .filter((w) =>
+        (w.pod.containers[0]?.env ?? []).some((v) => v.name === "LIBREDI_DATABASE_URL"),
+      )
+      .map((w) => w.component);
+    expect(logins.sort()).toEqual(["api", "connectors", "worker"]);
+    // KEDA would start them again; a HorizontalPodAutoscaler leaves what has no replica alone.
+    for (const object of ofKind(stopped, "ScaledObject")) {
+      expect(object.metadata.annotations).toEqual({ "autoscaling.keda.sh/paused-replicas": "0" });
+    }
+    expect(ofKind(stopped, "Job")).toEqual([]);
+    for (const object of ofKind(objects("full"), "ScaledObject")) {
+      expect(object.metadata.annotations).toBeUndefined();
+    }
   });
 
   /* ------------------------------------------------------------------- the values it refuses --- */

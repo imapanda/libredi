@@ -172,11 +172,14 @@ The Deployment of a service, and its disruption budget. dict:
   config                  what the pod reads at start and must restart for, as text
   port, liveness, readiness, hostHeader
   single                  one replica only, stopped before the next one starts
-  forwards                another service believes what its pods say of the client
+  database                it has a login: `maintenance` stops it, and its pods are replaced one by one
+  linger                  seconds it goes on serving once it is told to stop, 5 by default
+  settle                  seconds a new pod must be ready before the next one is replaced
 */}}
 {{- define "libredi.deployment" -}}
 {{- $values := index .root.Values (default .name .values) -}}
 {{- $autoscaling := default dict $values.autoscaling -}}
+{{- $linger := int (default 5 .linger) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -189,7 +192,9 @@ spec:
   strategy:
     type: Recreate
   {{- else }}
-  {{- if not $autoscaling.enabled }}
+  {{- if and .database .root.Values.maintenance }}
+  replicas: 0
+  {{- else if not $autoscaling.enabled }}
   replicas: {{ $values.replicas }}
   {{- end }}
   strategy:
@@ -198,11 +203,8 @@ spec:
       maxSurge: 1
       maxUnavailable: 0
   {{- end }}
-  {{- if .forwards }}
-  # The api believes the addresses of this service's pods (LIBREDI_TRUSTED_FORWARDERS), which the DNS
-  # of the cluster may give it 30 s late. Until then it counts the clients of a new pod as one: an
-  # update waits that long, so that only one pod at a time is in that case.
-  minReadySeconds: 30
+  {{- with .settle }}
+  minReadySeconds: {{ . }}
   {{- end }}
   selector:
     matchLabels:
@@ -218,8 +220,8 @@ spec:
       {{- end }}
     spec:
       {{- include "libredi.podSpec" . | nindent 6 }}
-      # The 5 s of preStop below, then the 10 s the services wait for the requests in flight.
-      terminationGracePeriodSeconds: 30
+      # The time of preStop below, then the 10 s the services wait for the requests in flight.
+      terminationGracePeriodSeconds: {{ add $linger 20 }}
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
@@ -265,9 +267,9 @@ spec:
             failureThreshold: 6
           lifecycle:
             preStop:
-              # The Services forget the pod while it still answers.
+              # It still answers until its callers have forgotten it.
               sleep:
-                seconds: 5
+                seconds: {{ $linger }}
           resources:
             {{- toYaml $values.resources | nindent 12 }}
           {{- with .mounts }}
@@ -313,8 +315,12 @@ httpGet:
 {{- end }}
 {{- end -}}
 
-{{/* The most replicas of a service at once, the one that a rolling update adds included. */}}
+{{/*
+The most pods of a service at once: an update adds one before it stops one, and the one it stops
+still has its connections while the next is added. `settle` is longer than a pod takes to stop, so
+that there is never a second one.
+*/}}
 {{- define "libredi.peakReplicas" -}}
 {{- $autoscaling := default dict .autoscaling -}}
-{{- add1 (ternary $autoscaling.maxReplicas .replicas (default false $autoscaling.enabled)) -}}
+{{- add 2 (ternary $autoscaling.maxReplicas .replicas (default false $autoscaling.enabled)) -}}
 {{- end -}}

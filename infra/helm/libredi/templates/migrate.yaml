@@ -1,9 +1,11 @@
 {{- /*
 The `migrate` service of compose.yaml: one Job, before the services of an installation or of an
-upgrade are created or changed. The services of the release before keep running meanwhile, which the
-migrations allow (docs/upgrades.md). A migration that fails stops the upgrade there. It has no hook
-on a rollback: a migration is never undone.
+upgrade are created or changed. When the release adds migrations, `maintenance` has stopped the
+services of the one before (docs/kubernetes.md, "Upgrades"); otherwise it finds nothing to apply, and
+they go on. A migration that fails stops the upgrade there. It has no hook on a rollback: a migration
+is never undone.
 */ -}}
+{{- if not .Values.maintenance -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -71,4 +73,5 @@ spec:
   egress:
     {{- include "libredi.egress.dns" . | nindent 4 }}
     {{- include "libredi.egress.database" . | nindent 4 }}
+{{- end }}
 {{- end }}

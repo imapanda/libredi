@@ -89,7 +89,10 @@
           "pattern": "^[A-Za-z0-9_-]+$"
         },
         "sslMode": {
-          "enum": ["verify-full", "disable"]
+          "enum": [
+            "verify-full",
+            "disable"
+          ]
         },
         "ca": {
           "type": "object",
@@ -180,25 +183,41 @@
             ]
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean"]
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
           }
         },
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -206,14 +225,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -251,13 +279,22 @@
             ]
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean"]
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
           }
         },
         "autoscaling": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "minReplicas", "maxReplicas", "targetCPU"],
+          "required": [
+            "enabled",
+            "minReplicas",
+            "maxReplicas",
+            "targetCPU"
+          ],
           "properties": {
             "enabled": {
               "type": "boolean"
@@ -281,19 +318,31 @@
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -301,14 +350,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -339,7 +397,11 @@
             ]
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean"]
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
           }
         },
         "registries": {
@@ -357,12 +419,20 @@
           "description": "contracts/retention/retention.schema.json"
         },
         "retentionApply": {
-          "enum": ["on", "off"]
+          "enum": [
+            "on",
+            "off"
+          ]
         },
         "autoscaling": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "minReplicas", "maxReplicas", "jobsPerReplica"],
+          "required": [
+            "enabled",
+            "minReplicas",
+            "maxReplicas",
+            "jobsPerReplica"
+          ],
           "properties": {
             "enabled": {
               "type": "boolean"
@@ -387,19 +457,31 @@
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -407,14 +489,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -447,13 +538,22 @@
             ]
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean"]
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
           }
         },
         "autoscaling": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "minReplicas", "maxReplicas", "targetCPU"],
+          "required": [
+            "enabled",
+            "minReplicas",
+            "maxReplicas",
+            "targetCPU"
+          ],
           "properties": {
             "enabled": {
               "type": "boolean"
@@ -477,19 +577,31 @@
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -497,14 +609,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -526,28 +647,47 @@
           "type": "object",
           "description": "Settings that are not secret. A name that is not listed here is refused.",
           "propertyNames": {
-            "enum": ["LOG_LEVEL", "MCP_ALLOWED_ORIGINS"]
+            "enum": [
+              "LOG_LEVEL",
+              "MCP_ALLOWED_ORIGINS"
+            ]
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean"]
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
           }
         },
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -555,14 +695,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -584,28 +733,46 @@
           "type": "object",
           "description": "Settings that are not secret. A name that is not listed here is refused.",
           "propertyNames": {
-            "enum": ["LOG_LEVEL"]
+            "enum": [
+              "LOG_LEVEL"
+            ]
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean"]
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
           }
         },
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -613,14 +780,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -642,16 +818,26 @@
           "type": "object",
           "description": "Settings that are not secret. A name that is not listed here is refused.",
           "propertyNames": {
-            "enum": ["LOG_LEVEL"]
+            "enum": [
+              "LOG_LEVEL"
+            ]
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean"]
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
           }
         },
         "config": {
           "type": "object",
           "description": "connectors.json, docs/connectors.md. The service checks it when it starts.",
-          "required": ["database", "archiveDir", "endpoints"],
+          "required": [
+            "database",
+            "archiveDir",
+            "endpoints"
+          ],
           "properties": {
             "endpoints": {
               "type": "array",
@@ -693,7 +879,11 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "existingClaim", "mountPath"],
+            "required": [
+              "name",
+              "existingClaim",
+              "mountPath"
+            ],
             "properties": {
               "name": {
                 "type": "string",
@@ -715,7 +905,12 @@
         "autoscaling": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "minReplicas", "maxReplicas", "jobsPerReplica"],
+          "required": [
+            "enabled",
+            "minReplicas",
+            "maxReplicas",
+            "jobsPerReplica"
+          ],
           "properties": {
             "enabled": {
               "type": "boolean"
@@ -740,19 +935,31 @@
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -760,14 +967,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -788,19 +1004,31 @@
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -808,14 +1036,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -899,7 +1136,11 @@
           "additionalProperties": false,
           "properties": {
             "type": {
-              "enum": ["ClusterIP", "LoadBalancer", "NodePort"]
+              "enum": [
+                "ClusterIP",
+                "LoadBalancer",
+                "NodePort"
+              ]
             },
             "port": {
               "type": "integer",
@@ -924,19 +1165,31 @@
         "resources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -944,14 +1197,23 @@
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
                 "cpu": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 },
                 "memory": {
-                  "type": ["string", "number"],
+                  "type": [
+                    "string",
+                    "number"
+                  ],
                   "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
                 }
               }
@@ -999,7 +1261,9 @@
               "ipBlock": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["cidr"],
+                "required": [
+                  "cidr"
+                ],
                 "properties": {
                   "cidr": {
                     "type": "string"
@@ -1031,7 +1295,9 @@
               "ipBlock": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["cidr"],
+                "required": [
+                  "cidr"
+                ],
                 "properties": {
                   "cidr": {
                     "type": "string"
@@ -1063,7 +1329,9 @@
               "ipBlock": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["cidr"],
+                "required": [
+                  "cidr"
+                ],
                 "properties": {
                   "cidr": {
                     "type": "string"
@@ -1095,7 +1363,9 @@
               "ipBlock": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["cidr"],
+                "required": [
+                  "cidr"
+                ],
                 "properties": {
                   "cidr": {
                     "type": "string"
@@ -1134,7 +1404,9 @@
               "ipBlock": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["cidr"],
+                "required": [
+                  "cidr"
+                ],
                 "properties": {
                   "cidr": {
                     "type": "string"
@@ -1174,7 +1446,13 @@
       "additionalProperties": false,
       "properties": {
         "sslMode": {
-          "enum": ["", "disable", "require", "verify-ca", "verify-full"]
+          "enum": [
+            "",
+            "disable",
+            "require",
+            "verify-ca",
+            "verify-full"
+          ]
         }
       }
     },
@@ -1193,6 +1471,9 @@
     "priorityClassName": {
       "type": "string",
       "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+    },
+    "maintenance": {
+      "type": "boolean"
     }
   }
 }

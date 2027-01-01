@@ -3,14 +3,15 @@
 # what no rendering can: that the pods are admitted under the "restricted" Pod Security Standard and
 # become ready, that the migrations run as a role that is no superuser, over TLS, that a message goes
 # from the proxy to the archive and to the worker, that the network rules are applied, that an
-# upgrade loses no request, and that KEDA reads the queues and adds workers.
+# upgrade loses no request, that KEDA reads the queues and adds workers, that a maintenance stops
+# what uses the database, and that the archive outlives the installation.
 #
 #   scripts/test-helm-install.sh                          the images of `edge` (the last of main)
 #   scripts/test-helm-install.sh 1.0.0                    those of a version
 #   BUILD="api" scripts/test-helm-install.sh              the api of this checkout, the others of edge
 #   KEEP=1 scripts/test-helm-install.sh                   leaves the cluster, to look at it
 #
-# It takes about ten minutes, Docker, 4 CPUs, 6 GB of memory and openssl, jq and curl; the tools are
+# It takes about fifteen minutes, Docker, 4 CPUs, 6 GB of memory and openssl, jq and curl; the tools are
 # those of infra/helm/tools.sh. Not in CI: run it before the version of the chart changes.
 set -eu
 
@@ -166,9 +167,11 @@ networkPolicy:
   database:
     - { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: postgres } } }
 YAML
+# What the upgrade under requests changes, and what comes after it keeps.
+echo '{}' >"$work/upgrade.yaml"
 apply() {
   "$helm" upgrade --install libredi "$root/infra/helm/libredi" --namespace edi --wait --timeout 10m \
-    --values "$work/images.yaml" --values "$work/values.yaml" "$@" >"$work/helm.log" 2>&1 ||
+    --values "$work/images.yaml" --values "$work/values.yaml" --values "$work/upgrade.yaml" "$@" >"$work/helm.log" 2>&1 ||
     { grep -v 'symbolic link' "$work/helm.log" >&2; fail "helm did not finish"; }
 }
 
@@ -270,7 +273,11 @@ k --namespace ingress run caller --image "$api_image" --restart Never --command 
   })();' >/dev/null
 k --namespace ingress wait pod/caller --for=condition=Ready --timeout=60s >/dev/null
 sleep 5
-apply --set api.env.LOG_LEVEL=warn --set proxy.env.LIBREDI_PROXY_RATE_EVENTS=1000
+cat >"$work/upgrade.yaml" <<'YAML'
+api: { env: { LOG_LEVEL: warn } }
+proxy: { env: { LIBREDI_PROXY_RATE_EVENTS: 1000 } }
+YAML
+apply
 k --namespace ingress exec caller -- touch /tmp/stop
 k --namespace ingress wait pod/caller --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null
 k --namespace ingress logs caller | tail -n 5
@@ -309,6 +316,29 @@ until [ "$(workers)" = 4 ]; do
 done
 echo "40 jobs waiting, 10 for a worker: $(workers) workers"
 kill "$holder" 2>/dev/null || true
+
+say "a maintenance stops what uses the database, autoscaler or not"
+scaled="--set worker.autoscaling.enabled=true --set worker.autoscaling.maxReplicas=4 --set queueScaling.sslMode=require"
+# shellcheck disable=SC2086 # words, on purpose
+apply $scaled --set maintenance=true
+edi wait pod --selector 'app.kubernetes.io/component in (api, worker, connectors)' --for=delete --timeout=120s >/dev/null
+# Longer than KEDA takes to look again.
+sleep 45
+logins() {
+  sql --username postgres --dbname libredi --command \
+    "SELECT count(*) FROM pg_stat_activity WHERE usename IN ('libredi_api_login', 'libredi_worker_login', 'libredi_connectors_login')"
+}
+[ "$(workers) $(logins)" = "0 0" ] || fail "$(workers) workers and $(logins) connections during the maintenance"
+# shellcheck disable=SC2086
+apply $scaled
+tries=0
+until [ "$(workers)" -ge 2 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || fail "$(workers) workers after the maintenance"
+  sleep 2
+done
+edi rollout status deployment/libredi-api deployment/libredi-worker deployment/libredi-connectors --timeout 180s >/dev/null
+echo "stopped, then started again with $(workers) workers"
 
 say "helm uninstall leaves the archive, and a second installation takes it again"
 "$helm" uninstall libredi --namespace edi --wait >/dev/null 2>&1

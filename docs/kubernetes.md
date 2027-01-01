@@ -7,11 +7,12 @@ the loss of one, and workers that are added when jobs wait (#176, [ADR 2](adr/00
 > **Where it stands.** The supported way to run Libredi 1.0 is one machine with Docker Compose
 > ([install](install.md), [production readiness](production-readiness.md)). The chart comes before
 > the milestone it belongs to (M10), for those who already run a cluster. Every change of it is
-> rendered, checked against the schemas of Kubernetes and compared with `compose.yaml` in CI;
-> [`scripts/test-helm-install.sh`](../scripts/test-helm-install.sh) installs it on a real cluster of
-> one machine, by hand. Nobody has run it in production. The backup, restore, health and go-live
-> scripts of this repository are for the Compose stack: on a cluster, backups are yours to make
-> ([below](#backups)).
+> rendered, checked against the schemas of Kubernetes and compared with `compose.yaml` in CI.
+> [`scripts/test-helm-install.sh`](../scripts/test-helm-install.sh) installs it on a cluster in
+> containers, by hand; what it has shown, and what it has not yet, is in
+> [#830](https://github.com/imapanda/libredi/issues/830). Nobody has run it in
+> production. The backup, restore, health and go-live scripts of this repository are for the Compose
+> stack: on a cluster, backups are yours to make ([below](#backups)).
 
 ## What it needs
 
@@ -217,7 +218,9 @@ machine, for example), name it in `networkPolicy.dns`.
 
 Each service has two replicas, on two machines when there are two, and a budget that lets one go at
 a time, so a machine can be drained. An update adds a new pod, waits until it is ready, then stops an
-old one, which has 10 seconds for the requests and the jobs in hand. A job that is not done then, or
+old one. The api, the MCP server and the console go on serving for 40 seconds then, as the DNS of the
+cluster may still send the proxy to them; each service has 10 more for the requests and the jobs in
+hand. A job that is not done then, or
 whose worker disappears, is not lost: it comes back when its lease ends ([queues](operations.md#a-queue-that-does-not-drain)).
 
 The SFTP gateway has one replica: several need storage and host keys they share
@@ -231,9 +234,9 @@ through up to twice as much.
 
 Each replica holds connections to PostgreSQL ([how many](operations.md#connections)). Workers that
 are added because jobs wait, until the server refuses the next one, would turn a slow hour into an
-outage. So the chart counts: every service at its most replicas, one more each for an update under
-way. Over `database.maxConnections` less `database.reservedConnections`, `helm` refuses the values and
-says both figures. Keep both true: a provider often reserves more than the 3 of PostgreSQL.
+outage. So the chart counts: every service at its most replicas, and two more each for an update
+under way, the pod that starts and the one that stops. Over `database.maxConnections` less
+`database.reservedConnections`, `helm` refuses the values and says both figures. Keep both true: a provider often reserves more than the 3 of PostgreSQL.
 
 ## Autoscaling
 
@@ -286,13 +289,28 @@ helm upgrade libredi infra/helm/libredi --namespace libredi \
   --values images.yaml --values values.yaml --wait --timeout 35m
 ```
 
-The migration job runs while the services of the version before still serve, which the migrations
-allow. If it fails, `helm` stops there and the running version stays; its logs are kept:
-`kubectl --namespace libredi logs job/libredi-migrate`. It has 30 minutes
+The migration job comes before the services change. When the new version **adds no migration**, it finds
+nothing to apply, and the pods are replaced one by one while the others serve.
+
+When it **adds migrations** (its upgrade notes say so), the services of the version before must be
+stopped first, as on one machine: they do not all work on the newer schema. `maintenance` does it, in
+two steps, with no other tool:
+
+```bash
+# 1. With the chart and the images that run: stop the api, the worker and the connectors.
+helm upgrade libredi infra/helm/libredi --namespace libredi --reuse-values --set maintenance=true --wait
+# 2. Back up, then upgrade as above, with the new chart and images: it migrates, then starts them.
+```
+
+Meanwhile the console does not work, partners' files wait where they are, and the SFTP gateway keeps
+what it receives for the sweeper of the connectors ([files left in in](sftp-gateway.md#files-left-in-in)).
+
+If the job fails, `helm` stops there: the services stay as they were, running or stopped, and its logs
+are kept (`kubectl --namespace libredi logs job/libredi-migrate`). It has 30 minutes
 (`migrate.activeDeadlineSeconds`); keep `--timeout` above it.
 
-`helm rollback` brings back the pods of the version before, and undoes no migration
-([rollback](upgrades.md)).
+`helm rollback` brings back the pods of a version before, and undoes no migration: once one is applied,
+the way back is the backup ([upgrades](upgrades.md)).
 
 ## Backups
 
@@ -313,5 +331,5 @@ deleted by hand takes its volume with it, unless the storage class says `Retain`
 
 ```bash
 scripts/check-helm.sh          # lint, schemas and comparison with compose.yaml: in CI
-scripts/test-helm-install.sh   # installs it on a real cluster in containers: by hand, ten minutes
+scripts/test-helm-install.sh   # installs it on a real cluster in containers: by hand, fifteen minutes
 ```

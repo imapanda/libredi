@@ -64,6 +64,10 @@ metadata:
   name: {{ include "libredi.fullname" $ }}-{{ $name }}
   labels:
     {{- include "libredi.labels" (dict "root" $ "name" $name) | nindent 4 }}
+  {{- if $.Values.maintenance }}
+  annotations:
+    autoscaling.keda.sh/paused-replicas: "0"
+  {{- end }}
 spec:
   scaleTargetRef:
     name: {{ include "libredi.fullname" $ }}-{{ $name }}

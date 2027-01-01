@@ -28,8 +28,8 @@ How much one machine carries, and what limits it, is measured in [performance](p
   CII), but it is **not a *plateforme agréée*** and never acts as one: invoices reach the tax
   administration through the customer's own platform.
 - **Several machines**, an S3 archive and a hosted offer wait for milestone 10. v1.0 runs on one
-  machine; replicas of a service on it are supported. A [Helm chart](kubernetes.md) exists, tested on
-  a cluster in containers and run by nobody in production yet.
+  machine; replicas of a service on it are supported. A [Helm chart](kubernetes.md) exists,
+  compared with the Compose stack in CI and run by nobody in production yet.
 - **Receiving webhooks**: Libredi sends them, partners cannot post files to it yet.
 - **Other syntaxes** (X12, AS4 and Peppol) and more messages (RECADV, ORDCHG, PRICAT, INVRPT...)
   come later ([roadmap](roadmap.md)).

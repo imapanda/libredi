@@ -89,7 +89,7 @@ api:
   autoscaling:
     enabled: false
     minReplicas: 2
-    maxReplicas: 4
+    maxReplicas: 3
     # CPU that a replica uses, on average, when one more is added. The limit is below.
     targetCPU: 700m
   resources:
@@ -112,7 +112,7 @@ worker:
   autoscaling:
     enabled: false
     minReplicas: 2
-    maxReplicas: 6
+    maxReplicas: 5
     # Waiting jobs for one replica: above, a replica is added.
     jobsPerReplica: 50
   resources:
@@ -173,6 +173,10 @@ connectors:
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { cpu: "1", memory: 256Mi }
+
+# true stops the services that use the database (api, worker, connectors) and runs no migration: the
+# first step of an upgrade that adds migrations (docs/kubernetes.md, "Upgrades").
+maintenance: false
 
 # The migrations, before the services of an installation or of an upgrade change.
 migrate:

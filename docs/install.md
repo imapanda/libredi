@@ -2,8 +2,8 @@
 
 How to run Libredi in production on **one Linux machine** with Docker Compose, the supported way
 for version 1.0: the install script, DNS and HTTPS, a first partner, backups, upgrades, and where to
-look when something goes wrong. Several machines come later ([roadmap](roadmap.md), M10), with a
-[Helm chart](kubernetes.md) to try already. To try Libredi on a workstation, or to work on its code,
+look when something goes wrong. Several machines come later ([roadmap](roadmap.md), M10), ahead of
+which there is a [Helm chart](kubernetes.md). To try Libredi on a workstation, or to work on its code,
 see [development](development.md); for the command line alone, [Command line](#command-line).
 
 Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next to the EDI
