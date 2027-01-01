@@ -73,9 +73,10 @@ The pilot file (YAML; paths are relative to it):
         - { type: APERAK, reason: the provider sends them for itself }
 
 Exit status: 0 when every flow is identical, or has nothing to compare as expected, 1 when one
-differs, or when something was not compared and nobody said why, 2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared (its summary says why), 4 when the
-reports cannot be written or another run compares the same day (<reports>/.run-<date>/, which a
-killed run leaves behind: remove it).
+differs, or when something was not compared and nobody said why, 2 on a usage error, 3 when the
+pilot file cannot be read or a flow could not be compared (its summary says why), 4 when the reports
+cannot be written or another run compares the same day (<reports>/.run-<date>/, which a killed run
+leaves behind: remove it).
 `;
 
 /** `libredi pilot <subcommand>`: `day` only. */
