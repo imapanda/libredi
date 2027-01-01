@@ -566,8 +566,8 @@ service restarted; this check then reads the key the server presents and alerts 
     poll fails with `LISTING_TOO_LARGE` and takes nothing: archive or remove the files that stay in
     the folder, or poll another one. The listings of the polls that run at one moment share
     64 MiB too, those under 1 MiB (some thousands of files) apart: a larger one that finds no room
-    fails with `LISTINGS_TOO_LARGE`, and is listed again at the next poll. An FTP
-    server's answer to one command is bounded too, 1 MiB;
+    fails with `LISTINGS_TOO_LARGE`, and is listed again at the next poll. An FTP server's answer to
+    one command is bounded too, 1 MiB;
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
     polls, each short, a second apart rather than an interval. Each poll starts after the last
     file the one before took, so names that sort first do not keep the others waiting. The
@@ -595,14 +595,14 @@ service restarted; this check then reads the key the server presents and alerts 
     hour at most;
   - one delivery at a time tries an endpoint that is down, per replica, with one connection. The
     others wait until it is over, 30 seconds at least, without a connection of their own, so a
-    thousand messages cost a server that comes back no more than one does. An endpoint is down once a
-    delivery failed for what may pass, or ran for 15 minutes without an end, and answers again once
+    thousand messages cost a server that comes back no more than one does. An endpoint is down once
+    a delivery failed for what may pass, or ran for 15 minutes without an end, and answers again once
     one went through or was refused for good;
   - `libredi_connector_endpoint_unreachable` is 1 meanwhile, and the alert
     `LibrediEndpointUnreachable` fires after 15 minutes: long before the messages fail;
-  - after that time, the message is `failed` with the code of the last try: `UNREACHABLE` most often.
-    When the endpoint has been down for 30 minutes or more, the deliveries past that time end
-    together, without a try each.
+  - after that time, it has five more tries, then the message is `failed` with the code of the last
+    one: `UNREACHABLE` most often. When the endpoint has been down for 30 minutes or more, the
+    deliveries past that time end together instead, without a try each.
 
   What cannot pass fails at once: another file under the same name (`CONFLICT`), a login refused
   (`AUTHENTICATION_FAILED`), a file refused (`REJECTED`), a destination that is not allowed
