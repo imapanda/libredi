@@ -77,7 +77,6 @@ const requestOfLog = (request: FastifyRequest) => ({
   url: request.url.split("?", 1)[0] ?? "/",
   host: request.host,
   remoteAddress: request.ip,
-  remotePort: request.socket?.remotePort,
 });
 
 /** How the api logs, unless a test says otherwise. */
