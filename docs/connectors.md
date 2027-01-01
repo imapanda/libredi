@@ -98,10 +98,10 @@ A mailbox reads a message at most `maxMessageSize` bytes, whatever size the serv
 a message over it is reported once and goes to the error mailbox. The connectors close the
 connection rather than read the rest, and move the message through a new one, in the same
 poll. A message within the limit is not held either: its header is read first, which tells whether
-its sender is allowed and checked, then its files go to the archive as they come. An attachment over
-the endpoint's `maxFileBytes` sends the message to the error mailbox, reported once. The headers of a
-message and of all its parts may take 256 KiB and 5,000 lines together: over it, the message goes to
-the error mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
+its sender is allowed and checked, then its files go to the archive as they come. An attachment
+over the endpoint's `maxFileBytes` sends the message to the error mailbox, reported once. The headers
+of a message and of all its parts may take 256 KiB and 5,000 lines together: over it, the message
+goes to the error mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
 
 What a server answers is limited too, apart from the content of files, because it is held in
 memory:
@@ -379,8 +379,8 @@ the parts of an EDI type (`application/edifact`, `application/edi-x12`,
 `application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
 charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
 of an HTML body (inline, with a `Content-ID`) are not files, nor is the signature of a signed mail
-(`smime.p7s`, a PGP signature). What holds other files is taken as it is, and not opened: a zip, or a
-mail attached to the mail (`message/rfc822`). Such a message fails in the worker as a file of an
+(`smime.p7s`, a PGP signature). What holds other files is taken as it is, and not opened: a zip, or
+a mail attached to the mail (`message/rfc822`). Such a message fails in the worker as a file of an
 unknown format, where a person sees it. A mail without any file is never
 consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
 reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
