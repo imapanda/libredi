@@ -43,9 +43,13 @@ const at = (path: string) => join(folder, path);
 const generated = new URL("generated/", import.meta.url);
 
 // The rows are read on the schema of the release that baseline.json names.
-const commit = execFileSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const commit = execFileSync("git", ["-C", folder, "rev-parse", "HEAD"], {
+  encoding: "utf8",
+}).trim();
 if (commit !== baseline.commit) {
-  console.error(`${folder} is at ${commit}, and the baseline at ${baseline.commit}: capture it first`);
+  console.error(
+    `${folder} is at ${commit}, and the baseline at ${baseline.commit}: capture it first`,
+  );
   process.exit(1);
 }
 

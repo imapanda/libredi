@@ -212,7 +212,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
         // Outbound, it is what was read from the ERP file, before the mapping that makes it
         // canonical (#840): the rows of the CSV format.
         else {
-          const rows = await read("/messages/{id}/files/{sha256}", { id, sha256: canonical.sha256 });
+          const rows = await read("/messages/{id}/files/{sha256}", {
+            id,
+            sha256: canonical.sha256,
+          });
           expect(JSON.parse(rows), id).toEqual({ rows: expect.any(Array) });
         }
       }
