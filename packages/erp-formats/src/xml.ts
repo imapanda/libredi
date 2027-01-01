@@ -28,7 +28,12 @@ interface XmlConfig extends Partial<Omit<XmlFormat, "names" | "items" | "attribu
   attributes?: string[];
 }
 
-const DECLARED = { "utf-8": "UTF-8", "windows-1252": "windows-1252", "iso-8859-1": "ISO-8859-1" };
+const DECLARED: Readonly<Record<TextEncoding, string>> = {
+  "utf-8": "UTF-8",
+  "windows-1252": "windows-1252",
+  "iso-8859-1": "ISO-8859-1",
+  "iso-8859-15": "ISO-8859-15",
+};
 const NAME = /^[A-Za-z_][A-Za-z0-9._-]*$/;
 // Characters XML 1.0 allows; any other one, even escaped, makes the file unreadable.
 const NOT_XML = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/u;

@@ -15,11 +15,13 @@ import {
   normalizeColumn,
   type RecordFile,
   type RecordType,
+  type Tolerances,
   throwIfAny,
+  type ValueDefaults,
   validateSchema,
 } from "./layout.ts";
-import { FileAssembler, joinFiles, type ReadRecord, renderRecords } from "./records.ts";
-import type { DecimalMark, JsonObject } from "./values.ts";
+import { assemble, type ReadRecord, renderRecords } from "./records.ts";
+import { type DecimalMark, type JsonObject, withMark, withoutMark } from "./values.ts";
 
 /** A column of a fixed-width record, with its defaults filled in. */
 export interface FixedColumn extends Column {
@@ -31,7 +33,7 @@ export interface FixedColumn extends Column {
 }
 
 /** A fixed-width format, checked and with its defaults filled in: see contracts/erp-formats. */
-export interface FixedWidthFormat {
+export interface FixedWidthFormat extends Tolerances {
   format: "fixed-width";
   name?: string;
   encoding: TextEncoding;
@@ -45,7 +47,7 @@ type FixedColumnConfig = ColumnConfig &
   Pick<FixedColumn, "width"> &
   Partial<Pick<FixedColumn, "align" | "pad" | "impliedDecimals" | "overflow">>;
 
-interface FixedWidthConfig extends Partial<Omit<FixedWidthFormat, "files">> {
+interface FixedWidthConfig extends Partial<Omit<FixedWidthFormat, "files">>, ValueDefaults {
   files: {
     name: string;
     records: (Omit<RecordType, "columns"> & { columns: FixedColumnConfig[] })[];
@@ -72,23 +74,26 @@ const lengthOf = (record: RecordType<FixedColumn>) =>
 export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
   throwIfAny(validateSchema("fixed-width", config));
   const raw = config as FixedWidthConfig;
-  const decimalMark = raw.decimalMark ?? ".";
   const format: FixedWidthFormat = {
     format: "fixed-width",
     ...(raw.name === undefined ? {} : { name: raw.name }),
     encoding: raw.encoding ?? "utf-8",
     bom: raw.bom ?? false,
     lineEnding: raw.lineEnding ?? "crlf",
-    decimalMark,
+    decimalMark: raw.decimalMark ?? ".",
+    blankLines: raw.blankLines ?? "error",
+    shortRecords: raw.shortRecords ?? "error",
     files: raw.files.map((file) => ({
       name: file.name,
       records: file.records.map((record) => ({
         ...record,
         columns: record.columns.map((column) => {
-          const normalized = normalizeColumn(column, decimalMark);
+          const normalized = normalizeColumn(column, raw);
+          const number = normalized.type === "integer" || normalized.type === "decimal";
           return {
             ...normalized,
-            align: column.align ?? (normalized.type === "string" ? "left" : "right"),
+            width: column.width,
+            align: column.align ?? (number ? "right" : "left"),
             pad: column.pad ?? " ",
             impliedDecimals: column.impliedDecimals ?? false,
             overflow: column.overflow ?? "error",
@@ -100,7 +105,7 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
   const problems: LayoutProblem[] = checkRecordFiles(
     format.files,
     (record, index) => `${starts(record)[index]}+${record.columns[index]?.width}`,
-    { files: [] },
+    raw,
   );
   if (format.bom && format.encoding !== "utf-8") {
     problems.push({ path: "/bom", message: "a byte order mark exists in UTF-8 only" });
@@ -115,10 +120,10 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
             message: "a pad other than a space needs align: right",
           });
         }
-        if (column.impliedDecimals && (column.type !== "decimal" || !column.scale)) {
+        if (column.pad !== " " && column.thousandsSeparator !== undefined) {
           problems.push({
-            path: `${at}/impliedDecimals`,
-            message: "needs a decimal column with a scale",
+            path: `${at}/thousandsSeparator`,
+            message: "a number with thousands separators is padded with spaces",
           });
         }
         if (
@@ -130,11 +135,13 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
             message: "only a string field can be truncated",
           });
         }
-        if (column.value !== undefined && [...column.value].length > column.width) {
-          problems.push({
-            path: `${at}/value`,
-            message: `is longer than the width, ${column.width}`,
-          });
+        for (const key of ["value", "emptyAs"] as const) {
+          if ([...(column[key] ?? "")].length > column.width) {
+            problems.push({
+              path: `${at}/${key}`,
+              message: `is longer than the width, ${column.width}`,
+            });
+          }
         }
       });
     });
@@ -143,10 +150,13 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
   return format;
 }
 
+const isNumber = (column: FixedColumn) => column.type === "decimal" || column.type === "integer";
+
 /** Pads the text of a column to its width, refusing what a reader could not get back. */
 function fit(column: FixedColumn, cell: string, encoding: TextEncoding, where: Position): string {
   if (cell === "") return " ".repeat(column.width);
-  let text = column.impliedDecimals ? cell.replace(column.decimalMark, "") : cell;
+  const empty = cell === column.emptyAs;
+  let text = empty ? cell : withoutMark(column, cell);
   const bad = firstUnencodable(text, encoding);
   if (bad >= 0) {
     throw new FormatError(
@@ -154,6 +164,8 @@ function fit(column: FixedColumn, cell: string, encoding: TextEncoding, where: P
       where,
     );
   }
+  // The last character of a number signed at the end is for its sign: a space when positive.
+  if (!empty && isNumber(column) && column.sign === "trailing" && !text.endsWith("-")) text += " ";
   let chars = [...text];
   if (chars.length > column.width) {
     if (column.overflow !== "truncate") {
@@ -165,7 +177,7 @@ function fit(column: FixedColumn, cell: string, encoding: TextEncoding, where: P
     chars = chars.slice(0, column.width);
     text = chars.join("");
   }
-  if (column.type === "string" && column.value === undefined) {
+  if (column.type === "string" && column.value === undefined && !empty) {
     const padded = column.align === "left" ? chars[chars.length - 1] : chars[0];
     if (padded === column.pad || text.trim() === "") {
       throw new FormatError(
@@ -175,10 +187,26 @@ function fit(column: FixedColumn, cell: string, encoding: TextEncoding, where: P
     }
   }
   const fill = column.pad.repeat(column.width - chars.length);
-  if (column.align === "left") return text + fill;
-  if (column.pad !== " " && text.startsWith("-")) return `-${fill}${text.slice(1)}`;
-  return fill + text;
+  const written =
+    column.align === "left"
+      ? text + fill
+      : column.pad !== " " && text.startsWith("-") && !empty
+        ? `-${fill}${text.slice(1)}`
+        : fill + text;
+  if (!empty && standsForNothing(column, written)) {
+    throw new FormatError(
+      `would be written "${written}", which stands for no value (emptyAs)`,
+      where,
+    );
+  }
+  return written;
 }
+
+/** Whether a column as it is in the file holds the text that stands for no value (emptyAs). */
+const standsForNothing = (column: FixedColumn, raw: string): boolean =>
+  column.emptyAs !== undefined &&
+  column.value === undefined &&
+  strip(column, raw) === strip(column, column.emptyAs);
 
 /**
  * Writes documents to the files of a fixed-width format, in the order of the format. Each file
@@ -193,7 +221,7 @@ export function renderFixedWidth(
     let text = "";
     for (const rendered of renderRecords(file, documents)) {
       const columns = rendered.record.columns;
-      text += rendered.cells
+      const line = rendered.cells
         .map((cell, index) =>
           fit(
             columns[index] as FixedColumn,
@@ -203,6 +231,13 @@ export function renderFixedWidth(
           ),
         )
         .join("");
+      if (format.blankLines === "skip" && line.trim() === "") {
+        throw new FormatError(
+          "holds no value: a reader would skip the line (blankLines: skip)",
+          rendered.where,
+        );
+      }
+      text += line;
       text += eol;
     }
     refuseBomLike(text, format.encoding, { file: file.name, line: 1, character: 1 });
@@ -220,27 +255,28 @@ function strip(column: FixedColumn, text: string): string {
 }
 
 /** The text of a column without its padding, as `fit` received it: the inverse of `fit`. */
-function readValue(column: FixedColumn, raw: string, where: Position): string {
-  if (raw.trim() === "" || column.value !== undefined || column.type === "string") {
-    return raw.trim() === "" ? "" : strip(column, raw);
-  }
-  // A number: a sign may come before zeros of padding, as fit writes it.
+function readValue(column: FixedColumn, raw: string, where: () => Position): string {
+  if (raw.trim() === "" || standsForNothing(column, raw)) return "";
+  if (column.value !== undefined || !isNumber(column)) return strip(column, raw);
+  // A number: a sign may come before zeros of padding, as fit writes it, or after the digits.
   let digits = strip(column, raw);
-  let sign = "";
-  if (digits.startsWith("-") && column.align === "right") {
-    sign = "-";
+  let negative = false;
+  if (column.sign === "trailing") {
+    digits = digits.trimEnd();
+    const last = digits[digits.length - 1];
+    if (last === "-" || last === "+") {
+      negative = last === "-";
+      digits = digits.slice(0, -1);
+    }
+  } else if (column.align === "right" && (digits[0] === "-" || digits[0] === "+")) {
+    negative = digits[0] === "-";
     digits = strip(column, digits.slice(1));
   }
-  if (column.impliedDecimals) {
-    if (!/^[0-9]*$/.test(digits)) {
-      throw new FormatError(`"${raw}" is not a number written with implied decimals`, where);
-    }
-    const scale = column.scale ?? 0;
-    const padded = digits.padStart(scale + 1, "0");
-    digits = `${padded.slice(0, -scale)}${column.decimalMark}${padded.slice(-scale)}`;
-  }
+  if (column.impliedDecimals && digits === "") digits = "0";
+  digits = withMark({ ...column, sign: "leading" }, digits, where, raw);
   if (digits === "" || digits.startsWith(column.decimalMark)) digits = `0${digits}`;
-  return sign + digits;
+  if (!negative) return digits;
+  return column.sign === "trailing" ? `${digits}-` : `-${digits}`;
 }
 
 /**
@@ -287,6 +323,10 @@ export function* readFixedWidthRecords(
         at([...content.slice(0, carriageReturn)].length),
       );
     }
+    if (format.blankLines === "skip" && content.trim() === "") {
+      lineStart = newline < 0 ? text.length : newline + 1;
+      continue;
+    }
     if (chars.length === 0) throw new FormatError("is empty", at(0));
     const slice = (start: number, width: number) => chars.slice(start, start + width).join("");
 
@@ -297,7 +337,8 @@ export function* readFixedWidthRecords(
             record.columns.every(
               (column, index) =>
                 column.value === undefined ||
-                readValue(column, slice(from[index] ?? 0, column.width), {}) === column.value,
+                readValue(column, slice(from[index] ?? 0, column.width), () => ({})) ===
+                  column.value,
             ),
           );
     if (!found) {
@@ -312,11 +353,31 @@ export function* readFixedWidthRecords(
       throw new FormatError(`matches no record type: expected ${expected.join(", or ")}`, at(0));
     }
     const { record, starts: from, length } = found;
-    if (chars.length !== length) {
+    const short = chars.length < length;
+    if (chars.length > length || (short && format.shortRecords === "error")) {
       throw new FormatError(
-        `is ${chars.length} characters long, record type ${record.name} is ${length}`,
+        `is ${chars.length} characters long, record type ${record.name} is ${length}${short ? "; shortRecords: accept reads a line that stops early" : ""}`,
         { ...at(Math.min(chars.length, length)), record: record.name },
       );
+    }
+    if (short) {
+      // What was cut is spaces at the end. In a column aligned to the right, the value ends the
+      // column: one that stops early has lost its last characters. Only the sign at the end of a
+      // number may be a space.
+      const cut = record.columns.findIndex(
+        (column, index) => (from[index] ?? 0) + column.width > chars.length,
+      );
+      const column = record.columns[cut] as FixedColumn;
+      const start = from[cut] ?? 0;
+      const signOnly =
+        isNumber(column) && column.sign === "trailing" && chars.length === start + column.width - 1;
+      if (column.align === "right" && !signOnly && slice(start, column.width).trim() !== "") {
+        throw new FormatError("the line stops inside the value, which may have lost its end", {
+          ...at(start),
+          record: record.name,
+          column: column.name,
+        });
+      }
     }
     const cells = record.columns.map((column, index) => slice(from[index] ?? 0, column.width));
     const cellWhere = (index: number): Position => ({
@@ -326,7 +387,7 @@ export function* readFixedWidthRecords(
     });
     // The values come out of their padding here; the assembler parses them as for CSV.
     const values = cells.map((cell, index) =>
-      readValue(record.columns[index] as FixedColumn, cell, cellWhere(index)),
+      readValue(record.columns[index] as FixedColumn, cell, () => cellWhere(index)),
     );
     yield { record, cells: values, where: { ...at(0), record: record.name }, cellWhere };
     lineStart = newline < 0 ? text.length : newline + 1;
@@ -341,17 +402,7 @@ export function readFixedWidth(
   format: FixedWidthFormat,
   files: Readonly<Record<string, Uint8Array>>,
 ): JsonObject[] {
-  for (const name of Object.keys(files)) {
-    if (!format.files.some((file) => file.name === name)) {
-      throw new FormatError("is not a file of this format", { file: name });
-    }
-  }
-  const assemblers = format.files.map((file) => {
-    const bytes = Object.hasOwn(files, file.name) ? files[file.name] : undefined;
-    if (!bytes) throw new FormatError("is missing", { file: file.name });
-    const assembler = new FileAssembler<FixedColumn>(file);
-    for (const read of readFixedWidthRecords(format, file, bytes)) assembler.add(read);
-    return assembler;
-  });
-  return joinFiles(assemblers);
+  return assemble<FixedColumn, RecordFile<FixedColumn>>(format.files, files, (file, bytes) =>
+    readFixedWidthRecords(format, file, bytes),
+  );
 }

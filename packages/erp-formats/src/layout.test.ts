@@ -253,6 +253,184 @@ describe("format configurations", () => {
     );
   });
 
+  it("refuses options that do not go together, in both record formats", () => {
+    const column = (options: object) => [{ name: "A", field: "a", ...options }];
+    const cases: [object, string][] = [
+      [
+        { thousandsSeparator: "." },
+        "thousandsSeparator applies to decimal and integer columns only",
+      ],
+      [{ type: "date", sign: "trailing" }, "sign applies to decimal and integer columns only"],
+      [{ type: "integer", decimalMark: "," }, "decimalMark applies to decimal columns only"],
+      [
+        { type: "integer", impliedDecimals: true },
+        "impliedDecimals applies to decimal columns only",
+      ],
+      [
+        { type: "decimal", impliedDecimals: true },
+        "impliedDecimals needs a decimal column with a scale",
+      ],
+      [
+        { type: "decimal", scale: 2, impliedDecimals: true, thousandsSeparator: "," },
+        "thousandsSeparator a number with implied decimals is digits only",
+      ],
+      [
+        { type: "decimal", thousandsSeparator: "." },
+        "thousandsSeparator must differ from the decimal mark",
+      ],
+      [{ datePattern: "ddMMyyyy" }, "datePattern applies to date columns only"],
+      [{ type: "date", datePattern: "dd/mm/yyyy" }, "datePattern gives no month"],
+      [
+        { type: "date", datePattern: "ddMMyy" },
+        "datePattern has a year of two digits: twoDigitYearsFrom must say the first of the hundred years it stands for, such as 1980",
+      ],
+      [
+        { type: "date", twoDigitYearsFrom: 1980 },
+        "twoDigitYearsFrom applies to a pattern with a year of two digits (yy) only",
+      ],
+      [
+        { field: undefined, value: "X", emptyAs: "Y" },
+        "emptyAs a column with a value is never empty",
+      ],
+      [{ field: undefined, count: ["line"] }, "count applies to a record type without source only"],
+    ];
+    for (const [options, expected] of cases) {
+      const columns = column(JSON.parse(JSON.stringify(options)));
+      if ("field" in options) delete (columns[0] as { field?: string }).field;
+      const at = "/files/0/records/0/columns/0/";
+      expect(problems(loadCsvFormat, csv([lineFile(columns)]))).toEqual([`${at}${expected}`]);
+      const fixed = {
+        ...csv([lineFile(columns.map((c) => ({ ...c, width: 20 })))]),
+        format: "fixed-width",
+      };
+      expect(problems(loadFixedWidthFormat, fixed)).toEqual([`${at}${expected}`]);
+    }
+  });
+
+  it("refuses options of one format that do not go together", () => {
+    const amount = { name: "A", field: "a", type: "decimal" };
+    expect(problems(loadCsvFormat, csv([lineFile([amount])], { thousandsSeparator: "." }))).toEqual(
+      ["/files/0/records/0/columns/0/thousandsSeparator must differ from the decimal mark"],
+    );
+    expect(
+      problems(
+        loadCsvFormat,
+        csv([lineFile([{ name: "A", field: "a" }], { columnsByName: true })]),
+      ),
+    ).toEqual([
+      "/files/0/columnsByName needs a header line (header: true), which names the columns",
+    ]);
+    expect(
+      problems(
+        loadCsvFormat,
+        csv(
+          [
+            lineFile([
+              { name: "A", value: "x " },
+              { name: "B", field: "b", emptyAs: " -" },
+            ]),
+          ],
+          {
+            trimValues: true,
+          },
+        ),
+      ),
+    ).toEqual([
+      "/files/0/records/0/columns/0/value starts or ends with a space, which a reader drops (trimValues)",
+      "/files/0/records/0/columns/1/emptyAs starts or ends with a space, which a reader drops (trimValues)",
+    ]);
+    const fixed = (column: object) => ({
+      ...csv([lineFile([{ name: "A", field: "a", width: 3, ...column }])]),
+      format: "fixed-width",
+    });
+    expect(problems(loadFixedWidthFormat, fixed({ emptyAs: "NULL" }))).toEqual([
+      "/files/0/records/0/columns/0/emptyAs is longer than the width, 3",
+    ]);
+    expect(
+      problems(loadFixedWidthFormat, fixed({ type: "integer", pad: "0", thousandsSeparator: "." })),
+    ).toEqual([
+      "/files/0/records/0/columns/0/thousandsSeparator a number with thousands separators is padded with spaces",
+    ]);
+  });
+
+  it("refuses records out of their place", () => {
+    const type = (value: string) => ({ name: "T", value });
+    const start = { name: "start", placement: "file-start", columns: [type("A")] };
+    const header = { name: "header", columns: [type("H")] };
+    const line = { name: "line", source: "lines", columns: [type("L")] };
+    const total = { name: "total", placement: "document-end", columns: [type("T")] };
+    const end = { name: "end", placement: "file-end", columns: [type("Z")] };
+    const of = (...records: object[]) => problems(loadCsvFormat, csv([{ name: "f", records }]));
+    expect(of(start, header, line, total, end)).toEqual([]);
+    expect(of(start, line, end)).toEqual([]);
+    expect(of(header, start, line)).toEqual([
+      "/files/0/records/1 a record at the start of the file (placement: file-start) must be the first record type",
+    ]);
+    expect(of(header, total, line)).toEqual([
+      "/files/0/records/1 a record at the end of each document (placement: document-end) comes after the record types with a source, and before one at the end of the file",
+    ]);
+    expect(of(header, end, line)).toEqual([
+      "/files/0/records/1 a record at the end of the file (placement: file-end) must be the last record type",
+    ]);
+    expect(of(header, line, end, { ...end, name: "end2", columns: [type("Y")] })).toEqual([
+      "/files/0/records/3 a record at the end of the file (placement: file-end) must be the last record type",
+    ]);
+    expect(of(line, total)).toEqual([
+      "/files/0/records/1 a record at the end of each document needs one that starts it: a record type without source nor placement",
+    ]);
+    expect(of(header, { ...line, placement: "file-end" })).toEqual([
+      "/files/0/records/1 a placement is for a record type without source",
+    ]);
+    expect(of(start, end)).toEqual([
+      "/files/0/records/0 the file has no record type for its documents",
+    ]);
+    const counting = (record: object, count: string[]) => ({
+      ...record,
+      columns: [...(record as typeof end).columns, { name: "N", count }],
+    });
+    expect(of(header, line, counting(end, ["lines"]))).toEqual([
+      "/files/0/records/2/columns/1/count has no record type lines to count",
+    ]);
+    expect(of(start, header, line, counting(total, ["start"]))).toEqual([
+      "/files/0/records/3/columns/1/count start is written once per file, not in each document",
+    ]);
+    expect(
+      of(header, line, {
+        ...end,
+        columns: [type("Z"), { name: "N", count: ["line"], required: true }],
+      }),
+    ).toEqual([
+      "/files/0/records/2/columns/1/required a column with a count writes a whole number, never empty: leave it out",
+    ]);
+  });
+
+  it("does not match the files of a document by what a file says once", () => {
+    const start = (name: string) => ({
+      name,
+      records: [
+        {
+          name: `start-${name}`,
+          placement: "file-start",
+          columns: [
+            { name: "T", value: "A" },
+            { name: "S", field: "site" },
+          ],
+        },
+        {
+          name,
+          source: name,
+          columns: [
+            { name: "T", value: "L" },
+            { name: "Q", field: "q" },
+          ],
+        },
+      ],
+    });
+    expect(problems(loadCsvFormat, csv([start("lines"), start("charges")]))).toEqual([
+      "/files several files are matched by a document field they all carry, such as documentNumber: none is common to every file",
+    ]);
+  });
+
   it("fills in the defaults", () => {
     const format = loadCsvFormat(csv([lineFile([{ name: "A", field: "a", type: "decimal" }])]));
     expect(format).toMatchObject({

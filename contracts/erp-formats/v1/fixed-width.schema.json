@@ -13,6 +13,12 @@
     "bom": { "$ref": "common.schema.json#/$defs/bom" },
     "lineEnding": { "$ref": "common.schema.json#/$defs/lineEnding", "default": "crlf" },
     "decimalMark": { "$ref": "common.schema.json#/$defs/decimalMark" },
+    "thousandsSeparator": { "$ref": "common.schema.json#/$defs/thousandsSeparator" },
+    "sign": { "$ref": "common.schema.json#/$defs/sign" },
+    "datePattern": { "$ref": "common.schema.json#/$defs/datePattern" },
+    "twoDigitYearsFrom": { "$ref": "common.schema.json#/$defs/twoDigitYearsFrom" },
+    "blankLines": { "$ref": "common.schema.json#/$defs/blankLines" },
+    "shortRecords": { "$ref": "common.schema.json#/$defs/shortRecords" },
     "files": {
       "description": "The files of one document, at least one. Several files are matched by the document fields they share.",
       "type": "array",
@@ -74,11 +80,6 @@
           "maxLength": 1,
           "not": { "enum": ["\r", "\n"] },
           "default": " "
-        },
-        "impliedDecimals": {
-          "description": "Decimal columns with a scale only: write the digits without a decimal mark, the last scale digits being the decimals (2.50 with scale 2 is 250).",
-          "type": "boolean",
-          "default": false
         },
         "overflow": {
           "description": "A value longer than the width: error (the default) or, for a string column only, truncate to the width.",

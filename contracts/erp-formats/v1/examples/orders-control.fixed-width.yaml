@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=../fixed-width.schema.json
+formatVersion: 1
+format: fixed-width
+name: ERP orders with control records, fixed width
+description: >-
+  Canonical orders in the fixed-width file of a fictitious ERP that checks what it receives: one
+  00 record starts the file, each order is a 10 record and its 20 records, and a 99 record ends
+  the file with the number of orders and of lines. Dates are yyyyMMdd, with zeros for no date,
+  amounts end with their sign, and a line may stop after its last value.
+encoding: windows-1252
+lineEnding: crlf
+datePattern: yyyyMMdd
+sign: trailing
+shortRecords: accept
+blankLines: skip
+files:
+  - name: ORDERS.TXT
+    records:
+      - name: start
+        placement: file-start
+        columns:
+          - { name: RECORD, value: "00", width: 2 }
+          - { name: KIND, field: documentType, width: 20, required: true }
+      - name: header
+        columns:
+          - { name: RECORD, value: "10", width: 2 }
+          - { name: ORDER_NO, field: documentNumber, width: 15, required: true }
+          - { name: ORDER_DATE, field: issueDate, type: date, width: 8, required: true }
+          - name: DELIVERY_DATE
+            field: requestedDeliveryDate
+            type: date
+            width: 8
+            emptyAs: "00000000"
+          - { name: BUYER_NAME, field: parties.buyer.name, width: 30, overflow: truncate }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: "20", width: 2 }
+          - { name: LINE, field: lineNumber, type: integer, width: 4, pad: "0", required: true }
+          - { name: GTIN, field: product.gtin, width: 14 }
+          - { name: QUANTITY, field: quantity.value, type: decimal, scale: 3, width: 12, pad: "0" }
+          - name: UNIT_PRICE
+            field: unitPrice.amount
+            type: decimal
+            scale: 2
+            impliedDecimals: true
+            width: 10
+            pad: "0"
+          - { name: DESCRIPTION, field: product.description, width: 30, overflow: truncate }
+      - name: end
+        placement: file-end
+        columns:
+          - { name: RECORD, value: "99", width: 2 }
+          - { name: ORDERS, count: [header], width: 6, pad: "0" }
+          - { name: LINES, count: [line], width: 6, pad: "0" }

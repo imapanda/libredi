@@ -1,8 +1,10 @@
 import { type CsvFormat, readCsvRecords } from "./csv.ts";
+import { readDate } from "./dates.ts";
 import { FormatError, type Position } from "./errors.ts";
 import { type FixedColumn, type FixedWidthFormat, readFixedWidthRecords } from "./fixed-width.ts";
 import type { Column, RecordFile, RecordType } from "./layout.ts";
 import type { ReadRecord } from "./records.ts";
+import { readDecimal } from "./values.ts";
 
 /*
  * Compares two files of one ERP format, such as the one Libredi wrote and the one another tool
@@ -172,7 +174,10 @@ const mayBeGrouped = (whole: string, after: string) =>
  * and a half to some tools and fifteen hundred to others. Such a value is not read as a number.
  */
 export function otherMarkMayBeGrouping(column: Column, text: string): boolean {
-  if (column.value !== undefined || column.type === "string") return false;
+  if (column.value !== undefined || column.type === "string" || column.type === "date")
+    return false;
+  // Where the format says which character is between thousands, nothing is left to doubt.
+  if (column.thousandsSeparator !== undefined) return false;
   const match = NUMBER.exec(text.trim());
   return (
     match !== null &&
@@ -189,14 +194,23 @@ export function otherMarkMayBeGrouping(column: Column, text: string): boolean {
  * it there could make two different numbers equal: such a value is kept as written, behind a NUL,
  * so that it never equals a number read (1.123 kept must not equal 1,123 read as 1.123). Any other
  * value that is not read as a number stays as written, so that it shows as different from a number.
+ * A date is compared as the day it names, and what stands for no value (emptyAs) as no value.
  */
 export function normalizeValue(column: Column, text: string): string {
-  if (column.value !== undefined || column.type === "string") return text;
+  if (column.value !== undefined) return text;
+  if (column.emptyAs !== undefined && text === column.emptyAs) return "";
+  if (column.type === "string") return text;
   // Trimmed first, and zeros stripped by hand: no pattern here can backtrack on a long value.
   const trimmed = text.trim();
-  const match = NUMBER.exec(trimmed);
+  if (column.date !== undefined) {
+    // A date written another way is another text to the ERP: it never equals one read.
+    return trimmed === "" ? text : (readDate(trimmed, column.date) ?? `${KEPT}${trimmed}`);
+  }
+  // As the format writes numbers, thousands separators and sign included, or else as others may.
+  const own = readDecimal(trimmed, column);
+  const match = NUMBER.exec(own ?? trimmed);
   if (!match || ((match[2] ?? "") === "" && (match[4] ?? "") === "")) return text;
-  if (otherMarkMayBeGrouping(column, trimmed)) return `${KEPT}${trimmed}`;
+  if (own === undefined && otherMarkMayBeGrouping(column, trimmed)) return `${KEPT}${trimmed}`;
   const digits = match[2] ?? "";
   let first = 0;
   while (first < digits.length && digits[first] === "0") first++;

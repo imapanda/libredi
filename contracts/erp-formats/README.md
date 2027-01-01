@@ -26,11 +26,15 @@ conditions belong in the mapping.
   configuration. The schemas of version 1 live in `v1/`; a change that breaks a configuration
   needs a version 2, as for the [canonical documents](../canonical/README.md#versioning).
 - **Closed objects.** An unknown property is an error, so a misspelled option fails at once.
-- **Encoding**: `utf-8` (the default), `windows-1252` or `iso-8859-1`. `bom: true` writes a
-  UTF-8 byte order mark; a reader accepts UTF-8 with or without one, and refuses one in a file
-  that the format says is Windows-1252 or ISO-8859-1. A character that the encoding cannot
-  write is an error when writing (XML writes a character reference instead); a byte that it
-  does not define, or invalid UTF-8, is an error when reading, with its byte offset.
+- **Encoding**: `utf-8` (the default), `windows-1252`, `iso-8859-1` (Latin-1) or `iso-8859-15`
+  (Latin-9, which has the euro sign). `bom: true` writes a UTF-8 byte order mark; a reader accepts
+  UTF-8 with or without one, and refuses one in a file that the format says is in another
+  encoding. A character that the encoding cannot write is an error when writing (XML writes a
+  character reference instead). When reading, what does not match the encoding is an error with
+  its byte offset: invalid UTF-8, a byte that Windows-1252 does not define, a byte 0x80 to 0x9F in
+  an ISO encoding (often the euro sign of a file that is in Windows-1252), a NUL character or the
+  byte order mark of UTF-16. Nothing is detected: a file in Windows-1252 read as `iso-8859-15`
+  without any of these gives other characters, and only a person can see that.
 - **Line endings**: `crlf` or `lf`, written after every line, the last one included. Readers
   accept both.
 - **Paths** name a value in a document: property names joined by dots, such as
@@ -67,11 +71,20 @@ files:
 | `separator` | `,` | One character between two values; `"\t"` for a tab. |
 | `quote` | `"` | Character around a value that holds the separator, the quote or a line break; a quote inside is doubled (RFC 4180). |
 | `quoting` | `minimal` | `minimal` quotes only what needs it, `all` quotes every value, `none` never quotes: a value that would need quotes is an error, and a reader takes the quote as an ordinary character. |
-| `decimalMark` | `.` | `.` or `,`, for every decimal column; a column may set its own. |
+| `decimalMark`, `thousandsSeparator`, `sign`, `datePattern`, `twoDigitYearsFrom` | | How numbers and dates are written: see [Numbers and dates](#numbers-and-dates). |
+| `trailingSeparator` | `false` | Every line ends with the separator, after its last value, the header line included. A reader refuses a line that does not. |
+| `trimValues` | `false` | Spaces around a value are padding: a reader drops them, and writing a text that starts or ends with a space is an error. |
+| `shortRecords`, `blankLines` | `error` | What a reader does with lines that stop early or hold nothing: see [Lines that are not as they should be](#lines-that-are-not-as-they-should-be). |
 | `formulaGuard` | `quote` | Writing: what a text value that a spreadsheet would run becomes (below): `quote`, `reject` or `none`. |
 | `unquoteFormulaGuard` | `false` | Reading: remove the apostrophe that `quote` wrote (below). |
 | `lineEnding` | `crlf` | See above. |
-| `files` | | One entry per file of a document, in order. Each has a `name`, `header` (a first line with the column names) and its `records`. |
+| `files` | | One entry per file of a document, in order. Each has a `name`, `header` (a first line with the column names), `columnsByName` and its `records`. |
+
+**Columns by name.** A reader expects the header line to have exactly the names of the format, in
+their order. With `columnsByName: true`, it finds the columns by their names instead: in any
+order, and a name that the format does not have is left out. Use it for an export of eighty columns
+of which a mapping needs twelve, or whose columns move from one version of the ERP to the next. A
+column that the header does not have, or has twice, is still an error.
 
 **Formulas in cells.** The values of an ERP file come from partners: names, references, free
 text. A value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is a formula to a
@@ -101,7 +114,8 @@ guarded as text.
 A **record type** is one kind of line. Without `source`, it is written once per document,
 from the document itself: the header of an order. With a `source`, such as `lines`, it is
 written once per item of that array, and its fields are read in the item. The record types of a
-file are written in their order, document after document.
+file are written in their order, document after document. A `placement` is for the records that
+start or end a file, or end a document: see [Control records](#control-records).
 
 A **column** has a `name` (the header line, and the name in errors) and exactly one of:
 
@@ -110,27 +124,99 @@ A **column** has a `name` (the header line, and the name in errors) and exactly 
 | `field` | At this path in the item, or in the document for a record type without source. |
 | `documentField` | At this path in the document, repeated on every record of the item type, such as the order number on every line. |
 | `value` | This constant, such as `H` for a header record. A reader checks it. |
+| `count` | The number of records of these types, such as `[line]`: see [Control records](#control-records). |
 
 and optionally:
 
 | Key | Meaning |
 | --- | --- |
-| `type` | `string` (the default): copied as is, and the value must be a string. `decimal`: a decimal string of the document (`"2.50"`), written with the decimal mark; a JSON number is refused, so no digit is lost in floating point. `integer`: a whole number, such as a line number, given as a JSON number or a string of digits, read back as a JSON number; it must fit a double exactly (up to 2^53 - 1). |
+| `type` | `string` (the default): copied as is, and the value must be a string. `decimal`: a decimal string of the document (`"2.50"`); a JSON number is refused, so no digit is lost in floating point. `integer`: a whole number, such as a line number, given as a JSON number or a string of digits, read back as a JSON number; it must fit a double exactly (up to 2^53 - 1). `date`: a date of the document in ISO 8601. |
 | `scale` | Decimals only: number of decimals written. Missing zeros are added; more non-zero decimals are an error, never rounded. A reader keeps the decimals it finds, so `1.5` written with scale 2 comes back as `1.50`, the same number. |
-| `decimalMark` | Decimals only: overrides the one of the format. |
+| `impliedDecimals` | Decimals with a `scale` only: the digits without a decimal mark, the last `scale` of them being the decimals (`2.50` with scale 2 is `250`), as in amounts in cents. |
+| `decimalMark`, `thousandsSeparator`, `sign`, `datePattern`, `twoDigitYearsFrom` | How this column is written, when it is not as the format says: see [Numbers and dates](#numbers-and-dates). |
+| `emptyAs` | What the file holds for no value, such as `00000000` for a date or `NULL`. It is written for a missing value and read as one; an empty text is read as no value too. A value of the document that would be written the same is an error. |
 | `required` | The value must be present and not empty, when writing and when reading. |
 | `groupBy` | For a `field` of a record type with a source: see below. |
 
 A missing value is written as an empty value, and an empty value is left out when reading, as
-a mapping does. A reader writes decimals as the canonical documents do: a point as decimal
-mark and no leading zeros (`007,50` gives `"7.50"`).
+a mapping does.
+
+### Numbers and dates
+
+Whatever the file, a document has one way to write a number and a date: `"1234.50"`, with a point
+and no zeros in front, and `"2030-10-15"`. The format says how the file writes them, for all its
+columns or for one. Each key is for the columns of its type; the ones of numbers are taken from the
+format by decimal columns only, and an `integer` column sets its own.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `decimalMark` | `.` | `.` or `,`. |
+| `thousandsSeparator` | none | `.`, `,`, a space, a no-break space (`"\u00a0"`), a narrow one (`"\u202f"`), `'` or `’`, between the groups of three digits: `1.234.567,50`. A reader takes a number with all its separators or none. Groups that are not of three digits, or start with a zero, are an error: with `.` between thousands, `1.50` is a number of another format, not 150. |
+| `sign` | `leading` | `trailing` for `12.50-`. A reader accepts a plus sign at the same place. |
+| `datePattern` | `yyyy-MM-dd` | How dates are written, such as `dd/MM/yyyy`, `yyyyMMdd` or `d.M.yyyy HH:mm`. |
+| `twoDigitYearsFrom` | | For a pattern with `yy`, and needed there: the first of the hundred years that two digits stand for. With `1980`, `80` is 1980 and `79` is 2079. |
+
+A pattern is made of `yyyy` or `yy`, `MM` or `M`, `dd` or `d`, and for a time `HH` or `H`, `mm` and
+`ss`. Upper and lower case differ: `mm` is the minute. `M`, `d` and `H` are one or two digits.
+Anything else that is not a letter stands for itself, and letters go between apostrophes:
+`yyyy-MM-dd'T'HH:mm:ss`. A date must exist (`31/02/2030` is an error). With a time, the document
+has `"2030-10-15T08:30:00"`, the local time of the file: a mapping adds the UTC offset that a
+[canonical document](../canonical/README.md) needs, and takes it off when writing, since a pattern
+writes none. What the pattern cannot write, a time or an offset, is an error, never dropped.
+
+### Lines that are not as they should be
+
+Readers are strict by default, because a line that differs from the others is often a file that
+was cut or edited by hand. Two options accept what some tools do on every file:
+
+| Key | Accepts |
+| --- | --- |
+| `shortRecords: accept` | A line that stops before its last columns, as when a tool leaves out empty values or spaces at the end. The missing columns are read as empty, so a `required` one is an error. In fixed width, a line may not stop inside a value aligned to the right, which would have lost its last digits. |
+| `blankLines: skip` | Lines that are empty, or hold nothing but separators and spaces. A record whose every value is empty cannot be written then: it would be read as a blank line. |
+
+### Control records
+
+Some files say what they hold, so that the one who reads them sees when a part is missing. A
+record type without `source` and with a `placement` is written once at that place:
+
+| `placement` | Written | Its `field` columns |
+| --- | --- | --- |
+| `file-start` | Once, before everything else in the file | The same in every document of the file: a different value in one of them is an error when writing. A reader gives it to each document. |
+| `document-end` | Once per document, after its other records. Needs a record type that starts each document. | In the document, such as its totals. |
+| `file-end` | Once, after everything else in the file | As for `file-start`. |
+
+A `count` column holds a number of records: `count: [line]` in a record at the end of a document
+is the number of its lines; in a record of the file, the number of lines in the whole file. Several
+names are added up, and the record itself counts when it is named. The format writes the number,
+and a reader checks it against what it read. With such records, a file that was cut is an error
+and not a shorter order: the record that ends it is missing, or a count is not right.
+
+```yaml
+records:
+  - { name: start, placement: file-start, columns: [{ name: RECORD, value: A }] }
+  - name: header
+    columns:
+      - { name: RECORD, value: H }
+      - { name: ORDER_NO, field: documentNumber, required: true }
+  - name: line
+    source: lines
+    columns:
+      - { name: RECORD, value: L }
+      - { name: QUANTITY, field: quantity.value, type: decimal }
+  - name: total
+    placement: document-end
+    columns: [{ name: RECORD, value: T }, { name: LINES, count: [line] }]
+  - name: end
+    placement: file-end
+    columns: [{ name: RECORD, value: Z }, { name: ORDERS, count: [header] }]
+```
 
 ### Several record types in one file
 
 When a file has several record types, each needs a column with a `value` at the same place,
 with a different value, so that a reader can tell which record a line is: `H` and `L` in the
-first column, for instance. A record type without source must come first: it opens each
-document. A header line (`header: true`) is only for a file with one record type.
+first column, for instance. A record type without source must come first, after the one of
+`file-start` if any: it opens each document. A header line (`header: true`) is only for a file with one record type.
 
 ### Several documents in one file
 
@@ -155,9 +241,10 @@ without lines. Any other document found in one file but not in another is an err
 Examples: [`order-lines.csv.yaml`](v1/examples/order-lines.csv.yaml) (the rows of the
 [order-to-csv mapping](../mapping/examples/order-to-csv.mapping.yaml), French conventions),
 [`order-header-lines.csv.yaml`](v1/examples/order-header-lines.csv.yaml) (a canonical order
-as `H` and `L` records, UTF-8 with a byte order mark) and
+as `H` and `L` records, UTF-8 with a byte order mark),
 [`order-two-files.csv.yaml`](v1/examples/order-two-files.csv.yaml) (a header file and a lines
-file).
+file) and [`orders-control.csv.yaml`](v1/examples/orders-control.csv.yaml) (control records, dates,
+thousands separators and signs at the end).
 
 ## Fixed width
 
@@ -189,8 +276,11 @@ are the same.
 | `width` | | Number of characters of the column. |
 | `align` | `right` for numbers, `left` otherwise | Side of the value; the padding fills the other side. |
 | `pad` | a space | Character that fills the column. A pad other than a space needs `align: right`. An empty value is always written as spaces, so that it is never read as zero; a minus sign goes before zeros of padding (`-0012.50`). |
-| `impliedDecimals` | `false` | Decimals with a `scale`: the digits without a decimal mark, the last `scale` of them being the decimals (`2.50` with scale 2 is `250`). |
 | `overflow` | `error` | A value longer than the width is an error, or, for a string field, is cut to the width (`truncate`). |
+
+With `sign: trailing`, the last character of the column is for the sign: `-`, or a space when the
+number is positive (`00012.50-` for a negative one). `emptyAs` may be shorter than the column: it is
+padded as a value is. A number with a `thousandsSeparator` is padded with spaces only.
 
 A constant with an empty `value` is a filler: spaces, checked when reading. Record types in one
 file are told apart by constants at the same place, such as `01` and `02` in the first two
@@ -198,10 +288,13 @@ characters.
 
 The padding is not part of the value, so a string that starts or ends with the padding
 character, on the side the padding fills, would lose it when read: writing it is an error.
-When reading, every line must have the exact length of its record type, and each value comes
-out of its padding before it is checked like a CSV value.
+When reading, every line must have the exact length of its record type (or less, with
+`shortRecords: accept`), and each value comes out of its padding before it is checked like a CSV
+value.
 
-Example: [`order.fixed-width.yaml`](v1/examples/order.fixed-width.yaml).
+Examples: [`order.fixed-width.yaml`](v1/examples/order.fixed-width.yaml) and
+[`orders-control.fixed-width.yaml`](v1/examples/orders-control.fixed-width.yaml) (control records,
+dates with zeros for none, and lines that may stop early).
 
 ## JSON
 
