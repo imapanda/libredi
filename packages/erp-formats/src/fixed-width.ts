@@ -114,7 +114,7 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
   const problems: LayoutProblem[] = checkRecordFiles(
     format.files,
     (record, index) => `${starts(record)[index]}+${record.columns[index]?.width}`,
-    raw,
+    withoutIdleMarks(raw),
   );
   if (format.bom && format.encoding !== "utf-8") {
     problems.push({ path: "/bom", message: "a byte order mark exists in UTF-8 only" });
@@ -168,17 +168,19 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
         }
         for (const key of ["value", "emptyAs"] as const) {
           const text = column[key];
-          if (text === undefined) continue;
-          const problem = (message: string) => problems.push({ path: `${at}/${key}`, message });
-          if ([...text].length > column.width) problem(`is longer than the width, ${column.width}`);
-          const unwritable = unwritableProblem(text, format.encoding);
-          if (unwritable !== undefined) problem(unwritable);
-          if (/[\r\n]/.test(text)) problem("holds a line break, and a record is one line");
-          // What a reader gets out of the padding must be the constant that was written.
-          if (key === "value" && text !== "" && strip(column, text) !== text) {
-            problem(
-              `${column.align === "left" ? "ends" : "starts"} with the padding character, which a reader drops`,
-            );
+          if (text !== undefined && [...text].length > column.width) {
+            problems.push({
+              path: `${at}/${key}`,
+              message: `is longer than the width, ${column.width}`,
+            });
+          }
+        }
+        if (column.emptyAs !== undefined) {
+          const unwritable = /[\r\n]/.test(column.emptyAs)
+            ? "holds a line break, and a record is one line"
+            : unwritableProblem(column.emptyAs, format.encoding);
+          if (unwritable !== undefined) {
+            problems.push({ path: `${at}/emptyAs`, message: unwritable });
           }
         }
       });
@@ -187,6 +189,25 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
   throwIfAny(problems);
   return format;
 }
+
+/**
+ * A configuration without the decimal marks that are not on a decimal column. Version 1.0.0-rc.1
+ * took them without a word, and a flow that works must not stop because of an option that does
+ * nothing.
+ */
+const withoutIdleMarks = (raw: FixedWidthConfig): FixedWidthConfig => ({
+  ...raw,
+  files: raw.files.map((file) => ({
+    ...file,
+    records: file.records.map((record) => ({
+      ...record,
+      columns: record.columns.map((column) => {
+        const { decimalMark: _mark, ...rest } = column;
+        return column.type === "decimal" ? column : rest;
+      }),
+    })),
+  })),
+});
 
 const isNumber = (column: FixedColumn) => column.type === "decimal" || column.type === "integer";
 
@@ -203,7 +224,8 @@ function fit(column: FixedColumn, cell: string, encoding: TextEncoding, where: P
     );
   }
   // A record is one line: whatever reads the file takes what follows a line break for another one.
-  if (/[\r\n]/.test(text)) {
+  // A constant is what the format says, whatever it is.
+  if (column.value === undefined && /[\r\n]/.test(text)) {
     throw new FormatError("holds a line break, and a fixed-width record is one line", where);
   }
   // The last character of a number signed at the end is for its sign: a space when positive.
@@ -291,11 +313,31 @@ function strip(column: FixedColumn, text: string): string {
   return text.slice(start, end);
 }
 
+/** A constant as its column writes it, padding included. */
+function padded(column: FixedColumn): string {
+  const value = column.value ?? "";
+  const fill = (value === "" ? " " : column.pad).repeat(column.width - [...value].length);
+  return column.align === "left" ? value + fill : fill + value;
+}
+
+/** Whether a cell is the constant of its column, its padding as the format writes it or not. */
+function isConstant(column: FixedColumn, raw: string, exact: boolean): boolean {
+  const own = padded(column);
+  if (raw === own || (isBlank(raw) && isBlank(own))) return true;
+  // 1 stands for 01 in a column padded with zeros; nothing stands for 00 but zeros.
+  const bare = strip(column, own);
+  return !exact && bare !== "" && strip(column, raw) === bare;
+}
+
 /** The text of a column without its padding, as `fit` received it: the inverse of `fit`. */
 function readValue(column: FixedColumn, raw: string, where: () => Position): string {
+  // A constant out of its padding is the one that the format names: 001 is 001, not 1.
+  if (column.value !== undefined) {
+    return isConstant(column, raw, false) ? column.value : strip(column, raw);
+  }
   if (isBlank(raw) || holdsNothing(column, raw)) return "";
   const text = strip(column, raw);
-  if (column.value !== undefined || !isNumber(column)) return text;
+  if (!isNumber(column)) return text;
   // A number: its sign comes before zeros of padding, or after the digits, as fit writes it.
   let digits = text;
   let negative = false;
@@ -379,17 +421,16 @@ export function* readFixedWidthRecords(
     if (chars.length === 0) throw new FormatError("is empty", at(0));
     const slice = (start: number, width: number) => chars.slice(start, start + width).join("");
 
-    const found =
-      layouts.length === 1
-        ? layouts[0]
-        : layouts.find(({ record, starts: from }) =>
-            record.columns.every(
-              (column, index) =>
-                column.value === undefined ||
-                readValue(column, slice(from[index] ?? 0, column.width), () => ({})) ===
-                  column.value,
-            ),
-          );
+    const ofType = (exact: boolean) =>
+      layouts.find(({ record, starts: from }) =>
+        record.columns.every(
+          (column, index) =>
+            column.value === undefined ||
+            isConstant(column, slice(from[index] ?? 0, column.width), exact),
+        ),
+      );
+    // As the format writes its codes first: two that differ by their padding only are two codes.
+    const found = layouts.length === 1 ? layouts[0] : (ofType(true) ?? ofType(false));
     if (!found) {
       const expected = layouts.map(({ record, starts: from }) => {
         const codes = record.columns.flatMap((column, index) =>

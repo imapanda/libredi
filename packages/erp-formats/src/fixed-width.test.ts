@@ -264,6 +264,67 @@ describe("readFixedWidth", () => {
   });
 });
 
+describe("constants", () => {
+  /** A file of lines, each kind with a constant in front of a value. */
+  const withConstants = (...constants: object[]) =>
+    loadFixedWidthFormat({
+      formatVersion: 1,
+      format: "fixed-width",
+      lineEnding: "lf",
+      files: [
+        {
+          name: "f.txt",
+          records: constants.map((column, index) => ({
+            name: `line${index}`,
+            source: `lines${index}`,
+            columns: [column, { name: "A", field: "a", width: 2 }],
+          })),
+        },
+      ],
+    });
+
+  it.each([
+    [{ name: "FILLER", value: " ", width: 6 }, "      x \n"],
+    [{ name: "FILLER", value: "", width: 6 }, "      x \n"],
+    [{ name: "CUR", value: "EUR ", width: 4 }, "EUR x \n"],
+    [{ name: "CUR", value: "EUR ", width: 6 }, "EUR   x \n"],
+    [{ name: "REC", value: "001", width: 3, align: "right", pad: "0" }, "001x \n"],
+    [{ name: "REC", value: "001", width: 5, align: "right", pad: "0" }, "00001x \n"],
+    [{ name: "REC", value: "00", width: 2, align: "right", pad: "0" }, "00x \n"],
+    [{ name: "REC", value: " A", width: 3, align: "right" }, "  Ax \n"],
+  ])("%j is written and read back, its own padding included", (constant, written) => {
+    const format = withConstants(constant);
+    const document = { lines0: [{ a: "x" }] };
+    const [file] = renderFixedWidth(format, [document]);
+    expect(text(file?.bytes ?? new Uint8Array())).toBe(written);
+    expect(readFixedWidth(format, { "f.txt": bytes(written) })).toEqual([document]);
+  });
+
+  it("are still checked when they are made of their padding", () => {
+    const zeros = withConstants({ name: "REC", value: "00", width: 2, align: "right", pad: "0" });
+    for (const other of ["01", "  "]) {
+      expect(fail(() => readFixedWidth(zeros, { "f.txt": bytes(`${other}x \n`) }))).toContain(
+        'found where the format expects "00"',
+      );
+    }
+    const filler = withConstants({ name: "FILLER", value: " ", width: 2 });
+    expect(fail(() => readFixedWidth(filler, { "f.txt": bytes("zzx \n") }))).toContain(
+      '"zz" found where the format expects " "',
+    );
+  });
+
+  it("tell two record types apart that differ by zeros of padding", () => {
+    const code = (value: string) => ({ name: "REC", value, width: 2, align: "right", pad: "0" });
+    const format = withConstants(code("00"), code("01"), code("10"));
+    const document = { lines0: [{ a: "x" }], lines1: [{ a: "y" }], lines2: [{ a: "z" }] };
+    const [file] = renderFixedWidth(format, [document]);
+    expect(text(file?.bytes ?? new Uint8Array())).toBe("00x \n01y \n10z \n");
+    expect(readFixedWidth(format, { "f.txt": file?.bytes ?? new Uint8Array() })).toEqual([
+      document,
+    ]);
+  });
+});
+
 describe("loadFixedWidthFormat", () => {
   it("refuses what cannot be read back", () => {
     const problems = (column: object) => {
@@ -307,22 +368,11 @@ describe("loadFixedWidthFormat", () => {
     }
     expect(problems({ field: "a", type: "integer", pad: "0" })).toEqual([]);
     expect(problems({ field: "a", align: "right", pad: "*" })).toEqual([]);
-    // A constant must come out of its padding as it went in.
-    expect(problems({ value: "01", align: "right", pad: "0" })).toEqual([
-      `${at}/value starts with the padding character, which a reader drops`,
-    ]);
-    for (const value of ["A ", " "]) {
-      expect(problems({ value })).toEqual([
-        `${at}/value ends with the padding character, which a reader drops`,
-      ]);
-    }
-    expect(problems({ value: "" })).toEqual([]);
-    expect(problems({ value: " A" })).toEqual([]);
     expect(problems({ field: "a", emptyAs: "-\n" })).toEqual([
       `${at}/emptyAs holds a line break, and a record is one line`,
     ]);
-    expect(problems({ value: "\ud800" })).toEqual([
-      `${at}/value holds U+D800 (a lone surrogate), which utf-8 cannot write`,
+    expect(problems({ field: "a", emptyAs: "\ud800" })).toEqual([
+      `${at}/emptyAs holds U+D800 (a lone surrogate), which utf-8 cannot write`,
     ]);
     expect(problems({ field: "a" })).toEqual([]);
     expect(problems({ field: "a", width: 0 })).toEqual([`${at}/width must be >= 1`]);

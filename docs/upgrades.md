@@ -53,7 +53,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, four changes ask something of an upgrade:
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
@@ -65,6 +65,17 @@ Since 1.0.0-rc.1, three changes ask something of an upgrade:
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **ERP formats** (#741, #742): the `erp-formats` check
+  ([`scripts/upgrade-checks/erp-formats.sql`](../scripts/upgrade-checks/erp-formats.sql)) lists the
+  flows whose format the new version refuses, because it changed data without a word. Some files
+  and documents that rc.1 took are now an error of their message, with the position: a file read as
+  `iso-8859-1` with a byte 0x80 to 0x9F (it is in `windows-1252`, where 0x80 is the euro sign: say
+  so in the format), a file with a NUL character, of more than 200,000 records or with a CSV line
+  of more than 10,000 values, a fixed-width number with its sign among the zeros of its padding,
+  and a fixed-width value that holds a line break (a mapping replaces it with a space). A CSV value
+  that holds `=`, `+`, `-` or `@` after a comma, a semicolon, a bar, a tab or a line break now gets
+  an apostrophe there, as it did at its start ([formulas in
+  cells](../contracts/erp-formats/README.md#csv)).
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 
@@ -211,6 +222,7 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `erp-formats` | The version after 1.0.0-rc.1 | Each flow whose ERP format is refused when it is loaded, which fails its messages with `FLOW_NOT_CONFIGURED`: a fixed-width column of numbers whose `pad` is not a space or `0`, and a CSV format whose `quote` is `=`, `+`, `-` or `@` while its `formulaGuard` is on. | Correct the format of the flow: `pad: "0"` or no `pad`, another `quote` or `formulaGuard: none`, and check the file that the ERP receives. |
 
 ## Rules for changes
 

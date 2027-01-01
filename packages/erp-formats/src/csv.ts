@@ -241,34 +241,36 @@ export function loadCsvFormat(config: unknown): CsvFormat {
   return format;
 }
 
-/** Why what a column always writes could not be read back, or not be written at all. */
+/**
+ * Why a column could never be written, or not be read back. What version 1.0.0-rc.1 took and could
+ * write for some documents is not among them: it is refused when a value shows it.
+ */
 function cellProblems(format: CsvFormat, file: CsvFile, column: Column): [string, string][] {
   const problems: [string, string][] = [];
-  const texts = [
-    ...(file.header ? [["name", column.name] as const] : []),
-    ...(["value", "emptyAs"] as const).map((key) => [key, column[key]] as const),
-  ];
-  for (const [key, text] of texts) {
+  const neverQuotes = (text: string) =>
+    format.quoting === "none" && (text.includes(format.separator) || /[\r\n]/.test(text));
+  const texts = { ...(file.header ? { name: column.name } : {}), emptyAs: column.emptyAs };
+  for (const [key, text] of Object.entries(texts)) {
     if (text === undefined) continue;
     const unwritable = unwritableProblem(text, format.encoding);
     if (unwritable !== undefined) problems.push([key, unwritable]);
-    if (format.trimValues && trimSpaces(text) !== text) {
-      problems.push([key, "starts or ends with a space, which a reader drops (trimValues)"]);
-    }
-    if (format.quoting === "none" && /[\r\n]/.test(text.replaceAll(format.separator, "\n"))) {
+    if (neverQuotes(text)) {
       problems.push([key, "holds the separator or a line break, and the format never quotes"]);
     }
   }
-  if (format.quoting !== "none") return problems;
-  // The characters that the format puts inside its numbers and dates.
+  if (format.trimValues) {
+    for (const [key, text] of Object.entries({ ...texts, value: column.value })) {
+      if (text === undefined || trimSpaces(text) === text) continue;
+      problems.push([key, "starts or ends with a space, which a reader drops (trimValues)"]);
+    }
+  }
   const number = column.type === "decimal" || column.type === "integer";
-  const inside: [string, string | undefined][] = [
-    ["decimalMark", column.type === "decimal" && !column.impliedDecimals ? column.decimalMark : ""],
-    ["thousandsSeparator", number ? column.thousandsSeparator : ""],
-    ["datePattern", column.date?.parts.filter((part) => typeof part === "string").join("")],
-  ];
-  for (const [key, text] of inside) {
-    if (text?.includes(format.separator)) {
+  const inside = {
+    thousandsSeparator: number ? column.thousandsSeparator : undefined,
+    datePattern: column.date?.parts.filter((part) => typeof part === "string").join(""),
+  };
+  for (const [key, text] of Object.entries(inside)) {
+    if (text !== undefined && neverQuotes(text)) {
       problems.push([key, "writes the separator, and the format never quotes"]);
     }
   }
