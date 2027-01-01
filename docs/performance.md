@@ -380,6 +380,21 @@ What changed:
   with a spindle, it read the whole table for the counts of 30 days. Compiling the larger queries took
   0.2 to 0.4 second at each run.
 
+**Retention** (migration NNNN), on 473,000 messages of the same year, half of them past a retention of
+six months, invoices kept longer:
+
+| | Pages before | Pages after |
+| --- | --- | --- |
+| To find the next 1,000 messages to remove | 2,183,078 | 16,302 |
+| A job that removes them, with their 4,700 files | 2,611,901 | 446,887 |
+| The dry run, every hour | 4,377,916 | 166,699 |
+
+Before, each job found all that was past its retention, then took the first 1,000, so that a job cost
+more the larger the table; and it began at the oldest again, past the messages that stay. Now it
+reads in the order of reception, stops at 1,000, and the next one goes on from there. What is left is
+the removal itself: each archived file is looked for in the five places that may refer to it, twice
+(by the sweep, then by the foreign keys), at random places of large indexes.
+
 Still proportional to the table, and why:
 
 - A list of the `delivered` or `acknowledged` messages where there are none reads them all: these are

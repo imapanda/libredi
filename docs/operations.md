@@ -732,7 +732,7 @@ docker compose logs worker | grep '"msg":"retention'
 ```
 
 `retention is a dry run` gives, for an environment, how many messages are past their retention
-(`pastRetention`, counted up to 100,000), the oldest (`oldest`), and how many more would be without
+(`pastRetention`, counted up to 10,000), the oldest (`oldest`), and how many more would be without
 their legal hold (`onLegalHold`).
 
 > **Applying retention deletes business data for good**, from the database and from the archive:
@@ -749,7 +749,9 @@ What a sweep that applies does:
 
 - It removes the messages past their retention, oldest first, with their transitions,
   interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
-  job right after while more is due (up to 100 an hour per environment). A message's retention
+  job right after, from where it stopped, while more is due (up to 100 an hour per environment). A
+  message that is replayed goes like any other: a younger replay of it stays, and only loses its link
+  to it. A message's retention
   counts from when it was received, on the database's clock, by the type of its messages (its
   flow's and its documents'), and the longest when it has several. `retention applied` in the log
   says how many went, and `more: true` when a follow-up takes the rest.

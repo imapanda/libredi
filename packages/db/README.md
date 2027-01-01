@@ -423,6 +423,18 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
   messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
 
+### Retention at volume ([`NNNN`](migrations/NNNN_retention_at_volume.sql))
+
+- `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it reads the
+  messages past their retention in the order of reception and stops at the limit, and with
+  `p_continue` goes on from where the job before stopped (`worker.retention_progress`). The former
+  stays for a worker of the version before.
+- `api.messages.replay` says that a message is a replay, for good (#683): its original may go before it,
+  and `replay_of` with it. The rule on equal contents and the one on the mapping versions of a replay
+  read this column; they read `replay_of` before, and stopped retention at the first message that a
+  younger one replays.
+- `messages_held`, a partial index, has the messages on legal hold.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
