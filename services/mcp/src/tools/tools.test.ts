@@ -545,6 +545,9 @@ describe("alerts, usage and the audit log", () => {
       /^1 incidents in test, oldest first\. There are more: call again with start 1;/,
     );
     const next = { environment: "test", limit: 1, start: 1 };
+    // As far as the api lists them: 500, from the oldest.
+    const last = { environment: "test", start: 499, limit: 100 };
+    expect(await ok(operator, "list_incidents", last)).toMatch(/^0 incidents in test/);
     expect(await ok(operator, "list_incidents", next)).toMatch(
       /^1 incidents in test, oldest first\.\n/,
     );

@@ -329,6 +329,30 @@ describe("drafting a mapping from a specification", () => {
     expect(await exists(join(draftsRoot, "erp-side", "orders.csv.yaml"))).toBe(false);
   });
 
+  it("gives a page longer than an answer in parts, none left out", async () => {
+    // A guide without a form feed is one page, whatever its length.
+    const guide = Array.from({ length: 9_000 }, (_, n) => `Rule ${n}: as the guide says.`).join(
+      "\n",
+    );
+    await writeFile(join(inputs, "long.txt"), `${guide}\fThe second page`);
+    let read = "";
+    let next: Record<string, number> | undefined = {};
+    const asked: object[] = [];
+    while (next !== undefined) {
+      const args: Record<string, unknown> = { path: "long.txt", ...next };
+      asked.push(args);
+      const { text, isError } = await call(client, "read_specification", args);
+      expect(isError, text.slice(0, 300)).toBe(false);
+      expect(text.length).toBeLessThan(62_000);
+      read += (dataIn(text) ?? "").replace(/^long\.txt\n--- page \d of 2 ---\n/, "");
+      const on = /with fromPage (\d+)(?: and start (\d+))?\./.exec(text);
+      next = on === null ? undefined : { fromPage: Number(on[1]), start: Number(on[2] ?? 0) };
+    }
+    expect(asked.length).toBeGreaterThan(3);
+    // The end of the page comes with the next one, which fits.
+    expect(read).toBe(`${guide}\n--- page 2 of 2 ---\nThe second page`);
+  });
+
   it("quotes what is wrong with an ERP format as data, cut to a bounded size", async () => {
     const content = await draft(
       () => {},

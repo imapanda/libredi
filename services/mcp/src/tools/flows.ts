@@ -420,10 +420,9 @@ async function doubtsOfNew(
       flow.direction === wanted.direction &&
       flow.messageType === wanted.messageType,
   );
-  const chains = await Promise.all(
-    others.slice(0, COMPARED).map((flow) => chainOf(flow.mappings, api)),
-  );
-  return doubtsCopied(present(chains.flat()), present(steps));
+  const chains: (Step | undefined)[] = [];
+  for (const flow of others.slice(0, COMPARED)) chains.push(...(await chainOf(flow.mappings, api)));
+  return doubtsCopied(present(chains), present(steps));
 }
 
 /** The codes that changed in the tables of each mapping since the version a person last promoted. */
@@ -431,16 +430,23 @@ async function tablesSincePromotion(
   mappings: readonly Chained[],
   api: Pick<LibrediApi, "getMappingVersion" | "listMappingVersions">,
 ): Promise<{ mappingId: string; since: number; changes: string[] }[]> {
-  const found = await Promise.all(
-    mappings.map(async ({ mappingId, version }) => {
-      const { items } = await api.listMappingVersions({ params: { id: mappingId } });
-      const last = items.find((one) => one.status === "promoted" && one.version !== version);
-      if (last === undefined) return [];
-      const [before, after] = present(await chainOf([last, { mappingId, version }], api));
-      if (before === undefined || after === undefined) return [];
-      const changes = tableChanges(before.document, after.document);
-      return changes.length === 0 ? [] : [{ mappingId, since: last.version, changes }];
-    }),
-  );
-  return found.flat();
+  const changed: { mappingId: string; since: number; changes: string[] }[] = [];
+  for (const { mappingId, version } of mappings) {
+    const { items } = await api.listMappingVersions({ params: { id: mappingId } });
+    const last = items.find((one) => one.status === "promoted" && one.version !== version);
+    if (last === undefined) continue;
+    const [before, after] = present(
+      await chainOf(
+        [
+          { mappingId, version: last.version },
+          { mappingId, version },
+        ],
+        api,
+      ),
+    );
+    if (before === undefined || after === undefined) continue;
+    const changes = tableChanges(before.document, after.document);
+    if (changes.length > 0) changed.push({ mappingId, since: last.version, changes });
+  }
+  return changed;
 }

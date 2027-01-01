@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 
+export * from "./arguments.ts";
+
 /** What a value that may stand in a sentence is written with: no space, no slash, no quote. */
 const PLAIN = /^(?:[A-Za-z0-9._](?:[A-Za-z0-9._@+-]|:(?=\d)){0,63})?$/;
 /** A digest, or an id of digits and letters up to f: its letters are no words. */
@@ -182,6 +184,31 @@ export function asData(value: unknown, { most, max = MOST_DATA }: DataOptions = 
     const start = jsonText({ json: compact.slice(0, end), cut: more(compact, end) });
     if (start.length <= max) return between(start);
   }
+}
+
+/** Characters of a text given at once. */
+export const TEXT_PART = 50_000;
+
+/** A part of a text, which never starts or ends between the two halves of a character. */
+export function partOf(
+  text: string,
+  from: number,
+  size = TEXT_PART,
+): { text: string; start: number; end: number; rest: Said } | undefined {
+  if (from >= text.length) return undefined;
+  const first = text.charCodeAt(from);
+  const start = from > 0 && first >= 0xdc00 && first <= 0xdfff ? from - 1 : from;
+  let end = Math.min(text.length, start + size);
+  const last = text.charCodeAt(end - 1);
+  if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
+  // What nobody sees is shown longer than it is: the part ends where the answer does, so that the
+  // next one starts at what was not given.
+  end = start + fits(text.slice(start, end));
+  const rest =
+    end < text.length
+      ? say` More follows: call again with start ${end} (${text.length - end} characters left).`
+      : NOTHING;
+  return { text: text.slice(start, end), start, end, rest };
 }
 
 /** The text between the markers of an answer, for the tests of the servers. */

@@ -95,6 +95,9 @@ const channels = z
     examples: [[{ type: "email", to: ["edi-team@example.com"], endpoint: "alerts-smtp" }]],
   });
 
+/** Incidents the api lists at most, from the oldest. */
+const MOST_INCIDENTS = 500;
+
 /** What waits for a person, and who is told. */
 export function registerAlertTools(tools: Toolbox): void {
   tools.read({
@@ -104,21 +107,28 @@ export function registerAlertTools(tools: Toolbox): void {
       "Lists the incidents of one environment now, oldest first: messages that failed, that stay too long in a step, or that were delivered and not acknowledged in time, as the alert settings say. Each gives its incident id, the message, the partner, since when, the error, and who is on it. Start here to know whether something needs attention; then get_message for one of them.",
     input: {
       environment,
-      start: z.int().min(0).max(400).default(0).describe("The first incident to give, from 0."),
+      start: z
+        .int()
+        .min(0)
+        .max(MOST_INCIDENTS - 1)
+        .default(0)
+        .describe("The first incident to give, from 0."),
       limit: pageInput.limit,
     },
     run: async (input, api) => {
       const list = await api.listAlertIncidents({
         params: { environment: input.environment },
         // The API gives them from the oldest: the page, and those before it.
-        query: { limit: String(input.start + input.limit) },
+        query: { limit: String(Math.min(input.start + input.limit, MOST_INCIDENTS)) },
       });
       const items = fitting(list.items.slice(input.start));
       const end = input.start + items.length;
       const more =
-        list.truncated || end < list.items.length
-          ? say` There are more: call again with start ${end}; resolving the oldest shortens the list.`
-          : NOTHING;
+        !list.truncated && end >= list.items.length
+          ? NOTHING
+          : end < MOST_INCIDENTS
+            ? say` There are more: call again with start ${end}; resolving the oldest shortens the list.`
+            : say` There are more than the ${MOST_INCIDENTS} oldest, which is all that is listed: resolve those first.`;
       return result(say`${items.length} incidents in ${input.environment}, oldest first.${more}`, {
         items,
       });

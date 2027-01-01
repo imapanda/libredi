@@ -164,7 +164,7 @@ follows, as data.
 | `FORBIDDEN` | The role or the environments of the token do not allow it, or an assistant may not do it (production). |
 | `PERSON_ONLY` | ADR 8 leaves it to a person, whatever the token. |
 | `TOKEN_REFUSED` | The token was revoked or has expired. |
-| `CONFLICT` | What is already there stops it. |
+| `CONFLICT` | What is already there, or a production environment, stops it. |
 | `REJECTED` | The api refuses what was asked: a value it does not take, or a state that forbids it. |
 | `DRAFT_REFUSED` | A draft does not say how sure its fields are, or where they come from, or a field of low confidence would no longer be low. |
 | `MAPPING_STOPPED` | The mapping stopped on this input; the data has the code, the field and why. |

@@ -54,4 +54,18 @@ describe("an address, as an assistant reads it", () => {
       expect(isMasked(text), text).toBe(false);
     }
   });
+
+  it("is found in time in a text of 1 MiB, whatever it holds", () => {
+    const size = 1024 * 1024;
+    const texts = ["a.", "a-b+", "x://y…", "://", "https:", "… ://", "h"].map((part) =>
+      part.repeat(size / part.length),
+    );
+    const started = performance.now();
+    for (const text of [...texts, `…${"://a".repeat(size / 4)}`]) {
+      const read = maskedSettings({ text });
+      unmaskedSettings(read, { text });
+      hasMasked({ text });
+    }
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
 });
