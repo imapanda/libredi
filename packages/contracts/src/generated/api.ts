@@ -1502,6 +1502,11 @@ export interface AlertSettingsUpdate {
   failed: boolean;
   stuckAfterMinutes: number | null;
   acknowledgementWithinMinutes: number | null;
+  /**
+   * The address of the console, which alerts link to: https, or http on the machine itself,
+   * without credentials, a query or a fragment.
+   *
+   */
   consoleUrl: string;
   /**
    * @maxItems 10

@@ -501,6 +501,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the endpoints of an environment",
+        "description": "The settings of an endpoint hold no secret: they name them by reference. A web address in\nthem, whose path is often its credential, is returned whole to an admin only; the other\nroles read where it goes (`https://host/…`).\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -535,7 +536,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Create an endpoint",
-        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer\nincluded, reads its settings.\n",
+        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels, and an address that holds a password\n(`sftp://user:password@host`). Every reader of the endpoint, a viewer included, reads its\nsettings, but for the path and the query of their web addresses, which only an admin reads.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.create",
         "parameters": [
@@ -2304,7 +2305,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). No secret is\nreturned: each channel names the endpoint of the connectors that holds it. The whole\naddress of a webhook, whose path is often its credential, is returned to an admin only;\nthe other roles read where it goes (`https://host/…`). Before anything is saved, the\ndefaults are returned (alerts on failed messages, no channel) with `savedAt` null: the\nworker then alerts from its file, `alerts/alerts.json` of the configuration folder\n(docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
+        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). No secret is\nreturned: each channel names the endpoint of the connectors that holds it. The whole\naddress of a webhook, whose path is often its credential, and those of the people an email\ngoes to are returned to an admin only; the other roles read where it goes\n(`https://host/…`, `…@domain`). Before anything is saved, the\ndefaults are returned (alerts on failed messages, no channel) with `savedAt` null: the\nworker then alerts from its file, `alerts/alerts.json` of the configuration folder\n(docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2342,7 +2343,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Save the alert settings of an environment",
-        "description": "Replaces the settings of the environment, in the database. **The worker's sweeps read them\nwithin a minute, without a restart, instead of the environment's entry of its file**\n(#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`\nfor an email, `webhook` for a webhook), which holds the credentials and the signing\nsecret: no secret is sent or kept here. Settings that the alerts package refuses (an\naddress that is not one, http to another machine, an endpoint name that is not one...)\nare 400 with every problem. Saved settings without a channel turn the environment's alerts\noff, whatever the file says.\n",
+        "description": "Replaces the settings of the environment, in the database. **The worker's sweeps read them\nwithin a minute, without a restart, instead of the environment's entry of its file**\n(#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`\nfor an email, `webhook` for a webhook), which holds the credentials and the signing\nsecret: no secret is sent or kept here. Settings that the alerts package refuses (an\naddress that is not one, http to another machine, for a webhook or the console, credentials in\neither address, an endpoint name that is not one...) are 400 with every problem. Saved settings without a channel turn the environment's alerts\noff, whatever the file says.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.save",
         "parameters": [
@@ -5477,7 +5478,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "consoleUrl": {
             "type": "string",
-            "maxLength": 2000
+            "maxLength": 2000,
+            "description": "The address of the console, which alerts link to: https, or http on the machine itself,\nwithout credentials, a query or a fragment.\n"
           },
           "channels": {
             "type": "array",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SECRET, settings } from "./fixtures.ts";
-import { checkSettings } from "./settings.ts";
+import { checkNewSettings, checkSettings, consoleUrlProblem } from "./settings.ts";
 
 describe("alert settings", () => {
   it("accepts the documented settings", () => {
@@ -99,5 +99,42 @@ describe("alert settings", () => {
   it("lets a local relay receive webhooks over http", () => {
     const local = { type: "webhook", url: "http://127.0.0.1:9000/alerts", secret: SECRET } as const;
     expect(checkSettings({ ...settings, channels: [local] })).toEqual([]);
+  });
+});
+
+describe("the address of the console in alerts (#634)", () => {
+  it.each(["https://libredi.example.com", "https://libredi.example.com:8443/console/"])(
+    "may be %s",
+    (consoleUrl) => {
+      expect(checkNewSettings({ ...settings, consoleUrl })).toEqual([]);
+    },
+  );
+
+  it.each(["http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"])(
+    "may be %s, on the machine itself",
+    (consoleUrl) => {
+      expect(checkNewSettings({ ...settings, consoleUrl })).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["http://libredi.example.com", "consoleUrl must use https"],
+    ["http://127.0.0.1.example.com", "consoleUrl must use https"],
+    ["http://localhost@libredi.example.com", "consoleUrl must use https"],
+    ["https://edi:secret@libredi.example.com", "consoleUrl must not hold credentials"],
+    ["https://libredi.example.com@example.net", "consoleUrl must not hold credentials"],
+  ])("is not saved as %s", (consoleUrl, problem) => {
+    const problems = checkNewSettings({ ...settings, consoleUrl });
+    expect(problems).toEqual([expect.stringContaining(problem)]);
+    expect(problems.join()).not.toContain("secret");
+    // Saved before the rule, they still alert.
+    expect(checkSettings({ ...settings, consoleUrl })).toEqual([]);
+  });
+
+  it("is refused once when it is no web address", () => {
+    expect(checkNewSettings({ ...settings, consoleUrl: "console" })).toEqual([
+      "consoleUrl must be an http or https address",
+    ]);
+    expect(consoleUrlProblem("console")).toBeUndefined();
   });
 });

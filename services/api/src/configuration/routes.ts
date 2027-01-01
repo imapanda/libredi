@@ -1,7 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
+import { roleAllows } from "../auth/roles.ts";
 import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
+import { maskedSettings } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
   Endpoint,
@@ -39,8 +41,12 @@ const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) =>
 });
 const partnerView = (partner: model.Partner) =>
   timestamps({ ...partner, identifiers: [...partner.identifiers] });
-const endpointView = (endpoint: model.Endpoint) =>
-  timestamps({ ...endpoint, settings: { ...endpoint.settings } });
+/** Only an administrator, who may change them, reads the whole web addresses of the settings (#469). */
+const endpointView = (endpoint: model.Endpoint, admin: boolean) =>
+  timestamps({
+    ...endpoint,
+    settings: admin ? { ...endpoint.settings } : maskedSettings(endpoint.settings),
+  });
 const flowView = (flow: model.Flow) =>
   timestamps({ ...flow, settings: { ...flow.settings }, mappings: [...flow.mappings] });
 const versionView = (version: model.MappingVersion) => ({
@@ -141,9 +147,14 @@ export function registerConfigurationRoutes(
   api.get(
     "/environments/:environment/endpoints",
     { config: read, schema: { params: EnvironmentParams, response: { 200: EndpointList } } },
-    async (request) => ({
-      items: (await config.listEndpoints(request.params.environment)).map(endpointView),
-    }),
+    async (request) => {
+      const admin = request.token !== null && roleAllows(request.token.role, "admin");
+      return {
+        items: (await config.listEndpoints(request.params.environment)).map((endpoint) =>
+          endpointView(endpoint, admin),
+        ),
+      };
+    },
   );
   api.post(
     "/environments/:environment/endpoints",
@@ -161,7 +172,7 @@ export function registerConfigurationRoutes(
         details: { name: endpoint.name, kind: endpoint.kind },
       });
       reply.code(201);
-      return endpointView(endpoint);
+      return endpointView(endpoint, true);
     },
   );
   api.patch(
@@ -180,7 +191,7 @@ export function registerConfigurationRoutes(
         targetId: endpoint.id,
         details: { name: endpoint.name, ...fields(request.body) },
       });
-      return endpointView(endpoint);
+      return endpointView(endpoint, true);
     },
   );
 

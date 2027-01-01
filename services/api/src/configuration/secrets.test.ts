@@ -367,6 +367,7 @@ describe("the settings of an endpoint", () => {
     { hostKeyAlgorithms: ["ssh-ed25519"], keyId: "2026-12", publicKey: "ssh-ed25519 AAAA" },
     { tokenUrl: "https://auth.example.com/token", passwordFile: "/run/secrets/pw" },
     { passive: true, bypass: "proxy" },
+    { url: "sftp://edi@example.com/in", note: "password: ask the partner" },
   ];
 
   it("never hold a secret's value, at any depth: viewers read them", async () => {
@@ -382,6 +383,24 @@ describe("the settings of an endpoint", () => {
         expect(error.message).toMatch(/holds a secret: name it by reference/);
         expect(error.message).not.toContain(VALUE);
       });
+    }
+    // Nor an address with a password in it, whatever its name and its scheme (#469).
+    for (const settings of [
+      { url: `https://edi:${VALUE}@example.com/in` },
+      { servers: [{ at: ` sftp://edi:${VALUE}@example.com` }] },
+    ]) {
+      const created = configuration.createEndpoint("test", {
+        name: "refused",
+        kind: "http-webhook",
+        settings,
+      });
+      await expect(created, JSON.stringify(settings)).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringMatching(
+          /^The setting "(url|servers\[0\]\.at)" is an address that holds/,
+        ),
+      });
+      await created.catch((error: Error) => expect(error.message).not.toContain(VALUE));
     }
     expect(await configuration.listEndpoints("test")).toEqual([]);
     // Settings nested too deep for a check are refused, not walked until the stack ends.

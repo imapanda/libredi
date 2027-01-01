@@ -2,7 +2,7 @@ import { BlockList, isIP } from "node:net";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
-import { roleAllows } from "../auth/roles.ts";
+import { roleAllows, TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
 import {
   ArchivedFile,
@@ -20,7 +20,7 @@ import {
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService, ReplayPolicy } from "./intake.ts";
-import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
+import { PartnerBusy, PartnerLimitReached, refusalCounter } from "./partner-limits.ts";
 import {
   type MessageHistory as History,
   type Processing,
@@ -222,6 +222,7 @@ async function limited<T>(
   environment: string,
   log: AuditLog | undefined,
   noted: Map<string, number>,
+  countRefusal: ReturnType<typeof refusalCounter>,
   work: () => Promise<T>,
 ): Promise<T | FastifyReply> {
   try {
@@ -232,6 +233,7 @@ async function limited<T>(
       return sendProblem(request, reply, 503, { detail: error.message });
     }
     if (!(error instanceof PartnerLimitReached)) throw error;
+    countRefusal(environment, error.code);
     const key = JSON.stringify([environment, error.partnerId, error.code]);
     const now = Date.now();
     const fresh = now - (noted.get(key) ?? Number.NEGATIVE_INFINITY) >= NOTE_EVERY_MS;
@@ -295,6 +297,7 @@ export function registerMessageRoutes(
 ): void {
   // When each partner's refusals for each reason were last noted (#398).
   const noted = new Map<string, number>();
+  const countRefusal = refusalCounter(TOKEN_ENVIRONMENTS);
   // POST /messages: files of a token in a minute, and the uploads this replica is receiving.
   const perToken = app.createRateLimit({
     max: UPLOADS_PER_MINUTE,
@@ -429,15 +432,22 @@ export function registerMessageRoutes(
             detail: "The body must be the file: it is empty.",
           });
         }
-        const result = await limited(request, reply, request.query.environment, log, noted, () =>
-          intake.receive({
-            environment: request.query.environment,
-            partnerId: request.query.partnerId,
-            fileName: request.query.fileName,
-            idempotencyKey: request.headers["idempotency-key"],
-            traceparent: traceparentOf(request.traceContext),
-            bytes,
-          }),
+        const result = await limited(
+          request,
+          reply,
+          request.query.environment,
+          log,
+          noted,
+          countRefusal,
+          () =>
+            intake.receive({
+              environment: request.query.environment,
+              partnerId: request.query.partnerId,
+              fileName: request.query.fileName,
+              idempotencyKey: request.headers["idempotency-key"],
+              traceparent: traceparentOf(request.traceContext),
+              bytes,
+            }),
         );
         if (!("message" in result)) return result;
         request.log.info(
@@ -479,7 +489,7 @@ export function registerMessageRoutes(
         const refused = mayNamePartner(request, file.environment);
         if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
       }
-      const result = await limited(request, reply, file.environment, log, noted, () =>
+      const result = await limited(request, reply, file.environment, log, noted, countRefusal, () =>
         intake.receiveArchived({
           environment: file.environment,
           sha256: file.archiveSha256,

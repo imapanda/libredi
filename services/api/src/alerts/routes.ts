@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
+import { maskedUrl } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
   AlertAcknowledge,
@@ -18,18 +19,13 @@ import type { AlertSettingsService } from "./service.ts";
 
 const Params = z.strictObject({ environment: z.enum(["test", "production"]) });
 
-/** Where a webhook goes, without its path, which is often its credential. */
-function maskedUrl(url: string): string {
-  try {
-    return `${new URL(url).origin}/…`;
-  } catch {
-    return "…";
-  }
-}
+/** The domain of an email address: who is told is for the administrators (#469). */
+const maskedAddress = (address: string) => `…${address.slice(address.lastIndexOf("@"))}`;
 
 /**
  * The settings as the api answers them: each channel with its endpoint, and no secret. Only an
- * administrator, who may change them, reads the whole address of a webhook (#149).
+ * administrator, who may change them, reads the whole address of a webhook (#149) and those of the
+ * people an email goes to (#469).
  */
 export function settingsView(
   saved: { settings: AlertSettings; savedAt: Date | null },
@@ -40,7 +36,11 @@ export function settingsView(
     ...settings,
     channels: settings.channels.map((channel) =>
       channel.type === "email"
-        ? { type: "email" as const, to: [...channel.to], endpoint: channel.endpoint ?? "" }
+        ? {
+            type: "email" as const,
+            to: admin ? [...channel.to] : [...new Set(channel.to.map(maskedAddress))],
+            endpoint: channel.endpoint ?? "",
+          }
         : {
             type: "webhook" as const,
             url: admin ? channel.url : maskedUrl(channel.url),

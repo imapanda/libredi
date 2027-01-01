@@ -253,8 +253,11 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   While it waits it holds a connection to the database: a replica receives 4 files at once through
   `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
   file already in the archive is checked against its size and its partner's limits before the
-  archive is read. Limits of one partner other than the default wait for a column of their own,
-  and an alert when a limit is reached for a kind of its own.
+  archive is read. Limits of one partner other than the default wait for a column of their own.
+- **To be told when a limit is reached**: with `METRICS_PORT` on the api, the counter
+  `libredi_partner_files_refused_total` (labels `environment` and `code`) counts every refusal, a
+  file that the connectors try again each time: a Prometheus rule on its increase says so. The audit
+  log says which partner.
 
 ## Health of the services and their logs
 
@@ -359,6 +362,12 @@ tells no one; without a file it says so at start (`no alert settings` in
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
   (`docker compose up --detach worker`). An environment with settings saved through the API does
   not use its entry.
+
+`consoleUrl` is where the links of the alerts go: `https`, or `http` to the machine itself
+(`localhost`, `127.0.0.1`, `[::1]`), without credentials, as for webhooks. Their readers sign in
+there. Saving anything else is refused (400); in the file, or saved before this rule (#634), it is
+still used, since a link is worth less than the alert, and the worker says so at start
+(`consoleUrl must use https` in `docker compose logs worker`).
 
 ```bash
 curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \

@@ -116,12 +116,19 @@ function isSecretReference(value: unknown): boolean {
   );
 }
 
+/** Whether a text is an address with a password in it, such as `sftp://edi:secret@example.com`. */
+function holdsCredentials(text: string): boolean {
+  return (
+    /^\s*[a-z][a-z0-9+.-]*:\/\//i.test(text) && URL.canParse(text) && new URL(text).password !== ""
+  );
+}
+
 /**
  * Refuses settings that hold a secret's value: the settings are answered to every reader of the
  * endpoint, a viewer included, so a secret is named by reference only (`{"stored": "password"}`,
  * `{"env": …}` or `{"file": …}`), at any depth, in objects and arrays. A setting named like a
- * secret may also be null or a boolean (`requirePassword: true`). The message names the setting,
- * never its value.
+ * secret may also be null or a boolean (`requirePassword: true`). An address must not hold a
+ * password. The message names the setting, never its value.
  */
 export function checkSettings(settings: Readonly<Record<string, unknown>>): void {
   const walk = (value: unknown, at: string, depth: number): void => {
@@ -131,6 +138,12 @@ export function checkSettings(settings: Readonly<Record<string, unknown>>): void
     if (Array.isArray(value)) {
       for (const [index, item] of value.entries()) walk(item, `${at}[${index}]`, depth + 1);
       return;
+    }
+    if (typeof value === "string" && holdsCredentials(value)) {
+      throw new ConfigurationError(
+        400,
+        `The setting "${at}" is an address that holds credentials: take them out, and name the secret by reference in a setting of its own.`,
+      );
     }
     if (typeof value !== "object" || value === null || isSecretReference(value)) return;
     for (const [name, inner] of Object.entries(value)) {

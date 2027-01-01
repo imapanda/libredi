@@ -71,6 +71,10 @@ by environment, never their `sum`.
 | `libredi_acknowledgement_oldest_wait_seconds` | `environment` | Oldest acknowledgement awaited; alert past a day |
 | `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting, or never counted since its start |
 
+`libredi_partner_files_refused_total` (`environment`, `code`) is a counter of each replica, added as
+files come in: the files refused because of what their partner may send
+([limits](operations.md#what-a-partner-may-send)). Take its `sum` over the replicas.
+
 These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
 worker or the connectors, which send the in-app alerts, are down. Without `METRICS_PORT` on the api,

@@ -1,5 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { type AlertSettings, type Channel, checkSettings, type Environment } from "@libredi/alerts";
+import {
+  type AlertSettings,
+  type Channel,
+  checkNewSettings,
+  type Environment,
+} from "@libredi/alerts";
 
 /** Settings the alerts package refuses, with every problem, in plain language (HTTP 400). */
 export class InvalidAlertSettings extends Error {
@@ -124,7 +129,8 @@ export class AlertSettingsService {
 
   /**
    * Replaces the settings, checked as the worker checks its file: each channel names its endpoint,
-   * and a webhook's secret is the endpoint's.
+   * and a webhook's secret is the endpoint's. The console that alerts link to is reached over https,
+   * or on the machine itself (#634).
    */
   async save(
     environment: Environment,
@@ -137,7 +143,7 @@ export class AlertSettingsService {
           : { type: "webhook", url: channel.url, secret: "", endpoint: channel.endpoint },
     );
     const settings: AlertSettings = { ...input, environment, channels };
-    const problems = checkSettings({
+    const problems = checkNewSettings({
       ...settings,
       channels: channels.map((channel) =>
         channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
