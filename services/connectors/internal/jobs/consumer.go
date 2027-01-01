@@ -69,8 +69,9 @@ func ExponentialBackoff(attempt int) time.Duration {
 type StopReport struct {
 	Finished int // jobs done, or given back by their own failure, within the grace period
 	Released int // jobs still running when it ran out, given back ready at once
-	// Completing are jobs done whose completion still fails: they are not given back, which
-	// would run them again at once, but left to their lease.
+	// Completing are jobs done whose completion still fails, and jobs past NoReturn that did not
+	// end in time: they are not given back, which would run them again at once, but left to their
+	// lease.
 	Completing int
 }
 
@@ -93,6 +94,40 @@ type run struct {
 	done      chan struct{}
 	abandoned bool // given back or lost: nothing more is done to the job
 	succeeded bool // the handler returned nil: the job is never given back, only completed
+	committed bool // the handler called NoReturn: the job ends by its answer, and is not given back
+}
+
+type noReturnKey struct{}
+
+// NoReturn is for a handler to call right before a step that may be seen outside even if it seems
+// to fail, such as the end of a mail: with the context the handler was given, or one made from it.
+//
+// It renews the lease, and an error means the job is no longer this consumer's (or that nobody can
+// tell): the step must not be taken. From then on the job is not offered again while its handler
+// runs: its timeout no longer applies, so the handler bounds what is left itself, and Stop cancels
+// the handler and lets its answer end the job, instead of giving the job back.
+func NoReturn(ctx context.Context) error {
+	if commit, ok := ctx.Value(noReturnKey{}).(func(context.Context) error); ok {
+		return commit(ctx)
+	}
+	return nil // not run by a consumer
+}
+
+func (c *Consumer) commit(ctx, runCtx context.Context, r *run) error {
+	kept, err := c.o.Queue.Extend(ctx, r.job.Claim, c.o.Lease)
+	if err != nil {
+		return fmt.Errorf("the lease of the job could not be renewed: %w", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case runCtx.Err() != nil: // timed out, or stopped
+		return context.Cause(runCtx)
+	case !kept || r.abandoned:
+		return errLost
+	}
+	r.committed = true
+	return nil
 }
 
 var (
@@ -229,8 +264,9 @@ func (c *Consumer) takeJobs() {
 }
 
 func (c *Consumer) launch(job ClaimedJob) {
-	ctx, cancel := context.WithCancelCause(context.Background())
+	runCtx, cancel := context.WithCancelCause(context.Background())
 	r := &run{job: job, cancel: cancel, done: make(chan struct{})}
+	ctx := context.WithValue(runCtx, noReturnKey{}, func(ctx context.Context) error { return c.commit(ctx, runCtx, r) })
 	c.mu.Lock()
 	c.running[r] = struct{}{}
 	c.mu.Unlock()
@@ -336,10 +372,18 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	select {
 	case err = <-result:
 	case <-timeout:
-		// A handler that hangs would renew its lease forever: abort it and count a failure.
-		// The handler may still be running; once the job is claimed again it is fenced out.
-		r.cancel(errTimeout)
-		err = errTimeout
+		c.mu.Lock()
+		committed := r.committed
+		if !committed {
+			// A handler that hangs would renew its lease forever: abort it and count a failure.
+			// The handler may still be running; once the job is claimed again it is fenced out.
+			r.cancel(errTimeout)
+			err = errTimeout
+		}
+		c.mu.Unlock()
+		if committed {
+			err = <-result // tried again, it could do twice what it is doing (NoReturn)
+		}
 	}
 	if c.m != nil {
 		c.m.duration.Observe(time.Since(started).Seconds(), job.Queue, kind)
@@ -524,9 +568,13 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 	}
 }
 
+// endingGrace is how long Stop waits for the jobs past NoReturn that it cancelled.
+const endingGrace = 3 * time.Second
+
 // Stop stops taking jobs, lets the running ones finish for grace (8 s when zero), then
 // cancels the others and gives them back, ready at once, so that another replica takes
-// them now rather than when their lease runs out.
+// them now rather than when their lease runs out. Those past NoReturn are cancelled, and end
+// by the answer of their handler.
 func (c *Consumer) Stop(grace time.Duration) StopReport {
 	if grace == 0 {
 		grace = 8 * time.Second
@@ -560,6 +608,7 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		break
 	}
 	var report StopReport
+	var ending []*run
 	for _, r := range runs {
 		select {
 		case <-r.done:
@@ -568,8 +617,8 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		default:
 		}
 		c.mu.Lock()
-		already, succeeded := r.abandoned, r.succeeded
-		if !succeeded {
+		already, succeeded, committed := r.abandoned, r.succeeded, r.committed
+		if !succeeded && !committed {
 			r.abandoned = true
 		}
 		c.mu.Unlock()
@@ -582,9 +631,25 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 			continue
 		}
 		r.cancel(errStopping)
+		if committed {
+			ending = append(ending, r)
+			continue
+		}
 		if ok, _ := c.o.Queue.Release(context.Background(), r.job.Claim, 0); ok {
 			report.Released++
 		}
+	}
+	ended := time.NewTimer(endingGrace)
+	defer ended.Stop()
+	for i, r := range ending {
+		select {
+		case <-r.done:
+			report.Finished++
+			continue
+		case <-ended.C:
+		}
+		report.Completing += len(ending) - i
+		break
 	}
 	// The completions still pending give up: they are left to their lease.
 	c.mu.Lock()

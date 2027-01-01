@@ -196,7 +196,7 @@ func (s *Sender) header(m Mail) (gomail.Header, error) {
 
 // write writes the whole mail, its attachments read from the archive as they go.
 func (s *Sender) write(ctx context.Context, to io.Writer, h gomail.Header, m Mail) error {
-	h = gomail.Header{Header: h.Copy()} // the writers add to it
+	h = h.Copy() // the writers add to it
 	if len(m.Attachments) == 0 {
 		// Text only: one text/plain part, which every client shows as the body.
 		h.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
