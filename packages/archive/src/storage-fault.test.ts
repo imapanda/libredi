@@ -20,6 +20,8 @@ describe("storageFault", () => {
     const error = new ArchiveError("UNAVAILABLE" as "NOT_FOUND", "the archive could not write");
     expect(storageFault(error)).toBe("UNAVAILABLE");
     expect(storageFault(Object.assign(error, { cause: errno("ENOSPC") }))).toBe("ENOSPC");
+    // A network share, which the archive itself tells from a connection.
+    expect(storageFault(Object.assign(error, { cause: errno("ETIMEDOUT") }))).toBe("ETIMEDOUT");
   });
 
   it("is not about one file, a bug or something else", () => {
@@ -29,6 +31,9 @@ describe("storageFault", () => {
       new TypeError("undefined is not a function"),
       errno("ENOENT"),
       errno("ENAMETOOLONG"),
+      // A connection that was lost, or that cannot be opened for want of a file descriptor.
+      Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT", syscall: "read" }),
+      Object.assign(new Error("connect EMFILE"), { code: "EMFILE", syscall: "connect" }),
       // A code of that name from something else than the system.
       Object.assign(new Error("x"), { code: "EIO" }),
       undefined,

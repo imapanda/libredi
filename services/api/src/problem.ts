@@ -43,6 +43,17 @@ function validationIssues(error: ZodError, location: Location): ValidationIssue[
   }));
 }
 
+/** The codes of a connection that the other side closed. */
+const CLOSED = new Set(["ECONNRESET", "EPIPE", "ECONNABORTED"]);
+
+/**
+ * Whether an error is that of the caller's own connection, which it closed: writing to it fails as
+ * writing to the database does. Any other error stays what it is, though the caller has left: one
+ * that did not wait for a database that hangs must not hide it.
+ */
+const leftByItsClient = (request: FastifyRequest, error: unknown): boolean =>
+  request.socket?.destroyed === true && CLOSED.has(String((error as { code?: unknown }).code));
+
 /** Every error leaves the service as a problem document; server errors hide their details. */
 export function registerProblemHandlers(app: FastifyInstance): void {
   app.setNotFoundHandler((request, reply) => sendProblem(request, reply, 404));
@@ -66,7 +77,11 @@ export function registerProblemHandlers(app: FastifyInstance): void {
           "An archived file of this request is being removed by retention: send the request again.",
       });
     }
-    const down = unavailable(error);
+    const status = error.statusCode ?? 500;
+    if (status >= 400 && status < 500) {
+      return sendProblem(request, reply, status, { detail: error.message });
+    }
+    const down = leftByItsClient(request, error) ? undefined : unavailable(error);
     if (down !== undefined) {
       const { dependency, fault, detail } = down;
       request.log.error(
@@ -76,10 +91,6 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       request.log.debug(errorDetails(error), "request refused: a dependency is unavailable");
       reply.header("retry-after", String(retryAfterSeconds()));
       return sendProblem(request, reply, 503, { detail });
-    }
-    const status = error.statusCode ?? 500;
-    if (status >= 400 && status < 500) {
-      return sendProblem(request, reply, status, { detail: error.message });
     }
     // A refusal that says what to do (the translator is down, too many promotions at once) is not a
     // fault of the api: its message is for the caller, and it is logged as a warning.

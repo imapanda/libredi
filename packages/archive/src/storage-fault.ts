@@ -1,9 +1,10 @@
 import { ArchiveError } from "./archive.ts";
 
 /**
- * The system's errors that are about where the files are kept, never about one of them: a full or
- * read-only disk, a disk or a network share that fails, a folder the service may not use, too many
- * open files. The same call may work later.
+ * The system's errors that are about where files are kept: a full or read-only disk, a disk or a
+ * network share that fails, a folder the service may not use, too many open files. The same call may
+ * work later. Not the codes that a socket gives too (`ETIMEDOUT`, `ENOTCONN`, `EHOSTDOWN`): alone,
+ * they would be read as the archive's when it is the connection to the database that was lost.
  */
 const STORAGE = new Set([
   "ENOSPC",
@@ -11,15 +12,15 @@ const STORAGE = new Set([
   "EROFS",
   "EIO",
   "ESTALE",
-  "ENOTCONN",
-  "EHOSTDOWN",
-  "ETIMEDOUT",
   "EACCES",
   "EPERM",
   "EMFILE",
   "ENFILE",
   "ENOMEM",
 ]);
+
+/** Calls of a connection, which fail with some of these codes as well. */
+const OF_A_CONNECTION = new Set(["connect", "getaddrinfo", "socket"]);
 
 /**
  * The code of an error that says that the archive cannot keep or give files now, or undefined for any
@@ -30,7 +31,15 @@ export function storageFault(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const { code, syscall, cause } = error as { code?: unknown; syscall?: unknown; cause?: unknown };
   if (error instanceof ArchiveError) {
-    return (code as string) === "UNAVAILABLE" ? (storageFault(cause) ?? "UNAVAILABLE") : undefined;
+    if ((code as string) !== "UNAVAILABLE") return undefined;
+    // The archive says that it is its storage: whatever the system's word for it.
+    const system = (cause as { code?: unknown } | undefined)?.code;
+    return typeof system === "string" ? system : "UNAVAILABLE";
   }
-  return typeof code === "string" && syscall !== undefined && STORAGE.has(code) ? code : undefined;
+  return typeof code === "string" &&
+    typeof syscall === "string" &&
+    !OF_A_CONNECTION.has(syscall) &&
+    STORAGE.has(code)
+    ? code
+    : undefined;
 }

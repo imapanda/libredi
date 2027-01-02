@@ -278,9 +278,9 @@ export function validationError(issues: readonly ValidationIssue[], count: numbe
 export function createPipeline(dependencies: PipelineDependencies) {
   const { store, translator, flows } = dependencies;
   // The signal of the job in hand, which its steps pass to what can take long.
-  const stopping = new AsyncLocalStorage<AbortSignal>();
+  const stopping = new AsyncLocalStorage<{ signal?: AbortSignal | undefined }>();
   // Each job's files are stored again before it commits if retention removed them meanwhile.
-  const guard = guardArchive(jobArchive(dependencies.archive, () => stopping.getStore()));
+  const guard = guardArchive(jobArchive(dependencies.archive, () => stopping.getStore()?.signal));
   const archive = guard.archive;
   const component = dependencies.component ?? "worker";
 
@@ -319,6 +319,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       } catch {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
+        // What took too long has a job of its own from here: what is left of this one is short (the
+        // CONTRL of a file), and must commit with it, or the file would be read again each time.
+        const job = stopping.getStore();
+        if (job !== undefined) job.signal = undefined;
       }
     }
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
@@ -820,7 +824,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       let current = document;
       for (const mapping of flow.mappings) {
         try {
-          current = await translator.runMapping(mapping, current, stopping.getStore());
+          current = await translator.runMapping(mapping, current, stopping.getStore()?.signal);
         } catch (error) {
           if (error instanceof MappingInputUnreadable) {
             // Lost for this worker too: `get` says so. Otherwise they do not share one archive,
@@ -1200,7 +1204,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const step = steps[job.type];
     if (step === undefined) throw new PermanentError(`the worker has no step for ${job.type}`);
     try {
-      await stopping.run(delivery.signal, () => guard.run(() => step(job, client)));
+      await stopping.run({ signal: delivery.signal }, () => guard.run(() => step(job, client)));
     } catch (error) {
       throw afterTries(error, delivery.attempt);
     }
