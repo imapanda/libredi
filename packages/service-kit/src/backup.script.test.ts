@@ -247,7 +247,7 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh, when a step fails half-way,",
     env?: Record<string, string>;
     extra?: (c: Case) => string[];
     prepare?: (c: Case) => void;
-    message: string;
+    message: string | RegExp;
   }
   const tamper = (c: Case) =>
     writeFileSync(join(c.archive, "objects", objectRel("one")), "altered");
@@ -255,6 +255,8 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh, when a step fails half-way,",
     writeFileSync(join(c.dir, "garbage"), "not a key\n");
     return ["--sign-key", join(c.dir, "garbage")];
   };
+  // Before the backup or at its end: either way, nothing stays that looks like one.
+  const badKey = /signing failed|is not a private key/;
   const withArchive = (c: Case) => ["--archive", c.archive];
   const failures: Array<[string, Failure]> = [
     [
@@ -337,8 +339,8 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh, when a step fails half-way,",
         message: "links or special files",
       },
     ],
-    ["signing fails (plaintext)", { age: false, extra: garbageKey, message: "signing failed" }],
-    ["signing fails (encrypted)", { age: true, extra: garbageKey, message: "signing failed" }],
+    ["signing fails (plaintext)", { age: false, extra: garbageKey, message: badKey }],
+    ["signing fails (encrypted)", { age: true, extra: garbageKey, message: badKey }],
   ];
   it.each(failures)(
     "%s: it exits 1, removes its folder and writes no metrics",
@@ -352,7 +354,7 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh, when a step fails half-way,",
         failure.env,
       );
       expect(run.status).toBe(1);
-      expect(run.stderr).toContain(failure.message);
+      expect(run.stderr).toMatch(failure.message);
       expect(existsSync(c.out)).toBe(false);
       expect(snapshot(c.metrics)).toEqual(before);
     },
