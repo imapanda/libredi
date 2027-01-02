@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=../xml.schema.json
+formatVersion: 1
+format: xml
+name: ERP despatches, XML
+description: >-
+  Canonical despatch advices in the XML file of a fictitious ERP, which is read and written: each
+  value has its path, packages hold their own lines, and the envelope around the despatches says
+  what the file is once for all. Names come from two namespaces; the GLNs are attributes.
+encoding: utf-8
+indent: 2
+namespace: urn:example:erp:despatch
+namespaces:
+  party: urn:example:erp:party
+wrapper: Export/Body/Despatches
+root: Despatch
+datePattern: yyyyMMdd
+unknown: error
+file:
+  - { path: "@version", value: "2.0" }
+  - { path: Header/Kind, field: documentType, required: true }
+  - { path: Header/Schema, field: schemaVersion, type: integer, required: true }
+fields:
+  - { path: "@number", field: documentNumber, required: true }
+  - { path: Dates/Issued, field: issueDate, type: date, required: true }
+  - { path: Dates/Expected, field: estimatedDeliveryDate, type: date }
+  - { path: "party:Supplier/@gln", field: parties.supplier.gln, required: true }
+  - { path: "party:Buyer/@gln", field: parties.buyer.gln, required: true }
+  - { path: party:Buyer/party:Name, field: parties.buyer.name }
+records:
+  - path: Lines/Line
+    source: lines
+    fields:
+      - { path: "@no", field: lineNumber, type: integer, required: true }
+      - { path: Item/Gtin, field: product.gtin }
+      - { path: Item/Description, field: product.description }
+      - { path: Quantity, field: quantity.value, type: decimal, required: true }
+      - { path: "Quantity/@unit", field: quantity.unit }
+  - path: Pallets/Pallet
+    source: packages
+    fields:
+      - { path: "@sscc", field: sscc }
+      - { path: "@type", field: type, required: true }
+    records:
+      - path: Content
+        source: contents
+        fields:
+          - { path: "@line", field: lineNumber, type: integer, required: true }
+          - { path: Quantity, field: quantity.value, type: decimal, required: true }
+          - { path: "Quantity/@unit", field: quantity.unit }
+          - { path: Batch, field: batchNumber }

@@ -13,6 +13,12 @@
     "bom": { "$ref": "common.schema.json#/$defs/bom" },
     "lineEnding": { "$ref": "common.schema.json#/$defs/lineEnding", "default": "crlf" },
     "decimalMark": { "$ref": "common.schema.json#/$defs/decimalMark" },
+    "thousandsSeparator": { "$ref": "common.schema.json#/$defs/thousandsSeparator" },
+    "sign": { "$ref": "common.schema.json#/$defs/sign" },
+    "datePattern": { "$ref": "common.schema.json#/$defs/datePattern" },
+    "twoDigitYearsFrom": { "$ref": "common.schema.json#/$defs/twoDigitYearsFrom" },
+    "blankLines": { "$ref": "common.schema.json#/$defs/blankLines" },
+    "shortRecords": { "$ref": "common.schema.json#/$defs/shortRecords" },
     "files": {
       "description": "The files of one document, at least one. Several files are matched by the document fields they share.",
       "type": "array",
@@ -68,17 +74,12 @@
           "enum": ["left", "right"]
         },
         "pad": {
-          "description": "Character that fills the column. A pad other than a space needs align: right. An empty value is always written as spaces, so that it cannot be read as zero.",
+          "description": "Character that fills the column. A pad other than a space needs align: right; a decimal or an integer column takes a space or 0, and a date a space. An empty value is always written as spaces, so that it cannot be read as zero.",
           "type": "string",
           "minLength": 1,
           "maxLength": 1,
           "not": { "enum": ["\r", "\n"] },
           "default": " "
-        },
-        "impliedDecimals": {
-          "description": "Decimal columns with a scale only: write the digits without a decimal mark, the last scale digits being the decimals (2.50 with scale 2 is 250).",
-          "type": "boolean",
-          "default": false
         },
         "overflow": {
           "description": "A value longer than the width: error (the default) or, for a string column only, truncate to the width.",

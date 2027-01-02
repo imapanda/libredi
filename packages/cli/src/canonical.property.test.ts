@@ -15,7 +15,7 @@ import {
   FormatError,
   loadJsonFormat,
   loadXmlFormat,
-  renderCsv,
+  renderFiles,
   renderJson,
   renderXml,
 } from "@libredi/erp-formats";
@@ -38,7 +38,11 @@ const names = readdirSync(folder, { withFileTypes: true })
 type Json = Record<string, unknown>;
 
 /** The mapping of a flow that reads the canonical document, and what it gives written out. */
-function writer(flow: Flow): { documentType: string; write: (document: Json) => Promise<unknown> } {
+function writer(flow: Flow): {
+  documentType: string;
+  outbound: boolean;
+  write: (document: Json) => Promise<unknown>;
+} {
   const mapping = flow.mappings.at(-1) as Flow["mappings"][number];
   const side = canonicalSide(mapping);
   const compiled = compileMapping(mapping);
@@ -47,12 +51,12 @@ function writer(flow: Flow): { documentType: string; write: (document: Json) => 
   const { format } = flow;
   return {
     documentType: side?.documentType as string,
+    outbound: flow.direction === "outbound",
     write: async (document) => {
       const output = await mapped(document);
       if (flow.direction === "inbound") {
         if (format.format === "einvoice") return writeEInvoice(format, output);
-        if (format.format !== "csv") throw new Error(`${flow.name} writes ${format.format}`);
-        return renderCsv(format, [output]);
+        return renderFiles(format, [output], flow.outputName);
       }
       const bytes = serializeData(
         buildInterchange(
@@ -103,11 +107,14 @@ describe.each(names)(
               try {
                 const output = await subject.write(document);
                 // Outbound: the errors of the EDIFACT message it wrote.
-                if (!name.endsWith("-to-csv")) expect(output).toEqual([]);
+                if (subject.outbound) expect(output).toEqual([]);
                 written++;
               } catch (error) {
                 if (error instanceof FormatError) {
-                  expect(error.message).toContain("is required but missing");
+                  // A date alone cannot say a moment written with its UTC offset: refused, not cut.
+                  expect(error.message).toMatch(
+                    /is required but missing|has a UTC offset, which .+ does not write/,
+                  );
                 } else {
                   expect(error).toMatchObject({ name: "MappingError", code: "EXPRESSION_FAILED" });
                 }

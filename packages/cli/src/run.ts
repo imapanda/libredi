@@ -3,6 +3,7 @@ import { compare } from "./compare.ts";
 import { type CliContext, EXIT } from "./context.ts";
 import { convert } from "./convert.ts";
 import { flowCommand } from "./flow-import.ts";
+import { formatCommand } from "./format-propose.ts";
 import { inspect } from "./inspect.ts";
 import { pilotCommand } from "./pilot.ts";
 import { recheck } from "./recheck.ts";
@@ -34,6 +35,12 @@ Commands:
   flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
     Import a flow file, its mappings and its ERP format into a test environment through the
     api: the worker runs the flows the api stores.
+  format propose <sample>
+    Draft the description of an ERP file (CSV, fixed width, XML, JSON) from a sample of it, with
+    each choice it made and how sure it is, for its author to correct.
+  format check <description> [<file>...]
+    Check the description of an ERP file, and read files of the ERP with it: what each one holds,
+    what does not follow, and what has no value in any of them.
   registry build
     Build the EDIFACT definition registry from the UN/ECE directories.
 
@@ -95,6 +102,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return recheck(rest, context);
     case "flow":
       return flowCommand(rest, context);
+    case "format":
+      return formatCommand(rest, context);
     case "registry":
       return registryCommand(argv, context);
     case "-h":

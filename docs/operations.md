@@ -840,6 +840,25 @@ refused:
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', jsonb_set(message->'message', '{payload,fileName}', '\"12-again.contrl.edi\"')) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
 
+### A letter of the results (`worker_events_dlq`)
+
+The result of a delivery is tried for three days, every 5 minutes at most, so that a database that
+could not write for a night (a full disk) needs nobody. One is given up at once when its message is
+not known, or when it is not valid. Its message stays `mapped`, though the connectors delivered its
+file, or gave it up: nothing else says so. **Once the cause is fixed, send the letters back**, which
+is always safe, as a result recorded twice changes nothing:
+
+```bash
+scripts/dead-letters.sh send worker_events --yes
+```
+
+The result of a CONTRL stays when its message was delivered meanwhile, as its `fate` is then `done`.
+Send that one (here the letter 42) by hand, as the owner:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('worker_events', message->'message') FROM pgmq.q_worker_events_dlq WHERE msg_id = 42; SELECT pgmq.delete('worker_events_dlq', 42::bigint); COMMIT;"
+```
+
 ### A letter of the worker's pipeline (`messages_dlq`)
 
 A pipeline job (reading, mapping, writing the ERP files) that fails is tried again for about 50
@@ -1013,6 +1032,79 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 - **The private key is lost**: the backups made with it cannot be opened. Make a new key pair at
   once, put the new public key in the recipients file, and take a backup.
 
+## The check of the archive
+
+The database says which files it refers to; the archive holds them. `scripts/check-archive.sh`
+checks one against the other, on the running stack, and changes neither:
+
+```bash
+scripts/check-archive.sh
+```
+
+It looks for every file the database refers to, compares its size, and counts the files that nothing
+refers to, in little memory and without a long transaction. Run it after a restore, after a move of
+the archive, and after any trouble with its volume, as the user that runs the stack; one at a time.
+It reads the list of the files from the database and looks at each one on the disk, as a backup
+does.
+
+With `--read`, it reads every file too and checks its bytes, at 20 MiB a second at most (`--rate`):
+the only way to find a file that the disk damaged before someone needs it. `--part 3/30` takes a
+thirtieth of the archive, so that a month of nights reads all of it:
+
+```cron
+30 3 * * * cd /srv/libredi && scripts/check-archive.sh --metrics /var/lib/node_exporter/textfile --read --part $(( $(date +\%s) / 86400 \% 30 + 1 ))/30 >/var/log/libredi-archive-check.log 2>&1 || logger -p user.err -t libredi "the check of the archive failed: see /var/log/libredi-archive-check.log"
+```
+
+With `--metrics`, each part leaves its result to Prometheus, and three alerts read it
+([runbook](runbook.md#the-archive)): `LibrediArchiveNotSound` tells of files that are missing, damaged
+or unreadable until their part is checked again, `LibrediArchiveCheckStopped` of a check that did not
+go to its end, and `LibrediArchiveNotChecked` of a part that its night forgot. They need a first
+result: run the line once by hand. Without Prometheus, leave `--metrics` out: the exit code and the
+log say the same.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every file the database refers to is there, with its size; intact too, with `--read` |
+| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it, five at most. Also when the check then stopped: it says so |
+| 2 | The check could not be made to its end, and found nothing wrong before: the archive or the database does not answer, a wrong option, an interruption. It gives the command that goes on |
+
+What a line says, and what to do:
+
+| Line | What it is | What to do |
+| --- | --- | --- |
+| `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
+| `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
+| `UNREADABLE` | The disk gave an error instead of the file, or of the list of a folder (`objects/2c/f2/`): the files of that folder that messages need are then told one by one | Look at the disk and at the rights on the folder first, then as above |
+| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: it takes room, and no more |
+| `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
+
+Files stored in the last day that nothing refers to, and those that retention is about to remove,
+are counted apart: both are normal. With `--database <name>`, the check is made against another
+database of the same server: a copy restored beside the one in use, before it takes its place.
+
+**To bring one file back from a backup**, without touching the database (`restore.sh` replaces it):
+the files of the archive are in `archive.tar.age`, each at its place. Where the private key is:
+
+```bash
+file=objects/2c/f2/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+umask 077
+age -d -i ~/libredi-backup.key /backups/libredi-2030-10-15/archive.tar.age | tar -x -O "$file" >~/found
+sha256sum ~/found
+```
+
+The sum must be the last part of the name: the file is then the right one (an empty `~/found` means
+that this backup does not have it). On the machine of the stack, in its folder, put it in its place
+for the user of the services (`LIBREDI_UID` and `LIBREDI_GID` of `.env`, here 10001), remove the
+copy, and check again:
+
+```bash
+folder=./data/archive/$(dirname "$file")
+sudo install -d -m 0750 -o 10001 -g 10001 "$(dirname "$folder")" "$folder"
+sudo install -m 0440 -o 10001 -g 10001 ~/found "./data/archive/$file"
+rm ~/found
+scripts/check-archive.sh --read
+```
+
 ## Storage
 
 On `main` (#402). `scripts/check-storage.sh`, from cron every 10 minutes, measures the volume of the
@@ -1030,9 +1122,9 @@ docker system df
 | The volume | Likely cause | What to do |
 | --- | --- | --- |
 | `database` | Messages and the audit log grow with traffic, and messages go only once [retention](#retention) is applied; a queue that does not drain; dead tuples after a large purge | Check what retention reports, and apply it; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
-| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
+| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
-| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
+| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to XFS |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
 
 Docker's own files (images, build cache, logs of the containers) share the disk on one machine:

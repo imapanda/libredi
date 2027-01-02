@@ -51,4 +51,5 @@
 | [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [Remote MCP server](mcp-remote.md) | Connecting an assistant to a running instance over HTTP with an API token: the tools that read everywhere and act in test, roles, untrusted content |
 | [SFTP gateway](sftp-gateway.md) | How partners and the ERP exchange files over SFTP/FTPS through SFTPGo: users, storage, replicas, the upload hook, and SFTPGo's attribution terms |
+| [Describing an ERP file](erp-files.md) | From a sample of a file your ERP writes or reads to its description: the draft that `libredi format propose` makes, what to settle in it, and a worked example for CSV, fixed width, XML and JSON |
 | [Mapping reference](mapping-reference.md) | One page for writing and reviewing a mapping: the keys of the file, the kinds of field, the shape of the input, a JSONata cheat sheet for EDI, the sandbox |
