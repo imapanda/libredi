@@ -41,7 +41,7 @@ const { applied } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL
   ([the linter](#the-linter)) and the rows of the database, the runner estimates how long it will
   hold the large tables. Over 5 minutes, it refuses to start and says how to accept it
   (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS`, or `maxWaitSeconds`). `migrate --plan` says what would be
-  applied and the estimate, and changes nothing.
+  applied and the estimate, or refuses the database of a newer release; it changes nothing.
 - **The database is closed to the other roles of its server**: the runner checks it at each run
   ([`src/access.ts`](src/access.ts)), since a dump does not hold that and a restored database is open
   to every role. A role that the operator grants `CONNECT` by name keeps it.

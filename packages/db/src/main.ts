@@ -44,10 +44,9 @@ function maxWaitFromEnv(): number {
 
 /** What the migrations would do, one line each. */
 async function printPlan(connection: string, maxWaitSeconds: number): Promise<void> {
-  const { current, missing, unknown, waits } = await planMigrations({ connection });
+  const { current, missing, waits } = await planMigrations({ connection });
   say(`the database is at migration ${current}, ${missing.length} to apply`);
   for (const migration of missing) say(`to apply: ${migration.version} ${migration.name}`);
-  if (unknown.length > 0) say(`the database also has ${unknown.join(", ")}, from a newer release`);
   for (const wait of waits) say(`holds a large table: ${describeWait(wait)}`);
   const seconds = Math.ceil(waits.reduce((sum, wait) => sum + wait.seconds, 0));
   if (seconds > maxWaitSeconds) {

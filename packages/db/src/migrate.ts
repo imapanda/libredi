@@ -100,8 +100,6 @@ export interface MigrationPlan {
   /** The last version applied, 0 for an empty database. */
   readonly current: number;
   readonly missing: readonly Migration[];
-  /** Versions recorded in the database that this code does not have: a newer release ran. */
-  readonly unknown: readonly number[];
   /** What the missing migrations hold while they read or write it whole, and for how long. */
   readonly waits: readonly Wait[];
 }
@@ -173,7 +171,10 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   }
 }
 
-/** What `migrate` would do. It reads only, and does not wait for another runner. */
+/**
+ * What `migrate` would do, or the error of a database that it would refuse. It reads only, and does
+ * not wait for another runner.
+ */
 export async function planMigrations(options: MigrateOptions): Promise<MigrationPlan> {
   const migrations = await readMigrations(options.directory);
   return connected(options, async ({ client }) => {
@@ -260,8 +261,14 @@ async function plan(client: pg.Client, migrations: readonly Migration[]): Promis
       );
     }
   }
-  const known = new Set(migrations.map((m) => m.version));
   const current = rows.at(-1)?.version ?? 0;
+  const known = new Set(migrations.map((m) => m.version));
+  // What this version does not know may have changed what it relies on.
+  if (rows.some((row) => !known.has(row.version))) {
+    throw new MigrationError(
+      `a newer release has migrated this database (to ${current}, and this version knows up to ${migrations.at(-1)?.version ?? 0}): this version cannot run on it. Start that release again, or restore the backup taken before its upgrade`,
+    );
+  }
   const missing = migrations.filter((migration) => !done.has(migration.version));
   const late = missing.find((migration) => migration.version < current);
   if (late !== undefined) {
@@ -272,7 +279,6 @@ async function plan(client: pg.Client, migrations: readonly Migration[]): Promis
   return {
     current,
     missing,
-    unknown: rows.map((row) => row.version).filter((version) => !known.has(version)),
     waits: await estimateWait(client, missing),
   };
 }
@@ -283,17 +289,11 @@ async function upgrade(
   options: MigrateOptions,
 ): Promise<MigrateResult> {
   const { client } = session;
-  const { current, missing, unknown, waits } = await plan(client, migrations);
+  const { current, missing, waits } = await plan(client, migrations);
   const unchanged =
     current === 0
       ? "Nothing was changed: the database is still empty."
       : `Nothing was changed: the database is still at migration ${current}, and the version that ran on it can start again.`;
-  // What this version does not know may have changed what it relies on.
-  if (unknown.length > 0) {
-    throw new MigrationError(
-      `a newer release has migrated this database (to ${current}, and this version knows up to ${migrations.at(-1)?.version ?? 0}): this version cannot run on it. Start that release again, or restore the backup taken before its upgrade`,
-    );
-  }
   const services = missing.length === 0 || current === 0 ? [] : await connectedServices(client);
   if (services.length > 0) {
     const summary = `services of the version before are still connected (${services.join(", ")})`;
