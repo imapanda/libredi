@@ -175,6 +175,7 @@ The partner says it sent it, and *Messages* does not show it.
 | `polling stopped: fix the endpoint's configuration and restart` | The server refused the login or the host key: the connectors stop rather than lock the account | Test the connection, correct it, `docker compose restart connectors` |
 | `mail refused`, code `SENDER_NOT_ALLOWED` | The sender is not in `allowedSenders`. The mail is with the processed ones | Add it, restart the connectors, mark the mail as unread (or move it back) |
 | `mail refused`, code `SENDER_NOT_AUTHENTICATED` | Your mail server did not say that the mail passed DMARC (or DKIM), or `authServId` is not its name. The mail is in `errorMailbox`, or marked as read when the endpoint names none | Compare the mail's first `Authentication-Results` header with `authServId` ([email](connectors.md#files-in)) |
+| Code `MAIL_NESTED_TOO_DEEP` | The parts of a mail are nested deeper than the connectors read. It went to `errorMailbox` unread, or is marked as read | Ask for the file in a plain mail, as an attachment |
 | `poll failed`, code `FILE_REFUSED` | The api refused a file of the mail for good. The mail is in `errorMailbox`, or marked as read | As `REFUSED` |
 | A `duplicate` in *Messages* | The same file was received before | Nothing, or [replay the first one](operations.md#a-failed-message-and-replay) |
 
