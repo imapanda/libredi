@@ -37,6 +37,7 @@ import {
   fileTooLarge,
   type PartnerLimits,
 } from "./partner-limits.ts";
+import { PartnerTurns } from "./turns.ts";
 import { uuidv7 } from "./uuid.ts";
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
@@ -263,6 +264,7 @@ export class IntakeService {
   readonly #usage: UsageMeter | undefined;
   readonly #limits: PartnerLimits;
   readonly #unit: IntakeUnitOfWork;
+  readonly #turns = new PartnerTurns();
   readonly #now: () => Date;
 
   constructor(dependencies: IntakeDependencies = {}) {
@@ -502,8 +504,19 @@ export class IntakeService {
     });
   }
 
-  /** Records the message of archived bytes, as an original or as a duplicate of one. */
-  async #recordOnce(file: RecordedFile): Promise<IntakeResult> {
+  /**
+   * Records the message of archived bytes, as an original or as a duplicate of one: one file of a
+   * partner at a time, those that wait holding no connection to the database (#776).
+   */
+  #recordOnce(file: RecordedFile): Promise<IntakeResult> {
+    return file.limited === undefined
+      ? this.#recordNow(file)
+      : this.#turns.run(`${file.environment}/${file.limited.partnerId}`, () =>
+          this.#recordNow(file),
+        );
+  }
+
+  async #recordNow(file: RecordedFile): Promise<IntakeResult> {
     const id = uuidv7(this.#now().getTime());
     try {
       return await this.#unit.run((ports) => this.#claimAndRecord(ports, id, file));

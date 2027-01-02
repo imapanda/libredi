@@ -1,6 +1,6 @@
 import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
-import { PgTokenRepository } from "@libredi/db";
+import { type ConnectionRoom, connectionRoom, PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import {
   type AcknowledgementStore,
@@ -1136,6 +1136,8 @@ export class PgIntakeUnitOfWork implements IntakeUnitOfWork {
 }
 
 export interface PostgresStorage {
+  /** What PostgreSQL has left for the services. */
+  room(): Promise<ConnectionRoom>;
   readonly tokens: TokenRepository;
   readonly messages: MessageRepository;
   readonly duplicates: DuplicateCheck;
@@ -1199,6 +1201,7 @@ export async function postgresStorage(
     client.on("error", () => {});
   });
   return {
+    room: () => connectionRoom(pool),
     tokens: new PgTokens(pool),
     messages: new PgMessageRepository(pool),
     duplicates: new PgDuplicateCheck(pool),

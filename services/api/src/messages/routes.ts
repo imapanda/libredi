@@ -462,7 +462,7 @@ export function registerMessageRoutes(
   app.withTypeProvider<ZodTypeProvider>().post(
     "/messages/archived",
     {
-      config: { access: "operator" },
+      config: { access: "operator", service: true },
       schema: { body: ArchivedFile, response: { 200: Message, 201: Message } },
     },
     async (request, reply) => {
