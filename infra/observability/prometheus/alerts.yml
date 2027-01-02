@@ -349,7 +349,16 @@ groups:
       # The api refuses the connectors rather than their files (#648): the files wait at their
       # source until the token or the configuration is fixed.
       - alert: LibrediIntakeRefused
-        expr: sum by (endpoint, environment) (increase(libredi_connector_intake_refusals_total[30m])) > 0
+        # Or refused at the last poll, for an endpoint polled less often than that (#910): no poll went
+        # through since, and it is not its server that no longer answers.
+        expr: >-
+          sum by (endpoint, environment) (increase(libredi_connector_intake_refusals_total[30m])) > 0
+          or (
+            max by (endpoint, environment) (libredi_connector_last_intake_refusal_timestamp_seconds)
+            > max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds)
+            and time() - max by (endpoint, environment) (libredi_connector_last_intake_refusal_timestamp_seconds)
+            < 3 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds)
+          )
         for: 5m
         labels:
           severity: critical
