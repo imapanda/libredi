@@ -341,6 +341,60 @@ describe("the calls of a token a minute", () => {
     expect(counted("b", "one", 1)).toEqual([true]);
   });
 
+  it("hold for who sends every call several times, on both routes", async () => {
+    const { app, post } = await setup();
+    try {
+      let runs = 0;
+      const configuration = new ConfigurationService({
+        fixtures: {
+          run: async () => [],
+          runInput: async () => {
+            runs += 1;
+            return { ok: true, output: {} };
+          },
+        },
+      });
+      const mapping = await configuration.createMapping({ name: "orders in" });
+      await configuration.createVersion(mapping.id, mappingDocument());
+      const tokens = new TokenService(new InMemoryTokenRepository());
+      const { secret } = await tokens.create({ name: "assistant", role: "operator" });
+      const runner = buildApp({ tokens, configuration });
+      const statuses = new Map<number, number>();
+      for (let call = 0; call < 4 * RUNS_PER_MINUTE; call++) {
+        for (let time = 0; time < 3; time++) {
+          const answer = await runner.inject({
+            method: "POST",
+            url: `/environments/test/mappings/${mapping.id}/versions/1/run`,
+            headers: { authorization: `Bearer ${secret}`, "idempotency-key": `call-${call}` },
+            payload: { input: {} },
+          });
+          statuses.set(answer.statusCode, (statuses.get(answer.statusCode) ?? 0) + 1);
+        }
+      }
+      await runner.close();
+      expect(runs).toBe(RUNS_PER_MINUTE);
+      // Its tries of a call that passed are given its result again; the others are all refused.
+      expect(statuses.get(200)).toBe(3 * RUNS_PER_MINUTE);
+      expect(statuses.get(429)).toBe(3 * 3 * RUNS_PER_MINUTE);
+
+      const samples: number[] = [];
+      for (let call = 0; call < 2 * SAMPLES_PER_MINUTE; call++) {
+        for (let time = 0; time < 2; time++) {
+          const answer = await post(
+            "/environments/test/samples/validate",
+            { content: sample(SOUND) },
+            undefined,
+            { "idempotency-key": `sample-${call}` },
+          );
+          samples.push(answer.statusCode);
+        }
+      }
+      expect(samples.filter((status) => status === 429)).toHaveLength(2 * SAMPLES_PER_MINUTE);
+    } finally {
+      await app.close();
+    }
+  }, 30_000);
+
   it("are not spent by a call that is refused as busy and made again", async () => {
     let busy = 2;
     const configuration = new ConfigurationService({

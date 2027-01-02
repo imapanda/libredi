@@ -55,7 +55,8 @@ const KEYS_REMEMBERED = 1_000;
 /**
  * Counts the calls of a token against its limit, once for the tries of one call: those that come with
  * the same Idempotency-Key, as the client of the api makes them when it was refused for a moment
- * (packages/api-client/src/retry.ts). A few only: a key sent on and on is counted again.
+ * (packages/api-client/src/retry.ts). A few only: a key sent on and on is counted again. And only once
+ * the limit has let the first through: a call that it refused has no try that passes without it.
  */
 export class CallCounter {
   readonly #tries = new Map<string, number>();
@@ -71,6 +72,11 @@ export class CallCounter {
       this.#tries.delete(this.#tries.keys().next().value as string);
     }
     return tries === 0;
+  }
+
+  /** The call that was counted was refused by the limit: its next try asks the limit again. */
+  refused(token: string, key: string | undefined): void {
+    this.#tries.delete(`${token} ${key}`);
   }
 }
 
@@ -107,9 +113,11 @@ export function registerSampleRoutes(
     limit: ReturnType<typeof app.createRateLimit>,
   ) => {
     const key = request.headers["idempotency-key"]?.toString();
-    return counter.counts(request.token?.id ?? "", key)
-      ? limit(request)
-      : { isAllowed: true as const };
+    const token = request.token?.id ?? "";
+    if (!counter.counts(token, key)) return { isAllowed: true as const };
+    const limited = await limit(request);
+    if (!limited.isAllowed && limited.isExceeded) counter.refused(token, key);
+    return limited;
   };
   const testOnly = (environment: string) => !config.environment(environment).isProduction;
 
