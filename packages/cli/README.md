@@ -174,7 +174,10 @@ the output to a file, whatever the format. The output itself is not kept: it is 
 64 KiB, and the program waits for the reader between two blocks, so a slow reader slows it down
 instead of filling its memory. A message is read whole, as in the engine, and is bounded by
 `--memory-budget`; a single message of millions of segments takes memory in proportion. Use
-`--no-tree` for a file whose segments you do not need. A file of 2 GiB or more cannot be read.
+`--no-tree` for a file whose segments you do not need. A file of 2 GiB or more cannot be read. Nor is
+one read past 1,000,000 interchanges, groups and messages (`TOO_MANY_RECORDS`), or a CONTRL past
+100,000 responses (the acknowledgements then say so). The worker answers for 100,000 and takes files
+of 10,000 messages.
 
 The generated file of the [benchmark](../edifact/README.md#benchmark) (1,087 orders, 443,498
 segments, 9.25 MB), measured with Node.js 26.12.1 on a quiet moment of a shared cloud machine,

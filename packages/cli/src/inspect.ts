@@ -207,6 +207,8 @@ export async function inspect(argv: readonly string[], context: CliContext): Pro
   try {
     report = validate(bytes, {
       summary: true,
+      // A person looks at one file: as many messages as the engine reads, and not those of a service.
+      maxRecords: 1_000_000,
       registries,
       overrides: overrides.map((loaded) => loaded.overrides),
       ...(args.maxIssues === undefined ? {} : { maxIssues: args.maxIssues }),

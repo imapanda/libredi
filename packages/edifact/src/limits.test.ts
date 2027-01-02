@@ -188,6 +188,14 @@ describe("the records of a summary", () => {
       code: "TOO_MANY_RECORDS",
       position: { segment: 2 * MOST, tag: "UNH" },
     });
+    // Whoever asks for more gets it, up to what the parser reads.
+    const more = validate(bytesOf(messages(MOST)), { summary: true, maxRecords: MOST + 1 });
+    expect(more).toMatchObject({ valid: true, complete: true, messageCount: MOST });
+    for (const maxRecords of [0, 1.5, 1_000_001, Number.NaN]) {
+      expect(() => validate(bytesOf(messages(1)), { summary: true, maxRecords })).toThrow(
+        RangeError,
+      );
+    }
     // Without a summary nothing is kept, and the file is checked to its end.
     expect(validate(bytesOf(messages(MOST)))).toMatchObject({ valid: true, messageCount: MOST });
   });

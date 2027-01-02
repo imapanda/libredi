@@ -883,6 +883,16 @@ describe("the JSON", () => {
     );
   });
 
+  it("reads a valid file of more messages than a service answers for", async () => {
+    const n = 100_001;
+    const file = `${UNB}${"UNH+1+ORDERS:D:96A:UN'UNT+2+1'".repeat(n)}UNZ+${n}+R1'`;
+    const { status, out } = await cli(["inspect", "-", "--no-tree"], {
+      stdin: new TextEncoder().encode(file),
+    });
+    expect(out).toContain(`${n} messages`);
+    expect(status).toBe(0);
+  }, 60_000);
+
   it("says when a CONTRL is not whole, or has a part that answers nothing", async () => {
     const file = `${UNB}UNH+1+CONTRL:D:3:UN'UCM+1+ORDERS:D:96A:UN+4+12'UCI+R9+B:1+A:1+7'UNT+4+1'UNZ+1+R1'`;
     const report = await json(file);

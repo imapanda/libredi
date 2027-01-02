@@ -10,7 +10,7 @@ import {
   shown,
   type ValidationIssue,
 } from "./issues.ts";
-import { MAX_ISSUES, MAX_RECORDS } from "./limits.ts";
+import { MAX_ISSUES, MAX_RECORDS, MAX_UNITS } from "./limits.ts";
 import type { LineColumn } from "./line-index.ts";
 import {
   applyOverrides,
@@ -56,10 +56,16 @@ export interface ValidateOptions {
   readonly codeLists?: CodeListCheck;
   /**
    * Keep, for each interchange and each message, whether it had errors and the first one, in
-   * `report.interchanges`: what a CONTRL needs. Costs a record per message, of 100,000 at most:
-   * the check of a file with more stops there (`TOO_MANY_RECORDS`). Default false.
+   * `report.interchanges`: what a CONTRL needs. Costs a record for each interchange, group and
+   * message, of `maxRecords` at most: the check of a file with more stops there
+   * (`TOO_MANY_RECORDS`). Default false.
    */
   readonly summary?: boolean;
+  /**
+   * Most records of a summary, from 1 to 1,000,000. Default 100,000, which a service can hold for
+   * any file; a program that reads one file for a person may take more.
+   */
+  readonly maxRecords?: number;
 }
 
 export interface ValidationReport {
@@ -313,6 +319,10 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
   if (!Number.isInteger(maxIssues) || maxIssues < 0) {
     throw new RangeError(`maxIssues must be a non-negative integer, not ${maxIssues}`);
   }
+  const maxRecords = options.maxRecords ?? MAX_RECORDS;
+  if (!Number.isInteger(maxRecords) || maxRecords < 1 || maxRecords > MAX_UNITS) {
+    throw new RangeError(`maxRecords must be from 1 to ${MAX_UNITS}, not ${maxRecords}`);
+  }
   const summaries = options.summary === true ? new Summaries() : null;
   const overrides = options.overrides ?? [];
   if (!Array.isArray(overrides)) {
@@ -371,8 +381,8 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
       const detail = `The file has more than ${MAX_ISSUES} issues before this point`;
       throw new ParseError(ParseErrorCode.TooManyIssues, detail, at());
     }
-    if (summaries !== null && summaries.records + records > MAX_RECORDS) {
-      const detail = `The file holds more than ${MAX_RECORDS} interchanges and messages, the most that one file is answered for`;
+    if (summaries !== null && summaries.records + records > maxRecords) {
+      const detail = `The file holds more than ${maxRecords} interchanges, groups and messages, the most that one file is answered for`;
       throw new ParseError(ParseErrorCode.TooManyRecords, detail, at());
     }
   };
