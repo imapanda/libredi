@@ -214,11 +214,12 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		untrusted:      r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
 		swept:          r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 		intakeRefusals: r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment"),
-		mailsRefused:   r.Counter("libredi_connector_mails_refused_total", "Mails whose sender is refused, by reason", "endpoint", "code"),
-		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
-		tooLarge:       r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
-		quarantined:    r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
-		disabled:       r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
+		// The reasons are a bounded set (email.Refusal).
+		mailsRefused: r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "reason"),
+		unswept:      r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
+		tooLarge:     r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
+		quarantined:  r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
+		disabled:     r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
 	}
 }
 
@@ -550,12 +551,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}
 		p.TooLarge = tooLarge
-		// The reason is a code; who sent the mail and its id only go to the debug log.
-		p.Rejected = func(reason, from, id string) {
-			s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.mailsRefused }, e.Name, reason)
-			s.log.Warn("mail refused", "endpoint", e.Name, "errorCode", reason)
-			s.log.Debug("mail refused", "endpoint", e.Name, "errorCode", reason, "from", from, "mailMessageId", id)
-		}
+		p.Rejected = func(r email.Refusal) { s.mailRefused(e.Name, r) }
 		if e.IMAP.Authentication() == email.AuthNone {
 			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
 				"its From headers are taken as written", "endpoint", e.Name)
@@ -597,6 +593,19 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}
 	}
 	return nil
+}
+
+// mailRefused logs and counts a mail refused for its sender. The code and the reason are from
+// bounded sets; who sent the mail and its id only go to the debug log.
+func (s *Service) mailRefused(endpoint string, r email.Refusal) {
+	reason := r.Reason
+	if reason == "" {
+		reason = "sender_not_allowed"
+	}
+	s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.mailsRefused }, endpoint, reason)
+	s.log.Warn("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason)
+	s.log.Debug("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason,
+		"from", r.From, "mailMessageId", r.MessageID)
 }
 
 // intakeAnswered counts the files of an endpoint the api did not take for a reason that is not the

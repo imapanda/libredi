@@ -145,6 +145,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     });
   });
 
+  it("gives up on a lock after 5 seconds, or the migration's own limit, and changes nothing", async () => {
+    database = await freshDatabase();
+    const migrations = await copy();
+    await writeFile(
+      join(migrations, file(LAST + 1, "limits")),
+      "CREATE TABLE worker.limits AS SELECT current_setting('lock_timeout') AS lock_timeout;\n",
+    );
+    await migrate({ connection: database.url, directory: migrations });
+    await writeFile(
+      join(migrations, file(LAST + 2, "waits")),
+      `SET LOCAL lock_timeout = '100ms';
+        CREATE TABLE worker.before_the_wait (id int);
+        ALTER TABLE api.messages ADD COLUMN late int;\n`,
+    );
+    await withClient(database.url, async (reader) => {
+      expect((await reader.query("SELECT lock_timeout FROM worker.limits")).rows).toEqual([
+        { lock_timeout: "5s" },
+      ]);
+      await reader.query("BEGIN; SELECT FROM api.messages");
+      await expect(
+        migrate({ connection: database?.url ?? "", directory: migrations }),
+      ).rejects.toThrow(`migration ${LAST + 2} (waits) failed: canceling statement due to lock`);
+      await reader.query("COMMIT");
+      const left = await reader.query("SELECT to_regclass('worker.before_the_wait') AS made");
+      expect(left.rows).toEqual([{ made: null }]);
+    });
+    expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
+      applied: [LAST + 2],
+      unknown: [],
+    });
+  });
+
   it("refuses a migration changed after it was applied, or numbered before the last one", async () => {
     database = await freshDatabase();
     const migrations = await copy();

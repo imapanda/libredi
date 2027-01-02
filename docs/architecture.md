@@ -48,9 +48,8 @@ each with its time, component and configuration in the history of the message
 ## Services
 
 Each service is its own image, in one monorepo, written in TypeScript except `connectors` in Go
-([ADR 4](adr/0004-language-per-service.md), [ADR
-10](adr/0010-service-boundaries-and-communication.md)). Business rules live in the worker and in
-the mappings.
+([ADR 4](adr/0004-language-per-service.md), [ADR 10](adr/0010-service-boundaries-and-communication.md)).
+Business rules live in the worker and in the mappings.
 
 | Service | Role | On `main` |
 | --- | --- | --- |

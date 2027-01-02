@@ -109,8 +109,8 @@ needs someone now, even at night; `warning` the same day.
   - `INTAKE_REFUSED`: the api does not have the endpoint or the partner that `connectors.json`
     names, or the two services do not share one archive. The api's log says which.
 - **Do**: make a new token ([install](install.md#first-partner-over-sftp), step 4), write it to
-  `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint,
-  or correct `connectors.json`.
+  `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint, or
+  correct `connectors.json`.
 - **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes.
   The files themselves are taken at the next poll.
 
@@ -122,11 +122,10 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose logs connectors | grep SFTPGO_`, which also names the user:
   - `SFTPGO_NO_IN_FOLDER`: the gateway has no `in/` of this user: it is not created yet, or its home
     folder is elsewhere;
-  - `SFTPGO_ACCOUNT_REFUSED`, `SFTPGO_KEY_REFUSED`: the sweeper's account or its API key, so every
-    user;
+  - `SFTPGO_ACCOUNT_REFUSED`, `SFTPGO_KEY_REFUSED`: the sweeper's account or its API key, so every user;
   - `SFTPGO_USER_REFUSED`: without an account, SFTPGo does not let the sweeper act as this user;
-  - `SFTPGO_ADDRESS_BANNED`: the defender has banned the connectors; `SFTPGO_FULL`: the gateway is
-    at its cap of connections, so every user.
+  - `SFTPGO_ADDRESS_BANNED`: the defender has banned the connectors; `SFTPGO_FULL`: the gateway is at
+    its cap of connections, so every user.
 - **Do**: create the user (`scripts/sftp-gateway.sh user <name> --key <file>`), or remove it from
   `connectors.json`; make [the account](sftp-gateway.md#the-sweepers-account) and its key again
   (`scripts/sftp-gateway.sh sweeper`), then restart the connectors. After a ban,
@@ -277,8 +276,7 @@ needs someone now, even at night; `warning` the same day.
 ### In-app failed
 
 - **Means**: the email or webhook of the worker for one message that is `failed`.
-- **Do**: open the link of the alert; [a failed message, and
-  replay](operations.md#a-failed-message-and-replay).
+- **Do**: open the link of the alert; [a failed message, and replay](operations.md#a-failed-message-and-replay).
 - **Resolved when**: the message is replayed or closed. The alert is sent once per incident.
 
 ### In-app stuck
@@ -336,9 +334,9 @@ needs someone now, even at night; `warning` the same day.
 - **Means**: always firing while Prometheus and Alertmanager work: the heartbeat of the
   [dead man's switch](monitoring.md#the-dead-mans-switch). It must go to the heartbeat receiver,
   never to a person.
-- **Do**: nothing. If a person receives it, fix the routes of
-  `config/alertmanager/alertmanager.yml`. When your outside service says the heartbeat stopped: the
-  machine, Docker, Prometheus or Alertmanager is down; reach the machine and `docker compose ps`.
+- **Do**: nothing. If a person receives it, fix the routes of `config/alertmanager/alertmanager.yml`.
+  When your outside service says the heartbeat stopped: the machine, Docker, Prometheus or
+  Alertmanager is down; reach the machine and `docker compose ps`.
 
 ### LibrediAlertmanagerNotifyFailing
 
