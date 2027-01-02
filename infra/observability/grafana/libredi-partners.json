@@ -101,7 +101,8 @@
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "filterable": true
+            "filterable": true,
+            "minWidth": 80
           },
           "noValue": "no data"
         },
@@ -115,6 +116,10 @@
               {
                 "id": "unit",
                 "value": "percentunit"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               },
               {
                 "id": "thresholds",
@@ -153,6 +158,10 @@
               {
                 "id": "unit",
                 "value": "s"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -165,6 +174,10 @@
               {
                 "id": "unit",
                 "value": "s"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -176,11 +189,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -192,11 +209,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -208,11 +229,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -224,11 +249,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               },
               {
                 "id": "thresholds",
@@ -262,11 +291,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               },
               {
                 "id": "thresholds",
@@ -450,7 +483,8 @@
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "filterable": true
+            "filterable": true,
+            "minWidth": 80
           },
           "noValue": "no data"
         },
@@ -463,11 +497,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -479,11 +517,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -495,11 +537,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           }
@@ -588,7 +634,8 @@
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "filterable": true
+            "filterable": true,
+            "minWidth": 80
           },
           "noValue": "no data"
         },
@@ -602,6 +649,10 @@
               {
                 "id": "unit",
                 "value": "s"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               },
               {
                 "id": "thresholds",
@@ -639,11 +690,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               },
               {
                 "id": "thresholds",
@@ -677,7 +732,7 @@
         "sortBy": [
           {
             "displayName": "Expires in",
-            "desc": true
+            "desc": false
           }
         ]
       },

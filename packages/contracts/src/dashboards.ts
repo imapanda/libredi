@@ -23,6 +23,11 @@ interface Size {
   readonly empty?: string;
 }
 
+/** Of a table, whose first column says the worst: the largest first, or the smallest. */
+interface TableOptions extends Size {
+  readonly ascending?: boolean;
+}
+
 interface Options extends Size {
   /** The least time between two points of a graph, for a query that reads many series. */
   readonly minStep?: string;
@@ -56,7 +61,7 @@ export type Panel =
       readonly description: string;
       readonly by: readonly string[];
       readonly columns: readonly Column[];
-      readonly options: Size;
+      readonly options: TableOptions;
     };
 
 /** A variable above the panels, from the values of a label. */
@@ -99,7 +104,7 @@ const table = (
   description: string,
   by: readonly string[],
   columns: readonly Column[],
-  options: Size,
+  options: TableOptions,
 ): Panel => ({ kind: "table", title, description, by, columns, options });
 
 const ENVIRONMENT: Variable = {
@@ -297,16 +302,16 @@ export const STUCK: Dashboard = dashboard({
     row("Files that did not become messages"),
     table(
       "Endpoints that are not read",
-      "Those past the time of their alert: an hour, or three intervals, without a poll that went through; three hours, or eight intervals, without one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is.",
+      "Those past the time of their alert. Last poll: an hour, or three intervals, since one went through. Without an error: three hours, or eight intervals, since one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is.",
       BY,
       [
         {
-          name: "Since the last poll",
+          name: "Last poll",
           expression: `${sinceLast("last_poll")} > ${LIMIT}`,
           unit: "s",
         },
         {
-          name: "Since a poll without an error",
+          name: "Without an error",
           expression: `${sinceLast("last_clean_poll")} > clamp_min(8 * ${INTERVAL}, 3 * 3600)`,
           unit: "s",
         },
@@ -325,7 +330,7 @@ export const STUCK: Dashboard = dashboard({
     ),
     table(
       "Files that did not come in, last day",
-      "Set aside, or too large and left where they are: nothing takes them again unless a person does. Refused by the api for the connectors (their token, or what connectors.json says) in the last half hour: they wait at their source, and each poll counts them again. Mails in the name of a partner without a valid DMARC or DKIM.",
+      "Set aside, or too large and left where they are: nothing takes them again unless a person does. Refused: by the api, for the connectors (their token, or what connectors.json says) and not for the file, in the last half hour; they wait at their source, and each poll counts them again. Mails: in the name of a partner, without a valid DMARC or DKIM.",
       BY,
       [
         {
@@ -339,12 +344,12 @@ export const STUCK: Dashboard = dashboard({
           unit: "short",
         },
         {
-          name: "Refused by the api",
+          name: "Refused",
           expression: `${inLast("30m", "intake_refusals_total", IN)} > 0`,
           unit: "short",
         },
         {
-          name: "Mails not authenticated",
+          name: "Mails",
           expression: `${inLast("1d", "mails_refused_total", `reason!="sender_not_allowed", ${IN}`)} > 0`,
           unit: "short",
         },
@@ -625,7 +630,7 @@ export const PARTNERS: Dashboard = dashboard({
           steps: NONE,
         },
       ],
-      { w: 12, h: 10 },
+      { w: 12, h: 10, ascending: true },
     ),
     row("The day of the endpoints chosen above"),
     graph(
@@ -683,8 +688,8 @@ export const SERVICES: Dashboard = dashboard({
       },
     ),
     stat(
-      "Replicas that do not answer",
-      "Found, and silent: they hang, or start.",
+      "Silent replicas",
+      "Found, and they do not answer: they hang, or start.",
       [['count(up{job="libredi"} == 0) or vector(0)', ""]],
       { w: 4, h: 5, unit: "short", steps: NONE },
     ),
@@ -1075,8 +1080,11 @@ const thresholds = (steps: Steps = [["green", null]]) => ({
   steps: steps.map(([color, value]) => ({ color, value })),
 });
 
-/** A count is whole: `increase` is not, since it fills in the edges of its range. */
-const decimals = (unit: string) => (unit === "short" ? { decimals: 0 } : {});
+/**
+ * A count read by itself is whole and in full (1,204, not 1.2 K): `increase` is not whole, since it
+ * fills in the edges of its range.
+ */
+const count = (unit: string) => (unit === "short" ? { unit: "locale", decimals: 0 } : { unit });
 
 /** Where the panels go: from left to right, a new line when one does not fit. */
 function places(panels: readonly Panel[]) {
@@ -1109,12 +1117,13 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
       type: "table",
       ...common,
       fieldConfig: {
-        defaults: { custom: { filterable: true }, noValue },
+        defaults: { custom: { filterable: true, minWidth: 80 }, noValue },
         overrides: panel.columns.map((column) => ({
           matcher: { id: "byName", options: column.name },
           properties: [
-            { id: "unit", value: column.unit },
-            ...Object.entries(decimals(column.unit)).map(([id, value]) => ({ id, value })),
+            ...Object.entries(count(column.unit)).map(([id, value]) => ({ id, value })),
+            // A cell without a figure, in a line that has others.
+            { id: "noValue", value: "-" },
             ...(column.steps === undefined
               ? []
               : [
@@ -1128,7 +1137,7 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
         showHeader: true,
         cellHeight: "sm",
         // The worst first.
-        sortBy: [{ displayName: panel.columns[0]?.name, desc: true }],
+        sortBy: [{ displayName: panel.columns[0]?.name, desc: panel.options.ascending !== true }],
       },
       targets: panel.columns.map((column, index) => ({
         expr: column.expression,
@@ -1159,14 +1168,13 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
     ...common,
     fieldConfig: {
       defaults: {
-        unit: options.unit,
+        ...(panel.kind === "stat" ? count(options.unit) : { unit: options.unit }),
         noValue,
         thresholds: thresholds(options.steps),
         // A graph draws the line of its thresholds.
         ...(panel.kind === "graph" && options.steps !== undefined
           ? { custom: { thresholdsStyle: { mode: "line" } } }
           : {}),
-        ...(panel.kind === "stat" ? decimals(options.unit) : {}),
         ...(options.share === true ? { min: 0, max: 1 } : {}),
       },
       overrides: [],
