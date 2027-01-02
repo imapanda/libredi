@@ -86,6 +86,13 @@ describe("the API client", () => {
       expect(isTemporary(await answer(status)), String(status)).toBe(false);
     }
     expect(isTemporary(new ApiError("no answer", 0))).toBe(true);
+    const refused = (details: object) =>
+      new ApiError("not made", 0, undefined, undefined, undefined, {
+        noAnswer: "refused",
+        ...details,
+      });
+    expect(isTemporary(refused({ retryAfterSeconds: 5 }))).toBe(true); // a breaker that is open
+    expect(isTemporary(refused({}))).toBe(false); // a header that is not valid
     expect(isTemporary(new TypeError("a bug"))).toBe(false);
   });
 

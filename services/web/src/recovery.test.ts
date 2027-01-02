@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { READ_AGAIN_MS, readAgainAfter } from "./recovery.ts";
 
 const answered = (status: number, retryAfterSeconds?: number) =>
-  new ApiError("failed", status, undefined, undefined, undefined, retryAfterSeconds);
+  new ApiError("failed", status, undefined, undefined, undefined, { retryAfterSeconds });
 
 describe("readAgainAfter", () => {
   it("reads again when the api could not answer, as late as it asks, five minutes at most", () => {

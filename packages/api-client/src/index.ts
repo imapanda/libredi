@@ -2,11 +2,14 @@ import { bindOperations, type LibrediApi } from "./generated/operations.ts";
 import { type ClientOptions, createTransport } from "./transport.ts";
 
 export type { LibrediApi } from "./generated/operations.ts";
+export type { NoAnswer, RetryOptions } from "./retry.ts";
 export {
   ApiError,
+  type Breaker,
   type CallOptions,
   type ClientOptions,
   isTemporary,
+  judgeApi,
   type Problem,
 } from "./transport.ts";
 

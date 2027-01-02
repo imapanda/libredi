@@ -1,5 +1,7 @@
 import type { Server } from "node:http";
+import { judgeApi } from "@libredi/api-client";
 import {
+  Circuit,
   createLogger,
   errorFields,
   FORWARDERS_VARIABLE,
@@ -26,6 +28,11 @@ export const DEFAULT_REQUESTS_AT_ONCE = 16;
 const WAITING_PER_PLACE = 4;
 /** How long they may wait, in milliseconds (LIBREDI_MCP_MAX_WAIT_MS). */
 export const DEFAULT_MAX_WAIT_MS = 2_000;
+/**
+ * Failures in a row of the api that open the circuit: a few requests, each made up to three times,
+ * so that a replica that restarts does not.
+ */
+const API_FAILURES = 10;
 /** From its place to the end of its answer; the reverse proxy gives up after 3 minutes. */
 const ANSWER_TIMEOUT_MS = 120_000;
 
@@ -42,7 +49,20 @@ export function createServer(
   const logger = createLogger({ service: SERVICE, level: readLogLevel(env) });
   // Who may say the address of a client: the reverse proxy (LIBREDI_TRUSTED_FORWARDERS).
   const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
+  const breaker = new Circuit({
+    dependency: "api",
+    failures: API_FAILURES,
+    judge: judgeApi,
+    onChange: (state, openMs) => {
+      if (state === "open" && openMs > 0) {
+        logger.warn("the api keeps failing: it is not called for a while", { openMs });
+      } else if (state === "closed") {
+        logger.info("the api answers again");
+      }
+    },
+  });
   const server = createMcpHttpServer({
+    breaker,
     trustForwarder: (address) => forwarders.trusts(address),
     service: SERVICE,
     apiUrl: env["LIBREDI_API_URL"] || DEFAULT_API_URL,

@@ -119,6 +119,12 @@ const api = (async (input: string | URL | Request, init?: RequestInit) => {
       replayedWith: null,
     });
   }
+  if (path === "/messages/later") {
+    return Response.json(
+      { type: "about:blank", title: "Service Unavailable", status: 503, detail: "Not now." },
+      { status: 503, headers: { "retry-after": "12" } },
+    );
+  }
   if (path.startsWith("/messages/")) {
     const found = messages.find((m) => m.id === path.slice("/messages/".length));
     return found === undefined
@@ -483,6 +489,10 @@ describe("the mcp service over HTTP", () => {
     const missing = await call(client, "get_message", { id: "nope" });
     expect(missing).toMatchObject({ isError: true });
     expect(missing.text).toMatch(/^There is no such item\./);
+    expect(missing.text).not.toContain("Call the tool again");
+    const later = await call(client, "get_message", { id: "later" });
+    expect(later).toMatchObject({ isError: true });
+    expect(later.text).toMatch(/^The API answered 503\. Call the tool again in 12 seconds\./);
     await client.close();
   });
 
@@ -741,7 +751,8 @@ describe("dry runs and idempotency keys (#141)", () => {
       idempotency_key: "run-1",
     });
     await call(client, "run_mapping", { mappingId: "m1", version: 1, input: {} });
-    expect(keys).toEqual(["try-1", "run-1", null]);
+    // Without one, the client of the api chooses one, to make the call again after a failure.
+    expect(keys).toEqual(["try-1", "run-1", expect.stringMatching(/^call-[0-9a-f]{32}$/)]);
     await client.close();
   });
 });

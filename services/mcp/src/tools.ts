@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ApiError, type LibrediApi } from "@libredi/api-client";
+import { ApiError, isTemporary, type LibrediApi } from "@libredi/api-client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { restrictedTo } from "./permissions.ts";
@@ -47,8 +47,12 @@ function apiFailure(error: unknown): ToolResult {
           : error.status === 0
             ? "The API cannot be reached."
             : `The API answered ${error.status}.`;
+    const seconds = error.retryAfterSeconds;
+    const next = isTemporary(error)
+      ? ` Call the tool again ${seconds === undefined ? "in a moment" : `in ${seconds} seconds`}.`
+      : "";
     const detail = error.problem?.detail;
-    return result(detail === undefined ? why : `${why}\n${untrusted(detail)}`, true);
+    return result(`${why}${next}${detail === undefined ? "" : `\n${untrusted(detail)}`}`, true);
   }
   return result("Something went wrong while reading the API.", true);
 }

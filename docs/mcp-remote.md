@@ -66,7 +66,8 @@ Every tool but `ingest_specification` and `delete_specification` is marked `read
 that try things in test keep nothing either. When
 the api refuses a call, the tool answers an error in
 words: the role of the token is too low (403), there is no such item (404), or the api cannot be
-reached.
+reached, and then in how long to call the tool again. A call that a moment's trouble stopped was
+made again already ([when a call to the api fails](operations.md#when-a-call-to-the-api-fails)).
 
 Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
 the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the
