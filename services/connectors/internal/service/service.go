@@ -76,6 +76,8 @@ type Service struct {
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
+	// shadow is the folder every delivery goes to in shadow mode (shadow.go); empty when it is off.
+	shadow string
 
 	checker     *certcheck.Checker // nil without endpoints to check
 	perEndpoint int                // deliveries to one endpoint at once, per replica
@@ -112,6 +114,8 @@ type Options struct {
 	// ForeignDelay is the least a job of an environment served by another deployment waits
 	// before it is claimed again; jobs.DefaultBusyDelay when zero.
 	ForeignDelay time.Duration
+	// Shadow is the folder of the shadow mode (ShadowDir); empty, the mode is off.
+	Shadow string
 }
 
 // SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
@@ -201,7 +205,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		largest = max(largest, e.MaxFile())
 	}
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
-		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints())}
+		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints()), shadow: opt.Shadow}
+	if opt.Metrics != nil {
+		opt.Metrics.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint").
+			Set(map[bool]float64{true: 1}[s.shadow != ""])
+	}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -290,6 +298,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	for _, e := range cfg.Endpoints {
+		// In shadow mode, before anything of the endpoint is read, its secrets first.
+		if s.shadow != "" && s.addShadowEndpoint(e, cfg.EndpointEnvironment(e)) {
+			continue
+		}
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 			continue
@@ -314,7 +326,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		return nil, err
 	}
 
-	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
+	if cc := cfg.CertificateCheck; s.shadow == "" && (cc == nil || !cc.Off) {
 		targets, err := certTargets(cfg)
 		if err != nil {
 			s.Close()
@@ -996,6 +1008,9 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 		wg.Go(func() { s.watchQueue(ctx, 15*time.Second) })
 	}
 	environments := slices.Sorted(maps.Keys(s.serves))
+	if s.shadow != "" {
+		s.log.Warn("shadow mode: every delivery goes to the shadow folder, and none to its endpoint", "folder", s.shadow)
+	}
 	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm,
 		"environments", environments)
 	<-ctx.Done()

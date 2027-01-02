@@ -137,6 +137,17 @@ else
   problem "check-stack.sh found what needs a person (above)"
 fi
 
+# In shadow mode every message is `delivered` into a folder of this machine, and reaches nobody
+# (compose.shadow.yaml, docs/pilot.md). The configuration holds the secrets of .env: only this
+# variable is taken from it, and nothing when it cannot be read.
+shadow=$(compose config --format json 2>/dev/null |
+  jq -r '"=" + (.services.connectors.environment.LIBREDI_SHADOW_DIR // "")' 2>/dev/null) || shadow=""
+case "$shadow" in
+  =) ok "shadow mode is off: the connectors deliver to the endpoints" ;;
+  =*) problem "shadow mode is on: nothing reaches the partners or the ERP. Take compose.shadow.yaml out of COMPOSE_FILE (docs/pilot.md#shadow-mode)" ;;
+  *) problem "cannot tell whether shadow mode is on (docker compose config)" ;;
+esac
+
 # 2. The address: the domain of .env answers over HTTPS with a certificate curl trusts, sends
 # HSTS, and sends HTTP to HTTPS; nothing else is published on every address.
 section "2. DNS, HTTPS and published ports"
