@@ -126,7 +126,7 @@ transport, and go through its inbound flows. An endpoint both sends and receives
 | --- | --- | --- |
 | `url` | | Where the partner receives. HTTPS; HTTP needs `"allowHttp": true` |
 | `as2From`, `as2To` | | Your identifier and the partner's. Two endpoints in use never have the same pair, either way round, in one environment or in two: a message names nothing else. For tests with the same partner, take another identifier of yours, such as `LIBREDI-TEST` |
-| `receipt` | `sync` | `async` when the partner sends its receipts later |
+| `receipt` | `sync` | `async` when the partner sends its receipts later. Ask for it too when it takes more than five minutes to read a large file: a receipt at once is not waited for longer |
 | `receiptUrl` | | Where the partner takes our receipts that come later, when it is another host than `url`. A message never decides that alone |
 | `compress` | `false` | Compress before signing |
 | `encryption`, `signature` | `aes256`, `sha256` | Also `aes192`, `aes128`; `sha384`, `sha512` |
