@@ -33,8 +33,8 @@ in a ticket.
 | TLS certificate of the domain | The `caddy-data` volume; Caddy renews it | The server | No | Caddy obtains a new one |
 
 What is **not** a key to keep: the signatures of the published images and release files are made
-without a long-lived key (cosign keyless, from the release workflow); you check them with the
-commands of the [release checklist](release-checklist.md) and [CI/CD](ci-cd.md).
+without a long-lived key (cosign keyless, from the release workflow). `install.sh` checks them
+([install](install.md#signatures)); [CI/CD](ci-cd.md) has the commands to do it by hand.
 
 The private sealing keys and the backup private key are the two that matter most. With the private
 sealing keys and a copy of the database (a dump, a backup and its key), every stored endpoint secret
