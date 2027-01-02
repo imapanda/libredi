@@ -60,6 +60,15 @@ for dockerfile in services/connectors infra/caddy infra/postgres; do
     "$(grep -o 'golang:[0-9.]*-alpine' "$dockerfile/Dockerfile" | sort -u)"
 done
 
+# The release that the guides install is the last one, between the marks that release-please updates
+# (`extra-files` of release-please-config.json).
+release=$(sed -n 's/^ *"\.": "\(.*\)".*$/\1/p' .release-please-manifest.json)
+for file in README.md docs/install.md docs/pilot.md; do
+  expect "release named in $file" "$release" \
+    "$(sed -n '/x-release-please-start-version/,/x-release-please-end/p' "$file" |
+      grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]*[0-9A-Za-z])?' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+done
+
 for version in "$node" "$pnpm" "$go"; do
   grep -q -F "$version" docs/development.md || {
     echo "MISMATCH docs/development.md does not mention $version" >&2

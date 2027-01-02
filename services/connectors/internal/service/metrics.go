@@ -15,12 +15,14 @@ const mailSetAside = "MAIL"
 // that of a mail.
 var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE", mailSetAside}
 
-// notAllowed is the reason of a mail whose sender is not in allowedSenders; authReasons are those of a
-// mail the receiving mail server does not vouch for (email.Refusal).
+// notAllowed is the reason of a mail whose sender is not in allowedSenders.
 const notAllowed = "sender_not_allowed"
 
-var authReasons = []string{email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable, email.ReasonNotChecked,
-	email.ReasonAmbiguous, email.ReasonOtherDomain, email.ReasonNoSignature, email.ReasonOddSignature, email.ReasonSeveralSenders}
+// refusalReasons are the reasons a mail is refused for its sender (docs/connectors.md, files in).
+var refusalReasons = []string{notAllowed, email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable,
+	email.ReasonNotChecked, email.ReasonAmbiguous, email.ReasonOtherDomain, email.ReasonNoSignature,
+	email.ReasonOddSignature, email.ReasonSeveralSenders, "result_none", "result_fail", "result_policy",
+	"result_neutral", "result_temperror", "result_permerror", "result_other"}
 
 // serviceMetrics are the metrics of the service (docs/observability.md, docs/health-dashboards.md).
 // The labels endpoint and environment are the names of the configuration, a set that is known at
@@ -46,7 +48,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 	}
 	// A metric by endpoint holds every endpoint of the configuration, however many there are: the
 	// bound of a metric is against labels made of input, which these are not.
-	most := max(obs.MostSeries, 2*(endpoints+1)*max(len(quarantineCodes), len(authReasons)+1))
+	most := max(obs.MostSeries, 2*(endpoints+1)*len(quarantineCodes))
 	byEndpoint := func(m *obs.Metric) *obs.Metric { return m.AtMost(most) }
 	return &serviceMetrics{
 		depth:  r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now", "queue"),
@@ -62,7 +64,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		tooLarge:       byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint", "environment")),
 		filesChanging:  byEndpoint(r.Gauge("libredi_connector_files_changing", "Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken", "endpoint", "environment")),
 		quarantined:    byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL)", "endpoint", "environment", "code")),
-		refused:        byEndpoint(r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by the code of the refusal and why", "endpoint", "environment", "code", "reason")),
+		refused:        r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "environment", "reason").AtMost(max(obs.MostSeries, 2*(endpoints+1)*len(refusalReasons))),
 		disabled:       byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment")),
 		intakeRefusals: byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
 		lastRefusal:    byEndpoint(r.Gauge("libredi_connector_last_intake_refusal_timestamp_seconds", "When the api last refused the connectors for a file of an endpoint", "endpoint", "environment")),
@@ -116,9 +118,8 @@ func (e endpointMetrics) source(interval time.Duration) {
 // mailbox starts the series of an endpoint that is a mailbox, beside those of source.
 func (e endpointMetrics) mailbox() {
 	if m := e.s.metrics; m != nil {
-		m.refused.Add(0, e.name, e.environment, email.RefusedSender, notAllowed)
-		for _, reason := range authReasons {
-			m.refused.Add(0, e.name, e.environment, email.RefusedAuthentication, reason)
+		for _, reason := range refusalReasons {
+			m.refused.Add(0, e.name, e.environment, reason)
 		}
 	}
 }

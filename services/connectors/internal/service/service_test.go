@@ -713,11 +713,14 @@ func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 	registry := obs.NewRegistry()
 	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry, 1)}
 	mailbox := s.endpoint("test", "partner-mail")
+	mailbox.mailbox()
 	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
 		From: "orders@partner.example", MessageID: "1@partner.example"})
 	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
-	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",code="SENDER_NOT_AUTHENTICATED",reason="not_checked"} 1`,
-		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",code="SENDER_NOT_ALLOWED",reason="sender_not_allowed"} 1`} {
+	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="not_checked"} 1`,
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="sender_not_allowed"} 1`,
+		// Every reason starts at zero: Prometheus sees the first refusal.
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="result_temperror"} 0`} {
 		if !strings.Contains(registry.Render(), want) {
 			t.Errorf("no %s in %s", want, registry.Render())
 		}

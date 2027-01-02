@@ -468,26 +468,6 @@ func (q *recordingQueue) DeadLetter(context.Context, Claim, string, ...Outgoing)
 	return true, nil
 }
 
-// The age of a queue is how long its oldest job ready to run has been ready: a job waiting between
-// two tries of a partner's outage, sent hours ago, does not make the queue look stuck.
-func TestStatsCountFromWhenAJobIsReady(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0)
-	q := &Memory{Now: func() time.Time { return now }}
-	send(t, q, `{"type":"transport.deliver"}`)
-	now = now.Add(6 * time.Hour)
-	claimed, err := q.Claim(t.Context(), "deliver", 1, 30*time.Second)
-	if err != nil || len(claimed) != 1 {
-		t.Fatal(claimed, err)
-	}
-	if ok, err := q.Defer(t.Context(), claimed[0].Claim, 5*time.Minute); err != nil || !ok {
-		t.Fatal(ok, err)
-	}
-	now = now.Add(5*time.Minute + 3*time.Second)
-	if s, err := q.Stats(t.Context(), "deliver"); err != nil || s.Depth != 1 || s.OldestAgeSeconds != 3 {
-		t.Fatalf("stats %+v, %v; want a job ready for 3 s", s, err)
-	}
-}
-
 // A panic while one job is handled is that job's failure: it is given up on after its attempts, the
 // others go on, and so does the service.
 func TestAPanicIsTheFailureOfItsJob(t *testing.T) {

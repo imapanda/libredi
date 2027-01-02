@@ -195,7 +195,10 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Means**: in the last day, mails that say they are from a sender you allow were refused, since the
   receiving mail server found no valid DMARC or DKIM for them. Either the partner's signatures broke,
   and its orders do not come in, or someone else writes in its name.
-- **Confirm**: the error mailbox of the endpoint: the mails are there, with their headers.
+- **Confirm**: `docker compose logs --since 1d connectors | grep 'mail refused'` gives the reason of
+  each, and [files in](connectors.md#files-in) what each asks for. `no_verdict`, `other_server` and
+  `not_checked` are about our mail server, not the partner. The mails are in the error mailbox of the
+  endpoint, with their headers.
 - **Do**: ask the partner, by another channel, whether it sent them. If it did, its mail
   administrator fixes the signatures ([files in](connectors.md#files-in)), and it sends the files
   again. Never process such a mail before asking.

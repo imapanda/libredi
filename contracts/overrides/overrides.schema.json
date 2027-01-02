@@ -238,7 +238,7 @@
       }
     },
     "severity": {
-      "description": "The severity of an issue, by code: error, warning, or off, which drops the issue. A code is changed wherever the validator finds it, in every layer that uses it (MISSING_MANDATORY_ELEMENT and INVALID_DATA_TYPE are also found in the envelope segments). The codes of the files that cannot be read (layer tokenizer) cannot be changed.",
+      "description": "The severity of an issue, by code: error, warning, or off, which drops the issue. A code is changed wherever the validator finds it, in every layer that uses it (MISSING_MANDATORY_ELEMENT and INVALID_DATA_TYPE are also found in the envelope segments). The codes of the files that cannot be read (layer tokenizer), and MISSING_ENVELOPE_SEGMENT and UNEXPECTED_SEGMENT, of files of which a part would not be read, cannot be changed.",
       "type": "object",
       "propertyNames": {
         "enum": [
@@ -247,7 +247,6 @@
           "EMPTY_INTERCHANGE",
           "INVALID_DATA_TYPE",
           "MESSAGE_NOT_CHECKED",
-          "MISSING_ENVELOPE_SEGMENT",
           "MISSING_MANDATORY_ELEMENT",
           "MISSING_MANDATORY_SEGMENT",
           "REPETITION_NOT_ALLOWED",
@@ -255,7 +254,6 @@
           "TOO_MANY_REPETITIONS",
           "UNEXPECTED_COMPONENT",
           "UNEXPECTED_ELEMENT",
-          "UNEXPECTED_SEGMENT",
           "UNE_COUNT_MISMATCH",
           "UNE_REFERENCE_MISMATCH",
           "UNKNOWN_CODE",
