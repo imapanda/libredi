@@ -205,11 +205,22 @@ function ahead(frame: Frame, tag: string): number {
   return full;
 }
 
-function put(target: Record<string, unknown>, node: NodeLayout, value: unknown): void {
+function put(
+  target: Record<string, unknown>,
+  node: NodeLayout,
+  value: unknown,
+  segment: Segment,
+): void {
   if (node.many) {
     const list = (target[node.key] ?? []) as unknown[];
     list.push(value);
     target[node.key] = list;
+  } else if (Object.hasOwn(target, node.key)) {
+    throw new DocumentError(
+      "SEGMENT_OUT_OF_PLACE",
+      node.key,
+      `segment ${segment.number} (${segment.tag}) comes again, and the document has room for one: a partner that sends several needs a rule that lets them come (maxOccurs)`,
+    );
   } else {
     target[node.key] = value;
   }
@@ -218,8 +229,8 @@ function put(target: Record<string, unknown>, node: NodeLayout, value: unknown):
 /**
  * A parsed message as a document: `interchange` (what UNB says), `message` (what UNH says), and its
  * segments and groups as the structure of its registry places them. The message should have been
- * validated against the same registry: a segment that does not fit is a `SEGMENT_OUT_OF_PLACE`
- * error, and a segment repeated too often keeps its last occurrence.
+ * validated against the same registry: a segment that does not fit, or that comes again where the
+ * document has room for one, is a `SEGMENT_OUT_OF_PLACE` error. Nothing of a message is left out.
  */
 export function readMessage(
   message: Message,
@@ -255,10 +266,10 @@ export function readMessage(
         top.counts[found] = (top.counts[found] as number) + 1;
         const value = readSegment(segment, layout);
         if (node.kind === "segment") {
-          put(top.target, node, value);
+          put(top.target, node, value, segment);
         } else {
           const occurrence: Record<string, unknown> = { [node.trigger]: value };
-          put(top.target, node, occurrence);
+          put(top.target, node, occurrence, segment);
           stack.push({
             nodes: node.nodes,
             at: 0,
