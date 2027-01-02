@@ -145,8 +145,8 @@ in words.
 **What would change a quantity, an amount, a price or its dates is refused when the mapping does not
 read it**, in the same eight types: another qualifier, the same one twice, a second currency. What
 only adds to the document (a transport mode, a contact, a serial number of no use to the ERP) is not
-read, and nothing says so, as above. The number of a party is taken for a GLN, whatever agency the
-message names (`C082`, third component), but in a PARTIN and an IFTMIN, which refuse another one.
+read, and nothing says so, as above. The number of a party or of a place is a GLN: one that is not
+from GS1 (an agency other than 9 in `C082` or `C517`, third component) is refused.
 
 ### RECADV, receiving advice
 

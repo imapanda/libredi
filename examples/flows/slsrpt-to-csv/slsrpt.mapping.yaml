@@ -72,7 +72,15 @@ fields:
     fields:
       reporter:
         fields:
-          gln: { expression: 'SG1.NAD[e1 = "MS"].e2.c1' }
+          gln:
+            expression: >-
+              (
+                $other := (SG1.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG1.NAD[e1 = "MS"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
       recipient:
         fields:
           gln: { expression: 'SG1.NAD[e1 = "MR"].e2.c1' }
@@ -91,9 +99,11 @@ fields:
         $to := DTM.e1[c1 = "91"];
         $not(LOC.e1 = "162")
           ? $error("the sales are at a place that this mapping does not read: LOC " & LOC.e1)
-          : $exists($unread)
-            ? $error("the sales at " & $place & " have a date that this mapping does not read: DTM " & $unread[0].c1)
-            : SG7.{"sale": $, "place": $place, "from": $from, "to": $to}
+          : $exists($place) and $not(LOC.e2.c3 = "9")
+            ? $error("the sales are at " & $place & ", which is not a GLN (its agency is " & (LOC.e2.c3 ?? "not given") & ", and not 9)")
+            : $exists($unread)
+              ? $error("the sales at " & $place & " have a date that this mapping does not read: DTM " & $unread[0].c1)
+              : SG7.{"sale": $, "place": $place, "from": $from, "to": $to}
       )
     fields:
       lineNumber: { expression: $index + 1 }

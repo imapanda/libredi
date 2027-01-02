@@ -71,7 +71,15 @@ fields:
     fields:
       buyer:
         fields:
-          gln: { expression: 'SG4.NAD[e1 = "BY"].e2.c1' }
+          gln:
+            expression: >-
+              (
+                $other := (SG4.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG4.NAD[e1 = "BY"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
       supplier:
         fields:
           gln: { expression: 'SG4.NAD[e1 = "SU"].e2.c1' }
