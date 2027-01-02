@@ -209,6 +209,65 @@ describe("the incidents of an environment", () => {
     expect((await call("GET", "/environments/test/alerts?limit=501")).statusCode).toBe(400);
     expect((await call("GET", "/environments/test/alerts?limit=0")).statusCode).toBe(400);
   });
+
+  it("gives each kind its share, so that many of one do not hide the others (#698)", async () => {
+    // Of each kind, the newest first.
+    const waiting = Array.from({ length: 5_001 }, (_, index) => message("delivered", 300 + index));
+    const stuck = Array.from({ length: 60 }, (_, index) => message("mapped", 40 + index));
+    const failures = [message("failed", 1), message("failed", 2)];
+    const refused = message("validated", 5);
+    const { call, source } = await setup([...waiting, ...stuck, ...failures]);
+    source.unanswered.push(refused);
+    const oldest = (messages: ReturnType<typeof message>[], count: number) =>
+      messages.toReversed().slice(0, count);
+    const listed = async (limit: number) => {
+      const page = (await call("GET", `/environments/test/alerts?limit=${limit}`)).json();
+      expect(page.truncated).toBe(true);
+      return page.items.map((item: { messageId: string }) => item.messageId);
+    };
+    const ids = (...messages: ReturnType<typeof message>[]) =>
+      messages
+        .toSorted((a, b) => a.snapshot.since.getTime() - b.snapshot.since.getTime())
+        .map((item) => item.snapshot.id);
+    const few = [...failures, refused];
+    expect(await listed(100)).toEqual(ids(...few, ...oldest(stuck, 49), ...oldest(waiting, 48)));
+    // What a kind leaves goes to the others.
+    expect(await listed(500)).toEqual(ids(...few, ...stuck, ...oldest(waiting, 437)));
+    // The failures have the first place.
+    expect(await listed(1)).toEqual(ids(failures[1] as (typeof failures)[0]));
+  }, 30_000);
+
+  it("says that it does not read all of a kind, whose newest cannot be acknowledged", async () => {
+    const waiting = Array.from({ length: 5_001 }, (_, index) => message("delivered", 300 + index));
+    const service = new AlertIncidentService(
+      await (async () => {
+        const settings = new AlertSettingsService(new MemoryAlertSettingsRepository());
+        await settings.save("test", {
+          failed: true,
+          stuckAfterMinutes: null,
+          acknowledgementWithinMinutes: 120,
+          consoleUrl: "https://libredi.example.com",
+          channels: [],
+        });
+        return settings;
+      })(),
+      {
+        // As the database gives them: oldest first.
+        candidates: async () => waiting.toReversed(),
+        undelivered: async () => [],
+      },
+      undefined,
+      () => NOW,
+    );
+    const acknowledge = ({ snapshot }: ReturnType<typeof message>) =>
+      service.acknowledge("test", incidentId("missing-acknowledgement", snapshot), {
+        tokenId: "token",
+        note: null,
+      });
+    expect((await service.list("test", 5_000)).truncated).toBe(true);
+    expect(await acknowledge(waiting[0] as (typeof waiting)[0])).toBeUndefined();
+    expect((await acknowledge(waiting[1] as (typeof waiting)[0]))?.created).toBe(true);
+  }, 30_000);
 });
 
 describe("acknowledging an incident", () => {
