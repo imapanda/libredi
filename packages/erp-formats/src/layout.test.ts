@@ -231,7 +231,7 @@ describe("format configurations", () => {
       ],
       [
         csv([lineFile([{ name: "A", field: "a" }])], { encoding: "windows-1252", bom: true }),
-        "/bom a byte order mark exists in UTF-8 only",
+        "/bom a byte order mark exists in utf-8 and utf-16le only",
       ],
       [
         csv([lineFile([{ name: "A", field: "a" }])], { separator: "'", quote: "'" }),

@@ -92,8 +92,8 @@ export function readText(bytes: Uint8Array, choices: Choices): SampleText {
   } else {
     encoding = "windows-1252";
     text = attempt(encoding);
-    const dos = attempt("cp850") ?? "";
-    if (fitting(dos) > 0.9 && (text === undefined || fitting(text) < 0.5)) {
+    const dos = attempt("cp850");
+    if (dos !== undefined && fitting(dos) > 0.9 && (text === undefined || fitting(text) < 0.5)) {
       choices.add(
         "likely",
         "/encoding",
@@ -105,7 +105,7 @@ export function readText(bytes: Uint8Array, choices: Choices): SampleText {
     }
     if (text === undefined) {
       throw new ProposalError(
-        "The sample is not a text file in UTF-8, UTF-16, windows-1252 or cp850. If it is in another encoding that a format can name, such as windows-1250, export it in UTF-8 to draft from it.",
+        "The sample is not a text file in UTF-8, windows-1252 or cp850, nor in UTF-16 with the low byte first. If it is in another encoding, export it in UTF-8 to draft from it.",
       );
     }
     const controls = bytes.some((byte) => byte >= 0x80 && byte < 0xa0);

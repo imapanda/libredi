@@ -648,7 +648,7 @@ describe("a sample that no draft can come from", () => {
     expect(refusal(() => proposeFormat("f", new Uint8Array(3 * 1024 * 1024)))).toContain(
       "larger than 2 MiB",
     );
-    expect(refusal(() => proposeFormat("f", new Uint8Array([0xff, 0xfe, 0x41, 0x00])))).toContain(
+    expect(refusal(() => proposeFormat("f", new Uint8Array([0xfe, 0xff, 0x00, 0x41])))).toContain(
       "UTF-16",
     );
   });

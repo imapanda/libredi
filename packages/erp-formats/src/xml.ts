@@ -522,7 +522,7 @@ function renderDescribed(
   };
 
   if (format.declaration) {
-    out.push(`<?xml version="1.0" encoding="${DECLARED[encoding]}"?>${eol}`);
+    out.push(`<?xml version="1.0" encoding="${declaredName(encoding, format.bom)}"?>${eol}`);
   }
   const top = plan.node.children.values().next().value as PlanNode;
   if (top.record) {

@@ -69,14 +69,14 @@ describe("encodings", () => {
     expect(firstUnencodable("\u0080", "windows-1252")).toBe(0);
   });
 
-  it("refuses UTF-16, with or without its byte order mark, in every encoding", () => {
+  it("refuses UTF-16, with or without its byte order mark, in an encoding of one byte or UTF-8", () => {
     for (const encoding of ["utf-8", ...SINGLE] as const) {
       const utf16 = new Uint8Array([0xff, 0xfe, 0x41, 0x00]);
       expect(message(() => decode(utf16, encoding, "f.csv"))).toContain(
-        `file f.csv, byte 0: starts with a UTF-16 byte order mark, but the format says ${encoding}`,
+        `file f.csv, byte 0: starts with the byte order mark of UTF-16, but the format says ${encoding}: it may be in utf-16le`,
       );
       expect(message(() => decode(utf16.subarray(2), encoding, "f.csv"))).toBe(
-        "file f.csv, byte 1: holds a NUL character, which no text file has: it may be in UTF-16",
+        "file f.csv, byte 1: holds a NUL character, which no text file has: it may be in utf-16le",
       );
       expect(firstUnencodable("é\0", encoding)).toBe(1);
       expect(message(() => encode("\0", encoding))).toContain("U+0000 (NUL) cannot be written");
