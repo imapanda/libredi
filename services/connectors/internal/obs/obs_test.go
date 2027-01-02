@@ -152,3 +152,14 @@ func TestALineOfALibraryNeverQuotesAPartner(t *testing.T) {
 		t.Errorf("logged %s", got)
 	}
 }
+
+func TestAtMostKeepsMoreLabelSetsThanTheDefault(t *testing.T) {
+	r := NewRegistry()
+	g := r.Gauge("libredi_connector_endpoint_disabled", "Off", "endpoint").AtMost(MostSeries + 2)
+	for i := range MostSeries + 3 {
+		g.Set(0, "e"+strconv.Itoa(i))
+	}
+	if g.Dropped() != 1 {
+		t.Fatalf("%d dropped, want 1", g.Dropped())
+	}
+}

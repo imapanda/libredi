@@ -73,6 +73,10 @@ type Poller struct {
 	// is one, left in place otherwise, and never taken again until released or changed.
 	Quarantine    *quarantine.Policy
 	QuarantineDir string
+	// Polled, when set, is told of each poll that went through its whole listing, clean when every
+	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
+	// server, the intake or the archive no longer answered.
+	Polled func(clean bool)
 
 	Leases      lease.Leaser
 	Owner       string        // this replica's identity, for the lease
@@ -199,9 +203,11 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	var errs []error
 	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per poll
 	maxFiles, fetched := cmp.Or(p.MaxFiles, DefaultMaxFiles), 0
+	cutShort := false
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
+			cutShort = true
 			break
 		}
 		if e.Dir || checkName(e.Name) != nil || strings.HasPrefix(e.Name, ".") {
@@ -270,6 +276,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
 			// not the file's failure, and the next file would get the same. The poll stops here.
 			errs = append(errs, err)
+			cutShort = true
 			p.stopped[e.Name] = true
 			break
 		}
@@ -277,6 +284,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// Delivered, then not removed (the intake knows it: downloaded again, it gives the
 			// same message), or the poll's problem: not a failure of the file.
 			errs = append(errs, err)
+			cutShort = cutShort || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
 			continue
 		}
 		// Whose failure? A file gone meanwhile failed nothing; a server that no longer answers
@@ -287,9 +295,13 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		} else if statErr != nil && !errors.Is(statErr, fs.ErrPermission) {
 			errs = append(errs, err, fmt.Errorf("the server no longer answers: %w", statErr))
 			p.stopped[e.Name] = true
+			cutShort = true
 			break
 		}
 		errs = append(errs, p.failed(ctx, s, key, e, err))
+	}
+	if p.Polled != nil && !cutShort {
+		p.Polled(len(errs) == 0)
 	}
 	return received, errors.Join(errs...)
 }
