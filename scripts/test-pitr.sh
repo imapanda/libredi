@@ -431,6 +431,18 @@ fi
 if rehearse $signer $identity --yes >"$work/out" 2>&1 || ! grep -q "changes nothing" "$work/out"; then die "a rehearsal that is asked to change something"; fi
 # shellcheck disable=SC2086
 if rehearse $signer $identity --to "$(clock)" --metrics "$work" >"$work/out" 2>&1; then die "a rehearsal to a past time that counts as one"; fi
+# Two days later, with nothing new in the log: it stopped, or is not copied here any more.
+mkdir "$work/later" "$work/figures"
+real=$(command -v date)
+printf '#!/bin/sh\n[ "$*" != "+%%s" ] || exec %s -d "2 days" +%%s\nexec %s "$@"\n' "$real" "$real" >"$work/later/date"
+chmod +x "$work/later/date"
+# shellcheck disable=SC2030,SC2031,SC2086 # for this command only
+if (export PATH="$work/later:$PATH" && rehearse $signer $identity --metrics "$work/figures") >"$work/out" 2>&1 ||
+  ! grep -q "THE REHEARSAL FAILED: the log ends 4[78] hours ago" "$work/out"; then
+  cat "$work/out" >&2
+  die "a rehearsal of a log that stopped two days ago"
+fi
+[ -z "$(ls "$work/figures")" ] || die "a rehearsal that failed writes the figure of one that did not"
 # On the server itself, with a file that is not signed yet, however old.
 close_log
 unsigned=$(find "$repository/$first_system/wal" -name '????????????????????????.zst.age' | sort | tail -n 1)

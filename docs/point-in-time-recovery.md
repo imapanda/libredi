@@ -185,8 +185,9 @@ It does what a recovery does, in a container of its own with no network: the sig
 backup, the whole log since, then every row read once. It says the time of the last transaction, the
 number of messages and how long it took, and throws it all away. It touches nothing of a stack and
 needs none: without the image of the stack, it builds it. On the server itself, with the key in
-`/dev/shm`, it works without the fetch, and refuses to begin when that would leave the disk less than
-2 GB and 5 % free. It fails when the log ends more than a day ago.
+`/dev/shm`, it works without the fetch: at a quiet hour, as it reads every row from the same disk. It
+refuses to begin when that would leave the disk less than 2 GB and 5 % free. It fails when the log ends
+more than a day ago.
 
 `--metrics` writes for the `node_exporter` of the machine where it runs, which Prometheus must scrape
 too, as for [`verify-backup.sh`](backup.md#verify). Otherwise, copy the file to the folder of the

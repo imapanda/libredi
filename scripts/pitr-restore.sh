@@ -405,9 +405,8 @@ if [ -n "$signer" ]; then
   # kept for ever (all of them for the files of the archive, which are older), each with its signature.
   # One that is not signed by the key is as if it were not there: what it names is missing below.
   : >"$work/lists"
-  while read -r name; do
-    if grep -q '\.history' "$repository/lists/$name"; then echo "$name"; fi
-  done <"$work/all" >"$work/histories"
+  # In one go: a week has ten thousand of them.
+  (cd "$repository/lists" 2>/dev/null && xargs -r grep -l '\.history' <"$work/all") >"$work/histories" || true
   awk -v from="$base" -v all="$archive" 'reading == "histories" { history[$0]; next }
     all != "" || substr($0, 1, 16) "" >= from "" || $0 in history' reading=histories "$work/histories" reading=all "$work/all" >"$work/verify"
   while read -r name; do
@@ -479,6 +478,8 @@ set -euo pipefail
 export LC_ALL=C
 umask 077
 system=$1 base=$2 start=$3 target=$4 timeline=$5 stamp=$6 numbering=$7 bytes=$8 sealed=$9 carry=${10} ahead=${11} newest=${12} rehearse=${13}
+# The size of the log to replay, as it is kept (a rehearsal).
+kept_log=${14:-0}
 say() { echo "pitr-restore: $*" >&2; }
 fail() { echo "pitr-restore: $*" >&2; exit 1; }
 # In memory, as /tmp is a tmpfs: the private key, the hashes that the signer vouches for (none: an
@@ -512,8 +513,9 @@ unpack() {
   mkdir -m 700 "$folder"
   read -r size free < <(df -Pk "$folder" | awk 'NR == 2 { print $2, $4 }')
   need=$((copies * (bytes / 1024 + 262144)))
-  # A rehearsal may share the disk of a PostgreSQL that runs, which stops when it is full.
-  [[ -z $rehearse ]] || need=$((need + 2097152 + size / 20))
+  # A rehearsal may share the disk of a PostgreSQL that runs, which stops when it is full. What the log
+  # adds to the base backup is at most the log itself, some twelve times what is kept of it.
+  [[ -z $rehearse ]] || need=$((need + 2097152 + size / 20 + 12 * kept_log / 1024))
   ((free > need)) ||
     fail "the volume of the database has $((free / 1024)) MiB free, and the recovery needs $((need / 1024)) MiB beside what it holds"
   copies=1
@@ -746,6 +748,7 @@ if [ -n "$rehearse" ]; then
     docker build --quiet --tag "$image" "$repo/infra/postgres" >/dev/null || fail "the image of PostgreSQL could not be built"
   fi
   started=$(date +%s)
+  kept_log=$(cd "$repository/$system/wal" && sed 's/$/.zst.age/' "$work/chain" | xargs -r stat -c %s | awk '{ n += $1 } END { printf "%d", n }')
   # Its data is in a volume of the container, which goes with it. The repository is read only.
   for file in "$identity" "$work/signed" "$work/counters"; do
     base64 -w 0 <"$file"
@@ -757,7 +760,7 @@ if [ -n "$rehearse" ]; then
     --volume "$(absolute "$repository"):/var/lib/libredi/pitr:ro" \
     --volume "$repo/scripts/pitr-wal.sh:/usr/local/lib/libredi/pitr-wal.sh:ro" --entrypoint bash "$image" \
     -c "$recover" pitr-restore "$system" "$base" "$start" "${target:--}" "$timeline" "$stamp" none \
-    "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" 0 "$ahead" "$newest" 1 \
+    "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" 0 "$ahead" "$newest" 1 "$kept_log" \
     >"$work/rehearsed" || fail "THE REHEARSAL FAILED: a recovery would fail too"
   took=$(($(date +%s) - started))
   read -r end messages <"$work/rehearsed" || fail "the rehearsal says nothing of what it recovered"
