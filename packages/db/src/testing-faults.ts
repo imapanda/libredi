@@ -180,9 +180,10 @@ export class FaultyLink {
           if (!this.#frozen) to.write(chunk);
         });
         from.on("close", () => {
+          // A frozen link tells neither side that the other has left: it is kept, to be cut.
+          if (this.#frozen) return;
           this.#pairs.delete(pair);
-          // A frozen link tells neither side that the other has left.
-          if (!this.#frozen) to.destroy();
+          to.destroy();
         });
       };
       forward(client, upstream);
@@ -217,9 +218,10 @@ export class FaultyLink {
 
   /** Cuts every connection. */
   cut(): void {
-    for (const { client, target } of this.#pairs) {
-      client.resetAndDestroy();
-      target.destroy();
+    for (const pair of this.#pairs) {
+      this.#pairs.delete(pair);
+      pair.client.resetAndDestroy();
+      pair.target.destroy();
     }
   }
 

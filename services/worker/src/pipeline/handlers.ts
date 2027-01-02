@@ -377,6 +377,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       } catch {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
+        await client.query("RELEASE SAVEPOINT next_step");
         // What took too long has a job of its own from here: what is left of this one is short (the
         // CONTRL of a file), and must commit with it, or the file would be read again each time.
         const job = stopping.getStore();
