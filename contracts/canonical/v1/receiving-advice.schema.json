@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/receiving-advice.schema.json",
+  "title": "ReceivingAdvice",
+  "description": "What the receiver of a delivery tells its supplier: what was received, what was accepted, and what differs from the despatch advice or the order (canonical document, version 1).",
+  "type": "object",
+  "properties": {
+    "documentType": { "description": "What the document is.", "const": "receivingAdvice" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
+    "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+    "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "receivedDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "parties": {
+      "description": "The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.",
+      "type": "object",
+      "properties": {
+        "buyer": { "$ref": "common.schema.json#/$defs/party" },
+        "supplier": { "$ref": "common.schema.json#/$defs/party" },
+        "shipFrom": { "$ref": "common.schema.json#/$defs/party" },
+        "shipTo": { "$ref": "common.schema.json#/$defs/party" }
+      },
+      "required": ["buyer", "supplier"],
+      "additionalProperties": false
+    },
+    "references": {
+      "description": "Includes the despatch advices and the orders that were delivered.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
+    "notes": { "$ref": "common.schema.json#/$defs/notes" },
+    "lines": {
+      "description": "What was received, line by line, a line that is missing included.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
+  },
+  "required": ["documentType", "schemaVersion", "documentNumber", "issueDate", "parties", "lines"],
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "title": "ReceivingLine",
+      "description": "`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.",
+      "type": "object",
+      "properties": {
+        "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
+        "product": { "$ref": "common.schema.json#/$defs/product" },
+        "despatchedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "receivedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "acceptedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "discrepancies": {
+          "description": "Why the line differs from what was announced, one entry per reason.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/discrepancy" }
+        },
+        "sscc": {
+          "description": "The logistic units the goods of the line arrived on.",
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/sscc" }
+        },
+        "batchNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+        "notes": { "$ref": "common.schema.json#/$defs/notes" }
+      },
+      "required": ["lineNumber", "product", "receivedQuantity"],
+      "if": {
+        "properties": {
+          "discrepancies": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "properties": { "reason": { "enum": ["damaged", "expired", "wrongProduct"] } },
+              "required": ["reason"]
+            }
+          }
+        },
+        "required": ["discrepancies"]
+      },
+      "then": {
+        "properties": { "acceptedQuantity": {} },
+        "required": ["acceptedQuantity"]
+      },
+      "additionalProperties": false
+    },
+    "discrepancy": {
+      "title": "ReceivingDiscrepancy",
+      "description": "A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "description": "What differs, seen from the receiver.",
+          "enum": [
+            "missing",
+            "excess",
+            "damaged",
+            "expired",
+            "notAnnounced",
+            "wrongProduct",
+            "late",
+            "other"
+          ]
+        },
+        "quantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "note": { "$ref": "common.schema.json#/$defs/text" }
+      },
+      "required": ["reason"],
+      "additionalProperties": false
+    }
+  }
+}

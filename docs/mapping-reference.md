@@ -42,7 +42,7 @@ fixtures:
 | `version` | yes | Revision, a whole number from 1; a promoted revision is never edited |
 | `flow.direction` | yes | `inbound` (message to canonical) or `outbound` (canonical to message) |
 | `flow.message` | yes | `syntax` (`edifact`, `x12`, `csv`, `fixed-width`, `json`, `xml`), `type`, optional `version` |
-| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`), `schemaVersion: 1` |
+| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`), `schemaVersion: 1` |
 | `lookups` | no | Tables of string keys to string values, by name |
 | `fields` | yes | The properties of the output, by name (below) |
 | `fixtures` | yes | At least one: `name` (unique), `input`, `expected` |
@@ -110,6 +110,84 @@ corpus, shortened):
   ]
 }
 ```
+
+## Message types
+
+What the reference mappings of [`examples/flows`](../examples/README.md) read and write for each
+message, to start a mapping of your own from. They follow the message structure of D.96A, with
+the segments and the codes that two fictitious partners use, no more: your partner's guide decides
+for yours. The group numbers of another directory differ (`SG26` is the line of an ORDCHG in
+D.96A, `SG27` in D.01B), so a mapping is written for one directory.
+
+**What a mapping does not name, it does not read, and nothing says so.** Before you use one, list
+the segments and the qualifiers of your partner's samples with `libredi inspect`, and compare them
+with the tables below: a second price, another date or a level of packages that your partner sends
+needs a field, or an `$error` that refuses it.
+
+| Message | Canonical document | Reference flows |
+| --- | --- | --- |
+| ORDERS | `order` | [`orders-to-csv`](../examples/flows/orders-to-csv) |
+| ORDRSP | `orderResponse` | [`ordrsp-to-csv`](../examples/flows/ordrsp-to-csv), [`csv-to-ordrsp`](../examples/flows/csv-to-ordrsp) |
+| DESADV | `despatchAdvice` | [`desadv-to-csv`](../examples/flows/desadv-to-csv), [`csv-to-desadv`](../examples/flows/csv-to-desadv) |
+| INVOIC | `invoice` | [`invoic-to-csv`](../examples/flows/invoic-to-csv), [`csv-to-invoic`](../examples/flows/csv-to-invoic) |
+| [RECADV](#recadv-receiving-advice) | `receivingAdvice` | [`recadv-to-csv`](../examples/flows/recadv-to-csv), [`csv-to-recadv`](../examples/flows/csv-to-recadv) |
+| [ORDCHG](#ordchg-order-change) | `orderChange` | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv), [`csv-to-ordchg`](../examples/flows/csv-to-ordchg) |
+
+### RECADV, receiving advice
+
+What the receiver counted, against what was announced.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 9, 5, 1; `BGM.e2` | `documentFunction`; `documentNumber` |
+| `DTM` 137, 50 | `issueDate`, `receivedDate`, in format 102: another format is refused |
+| `SG1.RFF` `AAK`, `ON` | `references`: the despatch advice, the order |
+| `SG4.NAD` `BY`, `SU`, `SF`, `DP` | `parties`: `buyer`, `supplier`, `shipFrom`, `shipTo` |
+| `SG16.SG22.LIN`, and its `PIA` `SA` | One of `lines`; the levels (`CPS`) are not kept, and a line on several levels is refused |
+| `QTY` 12, 48, 194 | `despatchedQuantity`, `receivedQuantity` (required), `acceptedQuantity` |
+| `QVR` | One of `discrepancies`: its quantity, and its reason from the discrepancy code (`AC` `excess`, `AE` `notAnnounced`, `AF` `damaged`, `AG` `late`) or else from the quantity qualifier (119 `missing`, 121 `excess`, 124 `damaged`) |
+| `SG26.GIN` `BX`, `BJ` | `batchNumber` (one: several are refused), `sscc`. A line without an SSCC takes those of the packages of its level (`SG17.SG18.SG20.GIN`), else of the level that holds it |
+
+- **No accepted quantity means that all of it is accepted**: the ERP mapping writes the quantity
+  received in its place, and refuses a line that is damaged, expired or of another product without
+  saying how much of it is accepted.
+- **An ERP file has less room than the message.** The ERP mapping refuses what its file cannot say:
+  an advice that replaces or cancels an earlier one, a line in several units, a note.
+- **A quantity that the table does not name is refused.** QTY 195 and 196 are received and not
+  accepted, to be returned or destroyed: left unread, the whole of the line would count as accepted.
+- **QVR gives no unit**: its quantity is in the unit of the quantity received. A document that has
+  a discrepancy in another unit is refused on the way out.
+- **Refused on the way out**: a reason without an agreed code (`expired`, `wrongProduct`, `other`),
+  and a note, which RECADV D.96A has no segment for (D.01B has `FTX`).
+
+### ORDCHG, order change
+
+What changes in an order that was already sent, or the whole order again.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 4, 5, 1 | `changeKind`: `change`, `replacement`, `cancellation` of the whole order |
+| `BGM.e2`; `DTM` 137, 2 | `documentNumber` (of the change); `issueDate`, `requestedDeliveryDate`, in format 102: another format is refused |
+| `SG1.RFF` `ON`, and its `DTM` 171 | `references`: the order, with its date. Required: a change that names no order is refused |
+| `SG3.NAD` `BY`, `SU`, `DP`, `IV` | `parties`: `buyer`, `supplier`, `shipTo`, `invoicee` |
+| `SG8.CUX` 2 | `currency` |
+| `SG26.LIN.e2` 1, 2, 3, 4 | `action` of the line of a change: `added`, `cancelled`, `changed`, `unchanged` |
+| `QTY` 21, 18 | `quantity` after the change, `previousQuantity` before it |
+| `SG30.PRI` `AAA`; `DTM` 2 | `unitPrice` and the quantity it is for, `requestedDeliveryDate` of the line |
+| `FTX`, of the message or a line | `notes` |
+
+- **The line number is that of the order**, so that the ERP finds what changes; an added line has a
+  new one, and always a quantity.
+- **What a change does not name does not change**; what a replacement does not name is no longer
+  ordered. Ask your partner which of the two it sends.
+- **A cancellation cancels the whole order.** One that has lines is refused: partners write it to
+  cancel those lines only, which is a change with action 2.
+- **Refused on the way in**: a change that changes nothing, as a whole or in a line; a replacement
+  without lines; a line number given twice; a quantity the table does not name; a price for another
+  unit than that of the quantity (`C509`, sixth component).
+- **Refused on the way out**: a note longer than one line of `FTX` (70 characters), rather than
+  cut. Refused by the ERP mapping, whose file has no column for it: an invoicee, a reference to
+  something else than the order, a price for several units and a line in several units.
 
 ## JSONata cheat sheet
 

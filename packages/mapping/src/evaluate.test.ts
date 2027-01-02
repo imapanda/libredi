@@ -677,6 +677,39 @@ describe("compileMapping", () => {
       }
     });
 
+    it("groups thousands of rows, which are side by side and not nested (#724)", async () => {
+      const rows = Array.from({ length: 5_000 }, (_, i) => ({ line: i % 2_500, kind: `K${i}` }));
+      const grouped = { a: { expression: "$count($keys(rows{$string(line): kind}))" } };
+      expect(await compileMapping({ fields: grouped }).run({ rows })).toEqual({ a: 2_500 });
+    });
+
+    it("groups as many rows as there are, with a function beside them too", async () => {
+      const rows = Array.from({ length: 60_000 }, (_, i) => ({ line: i }));
+      const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
+      for (const expression of [
+        "$count($keys(rows{$string(line): line}))",
+        "($f := function($n){ $n }; $count($keys(rows{$string(line): $f(line)})))",
+      ]) {
+        const mapping = compileMapping({ fields: { a: { expression } } }, limits);
+        expect(await mapping.run({ rows }), expression).toEqual({ a: 60_000 });
+      }
+    });
+
+    it.each([
+      ["a function that calls itself", "($f := function($n){ $f($n + 1) + 1 }; $f(1))"],
+      ["one called by a built-in", "($f := function($n){ $map([$n], $f) + 1 }; $f(1))"],
+      ["a transform that applies itself", '($t := |$|{"a": $t($)}|; $t({"b": 1}))'],
+      ["a syntax tree deeper than the limit", `${"[".repeat(600)}1${"]".repeat(600)}`],
+    ])("still stops %s", async (_name, expression) => {
+      // Within the group of an expression too: one function is enough to keep the limit.
+      const limits = { ...DEFAULT_LIMITS, maxExpressionLength: 2_000 };
+      for (const source of [expression, `{"a": ${expression}}`]) {
+        await expect(
+          (async () => compileMapping({ fields: { a: { expression: source } } }, limits).run({}))(),
+        ).rejects.toMatchObject({ code: "TOO_DEEP", field: "a", limit: "maxDepth" });
+      }
+    });
+
     it("stops a runaway expression after the time limit", async () => {
       const mapping = { fields: { a: { expression: "($f := function($n){ $f($n) }; $f(1))" } } };
       const started = Date.now();
