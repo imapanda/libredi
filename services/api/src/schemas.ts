@@ -357,6 +357,8 @@ const Syntax = z.enum(["edifact", "x12"]);
 const MessageType = z.string().regex(/^[A-Z0-9]{1,6}$/);
 const MessageVersion = z.string().min(1).max(17);
 const Validation = z.enum(["strict", "lenient"]);
+/** As a request gives it: only `strict` is taken (#704). */
+const ValidationGiven = Validation.meta({ deprecated: true });
 const Acknowledgement = z.enum(["none", "contrl"]);
 const Chain = z.array(FlowMapping).max(10);
 export const Flow = z.strictObject({
@@ -390,7 +392,7 @@ export const NewFlow = z.strictObject({
   associationCode: z.string().max(35).optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -400,7 +402,7 @@ export const FlowUpdate = z.strictObject({
   name: Name.optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
