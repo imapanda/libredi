@@ -78,6 +78,11 @@ place that says why a file that fails the directory is accepted from this partne
   acceptable, and the schema does not accept their codes in `severity`. The two warnings about
   values that were read, `SUSPECT_ENCODING` and `UNNEEDED_RELEASE_CHARACTER`, can be made errors for
   a strict flow, or dropped.
+- **Valid is not always read.** A rule that lowers the severity of a segment that comes again, or
+  that the directory does not know, makes the file valid, and the tree that the mappings read still
+  has no place for it. `libredi inspect`, the sample check of the api and the MCP tools only
+  validate: they say that such a file is valid. `libredi convert` and the worker read it too, and
+  refuse it (`MESSAGE_NOT_READ`). Try the samples with `convert` before you promote.
 - **What is checked is judged the same way.** An override changes a length, a status or a list; the
   validator then checks the file with the code it uses for the directory. The messages quote the
   partner's rule and not the directory's: `... where the element allows 12 characters at most`.

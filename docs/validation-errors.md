@@ -641,6 +641,60 @@ What to do: In *Partners*, find the partners with an identifier of that value: g
 qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
 the message.
 
+### `MESSAGE_NOT_READ`
+
+**A message has what the directory gives no place to.** Severity: error.
+
+The flow has partner rules (`settings.overrides`) that make the file valid, and a message of it
+holds a segment, an element or a component that the tree of the directory has no place for. The
+mapping would not see it, so the worker fails the file instead of losing it, and its CONTRL rejects
+it. It happens when a rule turns off an error such as `TOO_MANY_REPETITIONS`,
+`UNKNOWN_SEGMENT` or `UNEXPECTED_ELEMENT`.
+
+Message: The file is valid with the partner's rules, but a message of it has what the directory
+gives no place to: BGM: segment 3 (BGM) comes again, and the document has room for one: a partner
+that sends several needs a rule that lets them come (maxOccurs). Change the rules of the flow
+(settings.overrides) to allow it, rather than to hide the error.
+
+What to do: When the partner means to send it, allow it: `maxOccurs` for a segment, a group or an
+element that comes several times. The mapping then reads a list. What the directory does not know
+cannot be read: ask the partner to leave it out.
+
+### `CONTRL_MIXED`
+
+**The file holds acknowledgements (CONTRL) and other messages.** Severity: error.
+
+A file is processed as one message, which ends `acknowledged` when it is a CONTRL, or goes on to
+the ERP when it is an order. Networks and partners' stations sometimes put both in one file. The
+worker then processes neither, in whatever order they come: it applies no acknowledgement, so the
+interchanges you sent still wait for theirs, and it rejects the other interchanges, with a CONTRL
+when they ask for one, so that the partner knows they were not taken. Nothing is lost without a
+word, and nothing is processed in part.
+
+Message: The file holds acknowledgements and other messages: interchange 1 of the file is an
+acknowledgement (CONTRL) and interchange 2 is not. None of it is processed: no acknowledgement is
+applied, and its other messages are rejected. Ask the partner to send its acknowledgements in files
+of their own, and to send both again.
+
+What to do: Ask the partner, or its network, to send the acknowledgements in files of their own, and
+to send both again. A replay fails the same way.
+
+### `CONTRL_NOT_UNDERSTOOD`
+
+**The partner's acknowledgement (CONTRL) does not say what it answers.** Severity: error.
+
+An acknowledgement gives an action (0083) for each interchange it answers, and for the messages of
+it: 7 accepted, 4 rejected, 8 received. The worker applies none of a CONTRL that gives another one,
+or none, or that says something of no interchange (a UCM before any UCI): it could be a rejection.
+The interchanges you sent still wait for their acknowledgement.
+
+Message: The CONTRL cannot be understood: the action it gives for interchange IC000900, or for a
+message of it, is not accepted (7), rejected (4) or received (8). Nothing of it is applied. Ask the
+partner what its answer is.
+
+What to do: Read the CONTRL (`libredi inspect`), and ask the partner whether it accepted the
+interchange and to send a CONTRL that says so.
+
 ### `TOO_MANY_SENDERS`
 
 **The interchanges of the file name more senders than one partner has.** Severity: error.

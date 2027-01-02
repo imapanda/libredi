@@ -527,13 +527,23 @@ export type IssueCode = keyof typeof ISSUE_CATALOGUE;
 export const ISSUE_CODES = Object.keys(ISSUE_CATALOGUE) as IssueCode[];
 
 /**
+ * The codes of a file of which a part would be read by no one, and no one told: a segment of its
+ * envelope is missing, as when the file was cut between two segments; or a segment stands outside
+ * any message, as the whole of an order does when its UNH is missing.
+ */
+const NOT_READ: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  "MISSING_ENVELOPE_SEGMENT",
+  "UNEXPECTED_SEGMENT",
+]);
+
+/**
  * Whether a partner's rules may change the severity of a code. Not for an error of a file that
- * cannot be read: no rule can make a broken file acceptable. The warnings of that layer are about
- * values that were read.
+ * cannot be read, or not whole: no rule makes it readable. The warnings of the tokenizer are about
+ * values that were read, and can be changed.
  */
 export function severityMayChange(code: IssueCode): boolean {
   const { layer, severity }: CodeInfo = ISSUE_CATALOGUE[code];
-  return layer !== "tokenizer" || severity === "warning";
+  return (layer !== "tokenizer" || severity === "warning") && !NOT_READ.has(code);
 }
 
 export function isIssueCode(value: string): value is IssueCode {
