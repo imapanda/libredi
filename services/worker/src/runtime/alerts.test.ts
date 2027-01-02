@@ -781,18 +781,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     expect(incidents.has(incident(silent))).toBe(false);
   });
 
-  it("never lets alerts it cannot send hide a new incident, and says when a sweep is full (#605)", async () => {
-    // 101 messages failed an hour ago: two sweeps alert each on both channels.
+  it("never lets alerts it cannot send hide a new incident (#605)", async () => {
+    // 101 messages failed an hour ago: told together on both channels.
     const base = Date.now();
     for (let i = 0; i < 101; i++) {
       await message(new Date(base - 2 * 3_600_000), new Date(base - 3_600_000));
     }
-    logs.length = 0;
     await sweep(new Date(base));
-    expect(logs).toContainEqual(
-      expect.objectContaining({ level: "warn", waiting: expect.any(Number) }),
-    );
-    await sweep(new Date(base + 60_000));
     // The webhook was down: each of its alerts failed until it was given up. The emails were sent.
     const production = settings.get("production") as AlertSettings;
     const hook = channelKey(
@@ -818,6 +813,129 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     );
     expect(rows.map((row) => row.status)).toEqual(["sent", "sent"]);
   });
+
+  it("tells of a backlog once an hour on each channel, and of each failure once (#834)", async () => {
+    // Whole hours, long after the other tests: an alert of many is one for the hour.
+    const hour = Date.parse("2031-03-03T08:00:00Z");
+    const at = (minutes: number) => new Date(hour + minutes * 60_000);
+    const mails = async () => {
+      const found = (await deliveries()).filter((job) => job.payload["endpoint"] === "alerts-mail");
+      await clear();
+      return found.map((job) => job.payload["subject"]);
+    };
+    await clear();
+    // The worker comes back after a night: 300 messages have waited for two hours and more.
+    await owner.query(
+      `INSERT INTO api.messages (environment_id, direction, partner_id, received_at)
+        SELECT $1, 'inbound', $2, $3::timestamptz - n * interval '1 second' FROM generate_series(1, 300) n`,
+      [environment, partner, at(-120)],
+    );
+    await sweep(at(0));
+    expect(await mails()).toEqual([
+      expect.stringMatching(
+        /^\[Libredi\] Production: 300 messages with Sample Retail are stuck, the oldest received since 2031-03-03T05:55:00/,
+      ),
+    ]);
+    for (const minute of [1, 2, 59]) await sweep(at(minute));
+    expect(await mails()).toEqual([]);
+    await sweep(at(60));
+    expect(await mails()).toEqual([expect.stringContaining("300 messages")]);
+
+    // They are done but one, which stays: an incident of its own.
+    await owner.query(
+      `DELETE FROM api.messages WHERE received_at < $1 AND received_at > $2
+        AND id <> (SELECT id FROM api.messages WHERE received_at < $1 ORDER BY received_at DESC LIMIT 1)`,
+      [at(-119), at(-180)],
+    );
+    await sweep(at(61));
+    expect(await mails()).toEqual([expect.stringMatching(/Production: message .* received since/)]);
+
+    // Fifty failures: told together, recorded one by one, and never again while it was delivered.
+    const failures = await Promise.all(Array.from({ length: 50 }, () => message(at(61), at(62))));
+    await sweep(at(63));
+    expect(await mails()).toEqual([
+      expect.stringContaining("50 messages with Sample Retail failed"),
+    ]);
+    await sweep(at(130));
+    expect(await mails()).toEqual([]);
+    const told = async () =>
+      (
+        await owner.query(
+          "SELECT status, count(*)::int AS alerts, count(DISTINCT delivery_id)::int AS deliveries, max(attempts) AS attempts FROM worker.alert_sends WHERE key = ANY ($1) GROUP BY 1",
+          [
+            failures.flatMap((id) => {
+              const incident = incidentId("failed", {
+                id,
+                environment: "production",
+                state: "failed",
+                since: at(62),
+              });
+              return (settings.get("production") as AlertSettings).channels.map(
+                (channel) => `${incident}:${channelKey(channel)}`,
+              );
+            }),
+          ],
+        )
+      ).rows;
+    expect(await told()).toEqual([{ status: "sent", alerts: 100, deliveries: 2, attempts: 1 }]);
+
+    // The relay refused that mail: the fifty are told again, in one.
+    const production = settings.get("production") as AlertSettings;
+    const mail = production.channels.find((channel) => channel.type === "email") as Channel;
+    const { rows: refused } = await owner.query<{ delivery_id: string }>(
+      "SELECT delivery_id FROM worker.alert_sends WHERE key = $1 || ':' || $2",
+      [
+        incidentId("failed", {
+          id: failures[0] as string,
+          environment: "production",
+          state: "failed",
+          since: at(62),
+        }),
+        channelKey(mail),
+      ],
+    );
+    const client = await worker.connect();
+    try {
+      await alertResult(() => {}, new Registry())(
+        refused[0]?.delivery_id as string,
+        "failed",
+        { code: "REFUSED", message: "the relay refused it" },
+        client as never,
+      );
+    } finally {
+      client.release();
+    }
+    await owner.query(
+      "UPDATE worker.alert_sends SET at = $1 WHERE status = 'failed' AND reason LIKE 'REFUSED%'",
+      [at(130)],
+    );
+    await sweep(at(140));
+    expect(await mails()).toEqual([
+      expect.stringContaining("50 messages with Sample Retail failed"),
+    ]);
+    expect(await told()).toEqual([{ status: "sent", alerts: 100, deliveries: 2, attempts: 2 }]);
+
+    // The webhook is down for hours: it is tried again up to six times in all, and the mail, which
+    // went, is never sent a second time.
+    await clear();
+    const late = await Promise.all(Array.from({ length: 20 }, () => message(at(299), at(300))));
+    const sent = { mails: 0, hooks: 0 };
+    for (let minute = 301; minute < 600; minute += 20) {
+      await sweep(at(minute));
+      const jobs = await deliveries();
+      await clear();
+      sent.mails += jobs.filter((job) => job.payload["endpoint"] === "alerts-mail").length;
+      for (const job of jobs.filter((job) => job.payload["endpoint"] === "alerts-hook")) {
+        sent.hooks++;
+        await owner.query(
+          "UPDATE worker.alert_sends SET status = 'failed', at = $2 WHERE delivery_id = $1 AND status = 'sent'",
+          [job.messageId, at(minute)],
+        );
+      }
+    }
+    expect(late).toHaveLength(20);
+    expect(sent).toEqual({ mails: 1, hooks: 6 });
+  }, 60_000);
 
   it("leaves out of the batch exactly what the store would not claim (#605 review)", async () => {
     const now = new Date("2030-10-20T10:00:00Z");

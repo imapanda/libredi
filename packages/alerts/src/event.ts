@@ -64,7 +64,28 @@ function oneLine(text: string, max: number): string {
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
 
+/** Many incidents told together: how many, of whom, and the oldest. */
+function groupSummaryOf(
+  incident: MessageIncident,
+  group: NonNullable<MessageIncident["group"]>,
+): string {
+  const { message } = incident;
+  const what = `${ENVIRONMENT[message.environment]}: ${group.messages} messages${group.partner === undefined ? "" : ` with ${oneLine(group.partner, 80)}`}`;
+  const since = message.since.toISOString();
+  switch (incident.kind) {
+    case "failed":
+      return `${what} failed, the first at ${since}${message.error === undefined ? "" : ` (${oneLine(message.error.code, 60)})`}.`;
+    case "stuck":
+      return `${what} are stuck, the oldest ${message.state} since ${since}.`;
+    case "missing-acknowledgement":
+      return `${what} have no acknowledgement, the first delivered at ${since}.`;
+    case "acknowledgement-not-delivered":
+      return `${what} have an acknowledgement (CONTRL) that did not reach the partner, the first since ${since}${message.error === undefined ? "" : ` (${oneLine(message.error.code, 60)})`}.`;
+  }
+}
+
 function summaryOf(incident: MessageIncident): string {
+  if (incident.group !== undefined) return groupSummaryOf(incident, incident.group);
   const { message } = incident;
   const what = [
     `${ENVIRONMENT[message.environment]}: message`,
@@ -178,7 +199,18 @@ export const ERROR_IN_CONSOLE =
   "The detail of the error, which can quote the file, is in the console: follow the link.";
 
 function messageEvent(incident: MessageIncident, settings: AlertSettings): MessageAlertEvent {
-  const { message } = incident;
+  // Of many messages told together, the event names the oldest; what is its own only (its partner,
+  // unless it is theirs, its reference, its error) is not said of them all.
+  const { group } = incident;
+  const message =
+    group === undefined
+      ? incident.message
+      : {
+          ...incident.message,
+          partner: group.partner,
+          reference: undefined,
+          error: undefined,
+        };
   return {
     type: "libredi.alert",
     version: 1,

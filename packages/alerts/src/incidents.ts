@@ -55,6 +55,8 @@ export interface MessageIncident {
   readonly id: string;
   readonly kind: MessageIncidentKind;
   readonly message: MessageSnapshot;
+  /** When it stands for many of its kind (tellTogether): how many, and of which partner. */
+  readonly group?: { readonly messages: number; readonly partner?: string };
 }
 
 /** An endpoint that needs attention: it has no message and no state. */

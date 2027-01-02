@@ -34,8 +34,8 @@ const KIND: Record<AlertEvent["kind"], string> = {
   test: "Test",
 };
 
-/** The lines about the subject: a message, or an endpoint. */
-function subjectLines(event: AlertEvent): string[] {
+/** The lines about the subject: a message, the oldest of many (`together`), or an endpoint. */
+function subjectLines(event: AlertEvent, together: boolean): string[] {
   if (event.kind === "test") {
     return [
       `Asked:       ${event.since}`,
@@ -45,7 +45,7 @@ function subjectLines(event: AlertEvent): string[] {
   }
   if ("messageId" in event) {
     return [
-      `Message:     ${event.messageId}`,
+      `${together ? "The oldest:  " : "Message:     "}${event.messageId}`,
       ...(event.reference === undefined ? [] : [`Reference:   ${event.reference}`]),
       ...(event.partner === undefined ? [] : [`Partner:     ${event.partner}`]),
       event.kind === "acknowledgement-not-delivered"
@@ -70,20 +70,27 @@ function subjectLines(event: AlertEvent): string[] {
 /**
  * The email of an event. The subject is the summary (one line already); the text gives the facts
  * and the link. Nothing in it is HTML, so nothing a partner sent can become a link or a script.
+ * `together` says that the event tells of many messages, by the oldest (tellTogether).
  */
-export function alertEmail(event: AlertEvent, to: readonly string[]): EmailMessage {
+export function alertEmail(
+  event: AlertEvent,
+  to: readonly string[],
+  { together = false }: { readonly together?: boolean } = {},
+): EmailMessage {
   const lines = [
     event.summary,
     "",
     `What:        ${KIND[event.kind]}`,
     `Environment: ${event.environment}`,
-    ...subjectLines(event),
+    ...subjectLines(event, together),
     "",
     `Open it in Libredi: ${event.link}`,
     `What to do:        ${runbookUrl(event.kind)}`,
     "",
     "--",
-    "Sent once for this incident by Libredi. Change what alerts in the console, Settings > Alerts.",
+    together
+      ? "Sent by Libredi for all of them together, once an hour at most. Change what alerts in the console, Settings > Alerts."
+      : "Sent once for this incident by Libredi. Change what alerts in the console, Settings > Alerts.",
   ];
   return {
     to,

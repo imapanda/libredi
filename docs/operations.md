@@ -430,9 +430,16 @@ The file:
 - **How it runs**: every replica of the worker looks every 30 seconds for the schedules that are
   due (`worker.schedules`); each minute gives one sweep per environment, which one replica takes
   (queue `worker_schedules`), one at a time per environment. The sweep looks at the messages
-  received in the last 9 days, sends at most 100 incidents (the others the next minute, oldest
-  ids first), and records each alert in `worker.alert_sends`, in the same transaction as the job
-  that carries it to the connectors.
+  received in the last 9 days, and records each alert in `worker.alert_sends`, in the same
+  transaction as the job that carries it to the connectors.
+- **Many at once** (#834): more than 10 messages of one kind are told in one alert, with their
+  number and the oldest: `Production: 12431 messages are stuck, the oldest received since …`, as
+  when the worker comes back after a night. A partner that has more than 10 gets an alert of its
+  own, so that a thousand of its failures do not hide the one of another; when more than 10
+  partners have as many, or many partners have a few, one alert tells of all. It comes at most once
+  an hour: again while messages are stuck, and for those that failed since. So a failure among many
+  is told within the hour, not within the minute; the console lists them all at once. When 10 or
+  fewer are left stuck, each has an alert of its own.
 - **An alert that could not be delivered** (the SMTP server refused it, the webhook answered an
   error) is sent again 5 minutes later, up to 6 attempts while the incident lasts; the worker logs
   `an alert was not delivered`, then, at the last, an error that it gave the alert up: check the

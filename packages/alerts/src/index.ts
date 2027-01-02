@@ -16,6 +16,7 @@ export {
   type TestAlertEvent,
   testAlertEvent,
 } from "./event.ts";
+export { TOLD_ONE_BY_ONE, type Told, tellTogether } from "./groups.ts";
 export {
   type EndpointIncident,
   type EndpointIncidentKind,

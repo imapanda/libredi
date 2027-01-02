@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://libredi.org/contracts/alerts/alert-event.schema.json",
   "title": "AlertEvent",
-  "description": "What Libredi sends when something needs attention: the body of a webhook alert, and the facts an email alert is written from. One event per incident. The envelope is the same for every incident; the subject is either a message (a message entering a state that alerts, at one moment) or an endpoint (a certificate that expires or is not trusted, an SFTP host key that changed).",
+  "description": "What Libredi sends when something needs attention: the body of a webhook alert, and the facts an email alert is written from. One event per incident; when a partner, or the whole environment, has many messages of one kind, one event an hour for them together, about the oldest, whose summary says how many they are. The envelope is the same for every incident; the subject is either a message (a message entering a state that alerts, at one moment) or an endpoint (a certificate that expires or is not trusted, an SFTP host key that changed).",
   "type": "object",
   "required": ["type", "version", "id", "kind", "environment", "since", "link", "summary"],
   "properties": {
