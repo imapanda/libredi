@@ -84,7 +84,10 @@ export interface Dashboard {
 
 const dashboard = (value: Dashboard): Dashboard => value;
 const row = (title: string): Panel => ({ kind: "row", title });
-/** One number, now: a source that stopped says "no data", not its last figure. */
+/**
+ * One number, now. A replica that stopped says "no data". The api and the scripts run by cron keep
+ * their last figures when they cannot read new ones: `counted`, and the panels of their age.
+ */
 const stat = (
   title: string,
   description: string,
@@ -127,6 +130,10 @@ const NONE: Steps = [
   ["red", 1],
 ];
 
+/** What the api counts in the database, and nothing once it could not for 10 minutes (as its alert). */
+const counted = (expression: string) =>
+  `${expression} and on () time() - max(libredi_message_figures_timestamp_seconds) < 600`;
+
 /** Is traffic flowing? */
 export const FLOW: Dashboard = dashboard({
   uid: "libredi-flow",
@@ -156,8 +163,8 @@ export const FLOW: Dashboard = dashboard({
     ),
     stat(
       "Failed messages",
-      "Waiting for a person. Of the last 9 days: not those replayed, nor those whose alert was acknowledged.",
-      [[`sum(max by (environment) (libredi_messages_failed_unhandled{${IN}}))`, ""]],
+      "Waiting for a person. Of the last 9 days: not those replayed, nor those whose alert was acknowledged. No data when the api cannot count them.",
+      [[counted(`sum(max by (environment) (libredi_messages_failed_unhandled{${IN}}))`), ""]],
       { w: 4, h: 5, unit: "short", steps: NONE },
     ),
     stat(
@@ -179,8 +186,13 @@ export const FLOW: Dashboard = dashboard({
     ),
     stat(
       "Alerts that fire",
-      "In Prometheus, the watchdog apart, those that Alertmanager holds for their cause included.",
-      [['count(ALERTS{alertstate="firing", alertname!="LibrediWatchdog"}) or vector(0)', ""]],
+      "In Prometheus, the watchdog apart, those that Alertmanager holds for their cause included. No data when the watchdog does not fire: Prometheus does not run the alerts.",
+      [
+        [
+          'count(ALERTS{alertstate="firing"}) - count(ALERTS{alertstate="firing", alertname="LibrediWatchdog"})',
+          "",
+        ],
+      ],
       { w: 4, h: 5, unit: "short", steps: NONE },
     ),
     row("In and out"),
@@ -238,7 +250,7 @@ export const FLOW: Dashboard = dashboard({
     row("How long it takes"),
     graph(
       "Jobs done per minute",
-      "By type: a message goes through each step once.",
+      "By type: a job for each step of a message, several for a large file.",
       [
         [
           'sum by (type) (rate(libredi_jobs_total{outcome="succeeded", type!~"alerts.+|retention.+"}[5m])) * 60',
@@ -280,13 +292,19 @@ export const FLOW: Dashboard = dashboard({
 
 const BY = ["endpoint", "environment"] as const;
 const byEndpoint = (expression: string) => `max by (${BY.join(", ")}) (${expression})`;
+/**
+ * A gauge by endpoint, and what it last said in the day when no connectors run: nothing polls
+ * then, and a table of the endpoints that are not read must not say "None".
+ */
+const evenDown = (gauge: string) =>
+  `(${byEndpoint(gauge)} or ${byEndpoint(`last_over_time(${gauge}[1d])`)} unless on () up{service="connectors"} == 1)`;
 /** Since the last time of a gauge: one replica at a time polls, and the others keep an older one. */
 const sinceLast = (gauge: string, of = IN) =>
-  `time() - ${byEndpoint(`libredi_connector_${gauge}_timestamp_seconds{${of}}`)}`;
+  `time() - ${evenDown(`libredi_connector_${gauge}_timestamp_seconds{${of}}`)}`;
 /** What a counter of the connectors added, by endpoint. */
 const inLast = (range: string, counter: string, of: string, offset = "") =>
   `sum by (${BY.join(", ")}) (increase(libredi_connector_${counter}{${of}}[${range}]${offset}))`;
-const INTERVAL = byEndpoint("libredi_connector_poll_interval_seconds");
+const INTERVAL = evenDown("libredi_connector_poll_interval_seconds");
 /** The time LibrediEndpointNotPolled leaves an endpoint. */
 const LIMIT = `clamp_min(3 * ${INTERVAL}, 3600)`;
 
@@ -302,7 +320,7 @@ export const STUCK: Dashboard = dashboard({
     row("Files that did not become messages"),
     table(
       "Endpoints that are not read",
-      "Those past the time of their alert. Last poll: an hour, or three intervals, since one went through. Without an error: three hours, or eight intervals, since one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is.",
+      "Those past the time of their alert. Last poll: an hour, or three intervals, since one went through. Without an error: three hours, or eight intervals, since one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is. While no connectors run, each endpoint of the last day is there.",
       BY,
       [
         {
@@ -400,20 +418,25 @@ export const STUCK: Dashboard = dashboard({
     ),
     stat(
       "Failed messages that wait for a person",
-      "By environment: read their explanation in the console.",
-      [[`max by (environment) (libredi_messages_failed_unhandled{${IN}})`, "{{environment}}"]],
+      "By environment: read their explanation in the console. No data when the api cannot count them.",
+      [
+        [
+          counted(`max by (environment) (libredi_messages_failed_unhandled{${IN}})`),
+          "{{environment}}",
+        ],
+      ],
       { w: 6, h: 5, unit: "short", steps: NONE },
     ),
     stat(
       "Acknowledgements awaited",
       "Messages delivered to a partner who was asked for a CONTRL, which has not come yet.",
-      [[`sum(max by (environment) (libredi_acknowledgements_awaited{${IN}}))`, ""]],
+      [[counted(`sum(max by (environment) (libredi_acknowledgements_awaited{${IN}}))`), ""]],
       { w: 6, h: 5, unit: "short" },
     ),
     stat(
       "Oldest acknowledgement awaited",
       "Alert past a day.",
-      [[`max(libredi_acknowledgement_oldest_wait_seconds{${IN}})`, ""]],
+      [[counted(`max(libredi_acknowledgement_oldest_wait_seconds{${IN}})`), ""]],
       { w: 6, h: 5, unit: "s", steps: late(DAY / 2, DAY) },
     ),
     stat(
@@ -610,7 +633,7 @@ export const PARTNERS: Dashboard = dashboard({
     ),
     table(
       "Certificates and host keys",
-      "How long before the certificate of each endpoint expires, and whether the connectors refuse its server. An SFTP server has a host key, and no date.",
+      "How long before the certificate of each endpoint expires, and the servers that the connectors refuse: first, those without a date (an SFTP server has a host key).",
       BY,
       [
         {
@@ -625,7 +648,7 @@ export const PARTNERS: Dashboard = dashboard({
         },
         {
           name: "Refused",
-          expression: byEndpoint(`libredi_connector_endpoint_untrusted{${ENDPOINT}}`),
+          expression: `${byEndpoint(`libredi_connector_endpoint_untrusted{${ENDPOINT}}`)} > 0`,
           unit: "short",
           steps: NONE,
         },

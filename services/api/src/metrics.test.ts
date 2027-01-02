@@ -70,6 +70,19 @@ describe("startMessageMetrics", () => {
     }
   });
 
+  it("counts the files of the intake from 0, so that the first after a start is seen", () => {
+    const registry = new Registry();
+    startMessageMetrics({
+      registry,
+      source: { read: () => new Promise(() => undefined) },
+      onError: () => undefined,
+    }).stop();
+    for (const route of ["/messages", "/messages/archived"]) {
+      const series = `libredi_http_requests_total{method="POST",route="${route}",status="201"}`;
+      expect(value(registry, series)).toBe(0);
+    }
+  });
+
   it("tells its start time when no count has ever worked, so that the stale alert fires", async () => {
     const registry = new Registry();
     const errors: unknown[] = [];

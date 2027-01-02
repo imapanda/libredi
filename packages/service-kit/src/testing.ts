@@ -49,5 +49,9 @@ export function cataloguedMetrics(service: string): MetricDescription[] {
   );
 }
 
+/** What to do when the two differ, for the message of the test. */
+export const CATALOGUE_HINT =
+  "write the metric in contracts/metrics/metrics.json, then run: pnpm --filter @libredi/contracts generate:metrics";
+
 export const byName = (metrics: readonly MetricDescription[]): MetricDescription[] =>
   [...metrics].sort((a, b) => (a.name < b.name ? -1 : 1));

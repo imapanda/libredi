@@ -178,7 +178,7 @@
     {
       "type": "stat",
       "title": "Failed messages",
-      "description": "Waiting for a person. Of the last 9 days: not those replayed, nor those whose alert was acknowledged.",
+      "description": "Waiting for a person. Of the last 9 days: not those replayed, nor those whose alert was acknowledged. No data when the api cannot count them.",
       "id": 4,
       "datasource": {
         "type": "prometheus",
@@ -223,7 +223,7 @@
       },
       "targets": [
         {
-          "expr": "sum(max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"}))",
+          "expr": "sum(max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"})) and on () time() - max(libredi_message_figures_timestamp_seconds) < 600",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -364,7 +364,7 @@
     {
       "type": "stat",
       "title": "Alerts that fire",
-      "description": "In Prometheus, the watchdog apart, those that Alertmanager holds for their cause included.",
+      "description": "In Prometheus, the watchdog apart, those that Alertmanager holds for their cause included. No data when the watchdog does not fire: Prometheus does not run the alerts.",
       "id": 7,
       "datasource": {
         "type": "prometheus",
@@ -409,7 +409,7 @@
       },
       "targets": [
         {
-          "expr": "count(ALERTS{alertstate=\"firing\", alertname!=\"LibrediWatchdog\"}) or vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\"}) - count(ALERTS{alertstate=\"firing\", alertname=\"LibrediWatchdog\"})",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -686,7 +686,7 @@
     {
       "type": "timeseries",
       "title": "Jobs done per minute",
-      "description": "By type: a message goes through each step once.",
+      "description": "By type: a job for each step of a message, several for a large file.",
       "id": 14,
       "datasource": {
         "type": "prometheus",

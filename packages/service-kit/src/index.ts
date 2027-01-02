@@ -49,6 +49,7 @@ export {
   registerProcessMetrics,
 } from "./metrics.ts";
 export {
+  countFromZero,
   createMetricsServer,
   type HttpObservation,
   instrumentServer,

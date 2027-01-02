@@ -1,4 +1,4 @@
-import { defaultRegistry, type Registry } from "@libredi/service-kit";
+import { countFromZero, defaultRegistry, type Registry } from "@libredi/service-kit";
 
 /*
  * Gauges of the messages as the database holds them (#453), which the alerts
@@ -75,6 +75,10 @@ const MINUTE = 60_000;
 
 export function startMessageMetrics(options: MessageMetricsOptions): MessageMetrics {
   const registry = options.registry ?? defaultRegistry;
+  // The files that the intake records, which the dashboards count (packages/contracts/src/dashboards.ts).
+  for (const route of ["/messages", "/messages/archived"]) {
+    countFromZero({ method: "POST", route, status: "201" }, registry);
+  }
   const inState = registry.gauge(
     "libredi_messages_in_state",
     "Messages in each step of processing now, and those that failed, by environment and state.",

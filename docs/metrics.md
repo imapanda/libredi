@@ -169,7 +169,7 @@ is in one (they are in the logs, with the message's id). Each has few values:
 | `volume` | `database`, `archive`, `backups` | A volume that scripts/check-storage.sh measures. |
 | `database` | 3 at most | A database of the PostgreSQL of the stack. |
 | `metric` | 60 at most | A metric of this list that had too many label sets. |
-| `limit` | `timeoutMs`, `maxDepth`, `maxSequence`, `maxPadLength`, `maxPictureLength`, `maxStringLength`, `maxValueSize`, `maxNesting`, `maxOutputSize`, `maxFields`, `maxExpressionLength`, `maxMappingLength`, `memoryMb`, `residentMb`, `other` | A limit of a mapping, by its name in the configuration. |
+| `limit` | `timeoutMs`, `maxDepth`, `maxAtOnce`, `maxSequence`, `maxPadLength`, `maxPictureLength`, `maxStringLength`, `maxValueSize`, `maxNesting`, `maxOutputSize`, `maxFields`, `maxExpressionLength`, `maxMappingLength`, `memoryMb`, `residentMb`, `other` | A limit of a mapping, by its name in the configuration. |
 | `reason` | `sender_not_allowed`, `no_verdict`, `other_server`, `unreadable`, `not_checked`, `ambiguous`, `other_domain`, `no_signature`, `odd_signature`, `several_senders`, `result_none`, `result_fail`, `result_policy`, `result_neutral`, `result_temperror`, `result_permerror`, `result_other`, `idle`, `time`, `memory`, `failed`, `closed` | Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended. |
 
 ## From elsewhere
