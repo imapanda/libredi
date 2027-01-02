@@ -58,7 +58,7 @@ export const detailEn = {
   "detail.documents.heading": "Document {position}",
   "detail.documents.edifactIn": "EDIFACT message, read from the file",
   "detail.documents.canonicalIn": "Canonical document, given by the mappings",
-  "detail.documents.canonicalOut": "Canonical document, read from the ERP file",
+  "detail.documents.canonicalOut": "Document read from the ERP file",
   "detail.documents.edifactOut": "EDIFACT message, written by the mappings",
   "detail.documents.reference": "reference {reference}",
   "detail.documents.missing":

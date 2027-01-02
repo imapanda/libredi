@@ -170,8 +170,9 @@ Four tabs follow; the arrow keys, Home and End move between them.
     be read, its character set, and its envelopes.
 - **Documents**: each document of the file in its two forms, side by side, as trees to unfold,
   each with *Download*. Inbound, the EDIFACT message read from the file and the canonical
-  document the mappings gave; outbound, the canonical document read from the ERP file and the
-  EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
+  document the mappings gave; outbound, what the ERP format read from the ERP file (its rows, or a
+  canonical document when the file holds one: the one that a mapping makes on the way is not kept)
+  and the EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
   when opened.
 - **Outputs**: each run of the mappings, with its files, their size and when each was
   delivered; *Show* displays a file as text, *Download* saves it.
