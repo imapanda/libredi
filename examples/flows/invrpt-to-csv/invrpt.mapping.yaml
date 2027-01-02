@@ -77,7 +77,15 @@ fields:
     fields:
       reporter:
         fields:
-          gln: { expression: 'SG2.NAD[e1 = "GY"].e2.c1' }
+          gln:
+            expression: >-
+              (
+                $other := (SG2.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG2.NAD[e1 = "GY"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
       recipient:
         fields:
           gln: { expression: 'SG2.NAD[e1 = "MR"].e2.c1' }
@@ -106,7 +114,9 @@ fields:
                 ? $error("line " & LIN.e1 & " gives a location with a quantity: not supported")
                 : $exists(LOC[$not(e1 = "14" and $exists(e2.c1))]) or $count(LOC) > 1
                   ? $error("line " & LIN.e1 & " gives several locations, or one that this mapping does not read (LOC " & $join(LOC.e1, ", ") & ")")
-                  : LOC.e2.c1
+                  : $exists(LOC) and $not(LOC.e2.c3 = "9")
+                    ? $error("line " & LIN.e1 & " is at " & LOC.e2.c1 & ", which is not a GLN (its agency is " & (LOC.e2.c3 ?? "not given") & ", and not 9)")
+                    : LOC.e2.c1
       quantities:
         forEach: >-
           (

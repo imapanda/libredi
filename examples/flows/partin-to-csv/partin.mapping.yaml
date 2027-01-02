@@ -79,7 +79,15 @@ fields:
     fields:
       sender:
         fields:
-          gln: { expression: 'SG2.NAD[e1 = "MS"].e2.c1' }
+          gln:
+            expression: >-
+              (
+                $other := (SG2.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG2.NAD[e1 = "MS"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
       recipient:
         fields:
           gln: { expression: 'SG2.NAD[e1 = "MR"].e2.c1' }

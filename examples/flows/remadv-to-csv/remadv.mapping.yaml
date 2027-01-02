@@ -82,7 +82,15 @@ fields:
     fields:
       payer:
         fields:
-          gln: { expression: 'SG1.NAD[e1 = "PR"].e2.c1' }
+          gln:
+            expression: >-
+              (
+                $other := (SG1.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG1.NAD[e1 = "PR"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
       payee:
         fields:
           gln: { expression: 'SG1.NAD[e1 = "PE"].e2.c1' }

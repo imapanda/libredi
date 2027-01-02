@@ -26,7 +26,10 @@ interface MessageType {
   readonly mandatory: string;
   /** Without it, what follows is out of place too: it is what separates two parts of the message. */
   readonly separates?: true;
-  /** What is wrong in a message: what to write in place of what, and what is said. */
+  /**
+   * What is wrong in a message: what to write in place of what, and what is said. Two ways to say
+   * it where the schema of the canonical document refuses it too, whichever comes first (#755).
+   */
   readonly wrong: readonly (readonly [
     from: string,
     to: string,
@@ -56,6 +59,11 @@ const TYPES: readonly MessageType[] = [
     mandatory: "BGM",
     wrong: [
       ["NAD+DP+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      [
+        "NAD+SU+9520000000035::9",
+        "NAD+SU+00042::91",
+        /the party SU is known by 00042, .* not a GLN/,
+      ],
       ["RFF+AAK:", "RFF+QQQ:", /unknown reference QQQ/],
       ["QVR+6:124+AF'", "QVR+6:124+QQQ'", /unknown discrepancy code QQQ/],
       ["QVR+4:119'", "QVR+4:999'", /nor a known qualifier 999/],
@@ -73,7 +81,11 @@ const TYPES: readonly MessageType[] = [
       // What the ERP file could not say, and would get wrong without a word.
       ["BGM+632+REC-0001+9", "BGM+632+REC-0001+1", /is a cancellation, and the ERP only books/],
       ["QTY+12:48:PCE", "QTY+12:4:CT", /line 1 is in several units \(PCE, CT\)/],
-      ["QTY+194:42:PCE'\n", "", /line 1 is damaged and does not say how much of it is accepted/],
+      [
+        "QTY+194:42:PCE'\n",
+        "",
+        /line 1 is damaged and does not say how much|lines\[0\]\.acceptedQuantity: it is missing/,
+      ],
     ],
     wrongFile: [
       ["D;2;SHORT", "D;3;SHORT", /REC-0101 has a D row for line 3, which has no L row/],
@@ -98,6 +110,11 @@ const TYPES: readonly MessageType[] = [
     mandatory: "UNS",
     wrong: [
       ["NAD+DP+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      [
+        "NAD+SU+9520000000035::9",
+        "NAD+SU+00042::91",
+        /the party SU is known by 00042, .* not a GLN/,
+      ],
       ["BGM+230+POC-0100+4", "BGM+230+POC-0100+9", /message function 9 is not a change/],
       ["BGM+230+POC-0100+4", "BGM+230+POC-0100+5", /line 1 of a replacement has an action/],
       ["BGM+230+POC-0100+4", "BGM+230+POC-0100+1", /the cancellation POC-0100 has lines/],
@@ -154,6 +171,11 @@ const TYPES: readonly MessageType[] = [
     mandatory: "BGM",
     wrong: [
       ["NAD+BY+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      [
+        "NAD+BY+9520000000011::9",
+        "NAD+BY+00042::91",
+        /the party BY is known by 00042, .* not a GLN/,
+      ],
       ["BGM+9+CAT-2030-11+9", "BGM+9+CAT-2030-11+1", /message function 1 says neither/],
       ["BGM+9+CAT-2030-11+9", "BGM+9+CAT-2030-11+4", /line 1 does not say what changes/],
       ["::PRP:", "::ABA:", /unknown price type AAA:ABA/],
@@ -212,6 +234,12 @@ const TYPES: readonly MessageType[] = [
     mandatory: "BGM",
     wrong: [
       ["NAD+MR+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      [
+        "NAD+GY+9520000000011::9",
+        "NAD+GY+00042::91",
+        /the party GY is known by 00042, .* not a GLN/,
+      ],
+      ["LOC+14+9520000000042::9", "LOC+14+DEPOT7::91", /line 2 is at DEPOT7, which is not a GLN/],
       ["QTY+66:", "QTY+999:", /unknown state of the stock: quantity qualifier 999/],
       ["BGM+35+INV-0001+9", "BGM+35+INV-0001+13", /unknown message function 13/],
       ["DTM+36:20310630:102", "DTM+36:203106:610", /an expiry date is in format 610/],
@@ -230,7 +258,11 @@ const TYPES: readonly MessageType[] = [
       ["DTM+36:20310630", "DTM+361:20310630", /a date that this mapping does not read: DTM 361/],
       // What the ERP file could not say, and would get wrong without a word.
       ["BGM+35+INV-0001+9", "BGM+35+INV-0001+5", /is a replacement, and the ERP only imports/],
-      ["LIN+2++9520000010010:EN", "LIN+2", /line 2 names its product by neither a GTIN nor/],
+      [
+        "LIN+2++9520000010010:EN",
+        "LIN+2",
+        /line 2 names its product by neither a GTIN nor|lines\[1\]\.product: it is missing/,
+      ],
     ],
     wrongFile: [
       [",RESERVED,", ",LOST,", /line 1: unknown state of the stock LOST/],
@@ -261,6 +293,12 @@ const TYPES: readonly MessageType[] = [
     mandatory: "BGM",
     wrong: [
       ["NAD+MR+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      [
+        "NAD+MS+9520000000011::9",
+        "NAD+MS+00042::91",
+        /the party MS is known by 00042, .* not a GLN/,
+      ],
+      ["LOC+162+9520000000042::9", "LOC+162+STORE12::92", /the sales are at STORE12, .* not a GLN/],
       ["QTY+153:47:PCE'\n", "", /9520000010010 at 9520000000042 has no quantity sold/],
       ["QTY+153:47:", "QTY+55:47:", /has a quantity that this mapping does not read: QTY 55/],
       ["QTY+61:1:", "QTY+153:1:", /9520000010010 at 9520000000042 has the same quantity more than/],
@@ -277,7 +315,11 @@ const TYPES: readonly MessageType[] = [
       // What the ERP file could not say, and would get wrong without a word.
       ["BGM+:::SALES REPORT+SLS-0001+9", "BGM+:::SALES REPORT+SLS-0001+1", /is a cancellation/],
       ["QTY+61:1:PCE", "QTY+61:1:CT", /line 1 is in several units \(PCE, CT\)/],
-      ["LIN+2++9520000010034:EN", "LIN+2", /line 2 names its product by neither a GTIN nor/],
+      [
+        "LIN+2++9520000010034:EN",
+        "LIN+2",
+        /line 2 names its product by neither a GTIN nor|lines\[1\]\.product: it is missing/,
+      ],
     ],
     wrongFile: [
       ["2030-11-03,EUR,", "2030-11-03,,", /gives prices or amounts, and no currency/],
@@ -304,6 +346,11 @@ const TYPES: readonly MessageType[] = [
     separates: true,
     wrong: [
       ["NAD+PE+", "NAD+QQQ+", /UNKNOWN_CODE/],
+      [
+        "NAD+PR+9520000000011::9",
+        "NAD+PR+00042::91",
+        /the party PR is known by 00042, .* not a GLN/,
+      ],
       ["DOC+381+", "DOC+105+", /unknown kind of document 105/],
       ["AJT+3'", "AJT+44'", /unknown reason of a deduction 44/],
       ["PAI+::30", "PAI+::10", /unknown means of payment 10/],
@@ -352,10 +399,15 @@ const TYPES: readonly MessageType[] = [
     wrong: [
       ["NAD+SN+", "NAD+QQQ+", /UNKNOWN_CODE/],
       ["NAD+SN+", "NAD+GY+", /unknown role of a party GY/],
+      [
+        "NAD+MS+9520000000011::9",
+        "NAD+MS+00042::91",
+        /the party MS is known by 00042, .* not a GLN/,
+      ],
       ["CTA+DL+", "CTA+HG+", /unknown purpose of a contact HG/],
       [
         "COM+orders@example.invalid:EM",
-        "COM+0200000000:TE",
+        "COM+0200:TE",
         /the contact OC of a party has several numbers of one kind/,
       ],
       ["RFF+XA:", "RFF+FC:", /unknown number of a party FC/],
