@@ -255,7 +255,7 @@ esac
 # What the go-live check reads, on the real tables: its queries, as they are in the script.
 mkdir -p "$work/gateway/secrets"
 printf 'fictitious-hook-password\n' >"$work/gateway/secrets/sftpgo-hook-password"
-for step in rules sweeper "user strict --key $work/keys/beta.pub"; do
+for step in "rules --keep-processed 30" sweeper "user strict --key $work/keys/beta.pub --quota 5"; do
   # shellcheck disable=SC2086 # a command and its arguments
   LIBREDI_CONFIG_PATH="$work/gateway" SFTPGO_API="$api" SFTPGO_ADMIN=isolation-admin \
     SFTPGO_ADMIN_PASSWORD="$SFTP_ADMIN_PASSWORD" \
@@ -271,13 +271,14 @@ go_live_query() {
       --set ON_ERROR_STOP=1 --username=libredi --dbname=sftpgo
 }
 go_live_query 'FROM users WHERE status' >"$work/go-live-users" || fail "the query of the go-live check on the users"
-for row in 'libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo|' \
-  'strict|0|1|2|0|0|1|download,create_dirs|0|0|/srv/sftpgo/strict|' \
-  'alpha|0|1|0|0|0|0||1|0|/srv/sftpgo/alpha|*'; do
+for row in 'libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0' \
+  'strict|0|1|2|0|0|1|download,create_dirs|0|0|/srv/sftpgo/strict||1|1' \
+  'alpha|0|1|0|0|0|0||1|0|/srv/sftpgo/alpha|*|0|0'; do
   grep -qxF -e "$row" "$work/go-live-users" ||
     { cat "$work/go-live-users" >&2; fail "the go-live check does not read a user as it is: $row"; }
 done
-[ "$(go_live_query events_rules)" = 2 ] || fail "the go-live check does not find the gateway's two rules"
+[ "$(go_live_query libredi-clean-processed)" = 1 ] || fail "the go-live check does not find the rule that deletes old files"
+[ "$(go_live_query rules_actions_mapping)" = 2 ] || fail "the go-live check does not find the gateway's two rules"
 echo "OK: the go-live check reads the gateway's users, its rules and the sweeper's account on SFTPGo's own tables."
 
 echo "OK: #399, beta and al made $attempts attempts on alpha's folder ($refused refused, the others stayed in their own folders); nothing of alpha's reached them, and nothing outside their folders changed."

@@ -101,6 +101,8 @@ export interface JobRow {
   /** When it can be read (`vt`), in ms on the clock of the database. */
   readonly visibleAt: number;
   readonly enqueuedAt: number;
+  /** When it was last taken; null for a job that no one has, or that was given back as it was. */
+  readonly lastReadAt: number | null;
   readonly message: unknown;
   readonly headers: Readonly<Record<string, unknown>> | null;
 }

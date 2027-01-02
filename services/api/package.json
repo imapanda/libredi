@@ -23,6 +23,7 @@
     "@libredi/contracts": "workspace:*",
     "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
+    "@libredi/einvoice": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/registry": "workspace:*",
     "@libredi/secrets": "workspace:*",
