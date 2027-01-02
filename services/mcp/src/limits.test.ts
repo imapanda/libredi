@@ -359,22 +359,29 @@ describe("tokens the server can tell apart before asking the api", () => {
           )
         : undefined,
     );
-    const slow = (async (input: string | URL | Request, init?: RequestInit) => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    // The api answers the burst once those over the limit have been refused, however slow the machine.
+    const over = 20;
+    const refused = Promise.withResolvers<void>();
+    const held = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (revoked) await refused.promise;
       return api.fetch(input, init);
     }) as typeof globalThis.fetch;
-    const { post, close } = await serve(slow);
+    const { post, close } = await serve(held);
     try {
       expect((await post(GOOD, "203.0.113.7")).status).toBe(200);
       revoked = true;
+      let count = 0;
       const burst = await Promise.all(
-        Array.from({ length: KNOWN_CHECKS_AT_ONCE + 20 }, () => post(GOOD, "203.0.113.7")),
+        Array.from({ length: KNOWN_CHECKS_AT_ONCE + over }, async () => {
+          const { status } = await post(GOOD, "203.0.113.7");
+          if (status === 429 && ++count === over) refused.resolve();
+          return status;
+        }),
       );
-      // At most KNOWN_CHECKS_AT_ONCE of them reach the api. The others are refused at once: 429
-      // while the token is still known, 401 from memory once the api has refused it.
-      expect(api.calls.length).toBeLessThanOrEqual(KNOWN_CHECKS_AT_ONCE + 1);
-      expect(burst.every((answer) => answer.status === 401 || answer.status === 429)).toBe(true);
-      expect(burst.filter((answer) => answer.status === 429).length).toBeGreaterThan(0);
+      // KNOWN_CHECKS_AT_ONCE of them reach the api, which refuses them; the others do not.
+      expect(api.calls).toHaveLength(KNOWN_CHECKS_AT_ONCE + 1);
+      expect(burst.filter((status) => status === 401)).toHaveLength(KNOWN_CHECKS_AT_ONCE);
+      expect(burst.filter((status) => status === 429)).toHaveLength(over);
     } finally {
       await close();
     }
