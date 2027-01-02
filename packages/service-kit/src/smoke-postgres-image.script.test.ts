@@ -33,8 +33,12 @@ case "$1" in
       *pg_isready*) exit "\${STUB_READY:-0}" ;;
       *psql*) cat >/dev/null; printf '%s\\n' "\${STUB_PSQL_OUT:-world}"; exit "\${STUB_PSQL_STATUS:-0}" ;;
     esac ;;
+  cp) [ -n "\${STUB_NO_LICENCES:-}" ] || cat "${folder}/licences.tar" ;;
 esac`,
 );
+// What `docker cp` writes for a file of the image: a tar archive of it.
+writeFileSync(join(folder, "THIRD_PARTY_LICENSES.txt"), "modules, each under its own licence.\n");
+spawnSync("tar", ["-cf", "licences.tar", "THIRD_PARTY_LICENSES.txt"], { cwd: folder });
 // The script waits two seconds between two tries: not in a test.
 executable("sleep", "exit 0");
 
@@ -95,6 +99,12 @@ describe("scripts/smoke-postgres-image.sh", () => {
     const result = smoke({ STUB_PSQL_OUT: "not the world" });
     expect(result.status).toBe(1);
     expect(result.err).toContain("pgmq did not return the message it was sent: not the world");
+  });
+
+  it("fails when the image lacks the licences of what it holds", () => {
+    const result = smoke({ STUB_NO_LICENCES: "1" });
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("postgres: no /licenses/THIRD_PARTY_LICENSES.txt in the image");
   });
 
   it("fails, with the logs, when the queue cannot be used at all", () => {

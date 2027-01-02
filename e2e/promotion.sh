@@ -1,3 +1,4 @@
+# shellcheck shell=sh disable=SC2154 # $work, $project and the functions come from scripts/e2e-compose.sh
 # Sourced by scripts/e2e-compose.sh, once its flows run in test (#452): the flow of orders, created
 # through the api, is promoted to production; a new version of its mapping is imported in test.
 # Test runs that draft, production the promoted version only; promoted in turn, the new version

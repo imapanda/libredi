@@ -10,7 +10,7 @@
     "./bundled": "./src/bundled.ts"
   },
   "scripts": {
-    "build": "esbuild src/main.ts ../../packages/mapping/src/worker.ts ../../packages/mapping/src/worker-process.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --entry-names=[name] --outdir=dist",
+    "build": "esbuild src/main.ts ../../packages/mapping/src/worker.ts ../../packages/mapping/src/worker-process.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --entry-names=[name] --outdir=dist && node ../../packages/service-kit/src/third-party-licences.ts dist",
     "dev": "node --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

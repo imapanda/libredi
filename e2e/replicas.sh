@@ -1,3 +1,4 @@
+# shellcheck shell=sh disable=SC2154 # $work, $project and the functions come from scripts/e2e-compose.sh
 # Three replicas of the connectors take each file once (#109): sourced by scripts/e2e-compose.sh
 # when E2E_REPLICAS is set, after the checks of #114 and #115, with its compose, query, as_root,
 # node_image, project and $work. The Go tests of internal/remote prove it against real SFTP and FTP

@@ -1,3 +1,4 @@
+# shellcheck shell=sh disable=SC2154 # $work, $project and the functions come from scripts/e2e-compose.sh
 # The measurements of ADR 10, section 7, on the stack scripts/e2e-compose.sh started: sourced by it
 # when E2E_MEASURE is set, after the checks of #114 and #115, with its compose, query and $work.
 #
@@ -34,6 +35,7 @@ say() { printf '%s\n' "$*" | tee -a "$measure_report"; }
 
 # Memory and CPU of the stack's containers, one "service MiB CPU%" line each, replicas apart.
 memory() {
+  # shellcheck disable=SC2046 # one argument per container
   docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' $(compose ps --quiet) |
     awk '{ split($2, v, /[A-Za-z]+/); unit = $2; sub(/^[0-9.]+/, "", unit);
             mib = v[1] * (unit == "GiB" ? 1024 : (unit == "KiB" ? 1 / 1024 : 1));
@@ -80,6 +82,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
 
   sleep 2 # statistics of PostgreSQL are flushed about every second
   start=$(query "SELECT now()")
+  # shellcheck disable=SC2046 # four numbers
   set -- $(counters)
   rows0=$1 xacts0=$2 wal0=$3 size0=$4
   reads0=$(flow_reads)
@@ -100,6 +103,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
   # One rename each into the polled folder (same file system), so no file is read half-written:
   # all at once, or E2E_RATE files a second (a steady load instead of a burst).
   if [ -n "${E2E_RATE:-}" ]; then
+    # shellcheck disable=SC2011 # the files are named by this script
     (ls "$stage"/*.edi | xargs -n "$E2E_RATE" sh -c 'mv "$@" "$0"; sleep 1' "$work/partner/out/") &
   else
     mv "$stage"/*.edi "$work/partner/out/"
@@ -118,6 +122,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
     sleep 2
   done
   sleep 2
+  # shellcheck disable=SC2046 # four numbers
   set -- $(counters)
   rows1=$1 xacts1=$2 wal1=$3 size1=$4
   reads1=$(flow_reads)

@@ -36,7 +36,7 @@ permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   e2e:
@@ -56,6 +56,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Run the chain end to end, with fictitious data only
+        id: chain
         env:
           E2E_MEASURE: ${{ inputs.measure }}
           # Three connectors replicas take a burst of files, each once (e2e/replicas.sh, #109).
@@ -67,14 +68,16 @@ jobs:
           scripts/e2e-compose.sh 2>&1 | tee e2e.log
       - name: Report
         if: always()
+        env:
+          OUTCOME: ${{ steps.chain.outcome }}
         run: |
           {
             echo "## End to end"
             echo
-            if grep -q '^OK: #115' e2e.log; then echo "#114 and #115 pass."; else echo "**The run failed**: see the log below and the job's output."; fi
-            if grep -q '^OK: the accounts match' e2e.log; then echo "The scenarios of the first production setup pass, and their accounts match."; fi
-            if grep -q '^OK: #109' e2e.log; then echo "Three connectors replicas took each file once (#109)."; fi
-            if grep -q '^OK: restore drill' e2e.log; then echo "The restore drill passes."; fi
+            # The status of the run first: a part can pass before another one fails.
+            if [ "$OUTCOME" = success ]; then echo "**Everything passed.**"; else echo "**The run failed**: see the log below and the job's output. What passed before:"; fi
+            echo
+            if grep -q '^OK: ' e2e.log; then grep '^OK: ' e2e.log | sed 's/^/- /'; else echo "- nothing"; fi
             echo
             echo '```text'
             grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' e2e.log | tail -n 150

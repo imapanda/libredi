@@ -100,6 +100,14 @@ for version in "$node" "$pnpm" "$go"; do
   }
 done
 
+# One script in three folders, each the whole context of the build of its image.
+for copy in infra/caddy infra/postgres; do
+  cmp -s services/connectors/third-party-licences.sh "$copy/third-party-licences.sh" || {
+    echo "MISMATCH $copy/third-party-licences.sh is not the one of services/connectors: copy it" >&2
+    status=1
+  }
+done
+
 if [ "$status" -eq 0 ]; then
   echo "Pinned versions agree: Node.js $node, pnpm $pnpm, Go $go, Biome $biome."
 fi

@@ -23,6 +23,9 @@ export const en = {
     "File transfers over SFTP and FTPS are served by SFTPGo, by Nicola Murino and contributors, licensed under the GNU AGPL v3.0 with additional terms. Libredi is not affiliated with or endorsed by the SFTPGo project. The link below gives the source code of the SFTPGo version in use.",
   "licences.sftpgo.licence": "SFTPGo's licence (GNU AGPL v3.0)",
   "licences.sftpgo.notice": "SFTPGo's additional terms",
+  "licences.packages.title": "Packages in the console",
+  "licences.packages.text": "The console holds open-source packages, each under its own licence.",
+  "licences.packages.link": "Their notices and licences",
   "licences.libredi.title": "Libredi",
   "licences.libredi.text":
     "Libredi is free software, licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). You may use, study, change and share it; whoever offers a changed version to users over a network must offer them its source code.",

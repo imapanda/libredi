@@ -90,8 +90,13 @@ describe("the bundle of the worker", () => {
       scripts: { build: string };
     };
     expect(scripts.build).toContain("--outdir=dist ");
+    const script = scripts.build
+      .replace("--outdir=dist ", `--outdir=${folder} `)
+      // The step that writes the licences of what the bundle holds.
+      .replace(/ dist$/, ` ${folder}`);
+    expect(script).not.toMatch(/\bdist\b/);
     // The script as it is, but for where it writes: its options are what is tested.
-    execFileSync("sh", ["-c", scripts.build.replace("--outdir=dist ", `--outdir=${folder} `)], {
+    execFileSync("sh", ["-c", script], {
       cwd: service,
       env: { ...process.env, PATH: `${join(service, "node_modules/.bin")}:${process.env["PATH"]}` },
       stdio: "pipe",

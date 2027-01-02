@@ -518,4 +518,6 @@ source of the SFTPGo version in use, a link to the source of Libredi, and, once 
 to the **About and licences** page (`/about`). That page gives Libredi's licence (AGPL-3.0-only)
 and source, and SFTPGo's attribution, licence, additional terms and source, as SFTPGo's terms ask
 ([SFTP gateway](sftp-gateway.md#attribution-and-source)). A deployment that changes Libredi
-links its own source instead (`services/web/src/licences.ts`).
+links its own source instead (`services/web/src/licences.ts`). The page also links the notices
+and licences of the packages that the console itself holds, which your browser downloads with it
+(`/THIRD_PARTY_LICENSES.txt`).

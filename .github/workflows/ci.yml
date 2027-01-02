@@ -117,6 +117,8 @@ jobs:
           version: 1.7.12
           cache: false
           pyflakes: false
+      # actionlint checks the scripts inside the workflows; this, those of the repository.
+      - run: git ls-files -z '*.sh' | xargs -0 shellcheck --external-sources --severity=warning
 
   zizmor:
     name: zizmor

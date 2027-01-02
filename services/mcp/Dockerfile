@@ -37,6 +37,8 @@ RUN apk upgrade --no-cache && \
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/mcp/dist ./dist
+# The licences of the npm packages in the bundle, which they ask to go with every copy.
+COPY --from=build /repo/services/mcp/dist/THIRD_PARTY_LICENSES.txt /licenses/
 # What read_reference gives, where src/reference.ts looks for it from the bundle: at the root.
 COPY docs/mapping-reference.md /docs/mapping-reference.md
 COPY contracts/canonical /contracts/canonical

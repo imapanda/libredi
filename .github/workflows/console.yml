@@ -1,0 +1,49 @@
+# The console in a real browser (Playwright, axe included), on the Compose stack that
+# scripts/e2e-compose.sh starts and fills with fictitious data: e2e/console.sh runs the specs of
+# services/web/e2e. Every night, by hand, and on a pull request that changes the console.
+#
+# Apart from e2e.yml: the specs look for the messages of the first tests in a list of 50, which the
+# burst of e2e/replicas.sh there would push to the next page; and a change of the console needs
+# neither that burst nor the restore drill. Not required to merge. See docs/ci-cd.md.
+name: Console
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/console.yml"
+      - "e2e/console.sh"
+      - "services/web/**"
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  console:
+    name: Console in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Start the stack, fill it, and open the console in a browser
+        env:
+          E2E_CONSOLE: "1"
+          # Without the scenarios of the first production setup (e2e/pilot.sh), which e2e.yml runs: the
+          # specs need none of their messages. Read by the script from #829 on.
+          E2E_SCENARIOS: "0"
+        run: scripts/e2e-compose.sh

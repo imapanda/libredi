@@ -41,6 +41,9 @@ ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/web/dist-server/main.js /repo/services/web/dist-server/main.js.map ./
 COPY --from=build /repo/services/web/dist ./public
+# The licences of the npm packages in the bundles, which they ask to go with every copy. The console
+# serves them too, as browsers download its bundle.
+COPY --from=build /repo/services/web/dist/THIRD_PARTY_LICENSES.txt /licenses/
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \

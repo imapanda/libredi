@@ -60,6 +60,8 @@ RUN apk upgrade --no-cache && \
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/api/dist ./dist
+# The licences of the npm packages in the bundle, which they ask to go with every copy.
+COPY --from=build /repo/services/api/dist/THIRD_PARTY_LICENSES.txt /licenses/
 # `node dist/migrate.js` applies them (the `migrate` service of compose.yaml): the bundle finds them
 # in ../migrations, as the package's runner does.
 COPY --from=build /repo/packages/db/migrations ./migrations

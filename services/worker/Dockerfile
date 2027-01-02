@@ -56,6 +56,8 @@ RUN apk upgrade --no-cache && \
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/worker/dist ./dist
+# The licences of the npm packages in the bundle, which they ask to go with every copy.
+COPY --from=build /repo/services/worker/dist/THIRD_PARTY_LICENSES.txt /licenses/
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \

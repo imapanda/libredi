@@ -37,6 +37,7 @@ flowchart LR
 | [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
+| [`console.yml`](../.github/workflows/console.yml)             | console PRs, nightly           | The console in a real browser                 |
 | [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
 | [`bundle.yml`](../.github/workflows/bundle.yml)               | on demand, before a release    | The signed files of a release                 |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
@@ -56,7 +57,8 @@ flowchart LR
   wait for **Changes**, it runs on every pull request, because such a file can be committed
   anywhere in the tree.
 - **actionlint**: [actionlint](https://github.com/rhysd/actionlint) checks workflow syntax,
-  expressions and shell scripts.
+  expressions and the shell scripts inside; then [ShellCheck](https://www.shellcheck.net/) checks
+  every `*.sh` of the repository, errors and warnings.
 - **zizmor**: [zizmor](https://github.com/zizmorcore/zizmor) audits workflow security.
 - **Dependency review**: [dependency-review-action](https://github.com/actions/dependency-review-action)
   blocks a pull request that adds a dependency with a known vulnerability of moderate
@@ -151,6 +153,14 @@ The report, with the transitions of the messages, goes to the summary of the job
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
 [the first measurements](research/measurements-2026-12.md)). The chaos test of #101 runs by hand
 only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
+
+### The console in a browser
+
+[`console.yml`](../.github/workflows/console.yml) opens the console in a real browser (Playwright,
+with axe) on the same stack, every night, by hand, and on a pull request that changes
+`services/web`: `E2E_CONSOLE=1 scripts/e2e-compose.sh`. It is apart from the end-to-end run above
+because the specs look for the first messages of the stack, which the burst of 60 files there pushes
+off the first page of the list. It is not required to merge.
 
 ### Upgrade drill
 
@@ -514,5 +524,9 @@ required checks. Until the App is configured, the job is skipped. To set it up:
    *Read and write*, installable only on this account.
 2. Install it on this repository only.
 3. Generate a private key.
-4. In the repository settings, add the variable `RELEASE_APP_CLIENT_ID` (the App's client ID)
-   and the secret `RELEASE_APP_PRIVATE_KEY` (the content of the `.pem` file).
+4. In the repository settings, create the **environment** `release-please`, with *Deployment branches
+   and tags* limited to `main`, and put the secret `RELEASE_APP_PRIVATE_KEY` (the content of the
+   `.pem` file) in it, not among the secrets of the repository: a workflow pushed to another branch
+   then cannot read a key that writes to this repository.
+5. Add the **variable** `RELEASE_APP_CLIENT_ID` (the App's client ID) to the repository. It turns the
+   job on.

@@ -17,12 +17,17 @@ COPY main.go ./
 COPY connlimit ./connlimit
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/caddy .
+# The licences of the modules linked into it, which they ask to go with every copy.
+COPY third-party-licences.sh ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    ./third-party-licences.sh /out/caddy > /out/THIRD_PARTY_LICENSES.txt
 
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # CA certificates for the authority (ACME) and for the services behind it, mailcap for the types of
 # files, libcap for setcap below. Upgraded first: the base image is older than the fixes.
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates libcap mailcap
 COPY --from=build /out/caddy /usr/bin/caddy
+COPY --from=build /out/THIRD_PARTY_LICENSES.txt /licenses/
 # compose.yaml runs both proxies without any capability: ports 80 and 443 are opened through
 # net.ipv4.ip_unprivileged_port_start, a setting of their own network namespace. The file
 # capability stays for a container that gives CAP_NET_BIND_SERVICE instead (as

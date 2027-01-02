@@ -25,6 +25,14 @@ export function AboutPage() {
           <a href={LIBREDI_LICENCE}>{t("licences.libredi.licence")}</a>
         </li>
       </ul>
+      <h2>{t("licences.packages.title")}</h2>
+      <p>{t("licences.packages.text")}</p>
+      <ul>
+        <li>
+          {/* Written by the build (third-party-licences.ts of the service kit), served as a file. */}
+          <a href="/THIRD_PARTY_LICENSES.txt">{t("licences.packages.link")}</a>
+        </li>
+      </ul>
       <h2>{t("licences.sftpgo.title")}</h2>
       <p>{t("licences.sftpgo.text")}</p>
       <ul>

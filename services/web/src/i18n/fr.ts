@@ -25,6 +25,10 @@ export const fr: Messages = {
     "Les transferts de fichiers en SFTP et FTPS sont servis par SFTPGo, de Nicola Murino et ses contributeurs, sous licence GNU AGPL v3.0 avec des termes additionnels. Libredi n’est ni affilié au projet SFTPGo ni approuvé par lui. Le lien ci-dessous donne le code source de la version de SFTPGo utilisée.",
   "licences.sftpgo.licence": "Licence de SFTPGo (GNU AGPL v3.0)",
   "licences.sftpgo.notice": "Termes additionnels de SFTPGo",
+  "licences.packages.title": "Paquets de la console",
+  "licences.packages.text":
+    "La console contient des paquets libres, chacun sous sa propre licence.",
+  "licences.packages.link": "Leurs mentions et leurs licences",
   "licences.libredi.title": "Libredi",
   "licences.libredi.text":
     "Libredi est un logiciel libre, sous licence GNU Affero General Public License v3.0 seulement (AGPL-3.0-only). Vous pouvez l’utiliser, l’étudier, le modifier et le partager\u00A0; qui offre une version modifiée à des utilisateurs à travers un réseau doit leur offrir son code source.",

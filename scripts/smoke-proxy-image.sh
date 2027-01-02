@@ -45,6 +45,12 @@ if [ "$ready" != yes ]; then
   exit 1
 fi
 
+# The licences of the third-party code it holds go with it (#649).
+docker cp "$container:/licenses/THIRD_PARTY_LICENSES.txt" - | tar -xOf - | grep -q 'each under its own licence' || {
+  echo "proxy: no /licenses/THIRD_PARTY_LICENSES.txt in the image" >&2
+  exit 1
+}
+
 docker stop --time 15 "$container" >/dev/null
 exit_code=$(docker inspect --format '{{.State.ExitCode}}' "$container")
 if [ "$exit_code" != 0 ]; then

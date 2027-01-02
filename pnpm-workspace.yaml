@@ -48,10 +48,11 @@ catalog:
 
 # Supply chain: ignore versions published less than 7 days ago (same cooldown as
 # Dependabot, see .github/dependabot.yml), and refuse install scripts by default.
-# Security fix through a transitive dependency (Dependabot alert), until the packages that pull
-# cross-spawn in move to the fixed version themselves.
+# Security fixes through transitive dependencies (Dependabot alerts), until the packages that pull
+# them in move to the fixed versions themselves.
 overrides:
   cross-spawn: 7.1.2
+  js-yaml@4: 4.3.3
 
 minimumReleaseAge: 10080
 engineStrict: true
