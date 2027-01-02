@@ -730,7 +730,7 @@ must scripts/pitr-copy.sh $sign
 must docker compose down --volumes
 up
 # Without the last file of that history, which nothing of the time recovered needs.
-taken=$(find "$repository/$first_system/wal" -name '000000????????????????????.zst.age' | sort | tail -n 1)
+taken=$(find "$repository/$first_system/wal" -name '????????????????????????.zst.age' | sort | tail -n 1)
 mv "$taken" "$shm/taken"
 # shellcheck disable=SC2086
 refused "were signed and are not in the repository" scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $identity --no-advance --yes
