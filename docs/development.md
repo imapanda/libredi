@@ -326,6 +326,14 @@ Without a local Go installation, from the repository root:
 docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.5 go test -race ./...
 ```
 
+The long runs (`TestLongRun…`) use the transports and the deliveries again and again while everything
+fails at random, and fail when something is left behind. They take a few seconds; `LIBREDI_LONG_RUN`
+makes them as many times longer:
+
+```bash
+LIBREDI_LONG_RUN=50 go test -race -run TestLongRun ./internal/outages ./internal/jobs
+```
+
 Some tests need servers, and are skipped without them: PostgreSQL with pgmq
 (`LIBREDI_TEST_DATABASE_URL`, the image of `infra/postgres`) for the leases and the jobs, and an
 SFTP and FTP server for the replicas that poll them under leases (#109):

@@ -174,10 +174,7 @@ func (p *Pusher) upload(ctx context.Context, s Session, target string, ref archi
 	if err != nil {
 		return 0, fmt.Errorf("create %s: %w", temp, err)
 	}
-	size, err := io.Copy(w, src)
-	if closeErr := w.Close(); err == nil {
-		err = closeErr
-	}
+	size, err := send(w, src)
 	if errors.Is(err, archive.ErrCorrupted) {
 		err = retry.Permanent(err) // reading it again would not change it
 	}
@@ -205,6 +202,17 @@ func (p *Pusher) upload(ctx context.Context, s Session, target string, ref archi
 		return size, retry.Permanent(fmt.Errorf("confirm %s: remote size %d, sent %d", target, e.Size, size))
 	}
 	return size, nil
+}
+
+// send copies src to w and closes it, also when a bug ends the copy: an upload left open would hold
+// its session, and the removal of the temporary file would be sent in the middle of it.
+func send(w io.WriteCloser, src io.Reader) (size int64, err error) {
+	defer func() {
+		if closeErr := w.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	return io.Copy(w, src)
 }
 
 // delivered reports whether target exists with the content ref, and fails with a
