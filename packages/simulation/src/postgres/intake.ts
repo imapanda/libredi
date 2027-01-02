@@ -6,6 +6,8 @@ import {
   flows,
   type MessageRow,
   messages,
+  outputs,
+  transitions,
   UNIQUE,
   versions,
 } from "./schema.ts";
@@ -238,6 +240,43 @@ const STATEMENTS: readonly Statement[] = [
           const found = all.find((row) => row.mappingId === mapping && row.version === number);
           return { id: found?.id ?? null };
         }),
+      );
+    },
+  },
+  {
+    // A message, the one it replays, and so on up to the first (#868).
+    is: (text) => text.startsWith("WITH RECURSIVE up AS"),
+    async run(tx, [id]) {
+      const chain: MessageRow[] = [];
+      for (let next = optional(id); next !== null; next = chain.at(-1)?.replayOf ?? null) {
+        const message = tx.get(messages, next);
+        if (message === undefined) break;
+        chain.push(message);
+      }
+      return rows(chain.map((message) => ({ id: message.id })));
+    },
+  },
+  {
+    // The messages of a file, by replays, and what each delivered: $2 is the one to be replayed.
+    is: (text) => text.startsWith("WITH RECURSIVE family AS"),
+    async run(tx, [first, asked]) {
+      const all = tx.all(messages);
+      const family = all.filter((message) => message.id === first);
+      for (const message of family) family.push(...all.filter((m) => m.replayOf === message.id));
+      const since = tx.get(messages, text(asked))?.receivedAt.getTime() ?? Number.NaN;
+      const moves = tx.all(transitions);
+      return rows(
+        family
+          .sort((a, b) => (a.id < b.id ? 1 : -1))
+          .map((message) => ({
+            id: message.id,
+            state: message.state,
+            errorCode: message.error?.code ?? null,
+            inPart: (tx.get(outputs, message.id)?.files ?? []).some((f) => f.deliveredAt !== null),
+            deliveredSince: moves.some(
+              (move) => move.messageId === message.id && move.to === "delivered" && move.at > since,
+            ),
+          })),
       );
     },
   },

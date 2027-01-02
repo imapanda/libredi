@@ -3,6 +3,7 @@ import { DELIVER_QUEUE } from "@libredi/worker/pipeline";
 import { SimProcess, type Simulation } from "./core/simulation.ts";
 import { SimClient } from "./postgres/client.ts";
 import { flows, type MessageRow, messages, versions } from "./postgres/schema.ts";
+import type { IntakeAnswer } from "./world/api.ts";
 import { dropKey, uploadKeys } from "./world/connectors.ts";
 import {
   confirmationFile,
@@ -227,9 +228,12 @@ export class Workload {
           const replay = replays.get(message.id) ?? this.#chosen(message, `replay-${item}`);
           replays.set(message.id, replay);
           const mappings = replay.versions.map((id) => this.#mappingOf(id));
+          // Someone who does not want a second delivery is told that it would be one (#868).
+          const deliverAgain = dice.chance(`${item} delivered again`, 0.7);
           const answer = await this.#world
             .askApi("POST replay", (api) =>
               api.replay({
+                ...{ deliverAgain },
                 environment: this.#world.environment,
                 messageId: message.id,
                 mappings,
@@ -237,14 +241,19 @@ export class Workload {
                 tokenId: "person",
               }),
             )
-            .catch(() => ({ status: 503 }));
+            .catch((): IntakeAnswer => ({ status: 503 }));
+          if (answer.code === "WOULD_DELIVER_AGAIN" && !deliverAgain) {
+            this.#simulation.count("replays that would deliver again");
+            return;
+          }
           if (answer.status === 200 || answer.status === 201) {
             if (!business.replays.includes(replay)) business.replays.push(replay);
             return;
           }
           // Not ended yet, or the api unavailable: any other answer is not one to this request.
-          if (answer.status !== 409 && answer.status < 500) {
-            this.#world.onError("person", `a replay is answered ${answer.status}`);
+          if ((answer.status !== 409 || answer.code !== undefined) && answer.status < 500) {
+            const { status, code = "" } = answer;
+            this.#world.onError("person", `a replay is answered ${status} ${code}`);
           }
         }
         await this.#simulation.sleep(1_000 + dice.roll(`${item} replay ${click} ${n}`) * 20_000);

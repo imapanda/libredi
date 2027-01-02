@@ -17,6 +17,8 @@ import type { World } from "./world.ts";
 export interface IntakeAnswer {
   readonly status: number;
   readonly messageId?: string;
+  /** Why it was refused, for a program. */
+  readonly code?: string | undefined;
 }
 
 /** The api's pool of connections is larger; a few are enough for the files of a run. */
@@ -105,10 +107,10 @@ export class SimApi {
       return { status: replayed ? 200 : 201, messageId: message.id };
     } catch (error) {
       if (error instanceof HarnessError) throw error;
-      const code = (error as { statusCode?: unknown }).statusCode;
-      const status = typeof code === "number" ? code : 500;
+      const { statusCode, problemCode } = error as { statusCode?: number; problemCode?: string };
+      const status = statusCode ?? 500;
       this.#failed(status, `answers ${status} for ${what}: ${String(error)}`);
-      return { status };
+      return { status, code: problemCode };
     }
   }
 }

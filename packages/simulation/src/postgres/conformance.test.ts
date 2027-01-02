@@ -117,7 +117,7 @@ function storyOf(
       state: duplicateOf === null ? ("received" as const) : ("duplicate" as const),
       duplicateOf,
       replayOf: null,
-      receivedAt: new Date(1_900_000_000_000),
+      receivedAt: new Date(1_700_000_000_000),
     });
     const key = (reference: string) => ({
       sender: "9520000000011",
@@ -131,7 +131,7 @@ function storyOf(
       version: 1,
       messageId: id,
       environment: "test",
-      enqueuedAt: new Date(1_900_000_000_000).toISOString(),
+      enqueuedAt: new Date(1_700_000_000_000).toISOString(),
       payload: { fileSha256: content },
     };
     const jobId = pick("job", [1, 2, 3]);
@@ -256,11 +256,14 @@ function storyOf(
         const idempotencyKey = pick("replay key", [null, "r1", "k1"]);
         const number = pick("version", [1, 1, 1, 9]);
         const mappings = pick("mappings", [["1"], ["1"], ["2", "3"]]);
-        return as(`replay ${id} ${idempotencyKey} ${mappings} ${number}`, async (client) => {
+        const again = { deliverAgain: pick("again", [true, true, false]) };
+        const says = `replay ${id} ${idempotencyKey} ${mappings} ${number} ${again.deliverAgain}`;
+        return as(says, async (client) => {
           const repository = new PgMessageRepository(client as unknown as pg.PoolClient);
           const { message, replayed } = await repository.replay({
             id: uuid(98),
             originalId: id,
+            ...again,
             environment: "test",
             production: false,
             versions: mappings.map((mappingId) => ({
@@ -271,7 +274,7 @@ function storyOf(
             actor: { kind: "token", id: "person" },
             reason: null,
             idempotencyKey,
-            at: new Date(1_900_000_000_000),
+            at: new Date(1_700_000_000_000),
           });
           return [message.state, message.replayOf, message.direction, replayed];
         });
@@ -332,7 +335,7 @@ const PROLOGUE: readonly Step[] = [
         state: "received",
         duplicateOf: null,
         replayOf: null,
-        receivedAt: new Date(1_900_000_000_000),
+        receivedAt: new Date(1_700_000_000_000),
       }),
   })),
   // A job in each form of the send: with a group for the readers (#776), and a delay.
